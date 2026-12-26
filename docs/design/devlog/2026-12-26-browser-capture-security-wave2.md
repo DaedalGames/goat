@@ -46,6 +46,25 @@ test that failed before its fix.
 - **Hangul is drawn from strokes** in `contact_sheet_hangul.rs`: no font file, no new dependency, the same on every platform.
   Labels spelled in single letters, as macOS file names are, are put together first. The size of the sheet did not change.
 
+## Verification Proofs
+
+Linux x64, Chrome 157.0.8103.50, on `39cbce465b` unless noted. The commit after it changes only this file.
+
+- Clippy with `-D warnings` on `goat2-host-screen`, `cargo fmt`, the ratchets, the discipline check, `git diff --check` and
+  both TypeScript checks pass. `packages/secret-redaction`: 664 tests pass. `cargo test -p goat2-secret-redaction` passes.
+- `cargo test -p goat2-host-screen` before the last test-only commit: 1261 passed, 1 failed, 1 ignored. The failure is
+  `pixels_of_every_delivered_picture_click_drag_and_scroll_the_right_element`, which reached the 60 s limit of a cell on a
+  busy machine. The baseline sources failed there in the same way at that time. On a quiet machine it passes with this
+  change (81 s for the test). The test added last passes too.
+- Desktop: 359 capture, recording and screencast tests pass, one file at a time. In a parallel run of all `src/preview` and
+  `src/screen` tests, two timing tests failed on a busy machine and pass alone. Two `BrowserSession` tests were cancelled,
+  as on earlier baselines with Node 22.
+- Independent review of `ea7a6faef0` (Codex `gpt-6.1-terra`, xhigh): no P0 or P1. Its note on crops and pinch zoom led to
+  the last test.
+
+NOT RUN: macOS, Windows, a packaged desktop app, a pinch gesture in Electron (the zoom was tested in headless Chrome),
+an older Chrome that keeps sandboxed iframes in the page's process, the other crates that use `rules.json`, the full CI suite.
+
 ## Open Gaps
 
 - A field that was written before the capture leaves only `selectionchange`, which comes a moment after the change. A capture
