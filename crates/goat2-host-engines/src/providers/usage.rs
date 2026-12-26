@@ -2,6 +2,7 @@
 //! routes, forgetting it, and the latest snapshot on the wire.
 
 use goat2_engine_api::{ConsumeResetCreditOutcome, ConsumeResetCreditRequest};
+use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -13,7 +14,8 @@ const OPEN_RESETS_FILE: &str = "open-reset-redemptions.json";
 #[serde(rename_all = "camelCase")]
 struct OpenReset {
     instance_id: String,
-    account_key: String,
+    /// A hash of the provider's account id alone: the account key changes with the account's email.
+    account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credit_id: Option<String>,
     idempotency_key: String,
@@ -21,7 +23,7 @@ struct OpenReset {
 
 impl OpenReset {
     fn same_account(&self, other: &Self) -> bool {
-        self.instance_id == other.instance_id && self.account_key == other.account_key
+        self.instance_id == other.instance_id && self.account == other.account
     }
 }
 
@@ -302,30 +304,32 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let expected_account_id = {
+        let account_id = {
             let state = self.state.lock().expect("providers");
             let usage = state
                 .probes
                 .get(instance_id)
                 .and_then(|probe| wire_usage_in(&state, instance_id, &instance.driver, probe));
             let now = usage.and_then(|usage| usage.account_key);
-            if now.as_deref() != Some(account_key) {
-                return Err(ProviderRefusal::NotAllowed(
-                    "This provider is signed in to another account now. Check it again before you use a reset.".into(),
-                ));
-            }
-            reported_account_id(&state, instance_id).map(str::to_owned)
+            reported_account_id(&state, instance_id)
+                .filter(|_| now.as_deref() == Some(account_key))
+                .map(str::to_owned)
         };
+        let account_id = account_id.ok_or_else(|| {
+            ProviderRefusal::NotAllowed(
+                "This provider is signed in to another account now. Check it again before you use a reset.".into(),
+            )
+        })?;
         let (attempt, repeated) = self.open_reset(OpenReset {
             instance_id: instance_id.to_owned(),
-            account_key: account_key.to_owned(),
+            account: format!("{:x}", Sha256::digest(&account_id)),
             credit_id,
             idempotency_key,
         })?;
         let request = ConsumeResetCreditRequest {
             credit_id: attempt.credit_id.clone(),
             idempotency_key: attempt.idempotency_key.clone(),
-            expected_account_id,
+            expected_account_id: Some(account_id),
         };
         let answer = factory.consume_reset_credit(&target, request).await;
         use ConsumeResetCreditOutcome::{NoCredit, NothingToReset};

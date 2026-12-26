@@ -204,3 +204,20 @@ async fn nothing_is_sent_when_the_attempt_cannot_be_saved() {
     assert!(matches!(error, ProviderRefusal::Internal(_)), "{error:?}");
     assert!(keys(&f).is_empty());
 }
+
+/// The account key also holds the email. The provider knows the account by its id alone.
+#[tokio::test]
+async fn an_open_attempt_outlives_a_new_email_of_the_account() {
+    let f = used_up().await;
+    *f.driver.reset_answers.lock().unwrap() = vec![lost()];
+    for (email, key) in [(ANA, "first"), ("ana@new.example", "second")] {
+        f.signed_in("personal", &format!("{email}#acct-1")).await;
+        let identity = goat2_contracts::usage_account_identity(CODEX, Some(email), Some("acct-1"));
+        let account = identity.unwrap().key;
+        let providers = f.providers();
+        let answer =
+            providers.consume_reset_credit(&f.host, "personal", &account, None, key.into());
+        assert_eq!(answer.await.is_ok(), key == "second");
+    }
+    assert_eq!(keys(&f), ["first", "first"]);
+}
