@@ -375,6 +375,37 @@ async fn unanswered_options_are_never_left_unknown() {
     .await;
 }
 
+/// A refused value is no proof that the unanswered change did nothing: no turn starts until the
+/// recorded options are confirmed.
+#[tokio::test]
+async fn refused_options_stay_unknown_until_confirmed() {
+    let run = Run::new("wire/workflow_refused_options.ndjson");
+    let mut factory = run.factory();
+    factory.options.control_timeout = std::time::Duration::from_millis(1_500);
+    let mut handle = factory.start(run.spec(MODEL, MODE, None)).await.unwrap();
+    let same = settings(MODEL, MODE);
+    accepted(handle.session.start_turn(input(PROMPT), &same).await);
+    until_finished(&mut handle).await;
+    declined(
+        handle
+            .session
+            .start_turn(input("two"), &other_options())
+            .await,
+    );
+    let refused = declined(handle.session.start_turn(input("two"), &same).await);
+    assert!(refused.contains("not supported by this model"), "{refused}");
+    accepted(handle.session.start_turn(input("two"), &same).await);
+    until_finished(&mut handle).await;
+    release(&run, "stop");
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::ItemCompleted { .. })
+    })
+    .await;
+    assert_eq!(run.starts().len(), 1);
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}
+
 #[tokio::test]
 async fn a_stopped_workflow_keeps_its_own_failures_and_no_lease() {
     let run = Run::new("wire/workflow_stop.ndjson");

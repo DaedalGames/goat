@@ -501,6 +501,30 @@ async fn a_run_missing_from_the_roster_ends_only_after_a_grace() {
     assert!(!f.busy(), "a late start does not revive it");
 }
 
+/// The replaced process can no longer send the closing words, and its exit settles nothing.
+#[test]
+fn a_replaced_process_closes_the_row_of_an_ended_run() {
+    for forced in [false, true] {
+        let mut f = Fixture::new();
+        f.launch("/t");
+        f.end_turn();
+        f.drain();
+        f.system(
+            "task_updated",
+            json!({"task_id": RUN, "patch": {"status": "cancelled"}}),
+        );
+        assert!(completed_items(&f.drain()).is_empty());
+        if forced {
+            f.inner.bump_generation();
+        } else {
+            assert!(f.inner.bump_generation_unless_background().is_some());
+        }
+        let ended = completed_items(&f.drain());
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].status, TurnItemStatus::Cancelled);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_overdue_report_is_noticed_without_another_frame() {
     let mut f = Fixture::new();
@@ -512,6 +536,7 @@ async fn an_overdue_report_is_noticed_without_another_frame() {
         let line = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
         f.inner.on_line(0, &line.to_string());
     }
+    // discipline-allow: test-fixed-sleep the clock is paused, so this advances it past the grace at once
     tokio::time::sleep(REPORT_GRACE + Duration::from_millis(10)).await;
     assert_eq!(
         completed_items(&f.drain())[0].status,

@@ -27,6 +27,20 @@ impl FlagSettingsError {
     }
 }
 
+/// Whether the CLI does not know `apply_flag_settings` at all. Narrower than
+/// [session_controls::is_unsupported_control_error], whose "not supported" also fits a refused value
+/// such as an effort the model does not have.
+fn is_unknown_request(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    [
+        "unsupported control request subtype",
+        "unknown control request subtype",
+        "unknown subtype",
+    ]
+    .iter()
+    .any(|known| lower.contains(known))
+}
+
 /// The settings that take a live process from `current` to `next`: empty when they agree, None when
 /// the change needs a new process. `launch` holds the launch arguments' own `--settings`, which an
 /// option that is no longer set falls back to.
@@ -111,7 +125,7 @@ impl Inner {
             .await;
         match sent {
             Ok(_) => Ok(()),
-            Err(error) if session_controls::is_unsupported_control_error(&error) => {
+            Err(error) if is_unknown_request(&error) => {
                 if let Ok(mut state) = self.state.lock() {
                     state.flag_settings_unsupported = true;
                 }
@@ -192,7 +206,7 @@ impl Inner {
         if failed.is_none()
             && let Some(flags) = flags
         {
-            // A CLI that does not know the request changed nothing.
+            // A CLI that does not know the request changed nothing the first time either.
             if let Err(FlagSettingsError::NotApplied(error)) = self.apply_flag_settings(flags).await
             {
                 failed = Some(error);

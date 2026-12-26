@@ -18,6 +18,8 @@ pub(super) const WAKE_LEASE: Duration = Duration::from_secs(45);
 pub(super) const REPORT_GRACE: Duration = Duration::from_secs(45);
 /// Ended runs whose members, transcripts and resume handles stay readable.
 const MAX_FINISHED_WORKFLOWS: usize = 32;
+/// Why the runs of a process end when a new one takes its place.
+pub(super) const REPLACED: &str = "a new Claude process was started";
 /// The end reason of a run whose Claude process went away under it.
 pub(super) const SESSION_RESTARTED: &str = "session_restarted";
 

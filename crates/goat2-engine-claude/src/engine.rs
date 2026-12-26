@@ -118,7 +118,7 @@ use ui_request::*;
 pub use workflow_model::{
     WorkflowAgent, WorkflowAgentState, WorkflowPhaseCounts, WorkflowSnapshot,
 };
-use workflows::LiveWorkflow;
+use workflows::{LiveWorkflow, REPLACED};
 
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";

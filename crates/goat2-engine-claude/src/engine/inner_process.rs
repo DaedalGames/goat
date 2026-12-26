@@ -917,14 +917,19 @@ impl Inner {
         if state.holds_background_work() {
             return None;
         }
+        self.interrupt_workflows(&mut state, false, REPLACED);
         Some(self.generation.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
     /// The next process generation, taken under the state lock so an exit settlement sees either
-    /// the old generation with the old session or the new one.
+    /// the old generation with the old session or the new one. The replaced process settles nothing
+    /// when it exits, so its workflows are settled here.
     pub(super) fn bump_generation(&self) -> u64 {
         let _gate = self.frame_gate.lock();
-        let _state = self.state.lock();
+        let mut state = self.state.lock();
+        if let Ok(state) = state.as_mut() {
+            self.interrupt_workflows(state, false, REPLACED);
+        }
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
