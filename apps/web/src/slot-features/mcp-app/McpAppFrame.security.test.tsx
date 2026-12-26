@@ -245,6 +245,18 @@ describe("P1-7 + P2-9: McpAppFrame ui/open-link consent, strict allow policy, an
       openExternal.mockRejectedValueOnce(new Error("ipc closed"));
       await send(4, "https://example.com/ipc-error");
       expect(replies.at(-1)).toMatchObject({ id: 4, error: { code: -32000 } });
+
+      // While one approved link is still opening, another request is refused without asking.
+      let settle: (opened: boolean) => void = () => undefined;
+      openExternal.mockReturnValueOnce(new Promise<boolean>((resolve) => { settle = resolve; }));
+      decisions.push(true, true);
+      await send(5, "https://example.com/slow");
+      const asked = callsWhileAsking.length;
+      await send(6, "https://example.com/second");
+      expect(replies.at(-1)).toMatchObject({ id: 6, error: { code: -32000 } });
+      expect(callsWhileAsking).toHaveLength(asked);
+      await act(async () => settle(true));
+      expect(replies.at(-1)).toEqual({ jsonrpc: "2.0", id: 5, result: {} });
       expect(windowOpen).not.toHaveBeenCalled();
     } finally {
       unsub();
