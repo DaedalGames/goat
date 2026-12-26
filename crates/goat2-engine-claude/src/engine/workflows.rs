@@ -801,14 +801,14 @@ impl Inner {
         tool_id: &str,
         call: ToolCall,
         structured: Option<&Value>,
-    ) -> Result<(), ToolCall> {
+    ) -> Result<(), Box<ToolCall>> {
         let structured = structured.map(|result| self.scrub_workflow_frame(result.clone()));
         let launch = parse_launch(&call.name, structured.as_ref());
         let known = state.workflow_of_call(tool_id).is_some();
         let task_id = launch.as_ref().and_then(|l| l.task_id.clone());
         if !known {
             let Some(task_id) = task_id else {
-                return Err(call);
+                return Err(Box::new(call));
             };
             let ended = state
                 .finished_workflows
@@ -832,7 +832,7 @@ impl Inner {
             }
         }
         let Some(workflow) = state.workflow_of_call(tool_id) else {
-            return Err(call);
+            return Err(Box::new(call));
         };
         if let Some(launch) = launch {
             let old = std::mem::take(&mut workflow.launch);

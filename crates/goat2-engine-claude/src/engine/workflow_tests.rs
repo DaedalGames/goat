@@ -818,7 +818,7 @@ async fn a_run_never_shows_another_file_as_its_output() {
     other["label"] = json!("private");
     let text = json!({"workflowProgress": [other]}).to_string();
     let own = format!("{RUN}.output");
-    let mut named = vec![
+    let named = vec![
         dir.path().join("out.json"),
         tasks.join("other.output"),
         dir.path().join("other-session/tasks").join(&own),
@@ -829,8 +829,9 @@ async fn a_run_never_shows_another_file_as_its_output() {
         std::fs::write(file, &text).unwrap();
     }
     #[cfg(unix)]
-    {
+    let named = {
         use std::os::unix::fs::symlink;
+        let mut named = named;
         symlink(&named[0], tasks.join(&own)).unwrap();
         named.push(tasks.join(&own));
         std::fs::create_dir_all(dir.path().join("linked").join(SESSION)).unwrap();
@@ -846,7 +847,8 @@ async fn a_run_never_shows_another_file_as_its_output() {
                 .join("tasks")
                 .join(&own),
         );
-    }
+        named
+    };
     for file in named {
         let f = Fixture::at_home(dir.path());
         f.launch("/t");

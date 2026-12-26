@@ -392,7 +392,7 @@ impl Inner {
             // A workflow goes on after its launch is answered, so its row stays open.
             call = match self.bind_workflow_launch(state, &turn_id, tool_id, call, structured) {
                 Ok(()) => return,
-                Err(call) => call,
+                Err(call) => *call,
             };
         }
         if items::is_workflow_tool(&call.name) {
