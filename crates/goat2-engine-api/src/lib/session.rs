@@ -392,7 +392,8 @@ pub trait EngineSession: Send + Sync {
     }
     /// Stop one native subagent or workflow of this session, named by its `subagent_id`, and
     /// nothing else: its turn, when one still runs, goes on. Ok means the engine took the request.
-    /// The end arrives as a terminal [EngineEvent::SubagentUpdate]. Default: Unsupported.
+    /// The end arrives as a terminal [EngineEvent::SubagentUpdate]. Unavailable means that it does not
+    /// run. Default: Unsupported.
     async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
         let _ = target_id;
         Err(EngineError::Unsupported(

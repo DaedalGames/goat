@@ -19,7 +19,7 @@ pub enum WorkflowPhaseState {
     Waiting,
     /// Agents of it work or still have to start.
     Running,
-    /// Every agent ended and none failed.
+    /// Every agent ended and none failed. Stopped ones are in `total` only.
     Completed,
     /// Every agent ended and some failed.
     Failed,
@@ -182,7 +182,7 @@ fn phase_view(phase: &WorkflowPhaseSnapshot, position: u32, count: usize) -> Wor
     let counts = phase.counts;
     let state = if counts.total == counts.queued {
         WorkflowPhaseState::Waiting
-    } else if counts.settled() < counts.total {
+    } else if counts.running > 0 || counts.queued > 0 {
         WorkflowPhaseState::Running
     } else if counts.failed > 0 {
         WorkflowPhaseState::Failed

@@ -8018,7 +8018,7 @@
       "type": "object"
     },
     "WorkflowAgentCounts": {
-      "description": "Agents by state. `total` also counts agents in a state this build does not know.",
+      "description": "Agents by state. `total` also counts agents that were stopped and ones in a state this build does not\nknow.",
       "properties": {
         "completed": {
           "default": 0,
@@ -8157,7 +8157,8 @@
             "queued",
             "running",
             "completed",
-            "failed"
+            "failed",
+            "stopped"
           ],
           "type": "string"
         },

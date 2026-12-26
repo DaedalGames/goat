@@ -105,6 +105,18 @@ fn the_visible_agents_are_failed_running_queued_then_completed() {
 }
 
 #[test]
+fn a_phase_whose_agents_were_stopped_is_over() {
+    use WorkflowAgentState::{Completed, Stopped};
+    let mut stopped = run(WorkflowRunStatus::Cancelled);
+    stopped.phases = vec![phase(1, "a")];
+    stopped.agents = vec![agent(0, Completed, Some(1)), agent(1, Stopped, Some(1))];
+    let view = project_workflow_run(&stopped, None);
+    assert_eq!(view.phases[0].state, WorkflowPhaseState::Completed);
+    assert_eq!((view.phases[0].done, view.phases[0].total), (1, 2));
+    assert_eq!(view.failure_count, 0);
+}
+
+#[test]
 fn the_current_phase_follows_the_work() {
     use WorkflowAgentState::{Completed, Failed, Queued, Running};
     let at = |status: WorkflowRunStatus, states: &[(u32, WorkflowAgentState)]| {

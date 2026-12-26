@@ -41,6 +41,7 @@ pub enum FfiWorkflowAgentState {
     Running,
     Completed,
     Failed,
+    Stopped,
     Unknown,
 }
 
@@ -51,6 +52,7 @@ impl From<&WorkflowAgentState> for FfiWorkflowAgentState {
             WorkflowAgentState::Running => Self::Running,
             WorkflowAgentState::Completed => Self::Completed,
             WorkflowAgentState::Failed => Self::Failed,
+            WorkflowAgentState::Stopped => Self::Stopped,
             WorkflowAgentState::Unknown(_) => Self::Unknown,
         }
     }

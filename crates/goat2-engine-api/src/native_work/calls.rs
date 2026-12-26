@@ -46,6 +46,8 @@ pub async fn stop_native_task<T: Clone>(
         // The engine may still act on it: the client follows the work itself.
         Err(_) => return Ok(StopAgentStatus::Stopping),
         Ok(Err(EngineError::Unsupported(_))) => return Ok(StopAgentStatus::Unsupported),
+        // It ended before the engine was asked, or the engine is gone.
+        Ok(Err(EngineError::Unavailable(_))) => return Ok(StopAgentStatus::NotRunning),
         Ok(answer) => answer?,
     }
     // Only a reported end counts. Work the host never heard of has none it could see.

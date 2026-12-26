@@ -84,6 +84,11 @@ async fn the_answer_says_what_the_engine_did() {
         stop(&f, "broken", &f.run).await,
         (StopAgentStatus::Failed, None)
     );
+    show(&f, "gone").await;
+    assert_eq!(
+        stop(&f, "gone", &f.run).await,
+        (StopAgentStatus::NotRunning, None)
+    );
     // The running turn may own work the host has not heard of. Its end is not visible here.
     let unseen = stop(&f, "unseen", &f.run).await;
     assert_eq!(unseen, (StopAgentStatus::Stopping, Some(f.run.clone())));

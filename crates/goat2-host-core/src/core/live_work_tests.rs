@@ -825,8 +825,10 @@ impl EngineSession for TaskSession {
     async fn shutdown(&self) {}
     async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
         self.stops.lock().unwrap().push(target_id.to_owned());
-        if target_id == "broken" {
-            return Err(EngineError::Unavailable("no such task".into()));
+        match target_id {
+            "broken" => return Err(EngineError::Transport("no answer".into())),
+            "gone" => return Err(EngineError::Unavailable("it already ended".into())),
+            _ => {}
         }
         if self.ends {
             self.fake.emit(

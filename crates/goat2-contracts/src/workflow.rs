@@ -50,23 +50,28 @@ crate::open_enum! {
         Running => "running",
         Completed => "completed",
         Failed => "failed",
+        /// Ended without a result and without failing: a person stopped it, its run ended first, or
+        /// the run never needed it.
+        Stopped => "stopped",
     }
 }
 
 impl WorkflowAgentState {
-    /// Display order: failed, running, queued, completed, then states of a newer build.
+    /// Display order: failed, running, queued, completed, stopped, then states of a newer build.
     pub fn priority(&self) -> u8 {
         match self {
             Self::Failed => 0,
             Self::Running => 1,
             Self::Queued => 2,
             Self::Completed => 3,
-            Self::Unknown(_) => 4,
+            Self::Stopped => 4,
+            Self::Unknown(_) => 5,
         }
     }
 }
 
-/// Agents by state. `total` also counts agents in a state this build does not know.
+/// Agents by state. `total` also counts agents that were stopped and ones in a state this build does not
+/// know.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkflowAgentCounts {
@@ -84,7 +89,7 @@ impl WorkflowAgentCounts {
             WorkflowAgentState::Running => Some(&mut self.running),
             WorkflowAgentState::Completed => Some(&mut self.completed),
             WorkflowAgentState::Failed => Some(&mut self.failed),
-            WorkflowAgentState::Unknown(_) => None,
+            WorkflowAgentState::Stopped | WorkflowAgentState::Unknown(_) => None,
         };
         if let Some(slot) = slot {
             *slot = slot.saturating_add(1);
@@ -98,11 +103,6 @@ impl WorkflowAgentCounts {
         self.running = self.running.saturating_add(other.running);
         self.completed = self.completed.saturating_add(other.completed);
         self.failed = self.failed.saturating_add(other.failed);
-    }
-
-    /// Agents that ended.
-    pub fn settled(&self) -> u32 {
-        self.completed.saturating_add(self.failed)
     }
 
     /// Counts read from an agent list replace stated ones unless that list was already shortened.
