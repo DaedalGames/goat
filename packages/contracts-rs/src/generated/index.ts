@@ -1218,6 +1218,7 @@ export type * from "./ProviderOptionSelectionValue.ts";
 export type * from "./ProviderPlanMode.ts";
 export type * from "./ProviderProbeResult.ts";
 export type * from "./ProviderRequestKind.ts";
+export type * from "./ProviderResetCreditOutcome.ts";
 export type * from "./ProviderResetCredits.ts";
 export type * from "./ProviderRetry.ts";
 export type * from "./ProviderRouteHealth.ts";

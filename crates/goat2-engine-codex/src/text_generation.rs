@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use goat2_engine_api::vault_fence::{HostFolder, ProgramFence, active};
-use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
+use goat2_engine_api::{
+    EngineError, ProviderTarget, TextCompletionIsolation, TextGenerationRequest,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::engine::fence::{self, Purpose};
@@ -150,6 +152,389 @@ fn mcp_server_off_flags(names: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The first Codex whose tools the isolated call was checked against (every bundled model, with a config.toml
+/// that turns every feature on). An older one may ignore a setting that it does not know.
+const ISOLATED_SINCE: &str = "0.180.0";
+const ISOLATED_FEATURES_OFF: [&str; 9] = [
+    "shell_tool",
+    "unified_exec",
+    "connectors",
+    "plugins",
+    "apps",
+    "hooks",
+    "codex_hooks",
+    "multi_agent",
+    "multi_agent_v2",
+];
+/// Every other feature that gives the model a tool. Codex adds and removes these between versions and refuses
+/// a name it does not know, so the call disables the ones that codex features list shows as on.
+const TOOL_FEATURES: [&str; 15] = [
+    "code_mode",
+    "code_mode_only",
+    "current_time_reminder",
+    "deferred_executor",
+    "executor_capability_discovery_v2",
+    "goals",
+    "host_skills_read",
+    "image_generation",
+    "multi_env_copy_file",
+    "pathless_host_skills",
+    "request_permissions_tool",
+    "send_message_to_user_async",
+    "token_budget",
+    "tool_suggest",
+    "view_image",
+];
+const WEB_SEARCH: (&str, &str) = ("web_search", "\"disabled\"");
+/// Codex runs the person's notify program after each turn.
+const NOTIFY: (&str, &str) = ("notify", "[]");
+const ASK_USER: (&str, &str) = ("tools.experimental_request_user_input.enabled", "false");
+const MODEL_CATALOG: &str = "model_catalog_json";
+
+/// What the isolated call turns off beyond a plain one.
+struct Isolation {
+    /// Codex's own model catalog without the tools that a model's entry adds ([catalog_without_tools]).
+    catalog: PathBuf,
+    /// The [TOOL_FEATURES] that are on.
+    features: Vec<String>,
+}
+
+/// The arguments of one codex exec, up to the files it reads and writes.
+fn exec_command(
+    launch_args: &[String],
+    mcp: &[String],
+    model: &str,
+    effort: &str,
+    isolation: Option<&Isolation>,
+) -> Vec<String> {
+    // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names (:578).
+    let sets_mcp_table = launch_args.iter().any(|a| {
+        a.find("mcp_servers")
+            .is_some_and(|i| a[i + "mcp_servers".len()..].trim_start().starts_with('='))
+    });
+    let mcp_off = mcp_servers_off(mcp);
+    let mut args: Vec<String> = vec!["exec".into()];
+    // Before launch args: a later table would replace servers their -c flags define.
+    if let Some(off) = &mcp_off {
+        args.extend(["--config".into(), off.clone()]);
+    }
+    args.extend(launch_args.iter().cloned());
+    args.extend(NO_PLUGIN_ARGS.iter().map(|a| a.to_string()));
+    if let (Some(off), true) = (&mcp_off, sets_mcp_table) {
+        args.extend(["--config".into(), off.clone()]);
+    }
+    // After launch args, so a launch arg's enabled=true cannot turn a server back on.
+    args.extend(mcp_server_off_flags(mcp));
+    args.extend(
+        [
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "--model",
+        ]
+        .map(String::from),
+    );
+    args.push(model.to_owned());
+    let mut set = |setting: String| args.extend(["--config".into(), setting]);
+    set(format!("model_reasoning_effort=\"{effort}\""));
+    set("features.codex_hooks=false".into());
+    set("features.hooks=false".into());
+    if let Some(isolation) = isolation {
+        for feature in ISOLATED_FEATURES_OFF {
+            set(format!("features.{feature}=false"));
+        }
+        for (key, value) in [WEB_SEARCH, NOTIFY, ASK_USER] {
+            set(format!("{key}={value}"));
+        }
+        // A JSON string of a path is also a TOML basic string.
+        let catalog = serde_json::Value::String(isolation.catalog.to_string_lossy().into_owned());
+        set(format!("{MODEL_CATALOG}={catalog}"));
+        for feature in &isolation.features {
+            args.extend(["--disable".into(), feature.clone()]);
+        }
+    }
+    args
+}
+
+/// A setting given as -c, --config, or with its value in the same word.
+fn inline_setting(word: &str) -> Option<&str> {
+    let short = || word.strip_prefix("-c").filter(|_| !word.starts_with("--"));
+    let value = word.strip_prefix("--config=").or_else(short)?;
+    let value = value.strip_prefix('=').unwrap_or(value);
+    (!value.is_empty()).then_some(value)
+}
+
+/// Whether an instance's launch arguments leave the call without tools. Only what is known to add none passes,
+/// also when [exec_launch_args] would drop it: the person asked for something else than such a call.
+fn launch_args_add_no_tool(args: &[String]) -> bool {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let harmless = match word {
+            "--oss" | "--strict-config" => true,
+            "-c" | "--config" => words.next().is_some_and(setting_adds_no_tool),
+            "-s" | "--sandbox" => words.next() == Some("read-only"),
+            "--disable" | "--local-provider" | "--listen" => words.next().is_some(),
+            _ => {
+                ["--disable=", "--local-provider=", "--listen="]
+                    .iter()
+                    .any(|flag| word.starts_with(flag))
+                    || word == "--sandbox=read-only"
+                    || inline_setting(word).is_some_and(setting_adds_no_tool)
+            }
+        };
+        if !harmless {
+            return false;
+        }
+    }
+    true
+}
+
+fn setting_adds_no_tool(setting: &str) -> bool {
+    /// How the model is reached and how it thinks.
+    const HARMLESS: [&str; 14] = [
+        "chatgpt_base_url",
+        "cli_auth_credentials_store",
+        "forced_chatgpt_workspace_id",
+        "forced_login_method",
+        "hide_agent_reasoning",
+        "model",
+        "model_catalog_json",
+        "model_context_window",
+        "model_provider",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
+        "openai_base_url",
+        "service_tier",
+    ];
+    let Some((key, value)) = setting.split_once('=') else {
+        return false;
+    };
+    let (key, value) = (key.trim(), value.trim());
+    if key.starts_with("features.") {
+        return value == "false";
+    }
+    if [WEB_SEARCH, NOTIFY, ("sandbox_mode", "\"read-only\"")].contains(&(key, value)) {
+        return true;
+    }
+    // A provider's entry can name a program that signs in.
+    let provider = key == "model_providers" || key.starts_with("model_providers.");
+    HARMLESS.contains(&key) || (provider && !setting.contains("command"))
+}
+
+/// What a codex exec with args can reach, when Codex reports the MCP servers mcp and has the tool features
+/// features on. Codex takes the last value of a setting, and a table replaces the entries before it.
+fn isolation_of_args(
+    args: &[String],
+    mcp: &[String],
+    features: &[String],
+    private_empty_cwd: bool,
+) -> TextCompletionIsolation {
+    let mut settings = std::collections::HashMap::new();
+    let mut disabled = std::collections::HashSet::new();
+    let (mut sandbox, mut unproven) = (None, false);
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let setting = match word {
+            "-c" | "--config" => words.next(),
+            _ => inline_setting(word),
+        };
+        if let Some((key, value)) = setting.and_then(|setting| setting.split_once('=')) {
+            settings.insert(key.trim(), value.trim());
+            continue;
+        }
+        match word {
+            "-s" => sandbox = words.next(),
+            "--disable" => disabled.extend(words.next()),
+            _ => match word.strip_prefix("--disable=") {
+                Some(feature) => disabled.extend([feature]),
+                None => {
+                    unproven |= ["--enable", "--profile", "-p"]
+                        .iter()
+                        .any(|flag| word.starts_with(flag));
+                }
+            },
+        }
+    }
+    let is = |(key, value): (&str, &str)| settings.get(key) == Some(&value);
+    let off = |feature: &str| {
+        disabled.contains(feature) || is((format!("features.{feature}").as_str(), "false"))
+    };
+    // Without the reduced catalog a model's entry can add a shell, a patch tool and subagents.
+    let own_catalog = !settings.contains_key(MODEL_CATALOG);
+    let mut tools: Vec<String> = ISOLATED_FEATURES_OFF
+        .into_iter()
+        .chain(features.iter().map(String::as_str))
+        .filter(|feature| !off(feature))
+        .map(str::to_owned)
+        .collect();
+    for (open, name) in [
+        (!is(WEB_SEARCH), "web_search"),
+        (!is(ASK_USER), "request_user_input"),
+        (own_catalog, "<model catalog>"),
+        (unproven, "<launch arguments>"),
+    ] {
+        if open {
+            tools.push(name.into());
+        }
+    }
+    let shell = unproven || own_catalog || !off("shell_tool") || !off("unified_exec");
+    let servers_off = match mcp_servers_off(mcp) {
+        Some(table) => table.split_once('=').is_some_and(is),
+        None => !settings.contains_key("mcp_servers"),
+    };
+    let server_set = |(key, value): (&&str, &&str)| {
+        key.starts_with("mcp_servers.") && !(key.ends_with(".enabled") && *value == "false")
+    };
+    TextCompletionIsolation {
+        mcp_servers: !servers_off
+            || settings.iter().any(server_set)
+            || ["apps", "connectors", "plugins"].iter().any(|f| !off(f)),
+        file_access: shell
+            || sandbox != Some("read-only")
+            || features.iter().any(|feature| !off(feature)),
+        shell,
+        hooks: !is(NOTIFY) || !off("hooks") || !off("codex_hooks"),
+        private_empty_cwd,
+        tools,
+    }
+}
+
+/// [goat2_engine_api::EngineFactory::text_completion_isolation] for Codex: the call [run] would make for this
+/// instance now, or None when its launch arguments may bring a tool back.
+pub fn completion_isolation(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+) -> Option<TextCompletionIsolation> {
+    let instance = instance_options(options, target.launch.as_ref());
+    let launch_args = launch_words(&instance, Path::new(""));
+    if !launch_args_add_no_tool(&launch_args) {
+        return None;
+    }
+    let isolation = Isolation {
+        catalog: PathBuf::from("catalog.json"),
+        features: TOOL_FEATURES.map(String::from).to_vec(),
+    };
+    let args = exec_command(
+        &exec_launch_args(&launch_args),
+        &[],
+        "",
+        DEFAULT_REASONING_EFFORT,
+        Some(&isolation),
+    );
+    Some(isolation_of_args(&args, &[], &isolation.features, true))
+        .filter(TextCompletionIsolation::is_tool_free)
+}
+
+fn launch_words(instance: &CodexEngineOptions, cwd: &Path) -> Vec<String> {
+    crate::launch_control::config_form(&instance.extra_args, cwd)
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn not_isolated(why: &str) -> EngineError {
+    EngineError::Unsupported(format!("Codex cannot answer without tools here: {why}"))
+}
+
+/// Codex's model catalog with nothing in a model's entry that adds a tool: a model can come with code mode, its
+/// own patch tool or subagents, whatever the features say. None when text is no catalog.
+fn catalog_without_tools(text: &str) -> Option<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut catalog: Value = serde_json::from_str(text).ok()?;
+    let models = catalog.get_mut("models")?.as_array_mut()?;
+    if models.is_empty() {
+        return None;
+    }
+    for model in models {
+        let model = model.as_object_mut()?;
+        for key in [
+            "tool_mode",
+            "multi_agent_version",
+            "multi_agent_reasoning_effort",
+        ] {
+            model.remove(key);
+        }
+        model.insert("apply_patch_tool_type".into(), Value::Null);
+        model.insert("experimental_supported_tools".into(), json!([]));
+        model.insert("shell_type".into(), json!("disabled"));
+        model.insert("supports_search_tool".into(), json!(false));
+    }
+    Some(catalog)
+}
+
+/// The names of [TOOL_FEATURES] that a line of codex features list shows as on.
+fn tool_features_on(listed: &str) -> Vec<String> {
+    let on = listed.lines().filter_map(|line| {
+        let name = line.split_whitespace().next()?;
+        (line.trim_end().ends_with("true") && TOOL_FEATURES.contains(&name))
+            .then(|| name.to_owned())
+    });
+    on.collect()
+}
+
+/// What one short command of this Codex prints, or None when it fails.
+async fn printed(base: &Launch, args: &[String]) -> Option<String> {
+    let mut launch = base.clone();
+    launch.args.extend(args.iter().map(OsString::from));
+    let run = async {
+        let mut child = ChildProcess::start(&launch).await.ok()?;
+        child.take_stdin();
+        let stdout = read_stdout(&mut child).await;
+        let status = child.wait().await;
+        child.terminate_group().await;
+        status?.success().then_some(stdout)
+    };
+    tokio::time::timeout(MCP_LIST_TIMEOUT, run).await.ok()?
+}
+
+/// Asks this Codex what it has to turn off. Nothing of the request is sent for that.
+async fn isolate(
+    instance: &CodexEngineOptions,
+    candidate: &Launch,
+    exec_args: &[String],
+    scratch: &Path,
+) -> Result<Isolation, EngineError> {
+    let cwd = candidate.cwd.as_deref().unwrap_or(scratch);
+    let version = crate::probe::cli_version(instance, &candidate.program, cwd, None).await;
+    let version = version.ok().flatten();
+    if !version.is_some_and(|v| crate::subagent_config::at_least(&v, ISOLATED_SINCE)) {
+        return Err(not_isolated("it is too old"));
+    }
+    let mut list = mcp_list_launch_args(exec_args);
+    list.extend(["features", "list"].map(String::from));
+    let listed = printed(candidate, &list).await;
+    // Every Codex has features, so an answer without one is not a list of them.
+    let listed = listed
+        .filter(|listed| listed.lines().any(|line| line.trim_end().ends_with("true")))
+        .ok_or_else(|| not_isolated("it does not list its features"))?;
+    let models = printed(
+        candidate,
+        &["debug", "models", "--bundled"].map(String::from),
+    )
+    .await;
+    let models = models
+        .as_deref()
+        .and_then(catalog_without_tools)
+        .ok_or_else(|| not_isolated("it does not list its models"))?;
+    let catalog = scratch.join("codex-models.json");
+    std::fs::write(&catalog, models.to_string())
+        .map_err(|e| EngineError::StartFailed(format!("Failed to write a temporary file: {e}")))?;
+    Ok(Isolation {
+        catalog,
+        features: tool_features_on(&listed),
+    })
+}
+
+/// A new empty folder inside folder, for the program to run in.
+fn work_folder(folder: &Path) -> Result<PathBuf, EngineError> {
+    let work = folder.join("work");
+    std::fs::create_dir(&work)
+        .map_err(|e| EngineError::StartFailed(format!("Failed to make a folder: {e}")))?;
+    Ok(work)
+}
+
 /// A private folder for the schema and the answer, removed when dropped.
 struct Scratch(PathBuf);
 
@@ -276,6 +661,25 @@ pub async fn generate(
     target: &ProviderTarget,
     request: TextGenerationRequest,
 ) -> Result<serde_json::Value, EngineError> {
+    generate_with(options, target, request, false).await
+}
+
+/// [goat2_engine_api::EngineFactory::generate_text_isolated] for Codex: in an empty folder of its own, with the
+/// arguments checked by [isolation_of_args] right before the prompt goes out.
+pub async fn generate_isolated(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+) -> Result<serde_json::Value, EngineError> {
+    generate_with(options, target, request, true).await
+}
+
+async fn generate_with(
+    options: &CodexEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+    isolated: bool,
+) -> Result<serde_json::Value, EngineError> {
     let layout = instance_layout(options, Some(target));
     if let Some(layout) = &layout {
         materialize(layout).map_err(EngineError::StartFailed)?;
@@ -284,7 +688,7 @@ pub async fn generate(
     let timeout = request.timeout;
     tokio::time::timeout(
         timeout,
-        run(options, target, layout.as_ref(), &redact, request),
+        run(options, target, layout.as_ref(), &redact, request, isolated),
     )
     .await
     .unwrap_or_else(|_| {
@@ -300,13 +704,26 @@ async fn run(
     layout: Option<&crate::home_layout::HomeLayout>,
     redact: &Redactor,
     request: TextGenerationRequest,
+    isolated: bool,
 ) -> Result<serde_json::Value, EngineError> {
     let instance = instance_options(options, target.launch.as_ref());
+    let launch_args = launch_words(&instance, &request.cwd);
+    if isolated && !launch_args_add_no_tool(&launch_args) {
+        return Err(not_isolated("its launch arguments may add tools"));
+    }
+    let scratch_failed =
+        |e| EngineError::StartFailed(format!("Failed to write a temporary file: {e}"));
     // v1 codexAppServerEnvironment, then the instance's CODEX_HOME (:513-516).
     let mut base = Launch::new(&instance.program)
         .without_host_identity()
         .without_unrelated_provider_credentials(&["OPENAI_API_KEY", "CODEX_API_KEY"]);
-    base.cwd = Some(request.cwd.clone());
+    let mut made = None;
+    base.cwd = Some(if isolated {
+        let scratch = Scratch::create().map_err(scratch_failed)?;
+        work_folder(&made.insert(scratch).0)?
+    } else {
+        request.cwd.clone()
+    });
     // v1 forceKillAfter: "1 second".
     base.kill_grace = Duration::from_secs(1);
     base.env_set.push((
@@ -327,32 +744,26 @@ async fn run(
             let made = made.map_err(std::io::Error::other).and_then(|made| made);
             let made = made
                 .map_err(|e| EngineError::StartFailed(format!("Failed to make a folder: {e}")))?;
-            base.cwd = Some(made.path().to_path_buf());
+            base.cwd = Some(if isolated {
+                work_folder(made.path())?
+            } else {
+                made.path().to_path_buf()
+            });
             Some(made)
         }
         _ => None,
     };
-    let launch_args: Vec<String> =
-        crate::launch_control::config_form(&instance.extra_args, &request.cwd)
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
     let exec_args = exec_launch_args(&launch_args);
-    // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names (:578).
-    let sets_mcp_table = exec_args.iter().any(|a| {
-        a.find("mcp_servers")
-            .is_some_and(|i| a[i + "mcp_servers".len()..].trim_start().starts_with('='))
-    });
 
     // Without a folder of its own it runs behind the fence, when there is one, and sees only an ordinary folder.
-    let made;
     let scratch = match &own_folder {
         Some(folder) => folder.path(),
         None => {
-            made = Scratch::create().map_err(|e| {
-                EngineError::StartFailed(format!("Failed to write a temporary file: {e}"))
-            })?;
-            &made.0
+            let scratch = match made.take() {
+                Some(scratch) => scratch,
+                None => Scratch::create().map_err(scratch_failed)?,
+            };
+            &made.insert(scratch).0
         }
     };
     let schema_path = scratch.join("codex-schema.json");
@@ -375,6 +786,9 @@ async fn run(
         };
         let mcp = match enabled_mcp_servers(&candidate, &exec_args).await {
             McpList::Servers(servers) => servers,
+            McpList::Unavailable if isolated => {
+                return Err(not_isolated("it does not list its MCP servers"));
+            }
             // An older CLI may lack mcp list. Only check its version on a failed
             // discovery with another candidate available, before writing any prompt.
             McpList::Unavailable
@@ -412,43 +826,18 @@ async fn run(
                 )));
             }
         };
-        let mcp_off = mcp_servers_off(&mcp);
-        let mut args: Vec<String> = vec!["exec".into()];
-        // Before launch args: a later table would replace servers their -c flags define.
-        if let Some(off) = &mcp_off {
-            args.extend(["--config".into(), off.clone()]);
+        let isolation = if isolated {
+            Some(isolate(&instance, &candidate, &exec_args, scratch).await?)
+        } else {
+            None
+        };
+        let args = exec_command(&exec_args, &mcp, &request.model, effort, isolation.as_ref());
+        if let Some(isolation) = &isolation {
+            let private = candidate.cwd.as_deref() == Some(&scratch.join("work"));
+            if !isolation_of_args(&args, &mcp, &isolation.features, private).is_tool_free() {
+                return Err(not_isolated("its settings leave a tool on"));
+            }
         }
-        args.extend(exec_args.iter().cloned());
-        args.extend(NO_PLUGIN_ARGS.iter().map(|a| a.to_string()));
-        if let (Some(off), true) = (&mcp_off, sets_mcp_table) {
-            args.extend(["--config".into(), off.clone()]);
-        }
-        // After launch args, so a launch arg's enabled=true cannot turn a server back on.
-        args.extend(mcp_server_off_flags(&mcp));
-        args.extend(
-            [
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "-s",
-                "read-only",
-                "--model",
-            ]
-            .map(String::from),
-        );
-        args.push(request.model.clone());
-        args.extend([
-            "--config".into(),
-            format!("model_reasoning_effort=\"{effort}\""),
-        ]);
-        args.extend(
-            [
-                "--config",
-                "features.codex_hooks=false",
-                "--config",
-                "features.hooks=false",
-            ]
-            .map(String::from),
-        );
         let mut launch = candidate;
         launch.args.extend(args.into_iter().map(OsString::from));
         launch.args.extend([

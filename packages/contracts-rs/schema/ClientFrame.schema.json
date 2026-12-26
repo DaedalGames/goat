@@ -14829,6 +14829,47 @@
       "type": "object"
     },
     {
+      "description": "Redeem one earned reset of a provider account's plan limits (usage.resetCredits). It spends the\nreset and cannot be undone, so it is sent only after the person confirmed. For this host's own\naccounts only. Answered with resetCreditOutcome; the refreshed limits follow on the providers feed.",
+      "properties": {
+        "accountKey": {
+          "description": "usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance\nis on another account by now.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "description": "Also names the attempt for the provider. While the host has no answer to an attempt, the next one on\nthe same account repeats it, whatever its id, so a lost answer never spends a second reset.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "creditId": {
+          "description": "The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.",
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "provider_consume_reset_credit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId",
+        "accountKey"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Fire-and-forget client surface presence heartbeat used by the host presence registry\nand held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.",
       "properties": {
         "activeThreadIds": {
