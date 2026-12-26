@@ -337,6 +337,16 @@ impl EngineSession for CodexSession {
             .map_err(|e| redact_error(&self.redactor(), e))
     }
 
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        if self.stop_native_subagent(target_id).await {
+            Ok(())
+        } else {
+            Err(EngineError::Unavailable(
+                "the Codex subagent is not working".into(),
+            ))
+        }
+    }
+
     async fn read_subagent_detail(
         &self,
         item_id: &str,
