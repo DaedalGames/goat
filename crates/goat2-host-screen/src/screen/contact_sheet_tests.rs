@@ -192,7 +192,7 @@ fn every_syllable_has_its_own_picture_and_fits_the_band() {
             panic!("{ch} looks like {other}");
         }
     }
-    assert!(hangul::SIZE < LABEL_BAND);
+    const { assert!(hangul::SIZE < LABEL_BAND) };
 }
 
 #[test]

@@ -46,3 +46,36 @@ fn dpr_is_that_of_the_picture_the_cell_gets() {
         assert_eq!(stored(&capture(600, 300, dpr), json!({}))["dpr"], dpr);
     }
 }
+
+#[test]
+fn dpr_follows_a_smaller_picture_of_a_crop_and_of_a_pinch_zoomed_page() {
+    // 400 x 300 CSS pixels of a 1440 x 900 page at two pixels each, delivered at half size.
+    let mut crop = capture(800, 600, 2.0);
+    for (key, number) in [
+        ("sourceWidth", 2880),
+        ("sourceHeight", 1800),
+        ("sourceCssWidth", 1440),
+        ("sourceCssHeight", 900),
+        ("cropX", 200),
+        ("cropY", 100),
+    ] {
+        crop[key] = json!(number);
+    }
+    let region = json!({"crop": {"x": 100, "y": 50, "width": 400, "height": 300}, "scale": 0.5});
+    let meta = stored(&crop, region);
+    assert_eq!(meta["width"], 200, "{meta}");
+    assert_eq!(meta["dpr"], 0.5, "{meta}");
+    // Pinch zoomed twofold: four capture pixels per CSS pixel, while the ratio of the page stays two.
+    let mut pinched = capture(2880, 1800, 2.0);
+    pinched["cssWidth"] = json!(720);
+    pinched["cssHeight"] = json!(450);
+    pinched["pageScaleFactor"] = json!(2);
+    pinched["visualViewport"] =
+        json!({"offsetX": 0, "offsetY": 0, "scale": 2, "width": 720, "height": 450});
+    let meta = stored(&pinched, json!({"scale": 0.5}));
+    let shrunk = meta["width"].as_f64().unwrap() / 2880.0;
+    assert!(
+        (meta["dpr"].as_f64().unwrap() - 2.0 * shrunk).abs() < 0.001,
+        "{meta}"
+    );
+}
