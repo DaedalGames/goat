@@ -714,11 +714,18 @@ pub(super) async fn execute_9(
         Command::ProviderConsumeResetCredit {
             client_request_id,
             instance_id,
+            account_key,
             credit_id,
             ..
         } => {
-            providers::box_consume_reset_credit(host, client_request_id, instance_id, credit_id)
-                .await
+            providers::box_consume_reset_credit(
+                host,
+                client_request_id,
+                instance_id,
+                account_key,
+                credit_id,
+            )
+            .await
         }
         // On, off and dropped keys only (no command, argument, URL or secret text): read and written
         // under the MCP store's lock, deduped by request key like every command.

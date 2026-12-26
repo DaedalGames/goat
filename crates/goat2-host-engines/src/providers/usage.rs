@@ -5,8 +5,25 @@ use goat2_engine_api::{ConsumeResetCreditOutcome, ConsumeResetCreditRequest};
 
 use super::*;
 
-/// The instance, its account and the reset (None: the provider picks) of one redemption.
-pub(super) type ResetAttempt = (String, Option<String>, Option<String>);
+/// The reset redemptions that got no answer yet, in the data folder.
+const OPEN_RESETS_FILE: &str = "open-reset-redemptions.json";
+
+/// One redemption as it was first sent. It is saved before that, so a host that stops halfway repeats it too.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenReset {
+    instance_id: String,
+    account_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credit_id: Option<String>,
+    idempotency_key: String,
+}
+
+impl OpenReset {
+    fn same_account(&self, other: &Self) -> bool {
+        self.instance_id == other.instance_id && self.account_key == other.account_key
+    }
+}
 
 impl Providers {
     /// An engine's rate limits ([goat2_engine_api::EngineEvent::ProviderUsage]) for the session's
@@ -256,13 +273,14 @@ impl Providers {
         }
     }
 
-    /// Redeem one earned reset of the instance's plan limits, on the account whose limits the host read last.
-    /// The reset may be used although this fails, so the limits are read again after everything but an answer
-    /// that nothing was used, and the next try for the same reset repeats the attempt's key.
+    /// Redeem one earned reset of the plan limits of account_key, the account the person confirmed on. The reset
+    /// may be used although this fails: the limits are then read again, and the next try on that account repeats the
+    /// attempt as it was, with its key and its reset, until the provider answers it.
     pub async fn consume_reset_credit(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
+        account_key: &str,
         credit_id: Option<String>,
         idempotency_key: String,
     ) -> Result<ConsumeResetCreditOutcome, ProviderRefusal> {
@@ -286,39 +304,42 @@ impl Providers {
             .map_err(ProviderRefusal::Internal)?;
         let expected_account_id = {
             let state = self.state.lock().expect("providers");
+            let usage = state
+                .probes
+                .get(instance_id)
+                .and_then(|probe| wire_usage_in(&state, instance_id, &instance.driver, probe));
+            let now = usage.and_then(|usage| usage.account_key);
+            if now.as_deref() != Some(account_key) {
+                return Err(ProviderRefusal::NotAllowed(
+                    "This provider is signed in to another account now. Check it again before you use a reset.".into(),
+                ));
+            }
             reported_account_id(&state, instance_id).map(str::to_owned)
         };
-        let attempt = (
-            instance_id.to_owned(),
-            expected_account_id.clone(),
-            credit_id.clone(),
-        );
-        let idempotency_key = {
-            let mut open = self.open_resets.lock().expect("open resets");
-            open.entry(attempt.clone())
-                .or_insert(idempotency_key)
-                .clone()
-        };
-        let request = ConsumeResetCreditRequest {
+        let (attempt, repeated) = self.open_reset(OpenReset {
+            instance_id: instance_id.to_owned(),
+            account_key: account_key.to_owned(),
             credit_id,
             idempotency_key,
+        })?;
+        let request = ConsumeResetCreditRequest {
+            credit_id: attempt.credit_id.clone(),
+            idempotency_key: attempt.idempotency_key.clone(),
             expected_account_id,
         };
         let answer = factory.consume_reset_credit(&target, request).await;
         use ConsumeResetCreditOutcome::{NoCredit, NothingToReset};
-        let unanswered = match &answer {
-            Ok(_) | Err(EngineError::Unsupported(_) | EngineError::NotAllowed(_)) => false,
-            Err(_) => true,
+        let (settled, check) = match &answer {
+            Ok(NothingToReset | NoCredit) => (true, false),
+            Ok(_) => (true, true),
+            // This try used nothing, which says nothing about an earlier one of the same attempt.
+            Err(EngineError::Unsupported(_) | EngineError::NotAllowed(_)) => (!repeated, false),
+            Err(_) => (false, true),
         };
-        if !unanswered {
-            self.open_resets
-                .lock()
-                .expect("open resets")
-                .remove(&attempt);
+        if settled {
+            self.close_reset(&attempt);
         }
-        if unanswered
-            || matches!(&answer, Ok(outcome) if !matches!(outcome, NothingToReset | NoCredit))
-        {
+        if check {
             let checker = host.clone_host();
             let id = instance_id.to_owned();
             let task = tokio::spawn(async move {
@@ -333,6 +354,45 @@ impl Providers {
             ),
             other => ProviderRefusal::Internal(other.to_string()),
         })
+    }
+
+    /// The attempt to send, and whether it is an earlier one of this account that never got its answer. Without
+    /// the file nobody could tell a repeat from a second reset, so nothing is sent then.
+    fn open_reset(&self, new: OpenReset) -> Result<(OpenReset, bool), ProviderRefusal> {
+        let _file = self.open_resets.lock().expect("open resets");
+        let unsaved = |error: std::io::Error| {
+            tracing::warn!(%error, file = OPEN_RESETS_FILE, "reset redemption not started");
+            ProviderRefusal::Internal(format!(
+                "GOAT could not save this attempt in {OPEN_RESETS_FILE}. No reset was used."
+            ))
+        };
+        let mut open = self.read_open_resets().map_err(unsaved)?;
+        if let Some(earlier) = open.iter().find(|earlier| earlier.same_account(&new)) {
+            return Ok((earlier.clone(), true));
+        }
+        open.push(new.clone());
+        settings::save_private(&self.data_dir.join(OPEN_RESETS_FILE), &open).map_err(unsaved)?;
+        Ok((new, false))
+    }
+
+    fn close_reset(&self, answered: &OpenReset) {
+        let _file = self.open_resets.lock().expect("open resets");
+        let saved = self.read_open_resets().and_then(|mut open| {
+            open.retain(|other| !other.same_account(answered));
+            settings::save_private(&self.data_dir.join(OPEN_RESETS_FILE), &open)
+        });
+        if let Err(error) = saved {
+            // The next try repeats this attempt, which the provider answers as already redeemed.
+            tracing::warn!(%error, file = OPEN_RESETS_FILE, "answered reset redemption still saved as open");
+        }
+    }
+
+    fn read_open_resets(&self) -> std::io::Result<Vec<OpenReset>> {
+        match std::fs::read(self.data_dir.join(OPEN_RESETS_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// The instance's usage epoch now: a session takes it before reading its settings.

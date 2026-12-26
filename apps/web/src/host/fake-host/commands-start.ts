@@ -306,6 +306,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "provider_consume_reset_credit": {
         const usage = this.lastProviders.find((e) => e.instanceId === frame.instanceId)?.usage;
         if (!this.world.providers || !usage) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        if (usage.accountKey !== frame.accountKey) return this.fail("not_allowed", "This provider is signed in to another account now. Check it again before you use a reset.");
         const { resetCredits, ...rest } = usage;
         const left = resetCredits?.availableCount ?? 0;
         if (left === 0) return this.ok({ resetCreditOutcome: "noCredit" });

@@ -718,11 +718,17 @@ macro_rules! client_frame_host_settings {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 req_id: String,
-                /// Also names the attempt for the provider: a retry with the same id never spends a second reset.
+                /// Also names the attempt for the provider. While the host has no answer to an attempt, the next one on
+                /// the same account repeats it, whatever its id, so a lost answer never spends a second reset.
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 instance_id: ProviderInstanceId,
+                /// usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance
+                /// is on another account by now.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                account_key: String,
                 /// The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
                 #[serde(
                     default,

@@ -3,5 +3,6 @@
   "reqId": "r",
   "clientRequestId": "c",
   "instanceId": "codex_work",
+  "accountKey": "acct1_0123456789abcdef0123456789abcdef",
   "creditId": "credit-1"
 }

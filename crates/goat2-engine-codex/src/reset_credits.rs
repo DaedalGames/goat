@@ -185,7 +185,7 @@ async fn check_account(
         .request(methods::ACCOUNT_RATE_LIMITS_READ, &Value::Null)
         .await
         .map_err(|error| failed(redact, methods::ACCOUNT_RATE_LIMITS_READ, &error))?;
-    if req.expected_account_id.is_some() && limits.account_id != req.expected_account_id {
+    if limits.account_id.is_none() || limits.account_id != req.expected_account_id {
         let message = "This provider is signed in to another account now. Check it again before you use a reset.";
         return Err(EngineError::NotAllowed(message.into()).into());
     }

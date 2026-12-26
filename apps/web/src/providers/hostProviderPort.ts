@@ -11,7 +11,8 @@ import { outcomeUnknown, targetAnswered } from "../host/remoteMutationKeys.ts";
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
 export type HostProviderCommandBody =
   | ProviderCommandBody
-  | Omit<Extract<ClientFrame, { type: "delete_provider_instance" | "provider_consume_reset_credit" }>, "reqId" | "clientRequestId">;
+  | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">
+  | Omit<Extract<ClientFrame, { type: "provider_consume_reset_credit" }>, "reqId" | "clientRequestId">;
 
 /** The host starts Codex, reads its account and then asks the service: up to 30 s for each half. */
 const RESET_CREDIT_TIMEOUT_MS = 75_000;
@@ -53,10 +54,12 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
     }
     case "goat2.deleteProviderInstance":
       return { type: "delete_provider_instance", instanceId };
-    // A hub's account names no instance, and this host has no way to it.
+    // A hub's account names no instance, and this host has no way to it. Without the account it was confirmed on,
+    // nothing says whose reset it is.
     case "provider.consumeResetCredit": {
+      const accountKey = str(p, "accountKey");
       const creditId = str(p, "creditId");
-      return instanceId ? { type: "provider_consume_reset_credit", instanceId, ...(creditId ? { creditId } : {}) } : null;
+      return instanceId && accountKey ? { type: "provider_consume_reset_credit", instanceId, accountKey, ...(creditId ? { creditId } : {}) } : null;
     }
     case "providerInstall.start": return { type: "provider_install_start", instanceId };
     case "providerInstall.cancel": return { type: "provider_install_cancel", instanceId, operationId: str(p, "operationId") ?? "" };

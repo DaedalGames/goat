@@ -88,8 +88,8 @@ pub struct ConsumeResetCreditRequest {
     pub credit_id: Option<String>,
     /// Names one attempt. A retry of the same attempt sends the same key, so it never spends twice.
     pub idempotency_key: String,
-    /// The provider account the person saw the reset on. The driver redeems nothing when the
-    /// instance is signed in to another account, or to one it cannot name.
+    /// The provider account the person saw the reset on. The driver redeems nothing when this is
+    /// None, or the instance is signed in to another account or to one the provider does not name.
     pub expected_account_id: Option<String>,
 }
 

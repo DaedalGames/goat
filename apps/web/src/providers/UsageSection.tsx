@@ -79,25 +79,28 @@ export function UsageWindowBar({ window: w, now, stale, named = false }: { windo
   );
 }
 
-/** The limit resets the account has left, each used after a confirmation. What the last one did stays readable once
- * none is left. */
-function LimitResets({ e, now }: { e: ServerProviderEntry; now: number }) {
+/** The limit resets of one account, each used after a confirmation. */
+function LimitResets({ e, accountKey, now }: { e: ServerProviderEntry; accountKey: string; now: number }) {
   const resets = e.usage?.resetCredits;
-  const left = accountResetCredits(e) > 0;
-  const [offered, setOffered] = useState(left);
-  if (left && !offered) setOffered(true);
-  if (!offered) return null;
-  const input = { instanceId: ProviderInstanceId.make(e.instanceId), ...(resets?.nextCreditId ? { creditId: resets.nextCreditId } : {}) };
+  // The dialog keeps this input, so a sign-in while it is open cannot turn the confirmation into one for the next account.
+  const input = { instanceId: ProviderInstanceId.make(e.instanceId), accountKey, ...(resets?.nextCreditId ? { creditId: resets.nextCreditId } : {}) };
   return <V1Boundary><ResetCredits environmentId={GOAT2_ENVIRONMENT_ID} input={input} credits={resets ?? { availableCount: 0 }} now={now} /></V1Boundary>;
 }
 
 export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }) {
   const tr = useWebT();
   const locale = useWebLocale();
-  // The host uses a reset only for its own Codex accounts.
-  const canReset = useProvidersMachine() === null && e.driver === "codex";
+  const local = useProvidersMachine() === null;
   const usage = e.usage;
+  const resets = accountResetCredits(e);
+  // The host uses a reset only for its own Codex accounts, and only for one it can name.
+  const accountKey = local && e.driver === "codex" ? usage?.accountKey : undefined;
+  const account = accountKey && e.instanceId + accountKey;
+  // What the last reset did stays readable once none is left.
+  const [offered, setOffered] = useState<string>();
+  if (account && resets > 0 && offered !== account) setOffered(account);
   if (!usage) return null;
+  const limitResets = accountKey && offered === account ? <LimitResets key={account} e={e} accountKey={accountKey} now={now} /> : null;
   const checkedAt = validIsoTime(usage.checkedAt);
 
   if (usage.status === "unavailable") {
@@ -106,6 +109,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
         <Row label={tr("providers.usage.limits")}>
           <span style={text(13, MUTED)}>{tr("providers.usage.unavailable")}</span>
         </Row>
+        {limitResets}
         {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}
       </Section>
     );
@@ -113,8 +117,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
 
   const windows = Array.isArray(usage.windows) ? shownQuotaWindows(e.driver, usage.windows) : [];
   const credits = accountCredits(e);
-  const resets = accountResetCredits(e);
-  if (windows.length === 0 && credits === null && resets === 0) return null;
+  if (windows.length === 0 && credits === null && resets === 0 && !limitResets) return null;
   const isStale = usage.status === "stale";
 
   return (
@@ -123,7 +126,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
         <Row key={w.id} label={localizeUsageWindowLabel(w.label, locale)}><UsageWindowBar window={w} now={now} stale={isStale} /></Row>
       ))}
       {credits ? <div data-account-credit="extra">{tr("providers.account.extraCredits", { amount: credits.unlimited ? tr("providers.account.creditsUnlimited") : credits.balance ?? tr("providers.account.creditsAvailable") })}</div> : null}
-      {canReset ? <LimitResets key={e.instanceId} e={e} now={now} />
+      {limitResets ? limitResets
         : resets > 0 ? <div data-account-credit="reset">{tr("providers.account.resetCredits", { count: resets })}</div> : null}
       {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}
     </Section>

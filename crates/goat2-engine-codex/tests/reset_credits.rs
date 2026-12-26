@@ -103,11 +103,9 @@ impl Scene {
         instance: &str,
         req: ConsumeResetCreditRequest,
     ) -> Result<ConsumeResetCreditOutcome, EngineError> {
+        // No deadline of its own: the driver bounds both halves.
         let target = target(instance);
-        let redeemed = self.factory.consume_reset_credit(&target, req);
-        tokio::time::timeout(Duration::from_secs(30), redeemed)
-            .await
-            .expect("the redemption answers in time")
+        self.factory.consume_reset_credit(&target, req).await
     }
 }
 
@@ -229,6 +227,25 @@ async fn nothing_is_redeemed_on_another_account_or_one_codex_does_not_name() {
         let error = scene.redeem().await.unwrap_err();
         assert!(!matches!(error, EngineError::Unsupported(_)), "{error}");
         assert!(!error.to_string().contains("acct-"), "{error}");
+        assert!(!scene.methods().iter().any(|m| m == CONSUME), "{limits}");
+    }
+}
+
+/// Neither side may leave the account open: two missing names are not the same account.
+#[tokio::test]
+async fn nothing_is_redeemed_when_the_caller_names_no_account() {
+    for limits in [
+        r#""result":{"accountId":"acct-1","rateLimits":null}"#,
+        r#""result":{"rateLimits":null}"#,
+    ] {
+        let scene = Scene::new(r#""result":{"outcome":"reset"}"#);
+        scene.answer("limits", limits);
+        let unnamed = ConsumeResetCreditRequest {
+            expected_account_id: None,
+            ..request()
+        };
+        let error = scene.redeem_as("codex", unnamed).await.unwrap_err();
+        assert!(matches!(error, EngineError::NotAllowed(_)), "{error}");
         assert!(!scene.methods().iter().any(|m| m == CONSUME), "{limits}");
     }
 }

@@ -53,8 +53,10 @@ describe("ProviderDetail UsageSection", () => {
   });
 
   describe("credits and limit resets", () => {
+    const ANA = "acct1_0123456789abcdef0123456789abcdef";
+    const BEA = "acct1_fedcba9876543210fedcba9876543210";
     const codex = (usage: Partial<NonNullable<ServerProviderEntry["usage"]>>): ServerProviderEntry =>
-      ({ ...entryWithUsage({ providerInstanceId: "codex", checkedAt: AT, windows: [], ...usage }), instanceId: "codex", driver: "codex" });
+      ({ ...entryWithUsage({ providerInstanceId: "codex", checkedAt: AT, windows: [], accountKey: ANA, ...usage }), instanceId: "codex", driver: "codex" });
     let root: Root | null = null;
     let container: HTMLElement;
     const show = async (e: ServerProviderEntry, machine: MachineRef | null = null) => {
@@ -102,6 +104,9 @@ describe("ProviderDetail UsageSection", () => {
       expect(html).not.toContain("<button");
       const other = { ...codex({ resetCredits }), driver: "cursor" };
       expect(await render(other)).not.toContain("<button");
+      const unnamed = codex({ resetCredits });
+      delete unnamed.usage?.accountKey;
+      expect(await render(unnamed)).not.toContain("<button");
     });
 
     it("uses a reset only after the person confirmed, and says so once none is left", async () => {
@@ -111,12 +116,25 @@ describe("ProviderDetail UsageSection", () => {
       await press("Use reset");
       expect(call).not.toHaveBeenCalled();
       await press("Use credit");
-      expect(call.mock.calls).toEqual([["provider.consumeResetCredit", { instanceId: "codex", creditId: "credit-1" }]]);
+      expect(call.mock.calls).toEqual([["provider.consumeResetCredit", { instanceId: "codex", accountKey: ANA, creditId: "credit-1" }]]);
       const window = { id: "primary", kind: "session" as const, label: "Session", usedPercent: 0 };
-      await show(codex({ windows: [window] }));
-      expect(container.textContent).toContain("100% left");
-      expect(container.textContent).toContain(webT("usageView.creditReset"));
-      expect(container.textContent).not.toContain("Use reset");
+      for (const read of [{ windows: [window] }, {}, { status: "unavailable" as const }]) {
+        await show(codex(read));
+        expect(container.textContent).toContain(webT("usageView.creditReset"));
+        expect(container.textContent).not.toContain("Use reset");
+      }
+    });
+
+    it("does not carry a confirmation over to the account that signs in meanwhile", async () => {
+      const call = vi.fn(async () => ({ outcome: "reset" }));
+      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      await show(codex({ resetCredits }));
+      await press("Use reset");
+      const confirm = [...document.querySelectorAll("button")].find((b) => b.textContent === "Use credit");
+      await show(codex({ resetCredits, accountKey: BEA }));
+      await act(async () => confirm?.click());
+      expect(call).not.toHaveBeenCalledWith("provider.consumeResetCredit", expect.objectContaining({ accountKey: BEA }));
+      expect(container.textContent).toContain("Use reset");
     });
   });
 

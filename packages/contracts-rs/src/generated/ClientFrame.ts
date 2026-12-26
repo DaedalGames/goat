@@ -653,9 +653,15 @@ driver: string, edit: ProviderAccountEdit,
  */
 machine?: MachineRef, } | { "type": "provider_consume_reset_credit", reqId: string,
 /**
- * Also names the attempt for the provider: a retry with the same id never spends a second reset.
+ * Also names the attempt for the provider. While the host has no answer to an attempt, the next one on
+ * the same account repeats it, whatever its id, so a lost answer never spends a second reset.
  */
 clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance
+ * is on another account by now.
+ */
+accountKey: string,
 /**
  * The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
  */

@@ -215,6 +215,7 @@ pub(super) fn box_consume_reset_credit(
     host: &Host,
     client_request_id: String,
     instance_id: ProviderInstanceId,
+    account_key: String,
     credit_id: Option<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + '_>> {
     use goat2_contracts::ProviderResetCreditOutcome as Wire;
@@ -223,7 +224,13 @@ pub(super) fn box_consume_reset_credit(
         let outcome = host
             .inner
             .providers
-            .consume_reset_credit(host, instance_id.as_str(), credit_id, client_request_id)
+            .consume_reset_credit(
+                host,
+                instance_id.as_str(),
+                &account_key,
+                credit_id,
+                client_request_id,
+            )
             .await
             .map_err(provider_refusal_passing)?;
         Ok(CommandValue {

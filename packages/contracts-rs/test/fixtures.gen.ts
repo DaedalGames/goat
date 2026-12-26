@@ -4045,6 +4045,7 @@ export const client_frame__provider_auth_start = {
 } satisfies ClientFrame;
 
 export const client_frame__provider_consume_reset_credit = {
+  "accountKey": "acct1_0123456789abcdef0123456789abcdef",
   "clientRequestId": "c",
   "creditId": "credit-1",
   "instanceId": "codex_work",

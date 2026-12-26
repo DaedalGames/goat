@@ -560,10 +560,10 @@ async fn an_isolated_call_runs_in_an_empty_folder_with_every_tool_off() {
 
     let args = words(&dir.path().join("args"));
     let last = |key: &str| {
-        let sets = args
+        let mut sets = args
             .iter()
             .filter_map(|a| a.strip_prefix(&format!("{key}=")));
-        sets.last().map(str::to_owned)
+        sets.next_back().map(str::to_owned)
     };
     for feature in [
         "shell_tool",
