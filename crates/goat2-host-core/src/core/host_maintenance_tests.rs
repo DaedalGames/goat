@@ -108,6 +108,7 @@ fn subagent(thread: &ThreadId, id: &str, status: TurnItemStatus) -> Box<TurnItem
         prompt: "inspect".into(),
         progress: None,
         result: None,
+        workflow: None,
     };
     item(thread, id, status, body)
 }
@@ -148,6 +149,7 @@ fn update(turn: &str, id: &str, status: TurnItemStatus) -> EngineEvent {
         status,
         title: None,
         progress: None,
+        detail: None,
     }
 }
 
@@ -228,7 +230,7 @@ async fn a_session_with_background_work_keeps_the_machine_awake() {
 }
 
 #[tokio::test]
-async fn an_ended_run_keeps_only_unfinished_subagents_and_a_dropped_session_none() {
+async fn an_ended_run_keeps_only_what_outlived_it_and_a_dropped_session_nothing() {
     let t = open().await;
     let id = ThreadId::from("live-items");
     t.host.item_started(&id, tool(&id, "tool-1"));
@@ -236,9 +238,9 @@ async fn an_ended_run_keeps_only_unfinished_subagents_and_a_dropped_session_none
         .item_started(&id, subagent(&id, "sub-1", TurnItemStatus::Running));
     t.host
         .item_started(&id, subagent(&id, "sub-2", TurnItemStatus::Completed));
-    t.host.run_stream_clear(&id);
+    t.host.stream_end(&id, &[ItemId::new("sub-1")]);
     assert_eq!(running(&t, &id), ["sub-1"]);
-    t.host.run_items_clear(&id);
+    t.host.running_items_end(&id, &[ItemId::new("sub-1")]);
     assert_eq!(running(&t, &id), ["sub-1"]);
     t.host.stream_clear(&id);
     assert!(running(&t, &id).is_empty());

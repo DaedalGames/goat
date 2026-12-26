@@ -427,6 +427,7 @@ impl Inner {
                 status: status.clone(),
                 title: None,
                 progress: None,
+                detail: None,
             });
             let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
             call.keep_start(&mut item);

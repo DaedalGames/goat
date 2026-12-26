@@ -1,0 +1,145 @@
+//! Started items whose end the host may have to store itself.
+
+use goat2_contracts::{
+    ItemId, RunId, TurnItem, TurnItemBody, TurnItemStatus, WorkflowRunSnapshot, WorkflowRunStatus,
+};
+
+use super::KEPT;
+
+/// Rows of started items that did not complete yet.
+#[derive(Debug, Default)]
+pub struct StartedRows {
+    /// Started outside a running turn. No run's end clears them for a client.
+    background: Vec<TurnItem>,
+    /// Subagents started in their turn. Those that outlive it stay running for clients.
+    turn: Vec<TurnItem>,
+}
+
+/// The task id of a subagent's row.
+pub(super) fn task_of(item: &TurnItem) -> Option<&str> {
+    match &item.body {
+        TurnItemBody::Subagent { subagent_id, .. } => Some(subagent_id),
+        _ => None,
+    }
+}
+
+pub(super) fn is_terminal(status: &TurnItemStatus) -> bool {
+    use TurnItemStatus as S;
+    matches!(
+        status,
+        S::Completed | S::Failed | S::Cancelled | S::Interrupted
+    )
+}
+
+impl StartedRows {
+    /// The items no end of the `active` run clears.
+    pub fn outlived(&self, active: Option<&RunId>) -> Vec<ItemId> {
+        let earlier = self.turn.iter().filter(|row| row.run_id.as_ref() != active);
+        let rows = self.background.iter().chain(earlier);
+        rows.map(|row| row.id.clone()).collect()
+    }
+
+    pub fn note(&mut self, item: &TurnItem, active: Option<&RunId>) {
+        self.forget(&item.id);
+        let rows = if item.run_id.as_ref() != active {
+            &mut self.background
+        } else if task_of(item).is_some() {
+            &mut self.turn
+        } else {
+            return;
+        };
+        if rows.len() < KEPT {
+            rows.push(item.clone());
+        }
+    }
+
+    /// The item completed.
+    pub fn forget(&mut self, id: &ItemId) {
+        self.background.retain(|row| row.id != *id);
+        self.turn.retain(|row| row.id != *id);
+    }
+
+    /// The engine reported the status of a subagent.
+    pub fn report(&mut self, task_id: &str, status: &TurnItemStatus) {
+        for row in self.background.iter_mut().chain(&mut self.turn) {
+            if task_of(row) == Some(task_id) {
+                row.status = status.clone();
+            }
+        }
+    }
+
+    /// The turn of `run` ended: of its subagents, those that still run are kept.
+    pub fn end_turn(&mut self, run: &RunId, runs: impl Fn(&str) -> bool) {
+        self.turn
+            .retain(|row| row.run_id.as_ref() != Some(run) || task_of(row).is_some_and(&runs));
+    }
+
+    /// The session is gone: the rows to complete. Those of the `active` run are its own end's.
+    pub fn end_session(&mut self, active: Option<&RunId>) -> Vec<TurnItem> {
+        let mut rows = std::mem::take(&mut self.background);
+        let turn = std::mem::take(&mut self.turn);
+        rows.extend(turn.into_iter().filter(|row| row.run_id.as_ref() != active));
+        rows
+    }
+
+    /// A subagent of `run` ended: the subagents it started and the rows it started outside the turn,
+    /// which no other event ends. Rows of the same task in another run stay.
+    pub fn take_children(
+        &mut self,
+        run: &RunId,
+        task_id: &str,
+        item_id: Option<&ItemId>,
+    ) -> Vec<TurnItem> {
+        let mut gone = Vec::new();
+        for rows in [&mut self.background, &mut self.turn] {
+            gone.extend(rows.extract_if(.., |row| {
+                let parent = row.parent_item_id.as_ref();
+                row.run_id.as_ref() == Some(run)
+                    && parent.is_some_and(|id| Some(id) == item_id || id.as_str() == task_id)
+            }));
+        }
+        gone
+    }
+
+    /// A subagent whose finished item never came: its own row, unless it is of the `active` run,
+    /// whose end clears it.
+    pub fn take_task(&mut self, task_id: &str, active: Option<&RunId>) -> Option<TurnItem> {
+        let of_task = |row: &mut TurnItem| task_of(row) == Some(task_id);
+        let turn = self.turn.extract_if(.., of_task).last();
+        let own = self.background.extract_if(.., of_task).last();
+        own.or(turn.filter(|row| row.run_id.as_ref() != active))
+    }
+}
+
+/// Make a started row the finished item it is stored as: ended as the engine reported, else
+/// interrupted, a workflow with the last state it was shown in.
+pub fn settle_row(item: &mut TurnItem, shown: Option<&WorkflowRunSnapshot>, now: &str) {
+    use TurnItemStatus as S;
+    if !matches!(
+        item.status,
+        S::Completed | S::Failed | S::Cancelled | S::Interrupted
+    ) {
+        item.status = S::Interrupted;
+    }
+    match &mut item.body {
+        TurnItemBody::AssistantMessage { streaming, .. }
+        | TurnItemBody::Reasoning { streaming, .. }
+        | TurnItemBody::ProposedPlan { streaming, .. } => *streaming = false,
+        TurnItemBody::Subagent { workflow, .. } => {
+            if let Some(shown) = shown {
+                *workflow = Some(Box::new(shown.clone()));
+            }
+            if let Some(run) = workflow.as_mut().filter(|run| !run.status.is_terminal()) {
+                run.status = match item.status {
+                    S::Completed => WorkflowRunStatus::Completed,
+                    S::Failed => WorkflowRunStatus::Failed,
+                    S::Cancelled => WorkflowRunStatus::Cancelled,
+                    _ => WorkflowRunStatus::Interrupted,
+                };
+            }
+        }
+        _ => {}
+    }
+    item.completed_at = Some(now.to_owned());
+    now.clone_into(&mut item.updated_at);
+}

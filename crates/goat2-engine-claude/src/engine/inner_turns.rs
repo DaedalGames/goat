@@ -478,6 +478,7 @@ impl Inner {
             self.emit(EngineEvent::ContinuationRequested {
                 key: key.clone(),
                 text: WAKE_TEXT.to_string(),
+                trigger: None,
             });
             state.suggestion_turn.clear();
             // The turn the lease waited for.

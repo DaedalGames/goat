@@ -76,6 +76,7 @@ impl Inner {
                     name(Some(&json!(scrub(given))))
                 }),
             result: result.map(|text| scrub(&text)),
+            workflow: None,
         }
     }
 
@@ -167,6 +168,7 @@ impl Inner {
                 status: old.status.clone(),
                 title: None,
                 progress: None,
+                detail: None,
             });
         }
         for (id, key, agent) in members {
@@ -182,6 +184,7 @@ impl Inner {
                 status: status.clone(),
                 title: before.is_none().then(|| scrub(agent.label.clone())),
                 progress: progress.clone(),
+                detail: None,
             });
             let told = Announced {
                 member: key.clone(),
@@ -207,6 +210,7 @@ impl Inner {
                 .then(|| workflow.launch.name.clone().map(scrub))
                 .flatten(),
             progress: now.1.clone(),
+            detail: None,
         });
         workflow.sent = Some(now);
     }

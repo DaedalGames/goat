@@ -55,6 +55,7 @@ pub mod instructions;
 pub mod live_residency;
 #[cfg(test)]
 mod live_residency_tests;
+mod live_work;
 pub(crate) mod mcp_lazy;
 mod mcp_oauth_scope;
 pub mod mcp_terminal;
@@ -421,6 +422,8 @@ struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
     streaming: Vec<StreamingText>,
     running_items: HashMap<ItemId, Arc<goat2_contracts::TurnItem>>,
+    /// The native subagents and workflows that run now ([Host::publish_live_work]).
+    live_work: goat2_engine_api::native_work::NativeWorkFeed,
     /// Items of the current run whose stream ended ([Host::stream_done]): a late delta for one
     /// (a driver's trailing delta after the item completed) is dropped, never starting a new
     /// stream after the item.completed. Cleared with the streams at the run's end
@@ -429,6 +432,16 @@ struct LiveThread {
     /// Its latest watch or creation ([live_residency::next_use]): idle entries over the budget
     /// go least recently used first.
     last_use: u64,
+}
+
+impl LiveThread {
+    fn keep_running_items(&mut self, keep: &[ItemId]) {
+        let mut running = std::mem::take(&mut self.running_items);
+        self.running_items = keep
+            .iter()
+            .filter_map(|id| running.remove_entry(id))
+            .collect();
+    }
 }
 
 /// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
@@ -667,6 +680,7 @@ fn new_live() -> LiveThread {
         tx: broadcast::channel(live_residency::LIVE_RING_CAPACITY).0,
         streaming: Vec::new(),
         running_items: HashMap::new(),
+        live_work: goat2_engine_api::native_work::NativeWorkFeed::default(),
         ended: std::collections::HashSet::new(),
         last_use: live_residency::next_use(),
     }

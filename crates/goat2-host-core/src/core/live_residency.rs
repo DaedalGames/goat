@@ -7,7 +7,7 @@
 //!
 //! Tiers:
 //! - **hot**: someone watches it (a receiver is alive) or a run uses it (streaming text, running
-//!   items, or ended streams of the current run). Never evicted.
+//!   items, or ended streams of the current run) or native work runs in it. Never evicted.
 //! - **warm**: idle (none of the above), kept while the idle entries fit in the budget.
 //! - **cold**: evicted, oldest use first. The next watch or run event makes a fresh entry.
 //!
@@ -59,6 +59,7 @@ pub(super) fn is_hot(entry: &LiveThread) -> bool {
         || !entry.streaming.is_empty()
         || !entry.running_items.is_empty()
         || !entry.ended.is_empty()
+        || entry.live_work.is_hot()
 }
 
 /// What one entry holds: its ring plus the text, items and ended ids a run keeps in it (table

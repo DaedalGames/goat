@@ -860,6 +860,7 @@ impl Inner {
                 status: status.clone(),
                 title: None,
                 progress: None,
+                detail: None,
             });
             let body = self.subagent_body(&mut state, &tool_use_id, &subagent.call, None);
             let mut item = self.item(

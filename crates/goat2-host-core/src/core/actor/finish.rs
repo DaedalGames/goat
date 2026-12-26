@@ -87,7 +87,8 @@ impl Actor {
             }
         }
         combined.extend(events(self));
-        self.host.run_items_clear(&self.id);
+        self.host
+            .running_items_end(&self.id, &self.outlived_items());
         self.append_async(combined).await;
         drop(fenced);
         self.stop_wait_children(run_id);
@@ -465,7 +466,10 @@ impl Actor {
         // appended (core/mod.rs StreamingText); the run's phase is already Idle, so no delta of
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
-        self.host.run_stream_clear(&self.id);
+        // The turn's native work first: it decides which subagents of the run go on.
+        let completed = outcome == RunOutcome::Completed;
+        self.end_turn_live_work((&run.turn_id, &run.run_id), completed);
+        self.host.stream_end(&self.id, &self.outlived_items());
         let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()
             && let Some(card) = self.host.inner.store.card(&self.id)
