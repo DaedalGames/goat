@@ -1,6 +1,6 @@
 //! `read_subagent_detail` for a workflow run and for each of its agents.
 
-use super::workflow_model::WorkflowAgent;
+use super::workflow_model::{WorkflowAgent, scrub_texts};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::workflow_transcript::{read_agent_transcript, read_output_members};
 use super::*;
@@ -20,7 +20,12 @@ struct DetailSource {
 impl DetailSource {
     fn read(self, scrub: &dyn Fn(&str) -> String) -> Option<goat2_engine_api::SubagentDetail> {
         let progress = match self.output_file.as_deref().and_then(read_output_members) {
-            Some(members) => self.progress.rehydrated(&members),
+            Some(mut members) => {
+                for member in &mut members {
+                    scrub_texts(member, scrub);
+                }
+                self.progress.rehydrated(&members)
+            }
             None => self.progress,
         };
         let Some(key) = self.member else {

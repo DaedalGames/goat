@@ -610,7 +610,10 @@ impl Inner {
         if call.started.is_some() || !Self::shows_running(&call.name) {
             return;
         }
-        let body = self.open_call_body(state, tool_id, &call, false);
+        let mut body = self.open_call_body(state, tool_id, &call, false);
+        if let TurnItemBody::Subagent { duration_ms, .. } = &mut body {
+            *duration_ms = None;
+        }
         let mut item = self.item(
             state,
             turn_id,

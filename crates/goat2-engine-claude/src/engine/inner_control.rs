@@ -675,6 +675,7 @@ impl Inner {
         self: &Arc<Self>,
         settings: &TurnSettings,
     ) -> Result<(), String> {
+        self.restate_controls().await?;
         let mut model = CompiledModel::compile(&settings.model_selection);
         apply_instance_model_route(&self.model_routes, &self.provider_instance_id, &mut model);
         let (current_model, current_mode, pinned, session_id) = {

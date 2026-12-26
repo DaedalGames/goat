@@ -135,20 +135,6 @@ impl WorkflowAgent {
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
-
-    /// This member with every provider text redacted.
-    pub(super) fn scrubbed(mut self, scrub: &dyn Fn(&String) -> String) -> Self {
-        self.label = scrub(&self.label);
-        for text in [
-            &mut self.phase_title,
-            &mut self.last_tool_summary,
-            &mut self.prompt_preview,
-            &mut self.result_preview,
-        ] {
-            *text = text.as_ref().map(scrub);
-        }
-        self
-    }
 }
 
 pub(super) fn count(value: Option<&Value>) -> Option<u64> {
@@ -164,6 +150,44 @@ pub(super) fn name(value: Option<&Value>) -> Option<String> {
 pub(super) fn preview(value: Option<&Value>) -> Option<String> {
     let text = value.and_then(Value::as_str)?.trim();
     (!text.is_empty()).then(|| crate::items::truncate(text, MAX_PREVIEW_CHARS))
+}
+
+/// The fields of a workflow frame, launch answer or output file that hold free text.
+const TEXT_FIELDS: [&str; 15] = [
+    "description",
+    "summary",
+    "prompt",
+    "error",
+    "reason",
+    "label",
+    "title",
+    "phaseTitle",
+    "lastToolName",
+    "lastToolSummary",
+    "last_tool_name",
+    "promptPreview",
+    "resultPreview",
+    "workflow_name",
+    "workflowName",
+];
+
+/// Applies `scrub` to every free text in `value`.
+pub(super) fn scrub_texts(value: &mut Value, scrub: &dyn Fn(&str) -> String) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub_texts(item, scrub)),
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                match field {
+                    Value::String(text) if TEXT_FIELDS.contains(&key.as_str()) => {
+                        *text = scrub(text);
+                    }
+                    Value::String(_) => {}
+                    nested => scrub_texts(nested, scrub),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A member as one entry or frame states it, with whether the run's own end ended it.

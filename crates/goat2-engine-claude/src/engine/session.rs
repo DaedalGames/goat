@@ -606,6 +606,10 @@ impl EngineSession for ClaudeSession {
         // One configuration change at a time, never beside a turn start's settings or reopen, so
         // each change acts on the mode the previous one left.
         let _gate = inner.stop_gate.lock().await;
+        inner
+            .restate_controls()
+            .await
+            .map_err(EngineError::Transport)?;
         let mut model = CompiledModel::compile(&settings.model_selection);
         apply_instance_model_route(&inner.model_routes, &inner.provider_instance_id, &mut model);
         let (current_model, current_mode, pinned) = {

@@ -104,6 +104,34 @@ impl Inner {
         }
     }
 
+    /// States the recorded model and permission mode again after a change Claude did not confirm, so
+    /// no turn runs with one GOAT does not know of. Callers hold `stop_gate`.
+    pub(super) async fn restate_controls(&self) -> Result<(), String> {
+        let (model, mode) = {
+            let state = self.state.lock().map_err(|_| "state poisoned")?;
+            if !state.controls_unconfirmed {
+                return Ok(());
+            }
+            (state.model.api_model_id.clone(), state.permission_mode)
+        };
+        let mut requests = vec![json!({"subtype": "set_permission_mode", "mode": mode.as_str()})];
+        if !model.is_empty() {
+            requests.push(json!({"subtype": "set_model", "model": model}));
+        }
+        for request in requests {
+            if let Err(error) = self.control(request, self.options.control_timeout).await {
+                self.leave_unconfirmed().await;
+                return Err(format!(
+                    "Claude did not confirm its model and permission mode: {error}"
+                ));
+            }
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.controls_unconfirmed = false;
+        }
+        Ok(())
+    }
+
     /// Records the options the live process now runs with.
     pub(super) fn note_applied_flags(&self, applied: &CompiledModel) {
         if let Ok(mut state) = self.state.lock() {

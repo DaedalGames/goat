@@ -77,6 +77,8 @@ pub(super) fn test_inner_with_events(
             user_stopped_tasks: BTreeSet::new(),
             wake_lease: None,
             flag_settings_unsupported: false,
+            controls_unconfirmed: false,
+            early_ends: VecDeque::new(),
             cli_facts: ClaudeCliFacts::default(),
             subagent_traces: HashMap::new(),
             ordinal: 0,

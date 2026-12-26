@@ -8,8 +8,8 @@ use goat2_contracts::{
     TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineHandle, EngineInput, EngineSession, RequestAnswer, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
+    RequestAnswer, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use goat2_engine_claude::WorkflowAgentState;
 use support::*;
@@ -281,6 +281,38 @@ async fn an_older_cli_restarts_for_options_but_never_over_a_workflow() {
     assert_eq!(run.starts().len(), 2);
     handle.session.shutdown().await;
     run.assert_replayed(2);
+}
+
+/// A model change Claude never answered would end the process to get back to a known state. Beside
+/// a workflow the process stays, and the next turn states the model and mode again first.
+#[tokio::test]
+async fn an_unanswered_model_change_does_not_end_a_workflow() {
+    let run = Run::new("wire/workflow_unconfirmed_model.ndjson");
+    let mut factory = run.factory();
+    factory.options.control_timeout = std::time::Duration::from_millis(1_500);
+    let mut handle = factory.start(run.spec(MODEL, MODE, None)).await.unwrap();
+    accepted(
+        handle
+            .session
+            .start_turn(input(PROMPT), &settings(MODEL, MODE))
+            .await,
+    );
+    until_finished(&mut handle).await;
+    let other = settings("claude-sonnet-5", MODE);
+    let unanswered = declined(handle.session.start_turn(input("two"), &other).await);
+    assert!(unanswered.contains("timeout"), "{unanswered}");
+    assert!(handle.session.has_pending_background_work() && !handle.session.is_exited());
+    let same = settings(MODEL, MODE);
+    accepted(handle.session.start_turn(input("two"), &same).await);
+    until_finished(&mut handle).await;
+    release(&run, "stop");
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::ItemCompleted { .. })
+    })
+    .await;
+    assert_eq!(run.starts().len(), 1);
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
 }
 
 #[tokio::test]

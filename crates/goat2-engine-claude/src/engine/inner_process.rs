@@ -450,6 +450,7 @@ impl Inner {
                     state.exited = false;
                     state.forget_process_work();
                     state.cli_facts = ClaudeCliFacts::default();
+                    state.controls_unconfirmed = false;
                     state.stopping = false;
                     state.exit_hint = None;
                     true
@@ -873,16 +874,32 @@ impl Inner {
     }
 
     /// A control request Claude never answered may or may not have taken effect, so the process
-    /// state is unknown: end it (the host resumes the session in a known state).
+    /// state is unknown: end it (the host resumes the session in a known state). A process with a
+    /// workflow in it stays; the settings are stated again before its next turn
+    /// ([Self::restate_controls]).
     pub(super) async fn abandon_if_unconfirmed(&self, error: &str) {
         if error.starts_with("Control request timeout") {
-            let generation = self.generation.load(Ordering::SeqCst);
-            self.close_process(
-                generation,
-                "Claude did not confirm a settings change, so the session was restarted".into(),
-            )
-            .await;
+            self.leave_unconfirmed().await;
         }
+    }
+
+    pub(super) async fn leave_unconfirmed(&self) {
+        let generation = {
+            let _gate = self.frame_gate.lock();
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if !state.active_workflows.is_empty() {
+                state.controls_unconfirmed = true;
+                return;
+            }
+            self.generation.load(Ordering::SeqCst)
+        };
+        self.close_process(
+            generation,
+            "Claude did not confirm a settings change, so the session was restarted".into(),
+        )
+        .await;
     }
 
     /// Whether this CLI reports `command_lifecycle`, waiting (up to the steer deadline) for the

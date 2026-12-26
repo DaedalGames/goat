@@ -690,6 +690,155 @@ async fn details_come_from_transcripts_and_previews() {
     );
 }
 
+/// Every id told as open is told as ended, whatever id a member went by meanwhile.
+#[test]
+fn no_agent_id_is_left_open() {
+    let unnamed = |state: &str| {
+        let mut entry = member(1, "", state);
+        entry["startedAt"] = json!(1000);
+        entry
+    };
+    let child = json!({"task_id": "a1", "parent_task_id": RUN, "task_type": "local_agent",
+        "description": "audit"});
+    let mut second = member(1, "a1b", "start");
+    second["attempt"] = json!(2);
+    let sequences: Vec<Vec<(&str, Value)>> = vec![
+        // First without its agent, then the agent's own task, then both in one.
+        vec![
+            ("progress", json!([unnamed("start")])),
+            ("task_started", child.clone()),
+            ("progress", json!([member(1, "a1", "start")])),
+        ],
+        vec![
+            ("task_started", child),
+            ("progress", json!([member(1, "a1", "start")])),
+            ("progress", json!([second])),
+        ],
+        vec![(
+            "progress",
+            json!([unnamed("start"), member(2, "a2", "start")]),
+        )],
+        // The same attempt goes to another agent.
+        vec![
+            ("progress", json!([member(1, "a1", "start")])),
+            ("progress", json!([member(1, "a9", "start")])),
+        ],
+    ];
+    for (case, frames) in sequences.into_iter().enumerate() {
+        for end in ["completed", "failed", "stopped", "crash"] {
+            let mut f = Fixture::new();
+            f.launch("/t");
+            for (kind, value) in frames.clone() {
+                match kind {
+                    "progress" => f.progress(value),
+                    subtype => f.system(subtype, value),
+                }
+            }
+            if end == "crash" {
+                f.inner.settle_exit(None, "Claude exited");
+            } else {
+                f.notify(end);
+            }
+            let mut last = BTreeMap::new();
+            for (id, status) in updates(&f.drain()) {
+                last.insert(id, status);
+            }
+            assert!(last.contains_key(CALL));
+            for (id, status) in last {
+                assert!(
+                    !matches!(status, TurnItemStatus::Running | TurnItemStatus::Pending),
+                    "case {case}, {end}: {id} is left {status:?}"
+                );
+            }
+        }
+    }
+    let mut f = Fixture::new();
+    f.launch("/t");
+    f.progress(json!([unnamed("start")]));
+    f.progress(json!([member(1, "a1", "start")]));
+    let told = updates(&f.drain());
+    assert!(told.contains(&("wf-task:agent:1:1".into(), TurnItemStatus::Cancelled)));
+    assert!(
+        told.contains(&("a1".into(), TurnItemStatus::Running)),
+        "its own id from then on"
+    );
+}
+
+#[test]
+fn an_end_that_comes_before_the_start_still_ends_the_run() {
+    let end = |f: &Fixture| f.notify("completed");
+    // Its start frame, its launch answer or the roster opens it afterwards.
+    let f = Fixture::new();
+    end(&f);
+    assert!(!f.busy());
+    f.start_run();
+    assert!(f.inner.state.lock().unwrap().active_workflows.is_empty());
+    assert!(f.inner.state.lock().unwrap().wake_lease.is_some());
+
+    let mut f = Fixture::new();
+    f.begin_turn("turn-1");
+    f.send(
+        json!({"type": "assistant", "message": {"id": "m", "content": [
+        {"type": "tool_use", "id": CALL, "name": "Workflow", "input": {}}]}}),
+    );
+    end(&f);
+    f.drain();
+    f.send(json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": CALL, "content": "ok"}]},
+        "tool_use_result": {"status": "async_launched", "taskId": RUN, "taskType": "local_workflow"}}));
+    assert!(f.inner.state.lock().unwrap().active_workflows.is_empty());
+    let items = completed_items(&f.drain());
+    assert_eq!(items.len(), 1);
+    assert!(
+        matches!(&items[0].body, TurnItemBody::Subagent { result: Some(text), .. } if text == "Closing words")
+    );
+
+    let f = Fixture::new();
+    end(&f);
+    f.system(
+        "background_tasks_changed",
+        json!({"tasks": [{"task_id": RUN, "task_type": "local_workflow"}]}),
+    );
+    assert!(f.inner.state.lock().unwrap().active_workflows.is_empty());
+
+    // An older run's end says nothing about a newer run.
+    let f = Fixture::new();
+    f.system(
+        "task_notification",
+        json!({"task_id": RUN, "run_id": "run-1", "status": "stopped"}),
+    );
+    f.system(
+        "task_started",
+        json!({"task_id": RUN, "run_id": "run-2", "task_type": "local_workflow"}),
+    );
+    assert!(f.busy());
+}
+
+#[test]
+fn texts_are_redacted_before_they_are_cut() {
+    let mut f = Fixture::new();
+    f.launch("/t");
+    // Each cap (200 for a name, 2,000 for a preview) falls in the middle of the secret.
+    let around = |cap: usize| format!("{}topsecret-9 tail", "x".repeat(cap - 5));
+    let mut entry = member(1, "a1", "start");
+    for field in ["label", "phaseTitle", "lastToolSummary"] {
+        entry[field] = json!(around(200));
+    }
+    for field in ["promptPreview", "resultPreview"] {
+        entry[field] = json!(around(2_000));
+    }
+    f.progress(json!([{"type": "workflow_phase", "index": 1, "title": around(200)}, entry]));
+    let seen = format!("{:?} {:?}", f.drain(), f.session().workflows());
+    assert!(!seen.contains("topse"), "{seen}");
+    let run = &f.session().workflows()[0];
+    assert_eq!(
+        run.run_id.as_deref(),
+        Some("wf_run_1"),
+        "ids stay as they are"
+    );
+    assert_eq!(run.agents[0].agent_id.as_deref(), Some("a1"));
+}
+
 fn ask(f: &Fixture, key: &str, more: Value) {
     let mut request = json!({"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": format!("use-{key}"),
         "input": {"command": "cargo test"}});
@@ -875,4 +1024,37 @@ fn only_live_options_change_without_a_new_process() {
         Some(json!({"fastMode": true})),
         "back to the launch arguments"
     );
+}
+
+/// A snapshot repeats every member. The ones the stop ended still vouch for a failure that is
+/// reported after them, and a member that changes back and forth is read each time.
+#[test]
+fn repeated_members_change_nothing() {
+    let mut f = Fixture::new();
+    f.launch("/t");
+    let ended = |index: u64, id: &str| {
+        let mut entry = member(index, id, "error");
+        entry["endedWithRun"] = json!("stopped");
+        entry
+    };
+    f.progress(json!([member(1, "a1", "start"), member(2, "a2", "start")]));
+    f.progress(json!([member(1, "a1", "start"), member(2, "a2", "start")]));
+    f.inner.note_user_stop(RUN).unwrap();
+    f.progress(json!([ended(1, "a1"), member(2, "a2", "start")]));
+    f.drain();
+    f.progress(json!([ended(1, "a1"), member(2, "a2", "error")]));
+    assert_eq!(
+        updates(&f.drain())[0],
+        ("a2".into(), TurnItemStatus::Failed)
+    );
+
+    let f = Fixture::new();
+    f.launch("/t");
+    for tool in ["Read", "Grep", "Read"] {
+        let mut entry = member(1, "a1", "start");
+        entry["lastToolName"] = json!(tool);
+        f.progress(json!([entry]));
+        let run = &f.session().workflows()[0];
+        assert_eq!(run.agents[0].last_tool_name.as_deref(), Some(tool));
+    }
 }

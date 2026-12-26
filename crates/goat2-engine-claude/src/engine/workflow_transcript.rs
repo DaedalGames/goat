@@ -6,7 +6,7 @@
 //! through the caller's redaction before it is cut to size, so a cut never leaves half a secret.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -36,7 +36,10 @@ fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path)?;
+    regular(options.open(path)?)
+}
+
+fn regular(file: std::fs::File) -> std::io::Result<(std::fs::File, u64)> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::other("not a regular file"));
@@ -44,9 +47,49 @@ fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
     Ok((file, meta.len()))
 }
 
+/// Opens `name` in the folder `dir` through a handle on the folder itself, so nothing swapped in
+/// for either of them in between leads out of it: neither may be a link.
+#[cfg(unix)]
+fn open_in(dir: &Path, name: &str) -> std::io::Result<(std::fs::File, u64)> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    let name = std::ffi::CString::new(name)?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: `folder` is open for the call and `name` is a nul-terminated string.
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `openat` just returned this descriptor and nothing else owns it.
+    regular(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// The same where a folder has no such handle: the opened path must still be the one in the folder.
+#[cfg(not(unix))]
+fn open_in(dir: &Path, name: &str) -> std::io::Result<(std::fs::File, u64)> {
+    let inside = || -> std::io::Result<std::path::PathBuf> {
+        let real = std::fs::canonicalize(dir.join(name))?;
+        if real.parent() == Some(std::fs::canonicalize(dir)?.as_path()) {
+            Ok(real)
+        } else {
+            Err(std::io::Error::other("outside the transcript folder"))
+        }
+    };
+    let real = inside()?;
+    let opened = open_regular(&real)?;
+    if inside()? != real {
+        return Err(std::io::Error::other("the transcript folder changed"));
+    }
+    Ok(opened)
+}
+
 /// The transcript of `agent_id` in `transcript_dir`, or None when there is none that lies there.
 /// Claude Code has written both names.
-fn transcript_path(transcript_dir: &str, agent_id: &str) -> Option<PathBuf> {
+fn open_transcript(transcript_dir: &str, agent_id: &str) -> Option<(std::fs::File, u64)> {
     let safe = !agent_id.is_empty()
         && agent_id.len() <= MAX_AGENT_ID
         && agent_id
@@ -56,19 +99,16 @@ fn transcript_path(transcript_dir: &str, agent_id: &str) -> Option<PathBuf> {
     if !safe || !dir.is_absolute() {
         return None;
     }
-    let root = std::fs::canonicalize(dir).ok()?;
     [
         format!("workflow-agent-{agent_id}.jsonl"),
         format!("agent-{agent_id}.jsonl"),
     ]
     .iter()
-    .filter_map(|file| std::fs::canonicalize(root.join(file)).ok())
-    .find(|real| real.starts_with(&root) && real.extension().is_some_and(|ext| ext == "jsonl"))
+    .find_map(|name| open_in(dir, name).ok())
 }
 
 /// Whole lines of the file: all of it, or its start and end. True when a part was left out.
-fn read_lines(path: &Path) -> std::io::Result<(Vec<String>, bool)> {
-    let (mut file, len) = open_regular(path)?;
+fn read_lines(mut file: std::fs::File, len: u64) -> std::io::Result<(Vec<String>, bool)> {
     let mut read = |from: u64, limit: u64| -> std::io::Result<String> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
@@ -167,7 +207,8 @@ pub(super) fn read_agent_transcript(
     scrub: &dyn Fn(&str) -> String,
 ) -> Option<SubagentTrace> {
     use goat2_contracts::SubagentStepKind as Kind;
-    let (lines, cut) = read_lines(&transcript_path(transcript_dir, agent_id)?).ok()?;
+    let (file, len) = open_transcript(transcript_dir, agent_id)?;
+    let (lines, cut) = read_lines(file, len).ok()?;
     let mut trace: Option<SubagentTrace> = None;
     let mut prompted = false;
     for line in lines {
@@ -195,7 +236,7 @@ pub(super) fn read_agent_transcript(
                 model: message
                     .get("model")
                     .and_then(Value::as_str)
-                    .and_then(|model| sanitize_subagent_name(model, 200)),
+                    .and_then(|model| sanitize_subagent_name(&scrub(model), 200)),
                 text: text.map(|(text, _)| text),
                 tools,
                 error,
@@ -211,7 +252,7 @@ pub(super) fn read_agent_transcript(
                 .iter()
                 .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
                 .filter_map(|block| block.get("name").and_then(Value::as_str))
-                .filter_map(|tool| sanitize_subagent_name(tool, 200))
+                .filter_map(|tool| sanitize_subagent_name(&scrub(tool), 200))
                 .collect();
             if answer.is_none() && tools.is_empty() {
                 continue;

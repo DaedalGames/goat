@@ -1,20 +1,32 @@
 //! What the host sees of a workflow run: updates for the run and each of its agents, the finished
 //! item, and the snapshot of every run.
 
-use super::workflow_model::{WorkflowAgentState, WorkflowSnapshot, name};
+use super::workflow_model::{
+    WorkflowAgent, WorkflowAgentState, WorkflowSnapshot, name, scrub_texts,
+};
 use super::workflow_progress::AgentKey;
 use super::*;
 
 const MAX_LISTED_AGENTS: usize = 200;
 
-/// What the host last heard of one member.
+/// What the host last heard under one member's id.
 #[derive(Debug, Clone)]
-pub(super) struct SentAgent {
-    pub(super) subagent_id: String,
-    pub(super) agent_id: Option<String>,
-    pub(super) attempt: u64,
-    pub(super) status: TurnItemStatus,
-    pub(super) progress: Option<String>,
+pub(super) struct Announced {
+    pub(super) member: AgentKey,
+    attempt: u64,
+    status: TurnItemStatus,
+    progress: Option<String>,
+}
+
+/// The id the host knows a member by: its own agent, else (until Claude names one) its place in the
+/// script and its attempt.
+fn public_id(workflow: &str, key: &AgentKey, agent: &WorkflowAgent) -> String {
+    match (&agent.agent_id, key) {
+        (Some(id), _) | (None, AgentKey::Task(id)) => id.clone(),
+        (None, AgentKey::Index(index)) => {
+            format!("{workflow}:agent:{index}:{}", agent.attempt.unwrap_or(1))
+        }
+    }
 }
 
 impl Inner {
@@ -59,10 +71,21 @@ impl Inner {
             prompt,
             progress: workflow
                 .and_then(|w| w.launch.name.clone().or_else(|| w.progress.summary()))
-                .or_else(|| name(input.get("name")))
-                .map(|text| scrub(&text)),
+                .or_else(|| {
+                    let given = input.get("name").and_then(Value::as_str)?;
+                    name(Some(&json!(scrub(given))))
+                }),
             result: result.map(|text| scrub(&text)),
         }
+    }
+
+    /// `message` with every text Claude wrote in it redacted, so nothing is cut to size, kept or
+    /// shown before that. Ids, states and paths stay as they are.
+    pub(super) fn scrub_workflow_frame(&self, mut message: Value) -> Value {
+        scrub_texts(&mut message, &|text| {
+            self.redact_secrets(&self.tool_redaction.scrub_output_text(text))
+        });
+        message
     }
 
     pub(super) fn complete_workflow_item(&self, state: &mut State, workflow: &mut LiveWorkflow) {
@@ -97,77 +120,76 @@ impl Inner {
         self.complete(state, &turn_id, item, Some(&tool_id));
     }
 
-    /// Tells the host what changed: each member under its own id, then the run.
+    /// Tells the host what changed: each member under its own id, then the run. Every id told as
+    /// open is told as ended, also one its member no longer goes by.
     pub(super) fn publish_workflow(&self, workflow: &mut LiveWorkflow) {
         let scrub = |text: String| self.tool_redaction.scrub_output_text(&text);
+        let mut members = Vec::new();
         for (key, agent) in &workflow.progress.agents {
-            let status = agent.state.status();
-            let attempt = agent.attempt.unwrap_or(1);
-            let is_same = |sent: &SentAgent| {
-                sent.attempt == attempt
-                    && (sent.agent_id.is_none()
-                        || agent.agent_id.is_none()
-                        || sent.agent_id == agent.agent_id)
-            };
-            // A retry runs as another agent: the one it replaces is over, also while the retry
-            // still waits for its own.
-            if let Some(old) = workflow.sent_agents.get_mut(key)
-                && !is_same(old)
-                && Some(&old.subagent_id) != agent.agent_id.as_ref()
+            let id = public_id(&workflow.task_id, key, agent);
+            // Claude names a waiting member's agent when it starts. The run counts it till then,
+            // and one that never started has nothing to end.
+            let unnamed = agent.agent_id.is_none()
+                && matches!(key, AgentKey::Index(_))
                 && matches!(
-                    old.status,
-                    TurnItemStatus::Running | TurnItemStatus::Pending
-                )
-            {
-                old.status = TurnItemStatus::Failed;
-                self.emit(EngineEvent::SubagentUpdate {
-                    turn_id: workflow.turn_id.clone(),
-                    subagent_id: old.subagent_id.clone(),
-                    status: TurnItemStatus::Failed,
-                    title: None,
-                    progress: None,
-                });
+                    agent.state,
+                    WorkflowAgentState::Queued
+                        | WorkflowAgentState::Stopped
+                        | WorkflowAgentState::Interrupted
+                );
+            if !unnamed || workflow.announced.contains_key(&id) {
+                members.push((id, key, agent));
             }
-            let same = workflow.sent_agents.get(key).filter(|sent| is_same(sent));
-            let subagent_id = match (same, &agent.agent_id, key) {
-                (Some(sent), _, _) => sent.subagent_id.clone(),
-                (None, Some(id), _) | (None, None, AgentKey::Task(id)) => id.clone(),
-                // Claude names a waiting member's agent when it starts. The run counts it till then.
-                (None, None, AgentKey::Index(_))
-                    if matches!(
-                        agent.state,
-                        WorkflowAgentState::Queued
-                            | WorkflowAgentState::Stopped
-                            | WorkflowAgentState::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
-                (None, None, AgentKey::Index(index)) => {
-                    format!("{}:agent:{index}:{attempt}", workflow.task_id)
-                }
+        }
+        let current: BTreeSet<&str> = members.iter().map(|(id, ..)| id.as_str()).collect();
+        for (id, old) in &mut workflow.announced {
+            let open = matches!(
+                old.status,
+                TurnItemStatus::Running | TurnItemStatus::Pending
+            );
+            if !open || current.contains(id.as_str()) {
+                continue;
+            }
+            // A retry runs as another agent; otherwise the member goes on under its agent's id.
+            let retried = workflow
+                .progress
+                .agents
+                .get(&old.member)
+                .is_some_and(|agent| agent.attempt.unwrap_or(1) > old.attempt);
+            old.status = if retried {
+                TurnItemStatus::Failed
+            } else {
+                TurnItemStatus::Cancelled
             };
+            self.emit(EngineEvent::SubagentUpdate {
+                turn_id: workflow.turn_id.clone(),
+                subagent_id: id.clone(),
+                status: old.status.clone(),
+                title: None,
+                progress: None,
+            });
+        }
+        for (id, key, agent) in members {
+            let status = agent.state.status();
             let progress = agent.summary().map(scrub);
-            if same.is_some_and(|sent| sent.status == status && sent.progress == progress) {
+            let before = workflow.announced.get(&id);
+            if before.is_some_and(|old| old.status == status && old.progress == progress) {
                 continue;
             }
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: workflow.turn_id.clone(),
-                subagent_id: subagent_id.clone(),
+                subagent_id: id.clone(),
                 status: status.clone(),
-                title: same.is_none().then(|| scrub(agent.label.clone())),
+                title: before.is_none().then(|| scrub(agent.label.clone())),
                 progress: progress.clone(),
             });
-            workflow.sent_agents.insert(
-                key.clone(),
-                SentAgent {
-                    subagent_id,
-                    agent_id: agent.agent_id.clone(),
-                    attempt,
-                    status,
-                    progress,
-                },
-            );
+            let told = Announced {
+                member: key.clone(),
+                attempt: agent.attempt.unwrap_or(1),
+                status,
+                progress,
+            };
+            workflow.announced.insert(id, told);
         }
         let progress = match &workflow.end {
             Some(end) => end.reason.clone().or_else(|| workflow.progress.summary()),
@@ -194,7 +216,7 @@ impl Inner {
         let Ok(state) = self.state.lock() else {
             return Vec::new();
         };
-        let scrub = |text: &String| self.tool_redaction.scrub_output_text(text);
+        // Every text was redacted as it arrived ([Self::scrub_workflow_frame]).
         state
             .active_workflows
             .values()
@@ -203,11 +225,11 @@ impl Inner {
                 task_id: w.task_id.clone(),
                 subagent_id: w.subagent_id.clone(),
                 parent_task_id: w.parent_task_id.clone(),
-                name: w.launch.name.as_ref().map(scrub),
+                name: w.launch.name.clone(),
                 run_id: w.launch.run_id.clone(),
                 script_path: w.launch.script_path.clone(),
                 status: w.status(),
-                end_reason: w.end.as_ref().and_then(|e| e.reason.as_ref()).map(scrub),
+                end_reason: w.end.as_ref().and_then(|e| e.reason.clone()),
                 stopped_by_user: w.stopped_by_user,
                 usage_limit_wait: w.progress.usage_limit_wait,
                 tokens: w.progress.tokens,
@@ -215,12 +237,7 @@ impl Inner {
                 duration_ms: w.progress.duration_ms,
                 phases: w.progress.phase_counts(),
                 agent_total: w.progress.agents.len(),
-                agents: w
-                    .progress
-                    .listed_agents(MAX_LISTED_AGENTS)
-                    .into_iter()
-                    .map(|agent| agent.scrubbed(&scrub))
-                    .collect(),
+                agents: w.progress.listed_agents(MAX_LISTED_AGENTS),
             })
             .collect()
     }

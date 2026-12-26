@@ -4,7 +4,7 @@
 //! A run lives inside the CLI process, long past the turn that launched it. Its members are not
 //! tool calls of their own, so the run is followed by task id and each member by agent id.
 
-use super::workflow_events::SentAgent;
+use super::workflow_events::Announced;
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::*;
@@ -58,7 +58,10 @@ pub(super) struct LiveWorkflow {
     pub(super) seen_in_roster: bool,
     pub(super) process_ended: bool,
     pub(super) sent: Option<(TurnItemStatus, Option<String>)>,
-    pub(super) sent_agents: BTreeMap<AgentKey, SentAgent>,
+    /// A hash of each member's last entry as Claude sent it, by place in the script.
+    entries: HashMap<u64, u64>,
+    /// Every id the host was told of a member under.
+    pub(super) announced: BTreeMap<String, Announced>,
 }
 
 impl LiveWorkflow {
@@ -83,7 +86,8 @@ impl LiveWorkflow {
             seen_in_roster: false,
             process_ended: false,
             sent: None,
-            sent_agents: BTreeMap::new(),
+            entries: HashMap::new(),
+            announced: BTreeMap::new(),
         }
     }
 
@@ -121,6 +125,32 @@ impl LiveWorkflow {
         )
     }
 
+    /// Claude sends every member with each change. One that says what it said last time is left out
+    /// before the costly redaction. An entry the stop marked stays: it vouches for the others.
+    fn drop_repeated_members(&mut self, frame: &mut Value) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.is_late(frame) {
+            return;
+        }
+        let Some(Value::Array(entries)) = frame.get_mut("workflow_progress") else {
+            return;
+        };
+        entries.retain(|entry| {
+            let Some(index) = entry.get("index").and_then(Value::as_u64) else {
+                return true;
+            };
+            if entry.get("type").and_then(Value::as_str) != Some("workflow_agent")
+                || entry.get("endedWithRun").is_some()
+            {
+                return true;
+            }
+            let mut hasher = DefaultHasher::new();
+            entry.to_string().hash(&mut hasher);
+            let now = hasher.finish();
+            self.entries.insert(index, now) != Some(now)
+        });
+    }
+
     /// Whether a start frame opens this ended task again.
     fn reopened_by(&self, message: &Value) -> bool {
         self.process_ended
@@ -136,12 +166,10 @@ impl LiveWorkflow {
 
     /// The member the host knows as `subagent_id`.
     pub(super) fn member(&self, subagent_id: &str) -> Option<&AgentKey> {
-        self.sent_agents
-            .iter()
-            .find(|(key, sent)| {
-                sent.subagent_id == subagent_id && self.progress.agents.contains_key(key)
-            })
-            .map(|(key, _)| key)
+        self.announced
+            .get(subagent_id)
+            .map(|told| &told.member)
+            .filter(|key| self.progress.agents.contains_key(key))
             .or_else(|| {
                 self.progress
                     .agents
@@ -197,7 +225,38 @@ pub(super) fn parse_launch(tool_name: &str, result: Option<&Value>) -> Option<Wo
     })
 }
 
+/// Ends kept of tasks nothing is known about yet.
+const MAX_EARLY_ENDS: usize = 64;
+
 impl State {
+    /// Remembers the end of a task Claude has not introduced: its start may still be on its way, and
+    /// a run opened after its own end would never end again.
+    fn keep_early_end(&mut self, task_id: &str, subtype: &str, message: &Value) {
+        let status = match subtype {
+            "task_notification" => Some("stopped"),
+            "task_updated" => message
+                .get("patch")
+                .and_then(|patch| patch.get("status"))
+                .and_then(Value::as_str),
+            _ => None,
+        };
+        if terminal_status(status).is_none() || self.tasks.contains_key(task_id) {
+            return;
+        }
+        // The closing notification says more than the update before it.
+        if let Some(known) = self.early_ends.iter_mut().find(|(id, _)| id == task_id) {
+            if subtype == "task_notification" {
+                known.1 = message.clone();
+            }
+            return;
+        }
+        if self.early_ends.len() >= MAX_EARLY_ENDS {
+            self.early_ends.pop_front();
+        }
+        self.early_ends
+            .push_back((task_id.to_owned(), message.clone()));
+    }
+
     /// Whether work still runs inside the process that would die with it.
     pub(super) fn holds_background_work(&self) -> bool {
         !self.async_subagents.is_empty()
@@ -221,6 +280,7 @@ impl State {
         self.active_workflows.clear();
         self.workflow_commands.clear();
         self.user_stopped_tasks.clear();
+        self.early_ends.clear();
         self.wake_lease = None;
         for workflow in &mut self.finished_workflows {
             workflow.process_ended = true;
@@ -341,8 +401,18 @@ impl Inner {
                     .get("workflow_progress")
                     .and_then(Value::as_array)
                     .is_some_and(|entries| !entries.is_empty()));
-        if opens {
-            self.open_workflow(state, &task_id, message);
+        let mut frame = message.clone();
+        if let Some(workflow) = state.active_workflows.get_mut(&task_id) {
+            workflow.drop_repeated_members(&mut frame);
+        }
+        let frame = self.scrub_workflow_frame(frame);
+        let message = &frame;
+        if opens && self.open_workflow(state, &task_id, message) {
+            // Its end came first.
+            self.replay_early_end(state, &task_id, message);
+            if !state.active_workflows.contains_key(&task_id) {
+                return true;
+            }
         }
         if let Some(mut workflow) = state.active_workflows.remove(&task_id) {
             if workflow.is_late(message) {
@@ -374,20 +444,46 @@ impl Inner {
         {
             return false;
         }
-        self.on_workflow_agent_task(state, &task_id, subtype, message)
+        if self.on_workflow_agent_task(state, &task_id, subtype, message) {
+            return true;
+        }
+        state.keep_early_end(&task_id, subtype, message);
+        false
     }
 
-    fn open_workflow(&self, state: &mut State, task_id: &str, message: &Value) {
+    /// Applies the end that arrived before anything showed this task to be a workflow, unless
+    /// `opening` starts a newer run of it.
+    fn replay_early_end(&self, state: &mut State, task_id: &str, opening: &Value) {
+        let Some(at) = state.early_ends.iter().position(|(id, _)| id == task_id) else {
+            return;
+        };
+        let Some((_, end)) = state.early_ends.remove(at) else {
+            return;
+        };
+        let run = |frame: &Value| protocol::str_field(frame, "run_id");
+        if matches!((run(opening), run(&end)), (Some(new), Some(old)) if new > old) {
+            return;
+        }
+        if let Some(workflow) = state.active_workflows.get_mut(task_id) {
+            workflow.note(opening);
+        }
+        let subtype = protocol::str_field(&end, "subtype").unwrap_or_default();
+        self.on_workflow_system(state, &subtype, &end);
+    }
+
+    /// True when the task is a run not followed until now.
+    fn open_workflow(&self, state: &mut State, task_id: &str, message: &Value) -> bool {
         if let Some(at) = state
             .finished_workflows
             .iter()
             .position(|w| w.task_id == task_id)
         {
             if !state.finished_workflows[at].reopened_by(message) {
-                return;
+                return false;
             }
             state.finished_workflows.remove(at);
         }
+        let opened = !state.active_workflows.contains_key(task_id);
         let turn_id = state.turn.as_ref().map(|turn| turn.id.clone());
         let workflow = state
             .active_workflows
@@ -401,6 +497,7 @@ impl Inner {
         if workflow.turn_id.is_none() {
             workflow.turn_id = turn_id;
         }
+        opened
     }
 
     /// Applies one frame of the run itself; Some when it ended the run.
@@ -501,11 +598,11 @@ impl Inner {
             let Some(id) = protocol::str_field(task, "task_id").filter(|id| !id.is_empty()) else {
                 continue;
             };
-            if is_workflow_task(task) {
-                self.open_workflow(state, &id, task);
+            if is_workflow_task(task) && self.open_workflow(state, &id, task) {
+                self.replay_early_end(state, &id, task);
             }
             if let Some(workflow) = state.active_workflows.get_mut(&id) {
-                workflow.note(task);
+                workflow.note(&self.scrub_workflow_frame(task.clone()));
                 workflow.seen_in_roster = true;
             }
             live.insert(id);
@@ -625,7 +722,8 @@ impl Inner {
         call: ToolCall,
         structured: Option<&Value>,
     ) -> Result<(), ToolCall> {
-        let launch = parse_launch(&call.name, structured);
+        let structured = structured.map(|result| self.scrub_workflow_frame(result.clone()));
+        let launch = parse_launch(&call.name, structured.as_ref());
         let known = state.workflow_of_call(tool_id).is_some();
         let task_id = launch.as_ref().and_then(|l| l.task_id.clone());
         if !known {
@@ -648,6 +746,9 @@ impl Inner {
                 .chain(state.finished_workflows.iter_mut());
             if let Some(workflow) = runs.find(|w| w.task_id == task_id) {
                 workflow.bind_tool(tool_id.to_owned());
+            }
+            if !ended {
+                self.replay_early_end(state, &task_id, &Value::Null);
             }
         }
         let Some(workflow) = state.workflow_of_call(tool_id) else {

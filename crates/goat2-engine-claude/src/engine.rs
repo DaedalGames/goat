@@ -351,6 +351,10 @@ struct State {
     wake_lease: Option<tokio::time::Instant>,
     /// This CLI refused `apply_flag_settings` as unknown.
     flag_settings_unsupported: bool,
+    /// A model or permission mode change got no answer while a workflow kept the process.
+    controls_unconfirmed: bool,
+    /// Ends of tasks Claude has not introduced yet, oldest first.
+    early_ends: VecDeque<(String, Value)>,
     cli_facts: ClaudeCliFacts,
     /// Bounded live activity traces per Claude native subagent (`tool_use_id`), used for
     /// `read_subagent_detail` and duration/model projection.
@@ -787,6 +791,8 @@ async fn start_session_parts_with_mode(
             user_stopped_tasks: BTreeSet::new(),
             wake_lease: None,
             flag_settings_unsupported: false,
+            controls_unconfirmed: false,
+            early_ends: VecDeque::new(),
             cli_facts: ClaudeCliFacts::default(),
             subagent_traces: HashMap::new(),
             ordinal: 0,

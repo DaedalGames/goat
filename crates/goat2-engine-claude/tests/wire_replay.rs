@@ -1301,7 +1301,7 @@ async fn a_result_before_the_start_ack_still_accepts_the_turn() {
 }
 
 /// Final review finding 3: a CLI without `apply_flag_settings` cannot change effort, thinking or fast
-/// mode on a live process, so `set_config` says so instead of reporting success; thinking never can.
+/// mode on a live process, so `set_config` says so instead of reporting success, and does not ask again.
 #[tokio::test]
 async fn set_config_refuses_option_changes_it_cannot_apply() {
     use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue as Choice};
@@ -1327,11 +1327,7 @@ async fn set_config_refuses_option_changes_it_cannot_apply() {
         .await
         .expect("nothing to change");
     let medium = with("effort", Choice::Text("medium".into()));
-    for refused in [
-        with("thinking", Choice::Flag(false)),
-        medium.clone(),
-        medium,
-    ] {
+    for refused in [medium.clone(), medium] {
         let result = handle.session.set_config(&refused).await;
         assert!(
             matches!(result, Err(goat2_engine_api::EngineError::Unsupported(_))),

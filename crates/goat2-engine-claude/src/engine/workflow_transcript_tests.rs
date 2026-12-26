@@ -115,6 +115,11 @@ fn a_transcript_is_read_only_from_inside_its_folder() {
             read_agent_transcript(folder, "link", &plain).is_none(),
             "a link out of the folder"
         );
+        // A link in place of the folder itself, as a swap between two reads would leave.
+        std::fs::write(root.path().join("workflow-agent-b.jsonl"), &line).unwrap();
+        symlink(root.path(), root.path().join("swapped")).unwrap();
+        let swapped = root.path().join("swapped");
+        assert!(read_agent_transcript(swapped.to_str().unwrap(), "b", &plain).is_none());
         // A sibling whose name only begins like the folder is outside too.
         let sibling = root.path().join("run-other");
         std::fs::create_dir(&sibling).unwrap();
