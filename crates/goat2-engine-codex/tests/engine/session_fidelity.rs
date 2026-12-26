@@ -220,6 +220,37 @@ async fn an_unanswered_settings_change_leaves_the_turns_settings_unknown() {
     finish(h).await;
 }
 
+/// Two changes are on their way and the last one names the settings from before: the turn can run
+/// with either until Codex answered both.
+#[tokio::test]
+async fn a_steer_waits_while_a_settings_change_is_unanswered() {
+    let (mut entries, thread) = running_turn();
+    for (rpc, effort) in [(70, "low"), (71, "high"), (72, "low")] {
+        entries.push(settings_update(
+            rpc,
+            &thread,
+            json!({"model": "gpt-6-sol", "effort": effort, "serviceTier": null, "approvalsReviewer": "user"}),
+        ));
+        if rpc == 70 {
+            entries.push(emit(json!({"id": 70, "result": {"status": "applied"}})));
+        }
+    }
+    let mode = RuntimeMode::ApprovalRequired;
+    let h = start_running("live-settings-in-flight", entries, mode.clone()).await;
+    let with = |effort| settings_with("gpt-6-sol", Some(effort), mode.clone());
+    h.session.set_config(&with("low")).await.unwrap();
+    let (high, low) = (with("high"), with("low"));
+    let (there, back, steer) = tokio::join!(
+        h.session.set_config(&high),
+        h.session.set_config(&low),
+        h.session.steer("turn-60", input("goat-input-2", "hi")),
+    );
+    there.unwrap();
+    back.unwrap();
+    assert!(matches!(steer, SteerResult::Declined { .. }), "{steer:?}");
+    finish(h).await;
+}
+
 /// turn/settings/update cannot clear an effort (null leaves it as it is), so a switch to the
 /// model's default effort is not sent as if it could.
 #[tokio::test]

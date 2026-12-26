@@ -376,6 +376,13 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or_else(|_| Err(EngineError::Transport("the Codex driver stopped".into())))
+            .map(|mut result| {
+                if let Some(goal) = &mut result.goal {
+                    let objective = std::mem::take(&mut goal.objective);
+                    goal.objective = self.answered_secrets.hide_in_text(objective);
+                }
+                result
+            })
             .map_err(|e| redact_error(&self.redactor(), e))
     }
 

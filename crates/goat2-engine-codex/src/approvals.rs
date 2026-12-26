@@ -966,7 +966,7 @@ impl AnsweredSecrets {
                 values
                     .iter()
                     .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-                    .map(|text| text.trim().to_owned())
+                    .flat_map(|text| spellings(text.trim()))
                     .filter(|text| text.chars().count() >= MIN_SECRET_CHARS),
             );
         }
@@ -1055,6 +1055,12 @@ impl AnsweredSecrets {
         hide_value(&self.all(), value, Shape::Record);
     }
 
+    /// A text that leaves the session outside an event without any answer.
+    pub(crate) fn hide_in_text(&self, mut text: String) -> String {
+        hide_text(&self.all(), &mut text);
+        text
+    }
+
     /// An item read back from Codex without any answer.
     pub(crate) fn hide_in_item(&self, mut item: TurnItem) -> TurnItem {
         let secrets = self.all();
@@ -1140,9 +1146,34 @@ fn without_secrets(secrets: &[String], text: &str, more: bool) -> (String, usize
     (out, at)
 }
 
+/// An answer as it can be repeated: whole, as JSON text writes it, and line by line, since a
+/// summary keeps one line.
+fn spellings(answer: &str) -> Vec<String> {
+    let mut all = vec![answer.to_owned()];
+    let escaped = Value::from(answer).to_string();
+    all.push(escaped[1..escaped.len() - 1].to_owned());
+    all.extend(answer.lines().map(|line| line.trim().to_owned()));
+    all
+}
+
+/// Where the start of an answer begins that a cut ("…") left at the end of `text`; a single
+/// character of one says nothing.
+fn cut_answer(secrets: &[String], text: &str) -> Option<usize> {
+    let kept = text.strip_suffix('…')?;
+    kept.char_indices().map(|(at, _)| at).find(|&at| {
+        let end = &kept[at..];
+        end.chars().nth(1).is_some() && secrets.iter().any(|s| s.starts_with(end))
+    })
+}
+
 fn hide_text(secrets: &[String], text: &mut String) {
     if secrets.iter().any(|s| text.contains(s.as_str())) {
         *text = without_secrets(secrets, text, false).0;
+    }
+    if let Some(at) = cut_answer(secrets, text) {
+        text.truncate(at);
+        text.push_str(HIDDEN);
+        text.push('…');
     }
 }
 
@@ -1196,6 +1227,15 @@ fn hide_value(secrets: &[String], value: &mut Value, shape: Shape) {
 }
 
 fn hide_item(secrets: &[String], item: &mut TurnItem) {
+    // Copied out of the output, numbers included: kept only when none of it is an answer.
+    if let TurnItemBody::DynamicTool { output_meta, .. } = &mut item.body {
+        let shown = serde_json::to_value(&*output_meta).unwrap_or_default();
+        let mut hidden = shown.clone();
+        hide_value(secrets, &mut hidden, Shape::Free);
+        if hidden != shown {
+            *output_meta = None;
+        }
+    }
     let mut json = serde_json::to_value(&*item).unwrap_or_default();
     hide_value(secrets, &mut json, Shape::Item);
     match serde_json::from_value(json) {
@@ -1351,5 +1391,66 @@ mod answered_secrets_tests {
                 "input": {"text": "pin[redacted]"}
             })
         );
+    }
+
+    /// A command is cut before it reaches the filter: the start of an answer at the cut is hidden.
+    #[test]
+    fn an_answer_cut_off_by_a_summary_is_hidden() {
+        let known = answered(json!(["abcdef", "first line\nsecond \"line\""]));
+        let long = format!("{} abcdef tail", "x".repeat(193));
+        let mut started = command(&crate::items::summary_line(&long), "");
+        assert!(
+            matches!(&started.body, TurnItemBody::CommandExecution { input, .. }
+            if input.ends_with(" abcde…"))
+        );
+        started.title = Some("use first line…".into());
+        for event in [
+            EngineEvent::ItemStarted {
+                turn_id: "t".into(),
+                item: Box::new(started.clone()),
+            },
+            EngineEvent::ItemCompleted {
+                turn_id: "t".into(),
+                item: Box::new(started.clone()),
+                locator: None,
+            },
+        ] {
+            let events = known.hide(event);
+            let [EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. }] =
+                events.as_slice()
+            else {
+                unreachable!()
+            };
+            let TurnItemBody::CommandExecution { input, .. } = &item.body else {
+                unreachable!()
+            };
+            assert!(input.ends_with("x [redacted]…"), "{input}");
+            assert_eq!(item.title.as_deref(), Some("use [redacted]…"));
+        }
+        // As a JSON text repeats it, and an ordinary cut stays.
+        let mut text = r#"{"note":"first line\nsecond \"line\""} and more…"#.to_owned();
+        hide_text(&known.all(), &mut text);
+        assert_eq!(text, r#"{"note":"[redacted]"} and more…"#);
+    }
+
+    /// The compact metadata copies numbers and ids out of the output.
+    #[test]
+    fn compact_metadata_that_repeats_an_answer_is_dropped() {
+        for (count, kept) in [(42, false), (7, true)] {
+            let item: TurnItem = serde_json::from_value(json!({
+                "id": "tool-1", "threadId": "t", "runId": null, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": null, "updatedAt": "2026-12-26T00:00:00.000Z",
+                "type": "dynamic_tool", "toolName": "link", "input": {},
+                "outputMeta": {"linkedCount": count}
+            }))
+            .unwrap();
+            let hidden = answered(json!("42")).hide_in_item(item);
+            let TurnItemBody::DynamicTool { output_meta, .. } = &hidden.body else {
+                unreachable!()
+            };
+            assert_eq!(output_meta.is_some(), kept, "{count}");
+        }
     }
 }

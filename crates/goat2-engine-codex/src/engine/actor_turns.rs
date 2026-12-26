@@ -713,6 +713,8 @@ impl Actor {
                 subagent_thread,
             },
         );
+        // Cut without a mark, so the answers go first.
+        let item = self.answered_secrets.hide_in_item(item);
         let summary = approvals::summary(&item);
         self.emit(match in_turn {
             Some(turn_id) => EngineEvent::RequestOpened {

@@ -763,6 +763,11 @@ impl Actor {
     fn steer_settings_mismatch(&self) -> Option<String> {
         let owned = self.owned.as_ref()?;
         let configured = self.configured_settings.as_ref()?;
+        if self.turn_settings_in_flight > 0 {
+            return Some(
+                "Codex has not answered a settings change of this turn yet, so this message must wait for the next turn.".into(),
+            );
+        }
         let active = owned
             .active_settings
             .as_ref()

@@ -315,7 +315,8 @@ impl Actor {
             }
             Command::ReadSubagentDetail { item_id, reply } => {
                 let detail = self.subagents.detail_for_item(&item_id, &|text| {
-                    self.output_redaction.scrub_output_text(text)
+                    let text = self.output_redaction.scrub_output_text(text);
+                    self.answered_secrets.hide_in_text(text)
                 });
                 let _ = reply.send(detail);
             }
