@@ -61,7 +61,11 @@ impl Translator {
         let (name, parent) = (tool.name.clone(), tool.parent.clone());
         let body = tool_body(&name, &tool.args);
         let status = TurnItemStatus::Running;
-        let item = self.item(turn, id, status, Some(name), body, parent.as_deref());
+        let mut item = self.item(turn, id, status, Some(name), body, parent.as_deref());
+        self.redaction.scrub_turn_item(&mut item);
+        if let TurnItemBody::DynamicTool { tool_name, .. } = &mut item.body {
+            self.redaction.scrub_opt_string(tool_name);
+        }
         if let Some(tool) = self.tools.get_mut(id) {
             tool.shown = item.started_at.clone().map(|at| (item.ordinal, at));
         }

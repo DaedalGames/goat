@@ -125,6 +125,36 @@ async fn every_tool_is_a_running_item_from_its_start() {
     handle.session.shutdown().await;
 }
 
+/// A running item goes to everyone who watches the thread, without the pass a stored item gets.
+#[tokio::test]
+async fn a_running_item_shows_no_credential_the_shared_rules_know() {
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let records = [
+        start(
+            "a",
+            "bash",
+            json!({"command":format!("GITHUB_TOKEN={secret} gh pr list")}),
+        ),
+        start(
+            "b",
+            "mcp__db__open",
+            json!({"password":"hunter2-hunter2","nested":[{"token":secret}]}),
+        ),
+        start("c", "edit", json!({"path":format!("{secret}.txt")})),
+        start("d", &format!("mcp__{TOKEN}__x"), json!({})),
+        settled(),
+    ];
+    let (_host, handle, events) = play(PiProfile::Pi, &records).await;
+    let items = started(&events);
+    assert_eq!(items.len(), 4);
+    let bodies: Vec<_> = items.iter().map(|item| (&item.title, &item.body)).collect();
+    let shown = format!("{bodies:?}");
+    for private in [secret, "hunter2", TOKEN] {
+        assert!(!shown.contains(private), "{shown}");
+    }
+    handle.session.shutdown().await;
+}
+
 #[tokio::test]
 async fn each_provider_retry_is_told_while_it_waits_and_settled_at_the_end() {
     let retry = |attempt: u32| {

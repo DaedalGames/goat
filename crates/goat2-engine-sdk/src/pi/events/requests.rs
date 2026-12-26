@@ -275,8 +275,9 @@ impl Translator {
             .filter(|tool| tool.active && tool.name == "ask_user_question")
             .find_map(|tool| super::super::dialog::recognize(id, event, &tool.args))
     }
-    /// The runs of a status snapshot. A run it no longer lists is over when the snapshot is
-    /// whole: the extension forgets a run some time after its end, or with its session.
+    /// The runs of a status snapshot. The extension lists a run before the call that starts it ends
+    /// and forgets it some time after the run's end, so a run whose call ended is over once a whole
+    /// snapshot leaves it out.
     pub(super) fn async_status(
         &mut self,
         out: &mut Vec<EngineEvent>,
@@ -284,29 +285,31 @@ impl Translator {
         runs: Vec<Value>,
         whole: bool,
     ) {
+        const MAX_LISTED: usize = 1024;
         self.async_latest = runs;
-        self.async_snapshot(out, turn);
-        if !whole {
-            return;
+        self.async_whole = whole;
+        if self.async_listed.len() >= MAX_LISTED {
+            self.async_listed.clear();
         }
-        let listed: Vec<&str> = self
-            .async_latest
-            .iter()
-            .filter_map(|r| s(r, "id"))
-            .collect();
-        let gone: Vec<String> = self
-            .async_listed
-            .iter()
-            .filter(|id| !listed.contains(&id.as_str()))
-            .cloned()
-            .collect();
+        let ids = self.async_latest.iter().filter_map(|run| s(run, "id"));
+        self.async_listed.extend(ids.map(str::to_owned));
+        self.async_snapshot(out, turn);
+        let gone: Vec<String> = self.async_tools.keys().cloned().collect();
+        let gone = gone.into_iter().filter(|id| self.async_run_gone(id));
+        let gone: Vec<String> = gone.collect();
         for run in gone {
             self.end_async_run(out, &run, "interrupted");
         }
     }
+    fn async_run_gone(&self, run_id: &str) -> bool {
+        self.async_whole
+            && !self
+                .async_latest
+                .iter()
+                .any(|run| s(run, "id") == Some(run_id))
+    }
     /// Settle the children of a run whose own end was not reported, and forget the run.
     fn end_async_run(&mut self, out: &mut Vec<EngineEvent>, run_id: &str, status: &str) {
-        self.async_listed.remove(run_id);
         let Some((tool, turn)) = self.async_tools.remove(run_id) else {
             return;
         };
@@ -332,7 +335,6 @@ impl Translator {
             let Some((tool, turn)) = self.async_tools.get(run_id).cloned() else {
                 continue;
             };
-            self.async_listed.insert(run_id.to_owned());
             let mut unsettled = false;
             if let Some(children) = run.get("children").and_then(Value::as_array) {
                 for child in children.iter().take(256) {
@@ -402,6 +404,8 @@ impl Translator {
         if results.is_empty()
             && let Some(id) = result.pointer("/details/asyncId").and_then(Value::as_str)
             && self.async_tools.len() < 128
+            // Not one that came and went while its call still ran.
+            && !(self.async_listed.contains(id) && self.async_run_gone(id))
         {
             self.async_tools
                 .entry(id.to_owned())

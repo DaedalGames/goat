@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::event_redaction::EngineRedaction;
 use goat2_contracts::{
     ContentStreamKind, EngineItemLocator, ItemId, MessageId, NativeItemRef, NativeRefStrength,
     ProviderRetry, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
-use goat2_engine_api::{EngineEvent, ToolRedaction};
+use goat2_engine_api::EngineEvent;
 use serde_json::Value;
 
 struct Stream {
@@ -39,8 +40,9 @@ pub(super) struct Translator {
     driver: &'static str,
     provider_instance_id: String,
     secrets: Vec<String>,
-    /// The same secrets with the shared rules, for text only a person who asks for it reads.
-    redaction: ToolRedaction,
+    /// The same secrets with the shared rules, for what no later pass redacts: a running item and
+    /// a subagent's steps.
+    redaction: EngineRedaction,
     /// The session's folder and the home folder, for the paths of the engine's file tools.
     folders: Option<(PathBuf, Option<PathBuf>)>,
     pending_deltas: HashMap<ItemId, PendingDelta>,
@@ -60,8 +62,10 @@ pub(super) struct Translator {
     retry: Option<(ProviderRetry, String)>,
     /// Runs that go on after the call that started them, with that call and its turn.
     async_tools: HashMap<String, (String, String)>,
-    /// Those a status snapshot has listed. One missing from a later whole snapshot is over.
+    /// Runs a status snapshot has listed, whether or not their call has ended yet.
     async_listed: HashSet<String>,
+    /// The latest snapshot named every run there is.
+    async_whole: bool,
     details: subagent_detail::SubagentDetails,
     async_latest: Vec<Value>,
     async_emitted: HashMap<(String, String), (String, String, String)>,
@@ -314,7 +318,7 @@ impl Translator {
             driver,
             provider_instance_id,
             secrets: Vec::new(),
-            redaction: ToolRedaction::default(),
+            redaction: EngineRedaction::default(),
             folders: None,
             pending_deltas: HashMap::new(),
             ordinal: 0,
@@ -332,6 +336,7 @@ impl Translator {
             retry: None,
             async_tools: HashMap::new(),
             async_listed: HashSet::new(),
+            async_whole: false,
             details: Default::default(),
             async_latest: Vec::new(),
             async_emitted: HashMap::new(),
@@ -353,7 +358,7 @@ impl Translator {
         needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup();
         self.redaction =
-            ToolRedaction::default().with_extra_secrets(needles.iter().map(String::as_str));
+            EngineRedaction::default().with_extra_secrets(needles.iter().map(String::as_str));
         self.secrets = needles;
         self
     }

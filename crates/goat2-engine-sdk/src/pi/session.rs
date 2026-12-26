@@ -469,7 +469,8 @@ impl Shared {
     }
     /// End the turn as failed: settle unread steers first, then report the failure.
     fn fail_turn(&mut self, turn: &str, reason: &str, tx: &mpsc::UnboundedSender<EngineEvent>) {
-        if self.saw_activity {
+        // Activity that settled before the refusal has nothing left to end.
+        if self.saw_activity && self.settled.is_none() {
             self.unowned = true;
         }
         self.translator.fail(reason);

@@ -3,13 +3,14 @@
 //!
 //! [EngineSession::read_subagent_detail]: goat2_engine_api::EngineSession::read_subagent_detail
 use super::{Translator, content, s};
+use crate::event_redaction::EngineRedaction;
 use goat2_contracts::{
     IsoDateTime, SubagentActivity, SubagentStep, SubagentStepKind,
     limits::{
         SUBAGENT_ACTIVITY_MAX_BYTES, SUBAGENT_STEP_TEXT_MAX_UTF16, TOOL_OUTPUT_TRUNCATED_MARKER,
     },
 };
-use goat2_engine_api::{SubagentDetail, ToolRedaction, time::rfc3339_ms};
+use goat2_engine_api::{SubagentDetail, time::rfc3339_ms};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
@@ -80,7 +81,7 @@ impl SubagentDetails {
         entry: &Value,
         finished: bool,
         text: &str,
-        redaction: &ToolRedaction,
+        redaction: &EngineRedaction,
     ) {
         let agent = self.agent(item_id);
         match entry.get("messages").and_then(Value::as_array) {
@@ -113,7 +114,7 @@ impl SubagentDetails {
     }
 
     /// One child of an asynchronous run, as its status snapshot lists it.
-    pub(super) fn listed(&mut self, item_id: &str, node: &Value, redaction: &ToolRedaction) {
+    pub(super) fn listed(&mut self, item_id: &str, node: &Value, redaction: &EngineRedaction) {
         let agent = self.agent(item_id);
         agent.at(&node["activity"], node, redaction);
         agent.model_name(node, redaction);
@@ -141,13 +142,13 @@ impl SubagentDetails {
 }
 
 impl Agent {
-    fn model_name(&mut self, source: &Value, redaction: &ToolRedaction) {
+    fn model_name(&mut self, source: &Value, redaction: &EngineRedaction) {
         let name = s(source, "model").and_then(|raw| one_line_name(&redaction.scrub_text(raw)));
         self.model = name.or(self.model.take());
     }
 
     /// The tool the child runs now and its own progress text, a step each time one of them changes.
-    fn at(&mut self, tool: &Value, text: &Value, redaction: &ToolRedaction) {
+    fn at(&mut self, tool: &Value, text: &Value, redaction: &EngineRedaction) {
         let tool = s(tool, "currentTool").and_then(|raw| tool_name(raw, redaction));
         let progress = s(text, "progressText")
             .map(str::trim)
@@ -208,12 +209,12 @@ fn step(kind: SubagentStepKind) -> SubagentStep {
     }
 }
 
-fn tool_name(raw: &str, redaction: &ToolRedaction) -> Option<String> {
+fn tool_name(raw: &str, redaction: &EngineRedaction) -> Option<String> {
     one_line_name(&redaction.scrub_text(raw))
 }
 
 /// A message of the child as a step. A model's error text is left out, as on the subagent's item.
-fn message_step(message: &Value, redaction: &ToolRedaction) -> Option<SubagentStep> {
+fn message_step(message: &Value, redaction: &EngineRedaction) -> Option<SubagentStep> {
     let kind = match s(message, "role")? {
         "user" => SubagentStepKind::Input,
         "assistant" => SubagentStepKind::Model,

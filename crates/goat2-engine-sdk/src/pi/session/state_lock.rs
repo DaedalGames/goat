@@ -61,3 +61,7 @@ impl Shared {
                 || self.translator.has_async_runs())
     }
 }
+
+#[cfg(test)]
+#[path = "state_lock_tests.rs"]
+mod tests;

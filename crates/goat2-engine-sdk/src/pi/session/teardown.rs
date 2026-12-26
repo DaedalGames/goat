@@ -55,7 +55,10 @@ impl PiSession {
                     .await
                     .is_err()
                 {
-                    process.kill_group();
+                    // An empty group's id can belong to someone else by now.
+                    if process.group_alive() {
+                        process.kill_group();
+                    }
                     // Reaps what the kill ended.
                     process.terminate_group().await;
                 }

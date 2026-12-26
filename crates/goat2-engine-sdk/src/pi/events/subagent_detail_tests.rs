@@ -14,7 +14,7 @@ fn read(details: &SubagentDetails, id: &str) -> SubagentDetail {
 
 #[test]
 fn steps_stay_within_the_contract_and_keep_the_newest() {
-    let redaction = ToolRedaction::default();
+    let redaction = EngineRedaction::default();
     let mut details = SubagentDetails::default();
     let long = "é".repeat(SUBAGENT_STEP_TEXT_MAX_UTF16 + 1);
     let messages: Vec<Value> = (0..MAX_STEPS + 9)
@@ -38,7 +38,7 @@ fn steps_stay_within_the_contract_and_keep_the_newest() {
 #[test]
 fn a_secret_is_redacted_before_a_text_is_cut() {
     let secret = "exact-session-secret";
-    let redaction = ToolRedaction::default().with_extra_secrets([secret]);
+    let redaction = EngineRedaction::default().with_extra_secrets([secret]);
     let mut details = SubagentDetails::default();
     let marker = TOOL_OUTPUT_TRUNCATED_MARKER.encode_utf16().count();
     let before = "x".repeat(SUBAGENT_STEP_TEXT_MAX_UTF16 - marker - 6);
@@ -50,7 +50,7 @@ fn a_secret_is_redacted_before_a_text_is_cut() {
 
 #[test]
 fn a_new_attempt_starts_over_and_a_last_update_without_messages_does_not() {
-    let redaction = ToolRedaction::default();
+    let redaction = EngineRedaction::default();
     let mut details = SubagentDetails::default();
     let say = |text: &str| json!({"role":"assistant","content":text});
     let first = json!({"messages":[say("one"), say("two")]});
@@ -66,7 +66,7 @@ fn a_new_attempt_starts_over_and_a_last_update_without_messages_does_not() {
 
 #[test]
 fn the_oldest_finished_subagent_makes_room() {
-    let redaction = ToolRedaction::default();
+    let redaction = EngineRedaction::default();
     let mut details = SubagentDetails::default();
     let entry = json!({"messages":[{"role":"user","content":"go"}]});
     for n in 0..MAX_AGENTS {
@@ -88,24 +88,38 @@ fn a_run_a_whole_snapshot_no_longer_lists_is_over() {
         json!({"type":"extension_ui_request","method":"setWidget","widgetKey":"subagent-async","widgetLines":lines})
     };
     let running = json!({"runs":[{"id":"run","state":"running","children":[{"id":"c","kind":"step","agent":"worker","state":"running"}]}]});
-    let cases = [
+    let ended = json!({"type":"tool_execution_end","toolCallId":"sub","toolName":"subagent","result":{"details":{"results":[],"asyncId":"run"}}});
+    let interrupted = |events: &[EngineEvent]| {
+        events.iter().any(|event| {
+            matches!(event, EngineEvent::ItemCompleted { item, .. }
+                if item.status == goat2_contracts::TurnItemStatus::Interrupted)
+        })
+    };
+    let cut_short = json!({"runs":[],"omitted":{"runs":1}});
+    for (last, still_running) in [
         (widget(None), false),
         (widget(Some(json!({"runs":[]}))), false),
-        (widget(Some(json!({"runs":[],"omitted":{"runs":1}}))), true),
-    ];
-    for (last, still_running) in cases {
+        (widget(Some(cut_short)), true),
+    ] {
         let mut t = translator();
-        // An empty widget before the run was ever listed says nothing about it.
-        t.translate(&json!({"type":"tool_execution_end","toolCallId":"sub","toolName":"subagent","result":{"details":{"results":[],"asyncId":"run"}}}), "turn");
+        // What was listed before the run started says nothing about it.
         t.translate(&widget(None), "turn");
+        t.translate(&ended, "turn");
         assert!(t.has_async_runs());
         t.translate(&widget(Some(running.clone())), "turn");
         let events = t.translate(&last, "turn");
         assert_eq!(t.has_async_runs(), still_running, "{last}");
-        let ended = events.iter().any(|event| {
-            matches!(event, EngineEvent::ItemCompleted { item, .. }
-                if item.status == goat2_contracts::TurnItemStatus::Interrupted)
-        });
-        assert_eq!(ended, !still_running, "{events:?}");
+        assert_eq!(interrupted(&events), !still_running, "{events:?}");
     }
+
+    // A run that ended before it was ever listed, and one that came and went during its own call.
+    let mut t = translator();
+    t.translate(&ended, "turn");
+    t.translate(&widget(None), "turn");
+    assert!(!t.has_async_runs());
+    let mut t = translator();
+    t.translate(&widget(Some(running)), "turn");
+    t.translate(&widget(None), "turn");
+    t.translate(&ended, "turn");
+    assert!(!t.has_async_runs());
 }

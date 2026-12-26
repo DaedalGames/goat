@@ -255,10 +255,6 @@ impl Translator {
                     stream_kind,
                     text,
                 } => self.push_delta_event(turn_id, item_id, Some(stream_kind), text, &mut out),
-                EngineEvent::ItemStarted { turn_id, mut item } => {
-                    self.redact_turn_item(&mut item);
-                    out.push(EngineEvent::ItemStarted { turn_id, item });
-                }
                 EngineEvent::ProviderRetry {
                     turn_id,
                     mut failure,

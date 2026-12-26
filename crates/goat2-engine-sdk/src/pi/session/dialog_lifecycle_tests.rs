@@ -489,7 +489,7 @@ async fn cached_mhc_permission_is_answered_allow_once_without_a_request() {
     session.shutdown().await;
 }
 
-fn test_session() -> (PiSession, mpsc::UnboundedReceiver<Inbound>) {
+pub(super) fn test_session() -> (PiSession, mpsc::UnboundedReceiver<Inbound>) {
     let (session, outbound, _) = test_session_with_events();
     (session, outbound)
 }
@@ -602,7 +602,7 @@ fn test_session_with_launch(
 }
 
 /// Waits until the pump has handled every record sent before this call.
-async fn pumped(session: &PiSession, in_tx: &mpsc::UnboundedSender<Inbound>) {
+pub(super) async fn pumped(session: &PiSession, in_tx: &mpsc::UnboundedSender<Inbound>) {
     let (barrier_tx, barrier_rx) = oneshot::channel();
     session
         .shared
