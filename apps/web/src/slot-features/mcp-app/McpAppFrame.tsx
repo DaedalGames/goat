@@ -536,7 +536,13 @@ export function McpAppFrame(props: McpAppFrameProps) {
                 if (disposed || bridgeRef.current.instanceKey !== requestInstanceKey) {
                   return;
                 }
-                window.open(safeUrl, "_blank", "noopener,noreferrer");
+                // The desktop shell denies every window.open, so an approved link goes over its IPC bridge.
+                const openExternal = window.goat2Desktop?.openExternal;
+                if (typeof openExternal === "function") {
+                  void openExternal(safeUrl).catch(() => undefined);
+                } else {
+                  window.open(safeUrl, "_blank", "noopener,noreferrer");
+                }
                 respond({});
               },
               () => {

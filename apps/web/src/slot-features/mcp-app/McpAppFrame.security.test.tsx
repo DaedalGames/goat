@@ -180,4 +180,66 @@ describe("P1-7 + P2-9: McpAppFrame ui/open-link consent, strict allow policy, an
       unsub();
     }
   });
+
+  it("ui/open-link on desktop reaches the openExternal bridge only after approval and never window.open", async () => {
+    const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
+    const openExternal = vi.fn(async (_url: string) => true);
+    const desktopWindow = window as { goat2Desktop?: unknown };
+    const previousDesktop = desktopWindow.goat2Desktop;
+    desktopWindow.goat2Desktop = { openExternal };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+      if (previousDesktop === undefined) delete desktopWindow.goat2Desktop;
+      else desktopWindow.goat2Desktop = previousDesktop;
+    };
+
+    act(() => {
+      root.render(createElement(McpAppFrame, { title: "Link App", src: "https://app.example.com/view" }));
+    });
+    const iframe = host.querySelector<HTMLIFrameElement>("iframe")!;
+    iframe.tabIndex = 0;
+    iframe.focus();
+    const replies: unknown[] = [];
+    const fakeWin = { postMessage: (message: unknown) => replies.push(message) } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
+
+    const callsWhileAsking: number[] = [];
+    const decisions = [false, true];
+    const unsub = subscribeConfirmDialogHost(() => {
+      if (readConfirmDialogState().status !== "confirming") return;
+      callsWhileAsking.push(openExternal.mock.calls.length);
+      respondToConfirmDialog(decisions.shift() ?? false);
+      completeConfirmDialogClose();
+    });
+    const send = async (id: number, url: string) => {
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { jsonrpc: "2.0", id, method: "ui/open-link", params: { url } },
+            origin: "https://app.example.com",
+            source: fakeWin,
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    try {
+      await send(1, "https://example.com/declined");
+      expect(replies.at(-1)).toMatchObject({ id: 1, error: { code: -32000 } });
+      expect(openExternal).not.toHaveBeenCalled();
+
+      await send(2, "https://example.com/approved");
+      expect(callsWhileAsking).toEqual([0, 0]);
+      expect(openExternal.mock.calls).toEqual([["https://example.com/approved"]]);
+      expect(replies.at(-1)).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
+      expect(windowOpen).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  });
 });
