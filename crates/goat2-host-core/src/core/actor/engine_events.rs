@@ -125,6 +125,10 @@ impl Actor {
                     && is_terminal(item.status.clone())
                 {
                     self.end_live_work(subagent_id);
+                    let children = self.end_child_rows(subagent_id, Some(&item.id));
+                    if !children.is_empty() {
+                        self.append_async(children).await;
+                    }
                 }
                 // A subagent's finished item ends its hold on its turn and on the engine, also
                 // when the item itself cannot be filed.
@@ -732,8 +736,15 @@ impl Actor {
     pub(super) fn prune_ended_subagents(&mut self) {
         let grace = self.host.inner.opts.subagent_item_grace;
         let now = Instant::now();
-        self.live_subagents
-            .retain(|_, s| s.ended.is_none_or(|t| now.duration_since(t) < grace));
+        let mut forgotten = Vec::new();
+        self.live_subagents.retain(|id, s| {
+            let keep = s.ended.is_none_or(|t| now.duration_since(t) < grace);
+            if !keep {
+                forgotten.push(id.clone());
+            }
+            keep
+        });
+        self.end_forgotten_rows(&forgotten);
     }
 
     /// An accepted steer the engine later cancelled (owner 2026-11-29, a deliberate difference

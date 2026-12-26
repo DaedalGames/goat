@@ -121,15 +121,16 @@ impl Host {
     }
 
     /// `work` as it may leave the host now: a value registered after the text arrived is replaced
-    /// too. Call it under the publication guard, held until the work is sent.
-    fn redacted_work(&self, work: &Arc<ThreadLiveWork>) -> Arc<ThreadLiveWork> {
+    /// too, and only then are the texts cut to their limits, so no part of one is left where a text
+    /// ends. Call it under the publication guard, held until the work is sent.
+    fn outgoing_work(&self, work: &ThreadLiveWork) -> Arc<ThreadLiveWork> {
         let approvals = self.inner.secrets.approval_values();
-        if approvals.is_empty() {
-            return Arc::clone(work);
-        }
-        let mut work = ThreadLiveWork::clone(work);
+        let mut work = work.clone();
         for item in &mut work.items {
-            item.for_each_text(|text| *text = approvals.redact(text));
+            if !approvals.is_empty() {
+                item.for_each_text(|text| *text = approvals.redact(text));
+            }
+            item.normalize();
         }
         Arc::new(work)
     }
@@ -141,7 +142,7 @@ impl Host {
             let live = self.inner.live.lock().expect("live");
             live.get(id)?.live_work.running().cloned()
         };
-        latest.map(|work| self.redacted_work(&work))
+        latest.map(|work| self.outgoing_work(&work))
     }
 
     pub(super) fn native_task(&self, id: &ThreadId, task_id: &str) -> NativeTaskState {
@@ -156,7 +157,7 @@ impl Host {
         }
     }
 
-    /// `items` (normalized, in start order) is all native work of `id` that runs now. `ended` names
+    /// `items` (redacted, with whole texts, in start order) is all native work of `id` that runs now. `ended` names
     /// tasks the engine reported the end of since the last call.
     pub(super) fn publish_live_work(
         &self,
@@ -208,7 +209,7 @@ impl Host {
         feed.sent_at = Some(Instant::now());
         let _ = entry
             .tx
-            .send(ThreadLive::LiveWork(self.redacted_work(&latest)));
+            .send(ThreadLive::LiveWork(self.outgoing_work(&latest)));
         None
     }
 }

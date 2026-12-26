@@ -192,7 +192,7 @@ impl Fixture {
 
     fn stored(&self, item: &str) -> Option<TurnItem> {
         let lines = self.host.inner.store.read_after(&self.thread, 0).unwrap();
-        lines.into_iter().find_map(|line| match line.event {
+        lines.into_iter().rev().find_map(|line| match line.event {
             LogEvent::ItemCompleted(done) if done.item.id.as_str() == item => Some(done.item),
             _ => None,
         })
@@ -396,6 +396,47 @@ async fn work_kept_past_its_turn_is_stored_when_the_session_ends() {
 }
 
 #[tokio::test]
+async fn a_row_whose_end_was_reported_keeps_that_end() {
+    let f = Fixture::idle().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    until("the work", || f.shown() == ["sub"]).await;
+    f.update("sub", TurnItemStatus::Completed, None);
+    until("the reported end", || f.shown().is_empty()).await;
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    until("the stored row", || f.stored("item-sub").is_some()).await;
+    assert_eq!(
+        f.stored("item-sub").unwrap().status,
+        TurnItemStatus::Completed
+    );
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_part_of_a_later_value_is_left_where_a_text_is_cut() {
+    let f = Fixture::idle().await;
+    let secret = "zq-later-registered-value-0123456789";
+    let title = format!("{}{secret}", "x".repeat(190));
+    f.emit(EngineEvent::SubagentUpdate {
+        turn_id: Some(f.turn.clone()),
+        subagent_id: "sub".into(),
+        status: TurnItemStatus::Running,
+        title: Some(title),
+        progress: None,
+        detail: None,
+    });
+    let shown = || f.host.live_work(&f.thread)?.items[0].title.clone();
+    until("the title", || shown().is_some()).await;
+    // It is cut inside the value, which nobody knows to be one yet.
+    assert!(shown().unwrap().contains("zq-later") && !shown().unwrap().contains(secret));
+    let approvals = f.host.inner.secrets.approval_values();
+    let _registration = approvals.register(secret).unwrap();
+    assert!(!shown().unwrap().contains("zq-"));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_end_of_a_later_run_leaves_the_rows_of_work_still_running() {
     let f = Fixture::idle().await;
     f.start(f.item("sub", TurnItemStatus::Running));
@@ -422,9 +463,16 @@ async fn the_end_of_a_later_run_leaves_the_rows_of_work_still_running() {
     until("the later run's own row", || rows().len() == 3).await;
     f.finish().await;
     assert_eq!(rows(), ["item-child", "item-sub"]);
-    f.complete(f.item("child", TurnItemStatus::Completed));
+    // The end of the subagent ends the row it left open, and a late result still replaces that.
     f.complete(f.item("sub", TurnItemStatus::Completed));
     until("the end of the rows", || rows().is_empty()).await;
+    let status = |id: &str| f.stored(id).map(|item| item.status);
+    assert_eq!(status("item-child"), Some(TurnItemStatus::Interrupted));
+    f.complete(f.item("child", TurnItemStatus::Completed));
+    until("the late result", || {
+        status("item-child") == Some(TurnItemStatus::Completed)
+    })
+    .await;
     f.host.shutdown().await;
 }
 

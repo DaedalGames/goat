@@ -145,7 +145,8 @@ pub struct ThreadLiveWork {
 }
 
 impl ThreadLiveWork {
-    /// The frame for `items` (normalized, in start order) within its bounds.
+    /// The frame for `items` (in start order, their agents counted) within the bounds of its lists.
+    /// [LiveWorkItem::normalize] applies those of the texts.
     pub fn bounded(revision: u64, mut items: Vec<LiveWorkItem>) -> Self {
         let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
         items.truncate(LIVE_WORK_ITEMS_MAX);

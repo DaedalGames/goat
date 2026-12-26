@@ -13,6 +13,9 @@ use super::*;
 
 /// Most running tasks kept for one thread. Later ones still protect the engine but are not shown.
 const LIVE_WORK_KEPT: usize = 1024;
+/// Characters kept of one text of a running task: well past what a frame shows, so a value registered
+/// later is still recognised whole where the shown part ends.
+const LIVE_TEXT_KEPT: usize = 16 * 1024;
 /// UTF-16 units of a task id, as a native `stop_agents` target bounds it. Work under a longer one
 /// could not be addressed, so it is not shown.
 const TASK_ID_MAX_UTF16: usize = 256;
@@ -126,6 +129,12 @@ impl Actor {
             Phase::Running(run) if !run.turn_id.is_empty() => Some(run.turn_id.clone()),
             _ => None,
         };
+        for row in &mut self.background_rows {
+            if matches!(&row.body, TurnItemBody::Subagent { subagent_id: id, .. } if *id == subagent_id)
+            {
+                row.status = status.clone();
+            }
+        }
         if is_terminal(status.clone()) {
             self.end_live_work(&subagent_id);
             // Ended, but its finished item comes separately: keep its origin and the
@@ -223,8 +232,13 @@ impl Actor {
             work.kind = LiveWorkKind::Workflow;
             workflow.limit_lists();
         }
-        work.for_each_text(|text| self.host.clean_live_text(text));
-        work.normalize();
+        // Cut to its limits only as it leaves the host ([Host::outgoing_work]).
+        work.for_each_text(|text| {
+            if let Some((end, _)) = text.char_indices().nth(LIVE_TEXT_KEPT) {
+                text.truncate(end);
+            }
+            self.host.clean_live_text(text);
+        });
         if before.as_ref() == Some(&work) {
             return;
         }
@@ -293,10 +307,9 @@ impl Actor {
             if self.live_subagents.get(subagent_id).is_some_and(|known| known.ended.is_none()))
     }
 
-    /// The session is gone: the rows of its work outside a turn end as interrupted, a workflow with
-    /// the last state it was shown in. The rows of the running turn are the turn's own end's.
+    /// The session is gone: the rows of its work outside a turn end. The rows of the running turn
+    /// are the turn's own end's.
     pub(super) fn cut_background_rows(&mut self) -> Vec<LogEvent> {
-        let now = crate::util::now_rfc3339();
         let mut rows = std::mem::take(&mut self.background_rows);
         let active = self.active_run_id();
         let started = std::mem::take(&mut self.turn_subagents);
@@ -305,32 +318,84 @@ impl Actor {
                 .into_iter()
                 .filter(|row| row.run_id != active && self.row_runs(row)),
         );
-        let cut = |mut item: TurnItem| {
-            if let TurnItemBody::Subagent {
-                subagent_id,
-                workflow,
-                ..
-            } = &mut item.body
-            {
-                let shown = self.live_work.iter().find(|w| w.task_id == *subagent_id);
-                if let Some(latest) = shown.and_then(|work| work.workflow.clone()) {
-                    *workflow = Some(latest);
-                }
-                if let Some(run) = workflow.as_mut().filter(|run| !run.status.is_terminal()) {
-                    run.status = WorkflowRunStatus::Interrupted;
-                }
-            }
-            // Values registered since the row arrived.
-            redact_approval_item(&self.host, &mut item);
-            self.host.clean_item_workflow(&mut item);
+        rows.into_iter()
+            .filter_map(|row| self.end_row(row))
+            .collect()
+    }
+
+    /// Native work ended: rows it started outside a turn and never completed end too, since no
+    /// other event would. The finished item of one that still comes replaces what is stored here.
+    pub(super) fn end_child_rows(
+        &mut self,
+        task_id: &str,
+        item_id: Option<&ItemId>,
+    ) -> Vec<LogEvent> {
+        let (gone, kept) = std::mem::take(&mut self.background_rows)
+            .into_iter()
+            .partition(|row| {
+                row.parent_item_id
+                    .as_ref()
+                    .is_some_and(|parent| Some(parent) == item_id || parent.as_str() == task_id)
+            });
+        self.background_rows = kept;
+        let gone: Vec<TurnItem> = gone;
+        gone.into_iter()
+            .filter_map(|row| self.end_row(row))
+            .collect()
+    }
+
+    /// Subagents whose finished item never came are forgotten: their rows end as the engine
+    /// reported.
+    pub(super) fn end_forgotten_rows(&mut self, tasks: &[String]) {
+        let mut events = Vec::new();
+        for task in tasks {
+            let of_task = |row: &TurnItem| matches!(&row.body, TurnItemBody::Subagent { subagent_id, .. } if subagent_id == task);
+            self.turn_subagents.retain(|row| !of_task(row));
+            let row = self.background_rows.iter().position(of_task);
+            let row = row.map(|at| self.background_rows.remove(at));
+            let id = row.as_ref().map(|row| row.id.clone());
+            events.extend(self.end_child_rows(task, id.as_ref()));
+            events.extend(row.and_then(|row| self.end_row(row)));
+        }
+        if !events.is_empty() {
+            self.append(events);
+        }
+    }
+
+    /// The stored end of a started row: as the engine reported it, else interrupted, a workflow
+    /// with the last state it was shown in.
+    fn end_row(&self, mut item: TurnItem) -> Option<LogEvent> {
+        if !is_terminal(item.status.clone()) {
             item.status = TurnItemStatus::Interrupted;
-            item.completed_at = Some(now.clone());
-            item.updated_at.clone_from(&now);
-            let run = item.run_id.clone()?;
-            let done = ItemCompleted::new(run, item, None);
-            Some(LogEvent::ItemCompleted(Box::new(done)))
-        };
-        rows.into_iter().filter_map(cut).collect()
+        }
+        if let TurnItemBody::Subagent {
+            subagent_id,
+            workflow,
+            ..
+        } = &mut item.body
+        {
+            let shown = self.live_work.iter().find(|w| w.task_id == *subagent_id);
+            if let Some(latest) = shown.and_then(|work| work.workflow.clone()) {
+                *workflow = Some(latest);
+            }
+            if let Some(run) = workflow.as_mut().filter(|run| !run.status.is_terminal()) {
+                run.status = match item.status {
+                    TurnItemStatus::Completed => WorkflowRunStatus::Completed,
+                    TurnItemStatus::Failed => WorkflowRunStatus::Failed,
+                    TurnItemStatus::Cancelled => WorkflowRunStatus::Cancelled,
+                    _ => WorkflowRunStatus::Interrupted,
+                };
+            }
+        }
+        // Values registered since the row arrived.
+        redact_approval_item(&self.host, &mut item);
+        self.host.clean_item_workflow(&mut item);
+        let now = crate::util::now_rfc3339();
+        item.completed_at = Some(now.clone());
+        item.updated_at = now;
+        let run = item.run_id.clone()?;
+        let done = ItemCompleted::new(run, item, None);
+        Some(LogEvent::ItemCompleted(Box::new(done)))
     }
 
     /// The session is gone, and its tasks with it.
