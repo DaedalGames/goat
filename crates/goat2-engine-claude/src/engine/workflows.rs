@@ -13,6 +13,9 @@ use super::*;
 /// How long the process is kept after a run ended, for the summary turn Claude then starts on its
 /// own. Monotonic, and it always runs out, so a CLI that starts none is not kept for good.
 pub(super) const WAKE_LEASE: Duration = Duration::from_secs(45);
+/// How long a run Claude's task list no longer names may still report its end: Claude can send an
+/// empty list before the closing notification. It counts as running until then.
+pub(super) const REPORT_GRACE: Duration = Duration::from_secs(45);
 /// Ended runs whose members, transcripts and resume handles stay readable.
 const MAX_FINISHED_WORKFLOWS: usize = 32;
 /// The end reason of a run whose Claude process went away under it.
@@ -57,6 +60,8 @@ pub(super) struct LiveWorkflow {
     pub(super) stopped_by_user: bool,
     pub(super) paused: bool,
     pub(super) seen_in_roster: bool,
+    /// Its closing report is overdue then ([REPORT_GRACE]).
+    pub(super) report_due: Option<tokio::time::Instant>,
     pub(super) process_ended: bool,
     pub(super) sent: Option<(TurnItemStatus, Option<String>)>,
     /// A hash of each member's last entry as Claude sent it, by place in the script.
@@ -85,6 +90,7 @@ impl LiveWorkflow {
             stopped_by_user: false,
             paused: false,
             seen_in_roster: false,
+            report_due: None,
             process_ended: false,
             sent: None,
             entries: HashMap::new(),
@@ -264,7 +270,10 @@ impl State {
             || !self.background_commands.is_empty()
             || !self.scheduled_tasks.is_empty()
             || !self.live_subagent_tasks.is_empty()
-            || !self.active_workflows.is_empty()
+            || self
+                .active_workflows
+                .values()
+                .any(|w| w.report_due.is_none_or(|due| tokio::time::Instant::now() < due))
             // A held wake is Claude's own turn after background work, and a lease waits for one.
             || self.wake.is_some()
             || self
@@ -282,6 +291,7 @@ impl State {
         self.workflow_commands.clear();
         self.user_stopped_tasks.clear();
         self.early_ends.clear();
+        self.report_watch = None;
         self.wake_lease = None;
         for workflow in &mut self.finished_workflows {
             workflow.process_ended = true;
@@ -421,6 +431,7 @@ impl Inner {
                 return true;
             }
             workflow.note(message);
+            workflow.report_due = None;
             match Self::reduce_workflow_frame(&mut workflow, subtype, message) {
                 Some(end) => {
                     self.finish_workflow(state, workflow, end, subtype == "task_notification")
@@ -608,10 +619,25 @@ impl Inner {
             }
             live.insert(id);
         }
+        let due = tokio::time::Instant::now() + REPORT_GRACE;
+        for (id, workflow) in &mut state.active_workflows {
+            if live.contains(id) {
+                workflow.report_due = None;
+            } else if workflow.seen_in_roster {
+                workflow.report_due.get_or_insert(due);
+            }
+        }
+    }
+
+    /// Ends every run whose closing report is overdue, and closes the row of one that ended without
+    /// its closing words.
+    pub(super) fn settle_overdue_workflows(&self, state: &mut State) {
+        let now = tokio::time::Instant::now();
+        let overdue = |w: &LiveWorkflow| w.report_due.is_some_and(|due| due <= now);
         let gone: Vec<String> = state
             .active_workflows
             .iter()
-            .filter(|(id, w)| w.seen_in_roster && !live.contains(*id))
+            .filter(|(_, w)| overdue(w))
             .map(|(id, _)| id.clone())
             .collect();
         for id in gone {
@@ -629,7 +655,44 @@ impl Inner {
                 self.finish_workflow(state, workflow, end, true);
             }
         }
-        self.complete_ended_workflow_items(state, |w| !live.contains(&w.task_id));
+        self.complete_ended_workflow_items(state, overdue);
+    }
+
+    /// Wakes the session when the next closing report is overdue, as Claude may send nothing more.
+    pub(super) fn watch_workflow_reports(self: &Arc<Self>, state: &mut State) {
+        let next = state
+            .active_workflows
+            .values()
+            .chain(state.finished_workflows.iter().filter(|w| w.call.is_some()))
+            .filter_map(|w| w.report_due)
+            .min();
+        let Some(due) = next else {
+            state.report_watch = None;
+            return;
+        };
+        // One that is already set for this time or earlier looks again when it fires.
+        if state.report_watch.is_some_and(|set| set <= due) {
+            return;
+        }
+        state.report_watch = Some(due);
+        let session = Arc::downgrade(self);
+        let generation = self.generation.load(Ordering::SeqCst);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            let Some(inner) = session.upgrade() else {
+                return;
+            };
+            let _gate = inner.frame_gate.lock();
+            let Ok(mut state) = inner.state.lock() else {
+                return;
+            };
+            if generation != inner.generation.load(Ordering::SeqCst) || state.exited {
+                return;
+            }
+            state.report_watch = None;
+            inner.settle_overdue_workflows(&mut state);
+            inner.watch_workflow_reports(&mut state);
+        });
     }
 
     fn complete_ended_workflow_items(
@@ -685,7 +748,10 @@ impl Inner {
         state.release_workflow_commands(&workflow.task_id);
         self.publish_workflow(&mut workflow);
         if reported {
+            workflow.report_due = None;
             self.complete_workflow_item(state, &mut workflow);
+        } else {
+            workflow.report_due = Some(tokio::time::Instant::now() + REPORT_GRACE);
         }
         if state.finished_workflows.len() >= MAX_FINISHED_WORKFLOWS
             && let Some(mut oldest) = state.finished_workflows.pop_front()

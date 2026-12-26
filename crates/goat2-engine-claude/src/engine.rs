@@ -354,6 +354,10 @@ struct State {
     flag_settings_unsupported: bool,
     /// A model or permission mode change got no answer while a workflow kept the process.
     controls_unconfirmed: bool,
+    /// `apply_flag_settings` got no answer: the live options may not be the recorded ones.
+    flags_unconfirmed: bool,
+    /// When the session looks for overdue workflow reports next.
+    report_watch: Option<tokio::time::Instant>,
     /// Ends of tasks Claude has not introduced yet, oldest first.
     early_ends: VecDeque<(String, Value)>,
     cli_facts: ClaudeCliFacts,
@@ -793,6 +797,8 @@ async fn start_session_parts_with_mode(
             wake_lease: None,
             flag_settings_unsupported: false,
             controls_unconfirmed: false,
+            flags_unconfirmed: false,
+            report_watch: None,
             early_ends: VecDeque::new(),
             cli_facts: ClaudeCliFacts::default(),
             subagent_traces: HashMap::new(),

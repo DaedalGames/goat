@@ -65,6 +65,23 @@ pub(super) fn flag_settings_change(
     Some(change)
 }
 
+/// Every live option as recorded, stated in full.
+fn recorded_flags(model: &CompiledModel, launch: &Map<String, Value>) -> Map<String, Value> {
+    let mut flags = Map::new();
+    flags.insert("effortLevel".into(), json!(model.effort));
+    for key in LIVE_FLAGS {
+        let recorded = model.settings.iter().rev().find(|(name, _)| name == key);
+        flags.insert(
+            key.into(),
+            match recorded {
+                Some((_, value)) => json!(value),
+                None => launch.get(key).cloned().unwrap_or(Value::Null),
+            },
+        );
+    }
+    flags
+}
+
 impl Inner {
     /// [flag_settings_change] for this session; None also when it cannot take live changes.
     pub(super) fn live_flag_change(
@@ -80,8 +97,8 @@ impl Inner {
         (change.is_empty() || live).then_some(change)
     }
 
-    /// Sends `change`. Never ends the process: an unanswered request leaves the recorded options
-    /// as they were, so the next change states the same keys again.
+    /// Sends `change`. Never ends the process: after an unanswered request the recorded options stay
+    /// as they were and are stated again before the next turn ([Self::restate_controls]).
     pub(super) async fn apply_flag_settings(
         &self,
         change: Map<String, Value>,
@@ -100,7 +117,14 @@ impl Inner {
                 }
                 Err(FlagSettingsError::Unsupported(error))
             }
-            Err(error) => Err(FlagSettingsError::NotApplied(error)),
+            Err(error) => {
+                if error.starts_with("Control request timeout")
+                    && let Ok(mut state) = self.state.lock()
+                {
+                    state.flags_unconfirmed = true;
+                }
+                Err(FlagSettingsError::NotApplied(error))
+            }
         }
     }
 
@@ -136,30 +160,51 @@ impl Inner {
         self.end_process(generation).await;
     }
 
-    /// States the recorded model and permission mode again after a change Claude did not confirm, so
-    /// no turn runs with one GOAT does not know of. Callers hold `stop_gate`.
+    /// States the recorded permission mode, model and options again after a change Claude did not
+    /// confirm, so no turn runs with one GOAT does not know of. Callers hold `stop_gate`.
     pub(super) async fn restate_controls(&self) -> Result<(), String> {
-        let (model, mode) = {
+        let (model, mode, controls, flags) = {
             let state = self.state.lock().map_err(|_| "state poisoned")?;
-            if !state.controls_unconfirmed {
-                return Ok(());
-            }
-            (state.model.api_model_id.clone(), state.permission_mode)
+            let flags = state
+                .flags_unconfirmed
+                .then(|| recorded_flags(&state.model, &state.launch_settings));
+            (
+                state.model.api_model_id.clone(),
+                state.permission_mode,
+                state.controls_unconfirmed,
+                flags,
+            )
         };
-        let mut requests = vec![json!({"subtype": "set_permission_mode", "mode": mode.as_str()})];
-        if !model.is_empty() {
-            requests.push(json!({"subtype": "set_model", "model": model}));
+        let mut requests = Vec::new();
+        if controls {
+            requests.push(json!({"subtype": "set_permission_mode", "mode": mode.as_str()}));
+            if !model.is_empty() {
+                requests.push(json!({"subtype": "set_model", "model": model}));
+            }
         }
+        let mut failed = None;
         for request in requests {
             if let Err(error) = self.control(request, self.options.control_timeout).await {
-                self.leave_unconfirmed().await;
-                return Err(format!(
-                    "Claude did not confirm its model and permission mode: {error}"
-                ));
+                failed = Some(error);
+                break;
             }
+        }
+        if failed.is_none()
+            && let Some(flags) = flags
+        {
+            // A CLI that does not know the request changed nothing.
+            if let Err(FlagSettingsError::NotApplied(error)) = self.apply_flag_settings(flags).await
+            {
+                failed = Some(error);
+            }
+        }
+        if let Some(error) = failed {
+            self.leave_unconfirmed().await;
+            return Err(format!("Claude did not confirm its settings: {error}"));
         }
         if let Ok(mut state) = self.state.lock() {
             state.controls_unconfirmed = false;
+            state.flags_unconfirmed = false;
         }
         Ok(())
     }

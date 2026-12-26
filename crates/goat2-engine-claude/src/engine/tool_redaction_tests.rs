@@ -78,6 +78,8 @@ pub(super) fn test_inner_with_events(
             wake_lease: None,
             flag_settings_unsupported: false,
             controls_unconfirmed: false,
+            flags_unconfirmed: false,
+            report_watch: None,
             early_ends: VecDeque::new(),
             cli_facts: ClaudeCliFacts::default(),
             subagent_traces: HashMap::new(),

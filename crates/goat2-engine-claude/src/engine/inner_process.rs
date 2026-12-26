@@ -451,6 +451,7 @@ impl Inner {
                     state.forget_process_work();
                     state.cli_facts = ClaudeCliFacts::default();
                     state.controls_unconfirmed = false;
+                    state.flags_unconfirmed = false;
                     state.stopping = false;
                     state.exit_hint = None;
                     true
@@ -698,6 +699,7 @@ impl Inner {
             Inbound::Message(message) => {
                 if let Ok(mut state) = self.state.lock() {
                     self.on_message(&mut state, &message);
+                    self.watch_workflow_reports(&mut state);
                 }
             }
         }
@@ -910,7 +912,8 @@ impl Inner {
     /// [Self::bump_generation], unless background work runs (then None, nothing changes).
     pub(super) fn bump_generation_unless_background(&self) -> Option<u64> {
         let _gate = self.frame_gate.lock();
-        let state = self.state.lock().ok()?;
+        let mut state = self.state.lock().ok()?;
+        self.settle_overdue_workflows(&mut state);
         if state.holds_background_work() {
             return None;
         }

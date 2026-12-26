@@ -3,7 +3,7 @@
 
 use super::flag_settings::flag_settings_change;
 use super::tool_redaction_tests::test_inner_with_events;
-use super::workflows::{WAKE_LEASE, parse_launch};
+use super::workflows::{REPORT_GRACE, WAKE_LEASE, parse_launch};
 use super::*;
 
 const RUN: &str = "wf-task";
@@ -421,26 +421,103 @@ fn frames_of_an_agent_inside_a_run_never_count_as_the_chats_subagents() {
     assert!(f.drain().is_empty());
 }
 
-#[test]
-fn a_run_missing_from_the_roster_is_over() {
+#[tokio::test(start_paused = true)]
+async fn a_run_missing_from_the_roster_ends_only_after_a_grace() {
+    let roster = |f: &Fixture, listed: bool| {
+        let tasks = if listed {
+            json!([{"task_id": RUN, "task_type": "local_workflow", "description": "Review"}])
+        } else {
+            json!([])
+        };
+        f.system("background_tasks_changed", json!({"tasks": tasks}));
+    };
+    let settle = |f: &Fixture| {
+        let mut state = f.inner.state.lock().unwrap();
+        f.inner.settle_overdue_workflows(&mut state);
+    };
+    let running = || {
+        let mut f = Fixture::new();
+        f.launch("/t");
+        f.end_turn();
+        // A roster from before the run was listed says nothing about it.
+        roster(&f, false);
+        assert!(f.session().workflows()[0].end_reason.is_none());
+        roster(&f, true);
+        f.drain();
+        f
+    };
+    // The empty list can come before the closing notification, which still decides.
+    let mut f = running();
+    roster(&f, false);
+    settle(&f);
+    assert!(f.busy() && f.drain().is_empty());
+    f.notify("completed");
+    assert_eq!(
+        completed_items(&f.drain())[0].status,
+        TurnItemStatus::Completed
+    );
+    assert!(f.busy(), "and the wake lease is armed");
+
+    // The same between a terminal update and its closing words.
+    let mut f = running();
+    f.system(
+        "task_updated",
+        json!({"task_id": RUN, "patch": {"status": "completed"}}),
+    );
+    roster(&f, false);
+    settle(&f);
+    assert!(completed_items(&f.drain()).is_empty());
+    tokio::time::advance(REPORT_GRACE).await;
+    settle(&f);
+    assert_eq!(
+        completed_items(&f.drain())[0].status,
+        TurnItemStatus::Completed
+    );
+
+    // Listed again, or heard of again: it runs.
+    let f = running();
+    roster(&f, false);
+    roster(&f, true);
+    tokio::time::advance(REPORT_GRACE).await;
+    assert!(f.busy());
+    roster(&f, false);
+    f.progress(json!([member(1, "a1", "start")]));
+    tokio::time::advance(REPORT_GRACE).await;
+    assert!(f.busy());
+
+    // Nothing more comes: it is over, also for a reopen that asks first.
+    let mut f = running();
+    roster(&f, false);
+    tokio::time::advance(REPORT_GRACE - Duration::from_millis(1)).await;
+    assert!(f.busy() && f.inner.bump_generation_unless_background().is_none());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(!f.busy());
+    assert!(f.inner.bump_generation_unless_background().is_some());
+    assert_eq!(
+        completed_items(&f.drain())[0].status,
+        TurnItemStatus::Interrupted
+    );
+    f.start_run();
+    assert!(!f.busy(), "a late start does not revive it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overdue_report_is_noticed_without_another_frame() {
     let mut f = Fixture::new();
     f.launch("/t");
     f.end_turn();
-    // A roster from before the run was listed says nothing about it.
-    f.system("background_tasks_changed", json!({"tasks": []}));
-    assert!(f.busy());
-    f.system(
-        "background_tasks_changed",
-        json!({"tasks": [
-        {"task_id": RUN, "task_type": "local_workflow", "description": "Review"}]}),
-    );
     f.drain();
-    f.system("background_tasks_changed", json!({"tasks": []}));
-    assert!(!f.busy());
-    let items = completed_items(&f.drain());
-    assert_eq!(items[0].status, TurnItemStatus::Interrupted);
-    f.start_run();
-    assert!(!f.busy(), "a late start does not revive it");
+    let listed = json!([{"task_id": RUN, "task_type": "local_workflow"}]);
+    for tasks in [listed, json!([])] {
+        let line = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
+        f.inner.on_line(0, &line.to_string());
+    }
+    tokio::time::sleep(REPORT_GRACE + Duration::from_millis(10)).await;
+    assert_eq!(
+        completed_items(&f.drain())[0].status,
+        TurnItemStatus::Interrupted
+    );
+    assert!(f.inner.state.lock().unwrap().report_watch.is_none());
 }
 
 #[test]

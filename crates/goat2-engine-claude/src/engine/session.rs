@@ -665,6 +665,7 @@ impl EngineSession for ClaudeSession {
                 Ok(()) => inner.note_applied_flags(&model),
                 Err(FlagSettingsError::Unsupported(_)) => return Err(new_process()),
                 Err(FlagSettingsError::NotApplied(error)) => {
+                    inner.abandon_if_unconfirmed(&error).await;
                     return Err(EngineError::Transport(error));
                 }
             }

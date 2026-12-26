@@ -315,6 +315,66 @@ async fn an_unanswered_model_change_does_not_end_a_workflow() {
     run.assert_replayed(1);
 }
 
+/// The same for options: beside a workflow the recorded ones are stated again before the next turn,
+/// and without one the process ends, so none runs with options GOAT does not know of.
+#[tokio::test]
+async fn unanswered_options_are_never_left_unknown() {
+    let run = Run::new("wire/workflow_unconfirmed_options.ndjson");
+    let mut factory = run.factory();
+    factory.options.control_timeout = std::time::Duration::from_millis(1_500);
+    let mut handle = factory.start(run.spec(MODEL, MODE, None)).await.unwrap();
+    let same = settings(MODEL, MODE);
+    accepted(handle.session.start_turn(input(PROMPT), &same).await);
+    until_finished(&mut handle).await;
+    let refused = declined(
+        handle
+            .session
+            .start_turn(input("two"), &other_options())
+            .await,
+    );
+    assert!(refused.contains("workflow"), "{refused}");
+    accepted(handle.session.start_turn(input("two"), &same).await);
+    until_finished(&mut handle).await;
+    let frames = run.stdin_frames();
+    let sent: Vec<_> = frames
+        .iter()
+        .filter(|f| f["request"]["subtype"] == "apply_flag_settings")
+        .map(|f| &f["request"]["settings"])
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let restated = sent[1].as_object().unwrap();
+    for key in ["effortLevel", "fastMode", "ultracode"] {
+        assert!(restated.contains_key(key), "{restated:?}");
+    }
+    assert_ne!(restated["effortLevel"], "low");
+    assert_ne!(restated["ultracode"], true);
+    release(&run, "stop");
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::ItemCompleted { .. })
+    })
+    .await;
+    assert_eq!(run.starts().len(), 1);
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+
+    let run = Run::new("wire/set_config_options_unconfirmed.ndjson");
+    let mut factory = run.factory();
+    factory.options.control_timeout = std::time::Duration::from_millis(1_500);
+    let spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+    let mut handle = factory.start(spec).await.unwrap();
+    let mut changed = other_options();
+    changed.runtime_mode = RuntimeMode::FullAccess;
+    let unanswered = handle.session.set_config(&changed).await;
+    assert!(
+        matches!(unanswered, Err(EngineError::Transport(_))),
+        "{unanswered:?}"
+    );
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::Exited { .. })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_stopped_workflow_keeps_its_own_failures_and_no_lease() {
     let run = Run::new("wire/workflow_stop.ndjson");
