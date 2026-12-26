@@ -1,7 +1,12 @@
 //! Rate-limit usage per provider instance and account: recording it from probes, sessions and
 //! routes, forgetting it, and the latest snapshot on the wire.
 
+use goat2_engine_api::{ConsumeResetCreditOutcome, ConsumeResetCreditRequest};
+
 use super::*;
+
+/// The instance, its account and the reset (None: the provider picks) of one redemption.
+pub(super) type ResetAttempt = (String, Option<String>, Option<String>);
 
 impl Providers {
     /// An engine's rate limits ([goat2_engine_api::EngineEvent::ProviderUsage]) for the session's
@@ -249,6 +254,85 @@ impl Providers {
         if changed {
             self.publish(host);
         }
+    }
+
+    /// Redeem one earned reset of the instance's plan limits, on the account whose limits the host read last.
+    /// The reset may be used although this fails, so the limits are read again after everything but an answer
+    /// that nothing was used, and the next try for the same reset repeats the attempt's key.
+    pub async fn consume_reset_credit(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        credit_id: Option<String>,
+        idempotency_key: String,
+    ) -> Result<ConsumeResetCreditOutcome, ProviderRefusal> {
+        self.check_listed(instance_id)?;
+        // No sign-in or sign-out of GOAT changes the account until the driver is done.
+        let gate = self.auth_gate(instance_id);
+        let _same_account = gate.lock().await;
+        let instance = self.instance(instance_id).ok_or_else(|| {
+            ProviderRefusal::NotFound(format!("No provider instance {instance_id}."))
+        })?;
+        if !instance.enabled {
+            return Err(ProviderRefusal::NotAvailable(
+                "Provider is disabled.".into(),
+            ));
+        }
+        let factory = self.factory_of(&instance).ok_or_else(|| {
+            ProviderRefusal::DriverUnavailable("Provider driver unavailable.".into())
+        })?;
+        let target = self
+            .target_of(&instance)
+            .map_err(ProviderRefusal::Internal)?;
+        let expected_account_id = {
+            let state = self.state.lock().expect("providers");
+            reported_account_id(&state, instance_id).map(str::to_owned)
+        };
+        let attempt = (
+            instance_id.to_owned(),
+            expected_account_id.clone(),
+            credit_id.clone(),
+        );
+        let idempotency_key = {
+            let mut open = self.open_resets.lock().expect("open resets");
+            open.entry(attempt.clone())
+                .or_insert(idempotency_key)
+                .clone()
+        };
+        let request = ConsumeResetCreditRequest {
+            credit_id,
+            idempotency_key,
+            expected_account_id,
+        };
+        let answer = factory.consume_reset_credit(&target, request).await;
+        use ConsumeResetCreditOutcome::{NoCredit, NothingToReset};
+        let unanswered = match &answer {
+            Ok(_) | Err(EngineError::Unsupported(_) | EngineError::NotAllowed(_)) => false,
+            Err(_) => true,
+        };
+        if !unanswered {
+            self.open_resets
+                .lock()
+                .expect("open resets")
+                .remove(&attempt);
+        }
+        if unanswered
+            || matches!(&answer, Ok(outcome) if !matches!(outcome, NothingToReset | NoCredit))
+        {
+            let checker = host.clone_host();
+            let id = instance_id.to_owned();
+            let task = tokio::spawn(async move {
+                let _ = checker.providers().refresh(&*checker, Some(&id)).await;
+            });
+            host.track(&task);
+        }
+        answer.map_err(|error| match error {
+            EngineError::NotAllowed(why) => ProviderRefusal::NotAllowed(why),
+            EngineError::Unsupported(_) => ProviderRefusal::NotAvailable(
+                "This provider can't use a limit reset from GOAT. Update it and try again.".into(),
+            ),
+            other => ProviderRefusal::Internal(other.to_string()),
+        })
     }
 
     /// The instance's usage epoch now: a session takes it before reading its settings.

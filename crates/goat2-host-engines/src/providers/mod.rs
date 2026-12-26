@@ -534,6 +534,8 @@ pub struct Providers {
     /// outlives its caller still finishes before the next change ([Providers::auth_gate]).
     auth_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     removing: Mutex<std::collections::HashSet<String>>,
+    /// The key of each reset redemption that got no answer yet ([Providers::consume_reset_credit]).
+    open_resets: Mutex<HashMap<usage::ResetAttempt, String>>,
     /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
     /// The revision of [State::health] on disk; held across its save.
@@ -647,6 +649,7 @@ impl Providers {
             lifecycle_gates: Mutex::default(),
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
+            open_resets: Mutex::default(),
             settings: OnceLock::new(),
             health_saved: Mutex::new(0),
             walk_cuts: Mutex::default(),

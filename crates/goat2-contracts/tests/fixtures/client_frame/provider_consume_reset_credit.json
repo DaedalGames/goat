@@ -1,0 +1,7 @@
+{
+  "type": "provider_consume_reset_credit",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex_work",
+  "creditId": "credit-1"
+}

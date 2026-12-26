@@ -651,7 +651,15 @@ driver: string, edit: ProviderAccountEdit,
 /**
  * Target another Pen-linked machine. One that is too old answers remote_outdated.
  */
-machine?: MachineRef, } | { "type": "set_client_presence",
+machine?: MachineRef, } | { "type": "provider_consume_reset_credit", reqId: string,
+/**
+ * Also names the attempt for the provider: a retry with the same id never spends a second reset.
+ */
+clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
+ */
+creditId?: string, } | { "type": "set_client_presence",
 /**
  * Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
  */

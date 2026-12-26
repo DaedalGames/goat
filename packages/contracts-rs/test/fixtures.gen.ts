@@ -4044,6 +4044,14 @@ export const client_frame__provider_auth_start = {
   "type": "provider_auth_start"
 } satisfies ClientFrame;
 
+export const client_frame__provider_consume_reset_credit = {
+  "clientRequestId": "c",
+  "creditId": "credit-1",
+  "instanceId": "codex_work",
+  "reqId": "r",
+  "type": "provider_consume_reset_credit"
+} satisfies ClientFrame;
+
 export const client_frame__provider_install_cancel = {
   "clientRequestId": "c",
   "instanceId": "codex",

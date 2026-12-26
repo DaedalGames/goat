@@ -10248,6 +10248,10 @@
             }
           ]
         },
+        "resetCreditOutcome": {
+          "$ref": "#/$defs/ProviderResetCreditOutcome",
+          "description": "Result of provider_consume_reset_credit."
+        },
         "revokedSecretId": {
           "description": "Result of `revoke_secret`: id of the revoked host-managed secret.",
           "type": "string"
@@ -28352,6 +28356,31 @@
           "type": "string"
         },
         {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderResetCreditOutcome": {
+      "description": "What redeeming one of [ProviderResetCredits] did (provider_consume_reset_credit).",
+      "oneOf": [
+        {
+          "const": "reset",
+          "description": "A reset was spent and the account's limits started over.",
+          "type": "string"
+        },
+        {
+          "const": "nothingToReset",
+          "description": "No limit can be reset now; nothing was spent.",
+          "type": "string"
+        },
+        {
+          "const": "noCredit",
+          "description": "The account has no reset to spend.",
+          "type": "string"
+        },
+        {
+          "const": "alreadyRedeemed",
+          "description": "The same attempt already spent its reset earlier.",
           "type": "string"
         }
       ]
