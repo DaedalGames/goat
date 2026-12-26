@@ -299,6 +299,24 @@ impl Shared {
         request_session != root_session
     }
 
+    /// The turn that started the subagent still running in the child session `child`. None: no
+    /// running subagent is known there.
+    fn running_subagent_turn(&self, state: &State, child: &str) -> Option<String> {
+        if !state.subagents.has_running() {
+            return None;
+        }
+        (1..=state.turn_counter)
+            .rev()
+            .map(|turn| turn_id_of(&self.session_id(), &self.launch_nonce, turn))
+            .find(|turn| {
+                state
+                    .subagents
+                    .running_children(turn)
+                    .iter()
+                    .any(|running| running == child)
+            })
+    }
+
     pub(super) fn on_permission(&self, params: Value, responder: ValueResponder) {
         let options: Vec<Value> = self.flavor.answerable_permission_options(
             params
@@ -552,11 +570,22 @@ impl Shared {
             let unread = call_id
                 .as_deref()
                 .is_some_and(|id| state.unread_tool_calls.has(&call_session, id));
-            let Some(turn) = state.turn.as_mut() else {
-                drop(state);
-                let _ = responder.respond(cancelled());
-                return;
+            // Between turns only a subagent that outlived its turn may still ask: the person gets
+            // the request on the thread, without a run. Any other request then is stale.
+            let background = if state.turn.is_none() {
+                let owner = (!root_session)
+                    .then(|| self.running_subagent_turn(&state, &call_session))
+                    .flatten();
+                if owner.is_none() {
+                    drop(state);
+                    let _ = responder.respond(cancelled());
+                    return;
+                }
+                owner
+            } else {
+                None
             };
+            let mut turn = state.turn.as_mut();
             // Permission tool calls do not pass through session-update normalization. Classify
             // their original input before a flavor can bound it or drop a proxy's routing path,
             // while never treating ordinary shell command `title` prose as screen identity.
@@ -567,7 +596,7 @@ impl Shared {
                 tool_call.get("rawInput"),
             ) || text_field(&tool_call, "toolCallId")
                 .filter(|_| root_session)
-                .and_then(|id| turn.projector.tool(&id))
+                .and_then(|id| turn.as_ref()?.projector.tool(&id))
                 .is_some_and(|tracked| {
                     tracked.is_screen
                         || tracked.is_unresolved_goat_call
@@ -589,8 +618,11 @@ impl Shared {
             let code_run = identity.as_ref().is_some_and(|i| i.is_code_run());
             if signal && !(screen || code_run) {
                 // Recorded under the lock that decided the refusal (STEER-01).
-                let events =
-                    record_refusal_on(turn, "a screen call without a complete tool identity");
+                let events = turn
+                    .map(|turn| {
+                        record_refusal_on(turn, "a screen call without a complete tool identity")
+                    })
+                    .unwrap_or_default();
                 drop(state);
                 self.finish_refusal(events, &options, responder);
                 return;
@@ -629,7 +661,7 @@ impl Shared {
             }
             // P1-1: only root-session calls touch `turn.projector`; subagent toolCallIds may
             // collide with root's, so `!root_session` never mutates or reads `turn.projector`.
-            let (tool, tool_item) = if root_session {
+            let (tool, tool_item) = if root_session && let Some(turn) = turn.as_deref_mut() {
                 let observed = turn.projector.observe_tool_call(&projected_call);
                 let item_id = observed
                     .as_ref()
@@ -677,15 +709,23 @@ impl Shared {
                     redaction: &self.tool_redaction,
                 }) {
                     approval_prompt::ApprovalBuild::Refused(reason) => {
-                        let events = record_refusal_on(turn, reason);
+                        let events = turn
+                            .map(|turn| record_refusal_on(turn, reason))
+                            .unwrap_or_default();
                         drop(state);
                         self.finish_refusal(events, &options, responder);
                         return;
                     }
                     approval_prompt::ApprovalBuild::Ready(presentation) => presentation,
                 };
-            turn.projector.close_segments(&mut out);
-            let turn_id = turn.turn_id.clone();
+            // A request between turns names the turn that started its subagent.
+            let turn_id = match turn {
+                Some(turn) => {
+                    turn.projector.close_segments(&mut out);
+                    turn.turn_id.clone()
+                }
+                None => background.clone().unwrap_or_default(),
+            };
             state.request_counter += 1;
             let key = format!("permission:{}", state.request_counter);
             let suppress_session = suppress_session || presentation.suppress_session;
@@ -726,16 +766,33 @@ impl Shared {
                     }),
                     shown_command,
                     suppress_session,
-                    execute_turn: (kind.as_deref() == Some("execute")).then(|| turn_id.clone()),
+                    // An approval between turns opens no client terminals for a turn.
+                    execute_turn: (kind.as_deref() == Some("execute") && background.is_none())
+                        .then(|| turn_id.clone()),
                 },
             );
-            out.push(EngineEvent::RequestOpened {
-                turn_id,
-                key,
-                item_id: tool_item,
-                kind: RequestKind::Approval,
-                summary: presentation.summary,
-                item: Some(Box::new(item)),
+            let (kind, summary, item) = (
+                RequestKind::Approval,
+                presentation.summary,
+                Some(Box::new(item)),
+            );
+            out.push(if background.is_some() {
+                EngineEvent::SessionRequestOpened {
+                    key,
+                    item_id: None,
+                    kind,
+                    summary,
+                    item,
+                }
+            } else {
+                EngineEvent::RequestOpened {
+                    turn_id,
+                    key,
+                    item_id: tool_item,
+                    kind,
+                    summary,
+                    item,
+                }
             });
         }
         for event in out {
@@ -875,8 +932,18 @@ impl Shared {
         } else {
             None
         };
+        // A subagent of an earlier turn asked: its answer says nothing about the turn running now.
+        let of_earlier_turn = identity
+            .map(|shown| shown.session.as_str())
+            .or(shown_command.map(|shown| shown.session.as_str()))
+            .and_then(|session| self.running_subagent_turn(state, session))
+            .is_some_and(|owner| state.turn.as_ref().is_some_and(|t| t.turn_id != owner));
         if let Some(turn) = state.turn.as_mut() {
-            if let Some(reason) = refusal {
+            if of_earlier_turn {
+                if let Some(reason) = refusal {
+                    push_identity_notice(turn, reason, out);
+                }
+            } else if let Some(reason) = refusal {
                 out.extend(record_refusal_on(turn, reason));
             } else if matches!(outcome, RequestOutcome::Decline | RequestOutcome::Cancel) {
                 turn.record_permission_decline(None);
