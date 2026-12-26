@@ -1,6 +1,7 @@
 //! Turn item details and their transport bounds (pure helpers in `goat2_host_ports::core::turn_item`).
 
 use super::*;
+use goat2_engine_api::native_work::missing_output;
 use goat2_host_ports::core::turn_item::{
     apply_subagent_detail, bound_item_detail, is_item_omitted, merge_engine_item_body,
     read_completed_item_with_blob,
@@ -110,7 +111,14 @@ pub(super) async fn get_turn_item(
             if let Ok(Ok(Some(detail))) = detail {
                 subagent_activity = Some(apply_subagent_detail(&mut item, detail));
             }
-            read_missing_output(host, session.as_ref(), &mut item).await;
+            let output = missing_output(session.as_ref(), &item);
+            let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
+            if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) =
+                (output, &mut item.body)
+            {
+                *result = Some(host.inner.secrets.approval_values().redact(&output));
+                bound_item_detail(&mut item);
+            }
         }
     }
     goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
@@ -119,32 +127,6 @@ pub(super) async fn get_turn_item(
         subagent_activity,
         ..Default::default()
     })
-}
-
-/// A finished background task whose item has no result: the output the engine kept for it.
-async fn read_missing_output(
-    host: &Host,
-    session: &dyn goat2_engine_api::EngineSession,
-    item: &mut goat2_contracts::TurnItem,
-) {
-    use goat2_contracts::TurnItemStatus::{Cancelled, Completed, Failed, Interrupted};
-    // What a running task wrote so far is no result.
-    if !matches!(item.status, Completed | Failed | Cancelled | Interrupted) {
-        return;
-    }
-    let TurnItemBody::Subagent {
-        subagent_id,
-        result: result @ None,
-        ..
-    } = &mut item.body
-    else {
-        return;
-    };
-    let read = session.read_task_output(subagent_id);
-    if let Ok(Ok(Some(output))) = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, read).await {
-        *result = Some(host.inner.secrets.approval_values().redact(&output));
-        bound_item_detail(item);
-    }
 }
 
 /// How long get_turn_item waits for a subagent transcript read.

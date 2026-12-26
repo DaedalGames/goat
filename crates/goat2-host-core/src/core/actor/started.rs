@@ -898,7 +898,7 @@ impl Actor {
         // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
         // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
         self.host
-            .running_items_end(&self.id, self.started_rows.background());
+            .running_items_end(&self.id, self.native.background());
         let reason = match &restore_failure {
             Some(why) => format!("{reason}; the missing worktree could not be restored: {why}"),
             None => reason.to_owned(),

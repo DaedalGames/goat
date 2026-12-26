@@ -243,7 +243,7 @@ impl Actor {
     /// cannot keep running, and end the run.
     pub(super) async fn interrupt_or_fence(&mut self, turn_id: &str) {
         self.host
-            .running_items_end(&self.id, self.started_rows.background());
+            .running_items_end(&self.id, self.native.background());
         let ok = match &self.session {
             Some(s) => s.session.interrupt(turn_id).await.is_ok(),
             None => false,
@@ -620,10 +620,7 @@ impl Actor {
         mut trigger: Option<Box<goat2_contracts::ContinuationTrigger>>,
     ) {
         if let Some(trigger) = &mut trigger {
-            if let Some(name) = &mut trigger.workflow_name {
-                self.host.clean_live_text(name);
-            }
-            trigger.limit_text();
+            trigger.clean(|text| self.host.clean_live_text(text));
         }
         let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&replaced);

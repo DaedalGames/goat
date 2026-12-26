@@ -5,6 +5,9 @@ use std::time::Duration;
 use goat2_contracts::TurnItemStatus;
 
 use super::*;
+use goat2_contracts::EngineDriver;
+use goat2_engine_api::native_work::NativeTaskState;
+
 use crate::core::live_work::tests::{Fixture, TaskSession, until};
 
 async fn stop(f: &Fixture, id: &str, run: &RunId) -> (StopAgentStatus, Option<RunId>) {
@@ -92,7 +95,7 @@ async fn a_task_that_does_not_end_in_time_is_still_stopping() {
     let f = Fixture::idle().await;
     show(&f, "sub").await;
     let session = TaskSession::install(&f, false);
-    let target = Native {
+    let target = StopTarget {
         driver: &EngineDriver::Codex,
         id: "sub",
         expected: &f.run,

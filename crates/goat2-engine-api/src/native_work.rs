@@ -2,16 +2,20 @@
 //! [crate::EngineEvent::SubagentUpdate] and their items. State only: the host redacts, stores and
 //! sends.
 //!
-//! [NativeWorkList] holds what runs, [NativeWorkFeed] decides when a changed list is sent, and
-//! [StartedRows] knows the started items whose end the host may have to store itself.
+//! [NativeWork] holds the list of what runs, what of it keeps the engine alive, and the started items
+//! whose end the host may have to store itself. [NativeWorkFeed] decides when a changed list is sent.
+//! [stop_native_task] stops one task.
 
+mod calls;
 mod feed;
 mod list;
 mod rows;
+mod state;
 
+pub use calls::{StopTarget, missing_output, stop_native_task};
 pub use feed::{LIVE_WORK_EVERY, NativeTask, NativeTaskState, NativeWorkFeed, NextSend};
-pub use list::{NativeWorkList, NewWork, Update, WorkChange};
-pub use rows::{StartedRows, settle_row};
+pub use list::{NewWork, WorkChange};
+pub use state::{Ends, NativeWork, SubagentReport};
 
 /// Most running tasks, and most started rows of a kind, kept for one thread.
 const KEPT: usize = 1024;

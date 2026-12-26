@@ -39,8 +39,10 @@ Baseline `7621d07a06b50c4a86d5527af3486d89383edb67`, 2026-12-27. Read from code:
 - A native stop is fenced on the run that started the work, which may have ended. `stopped` means the engine
   reported the end of the work. Work that only left the list, or that the host never heard of, answers `stopping`.
 - The engine event takes one optional `detail` struct in place of eight fields, so a driver without them names one.
-- The state of running work is in `crates/goat2-engine-api/src/native_work/`: the list, the send timing and the started
-  rows. The host core only redacts, stores and sends, and stays within its line ratchet.
+- The state of native work is in `crates/goat2-engine-api/src/native_work/`: the list, what of it holds the engine, the
+  started rows, the send timing, and the stop of one task. The host core only redacts, stores and sends, and stays
+  within its line ratchet.
+- The end of a subagent also ends the subagents it started and left open, with their hold on the engine.
 - A client drops its list at `thread_caught_up`, since the host sends none after it when nothing runs.
 - Peers do not get the frame. An older viewing host would drop the whole thread stream on it.
 - The Google disconnect purge clears a subagent's `workflow` and a continuation's `trigger` (found in this work).
@@ -54,6 +56,10 @@ Baseline `7621d07a06b50c4a86d5527af3486d89383edb67`, 2026-12-27. Read from code:
 The pull request lists commands and results for its head commit.
 
 ## Open Gaps
+- The OpenCode 2 driver reports a subagent as running at `session.tool.input.started` and sends no end when the turn is
+  interrupted before the call settles. The host then keeps the engine alive for it, as it did before this work, and now
+  also lists it. The driver must report that end (`crates/goat2-engine-opencode/src/v2/session/settle.rs`).
+- The TypeScript store keeps the last list while it is disconnected, until the next `thread_caught_up`.
 - A live frame is redacted and handed to the thread's broadcast under the approval publication guard, as `item_started`
   is. A subscriber can still forward it just after a new value is registered. That holds for every live frame and needs a
   change to that shared rule.

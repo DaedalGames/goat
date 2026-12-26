@@ -10,22 +10,18 @@
 //! the command waits for that at most [super::HostOptions::stop_agents_wait] (10 s), all targets at
 //! once, and answers `stopping` past it.
 //!
-//! A native target is a subagent or workflow inside the thread's own engine session, stopped with
-//! [goat2_engine_api::EngineSession::stop_subagent]. Work the host knows to run is fenced on the run
-//! that started it, which may have ended. Any other is fenced on the parent's active run: the
-//! engine may not have reported it yet, and whether it belongs to this thread is the driver's answer.
-//! `stopped` means the engine reported the end of the work within the same wait. A driver without
-//! the call answers `unsupported`.
+//! A native target is a subagent or workflow inside the thread's own engine session: [stop_native_task]
+//! has its fence. `stopped` means the engine reported the end of the work within the same wait. A
+//! driver without the call answers `unsupported`.
 
 use futures_util::future::join_all;
 use std::collections::{HashSet, VecDeque};
 
 const MAX_DESCENDANT_DEPTH: usize = 16;
 use goat2_contracts::{
-    EngineDriver, LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
+    LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
 };
-use goat2_engine_api::EngineError;
-use goat2_engine_api::native_work::NativeTaskState;
+use goat2_engine_api::native_work::{StopTarget, stop_native_task};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -60,7 +56,7 @@ pub(crate) async fn stop_agents(
                     subagent_id,
                     expected_run_id,
                 } => {
-                    let fence = Native {
+                    let fence = StopTarget {
                         driver,
                         id: subagent_id,
                         expected: expected_run_id,
@@ -79,78 +75,31 @@ pub(crate) async fn stop_agents(
     Ok(join_all(stops).await)
 }
 
-/// A native target and what fences it.
-struct Native<'a> {
-    driver: &'a EngineDriver,
-    id: &'a str,
-    expected: &'a RunId,
-    /// The parent's active run.
-    active: Option<&'a RunId>,
-}
-
-/// Stop one native subagent or workflow of `parent`'s engine session, then wait for its end until
-/// `deadline`.
+/// A native target of `parent`'s engine session ([stop_native_task]).
 async fn stop_native(
     host: &Host,
     parent: &ThreadId,
-    target: Native<'_>,
+    target: StopTarget<'_>,
     deadline: Instant,
 ) -> (StopAgentStatus, Option<RunId>) {
     // Subscribed before the stop, so the end of the work cannot be missed.
     let (mut live, _) = host.watch(parent);
     // Read before the fence: work the fence sees runs in this session or in none.
-    let session = host
-        .inner
-        .sessions
-        .lock()
-        .expect("sessions")
-        .get(parent)
-        .map(|(_, session)| std::sync::Arc::clone(session));
+    let session = {
+        let sessions = host.inner.sessions.lock().expect("sessions");
+        sessions.get(parent).map(|(_, s)| std::sync::Arc::clone(s))
+    };
     let Some(session) = session else {
         return (StopAgentStatus::NotRunning, None);
     };
-    let known = match host.native_task(parent, target.id) {
-        NativeTaskState::Running(task) => {
-            if task.run_id.as_ref() != Some(target.expected) {
-                return (StopAgentStatus::NotRunning, None);
-            }
-            if task.driver != *target.driver {
-                return (StopAgentStatus::Failed, None);
-            }
-            true
-        }
-        NativeTaskState::Ended => return (StopAgentStatus::NotRunning, None),
-        NativeTaskState::Unknown if target.active == Some(target.expected) => false,
-        NativeTaskState::Unknown => return (StopAgentStatus::NotRunning, None),
-    };
-    let run = Some(target.expected.clone());
-    match tokio::time::timeout_at(deadline, session.stop_subagent(target.id)).await {
-        // The engine may still act on it: the client follows the work itself.
-        Err(_) => return (StopAgentStatus::Stopping, run),
-        Ok(Err(EngineError::Unsupported(_))) => return (StopAgentStatus::Unsupported, None),
-        Ok(Err(error)) => {
-            tracing::warn!(thread = %parent, %error, "a native subagent could not be stopped");
-            return (StopAgentStatus::Failed, None);
-        }
-        Ok(Ok(())) => {}
-    }
-    // Only a reported end counts. Work the host never heard of has none it could see.
-    if !known {
-        return (StopAgentStatus::Stopping, run);
-    }
-    loop {
-        let last = Instant::now() >= deadline;
-        match host.native_task(parent, target.id) {
-            NativeTaskState::Ended => return (StopAgentStatus::Stopped, run),
-            NativeTaskState::Unknown => break,
-            NativeTaskState::Running(_) if last => break,
-            NativeTaskState::Running(_) => {}
-        }
-        if let Ok(Err(RecvError::Closed)) = tokio::time::timeout_at(deadline, live.recv()).await {
-            break;
-        }
-    }
-    (StopAgentStatus::Stopping, run)
+    let state = || host.native_task(parent, target.id);
+    let stop = stop_native_task(session.as_ref(), &target, state, &mut live, deadline);
+    let status = stop.await.unwrap_or_else(|error| {
+        tracing::warn!(thread = %parent, %error, "a native subagent could not be stopped");
+        StopAgentStatus::Failed
+    });
+    let named = matches!(status, StopAgentStatus::Stopped | StopAgentStatus::Stopping);
+    (status, named.then(|| target.expected.clone()))
 }
 
 /// A child thread target: fenced cascading interrupt on `expected` (holding its queue and stopping

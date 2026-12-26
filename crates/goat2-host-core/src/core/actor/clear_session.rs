@@ -93,7 +93,7 @@ impl Actor {
                 let turn_id = run.turn_id.clone();
                 self.host.runtime_update(&self.id, |rt| rt.stopping = true);
                 self.host
-                    .running_items_end(&self.id, self.started_rows.background());
+                    .running_items_end(&self.id, self.native.background());
                 if !turn_id.is_empty()
                     && let Some(s) = &self.session
                 {

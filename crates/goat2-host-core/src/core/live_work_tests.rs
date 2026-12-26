@@ -465,6 +465,31 @@ async fn a_subagent_ends_only_the_open_rows_of_its_own_run() {
 }
 
 #[tokio::test]
+async fn a_finished_workflow_takes_the_children_it_left_open_along() {
+    let f = Fixture::running().await;
+    f.start(f.item("wf", TurnItemStatus::Running));
+    let mut child = f.item("child", TurnItemStatus::Running);
+    child.parent_item_id = Some(ItemId::new("item-wf"));
+    f.start(child);
+    f.update("wf", TurnItemStatus::Running, with_workflow());
+    f.update("child", TurnItemStatus::Running, None);
+    f.update("other", TurnItemStatus::Running, None);
+    until("the work", || f.shown().len() == 3).await;
+    // Its last revision no longer names the child, so nothing else reports that end.
+    f.complete(f.item("wf", TurnItemStatus::Completed));
+    until("the end of both", || f.shown() == ["other"]).await;
+    until("the child's end", || f.stored("item-child").is_some()).await;
+    assert_eq!(
+        f.stored("item-child").unwrap().status,
+        TurnItemStatus::Interrupted
+    );
+    f.finish().await;
+    let held = || f.host.runtime_of(&f.thread).map(|rt| rt.live_subagents);
+    until("only the other one's hold", || held() == Some(1)).await;
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn no_part_of_a_later_value_is_left_where_a_text_is_cut() {
     let f = Fixture::idle().await;
     let secret = "zq-later-registered-value-0123456789";

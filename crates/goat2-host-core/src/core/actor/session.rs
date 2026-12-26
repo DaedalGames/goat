@@ -434,7 +434,7 @@ impl Actor {
             && self.progress_wake_inputs.is_empty()
             && !self.watch_updates_held
             && !self.is_fenced()
-            && self.live_subagents.is_empty()
+            && !self.native.holds_engine()
             && self.brief_due.is_none()
             && self.deferred_bot_switch.is_none()
             && !self.deleted
@@ -809,7 +809,7 @@ impl Actor {
         !self.session_requests.is_empty()
             || self.session_signins.iter().any(|id| self.is_open(id))
             || self.preserved_signins.iter().any(|id| self.is_open(id))
-            || !self.live_subagents.is_empty()
+            || self.native.holds_engine()
             || !self.continuations.is_empty()
     }
 

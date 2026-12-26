@@ -16,11 +16,20 @@ pub struct StartedRows {
     turn: Vec<TurnItem>,
 }
 
-fn task_of(item: &TurnItem) -> Option<&str> {
+/// The task id of a subagent's row.
+pub(super) fn task_of(item: &TurnItem) -> Option<&str> {
     match &item.body {
         TurnItemBody::Subagent { subagent_id, .. } => Some(subagent_id),
         _ => None,
     }
+}
+
+pub(super) fn is_terminal(status: &TurnItemStatus) -> bool {
+    use TurnItemStatus as S;
+    matches!(
+        status,
+        S::Completed | S::Failed | S::Cancelled | S::Interrupted
+    )
 }
 
 impl StartedRows {
@@ -75,22 +84,22 @@ impl StartedRows {
         rows
     }
 
-    /// A subagent of `run` ended: the rows it started outside the turn, which no other event ends.
-    /// Rows of the same task in another run stay.
+    /// A subagent of `run` ended: the subagents it started and the rows it started outside the turn,
+    /// which no other event ends. Rows of the same task in another run stay.
     pub fn take_children(
         &mut self,
         run: &RunId,
         task_id: &str,
         item_id: Option<&ItemId>,
     ) -> Vec<TurnItem> {
-        let (gone, kept) = std::mem::take(&mut self.background)
-            .into_iter()
-            .partition(|row| {
+        let mut gone = Vec::new();
+        for rows in [&mut self.background, &mut self.turn] {
+            gone.extend(rows.extract_if(.., |row| {
                 let parent = row.parent_item_id.as_ref();
                 row.run_id.as_ref() == Some(run)
                     && parent.is_some_and(|id| Some(id) == item_id || id.as_str() == task_id)
-            });
-        self.background = kept;
+            }));
+        }
         gone
     }
 

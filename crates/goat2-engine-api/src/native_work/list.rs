@@ -6,7 +6,7 @@ use goat2_contracts::{
     workflow::WORKFLOW_PATH_MAX_CHARS,
 };
 
-use super::KEPT;
+use super::{KEPT, SubagentReport};
 use crate::SubagentUpdateDetail;
 
 /// Characters kept of one text of a running task: the longest secret past the longest text a frame
@@ -25,10 +25,12 @@ pub struct NewWork {
 }
 
 /// What a report about a task did to the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkChange {
     Same,
     Changed,
+    /// The task with this id ended.
+    Ended(String),
     /// Too much runs already: the task is not listed.
     Full,
 }
@@ -174,23 +176,13 @@ fn set<T>(slot: &mut Option<T>, value: Option<T>) {
 }
 
 /// What one update said of a task. Fields it left out keep what an earlier one said.
-pub struct Update {
-    pub run_id: Option<RunId>,
-    pub status: TurnItemStatus,
-    pub title: Option<String>,
-    pub progress: Option<String>,
-    pub detail: Option<Box<SubagentUpdateDetail>>,
-}
-
-impl Update {
-    pub fn apply(self, work: &mut LiveWorkItem) {
-        work.status = self.status;
-        set(&mut work.run_id, self.run_id);
-        set(&mut work.title, self.title);
-        set(&mut work.progress, self.progress);
-        if let Some(detail) = self.detail {
-            apply_detail(work, *detail);
-        }
+pub(super) fn apply_report(work: &mut LiveWorkItem, report: SubagentReport, run_id: Option<RunId>) {
+    work.status = report.status;
+    set(&mut work.run_id, run_id);
+    set(&mut work.title, report.title);
+    set(&mut work.progress, report.progress);
+    if let Some(detail) = report.detail {
+        apply_detail(work, *detail);
     }
 }
 

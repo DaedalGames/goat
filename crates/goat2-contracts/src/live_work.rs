@@ -156,6 +156,17 @@ pub struct ThreadLiveWork {
 }
 
 impl ThreadLiveWork {
+    /// The frame as it leaves the host: `redact` sees every text whole, and only then is each cut to
+    /// its limit, so no part of a secret is left where a text ends.
+    pub fn outgoing(&self, redact: impl Fn(&mut String)) -> Self {
+        let mut work = self.clone();
+        for item in &mut work.items {
+            item.for_each_text(&redact);
+            item.normalize();
+        }
+        work
+    }
+
     /// The frame for `items` (in start order, their agents counted) within the bounds of its lists.
     /// [LiveWorkItem::normalize] applies those of the texts.
     pub fn bounded(revision: u64, mut items: Vec<LiveWorkItem>) -> Self {

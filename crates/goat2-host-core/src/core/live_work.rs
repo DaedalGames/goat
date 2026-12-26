@@ -36,18 +36,10 @@ impl Host {
     }
 
     /// `work` as it may leave the host now: a value registered after the text arrived is replaced
-    /// too, and only then are the texts cut to their limits, so no part of one is left where a text
-    /// ends. Call it under the publication guard, held until the work is sent.
+    /// too. Call it under the publication guard, held until the work is sent.
     fn outgoing_work(&self, work: &ThreadLiveWork) -> Arc<ThreadLiveWork> {
         let approvals = self.inner.secrets.approval_values();
-        let mut work = work.clone();
-        for item in &mut work.items {
-            if !approvals.is_empty() {
-                item.for_each_text(|text| *text = approvals.redact(text));
-            }
-            item.normalize();
-        }
-        Arc::new(work)
+        Arc::new(work.outgoing(|text| *text = approvals.redact(text)))
     }
 
     /// What runs in `id` now, or None when nothing does.

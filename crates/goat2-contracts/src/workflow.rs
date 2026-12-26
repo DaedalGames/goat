@@ -447,9 +447,11 @@ pub struct ContinuationTrigger {
 }
 
 impl ContinuationTrigger {
-    pub fn limit_text(&mut self) {
+    /// `redact` sees the free-form text whole. Then every bound is applied.
+    pub fn clean(&mut self, redact: impl FnOnce(&mut String)) {
         clamp(&mut self.task_id, WORKFLOW_PATH_MAX_CHARS);
         if let Some(name) = &mut self.workflow_name {
+            redact(name);
             clamp(name, WORKFLOW_NAME_MAX_CHARS);
         }
     }

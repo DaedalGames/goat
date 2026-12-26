@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use goat2_contracts::{EngineDriver, RunId, TurnItemStatus};
 
+use super::list::{NativeWorkList, apply_report};
 use super::*;
 
 fn update(list: &mut NativeWorkList, id: &str, title: &str) -> WorkChange {
@@ -9,15 +10,18 @@ fn update(list: &mut NativeWorkList, id: &str, title: &str) -> WorkChange {
         driver: EngineDriver::Codex,
         run_id: Some(RunId::new("run")),
     };
-    let update = Update {
-        run_id: None,
+    let report = SubagentReport {
+        turn_id: None,
+        subagent_id: id.into(),
         status: TurnItemStatus::Running,
         title: Some(title.into()),
         progress: None,
         detail: None,
     };
     let clean = |text: &mut String| *text = text.replace("secret", "■");
-    list.change(id, Some(new), "now", clean, |work| update.apply(work))
+    list.change(id, Some(new), "now", clean, |work| {
+        apply_report(work, report, None)
+    })
 }
 
 #[test]

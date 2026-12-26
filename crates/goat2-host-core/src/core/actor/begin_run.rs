@@ -742,7 +742,7 @@ impl Actor {
                     self.portable_delivered = true;
                 } else {
                     self.host
-                        .running_items_end(&self.id, self.started_rows.background());
+                        .running_items_end(&self.id, self.native.background());
                 }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
