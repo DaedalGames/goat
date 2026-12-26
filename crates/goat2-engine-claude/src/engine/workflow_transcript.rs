@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::contained_file::{open_in, open_regular};
 use super::subagent_trace::{
     SubagentTrace, SubagentTraceStep, cut_subagent_step_text, sanitize_subagent_name,
 };
@@ -27,67 +28,7 @@ const HARNESS_OPENINGS: [&str; 2] = [
     "NOTE: You are running inside a workflow script.",
 ];
 
-/// Opens `path` as a regular file, never through a link at its last component.
-fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    regular(options.open(path)?)
-}
-
-fn regular(file: std::fs::File) -> std::io::Result<(std::fs::File, u64)> {
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    Ok((file, meta.len()))
-}
-
-/// Opens `name` in the folder `dir` through a handle on the folder itself, so nothing swapped in
-/// for either of them in between leads out of it: neither may be a link.
-#[cfg(unix)]
-fn open_in(dir: &Path, name: &str) -> std::io::Result<(std::fs::File, u64)> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::OpenOptionsExt;
-    let folder = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)?;
-    let name = std::ffi::CString::new(name)?;
-    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    // SAFETY: `folder` is open for the call and `name` is a nul-terminated string.
-    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `openat` just returned this descriptor and nothing else owns it.
-    regular(unsafe { std::fs::File::from_raw_fd(fd) })
-}
-
-/// The same where a folder has no such handle: the opened path must still be the one in the folder.
-#[cfg(not(unix))]
-fn open_in(dir: &Path, name: &str) -> std::io::Result<(std::fs::File, u64)> {
-    let inside = || -> std::io::Result<std::path::PathBuf> {
-        let real = std::fs::canonicalize(dir.join(name))?;
-        if real.parent() == Some(std::fs::canonicalize(dir)?.as_path()) {
-            Ok(real)
-        } else {
-            Err(std::io::Error::other("outside the transcript folder"))
-        }
-    };
-    let real = inside()?;
-    let opened = open_regular(&real)?;
-    if inside()? != real {
-        return Err(std::io::Error::other("the transcript folder changed"));
-    }
-    Ok(opened)
-}
-
-/// The transcript of `agent_id` in `transcript_dir`, or None when there is none that lies there.
+/// The transcript of `agent_id` in `transcript_dir` (a [super::contained_file::resolved_folder]), or None when there is none that lies there.
 /// Claude Code has written both names.
 fn open_transcript(transcript_dir: &str, agent_id: &str) -> Option<(std::fs::File, u64)> {
     let safe = !agent_id.is_empty()

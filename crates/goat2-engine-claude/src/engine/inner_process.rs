@@ -873,35 +873,6 @@ impl Inner {
         Some(reason)
     }
 
-    /// A control request Claude never answered may or may not have taken effect, so the process
-    /// state is unknown: end it (the host resumes the session in a known state). A process with a
-    /// workflow in it stays; the settings are stated again before its next turn
-    /// ([Self::restate_controls]).
-    pub(super) async fn abandon_if_unconfirmed(&self, error: &str) {
-        if error.starts_with("Control request timeout") {
-            self.leave_unconfirmed().await;
-        }
-    }
-
-    pub(super) async fn leave_unconfirmed(&self) {
-        let generation = {
-            let _gate = self.frame_gate.lock();
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            if !state.active_workflows.is_empty() {
-                state.controls_unconfirmed = true;
-                return;
-            }
-            self.generation.load(Ordering::SeqCst)
-        };
-        self.close_process(
-            generation,
-            "Claude did not confirm a settings change, so the session was restarted".into(),
-        )
-        .await;
-    }
-
     /// Whether this CLI reports `command_lifecycle`, waiting (up to the steer deadline) for the
     /// first frame after the turn's prompt if it has not shown it yet. Unknown when the turn
     /// ends or the deadline passes first.
@@ -975,13 +946,22 @@ impl Inner {
             if generation != self.generation.load(Ordering::SeqCst) {
                 return;
             }
-            if state.exit_hint.is_none() {
-                state.exit_hint = Some(reason);
-            }
-            if let Ok(mut writer) = self.writer.lock() {
-                writer.take();
-            }
+            self.begin_close(&mut state, reason);
         }
+        self.end_process(generation).await;
+    }
+
+    /// Settles that this process ends, and why: from here nothing is written to it.
+    pub(super) fn begin_close(&self, state: &mut State, reason: String) {
+        if state.exit_hint.is_none() {
+            state.exit_hint = Some(reason);
+        }
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+    }
+
+    pub(super) async fn end_process(&self, generation: u64) {
         let mut process = self.process.lock().await;
         if process.as_ref().is_some_and(|p| p.generation == generation)
             && let Some(mut process) = process.take()

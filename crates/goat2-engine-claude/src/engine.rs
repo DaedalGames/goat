@@ -80,6 +80,7 @@ const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background 
 
 pub(crate) mod account_files;
 mod cli_facts;
+mod contained_file;
 mod empty_reply;
 mod factory;
 mod flag_settings;

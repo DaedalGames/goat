@@ -4,6 +4,7 @@
 //! A run lives inside the CLI process, long past the turn that launched it. Its members are not
 //! tool calls of their own, so the run is followed by task id and each member by agent id.
 
+use super::contained_file::resolved_folder;
 use super::workflow_events::Announced;
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
@@ -220,7 +221,7 @@ pub(super) fn parse_launch(tool_name: &str, result: Option<&Value>) -> Option<Wo
         task_id: text("taskId"),
         run_id: text("runId"),
         name: name(result.get("workflowName")),
-        transcript_dir: text("transcriptDir"),
+        transcript_dir: text("transcriptDir").and_then(|dir| resolved_folder(&dir)),
         script_path: text("scriptPath"),
     })
 }

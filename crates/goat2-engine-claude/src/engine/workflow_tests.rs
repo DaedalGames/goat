@@ -821,7 +821,13 @@ fn texts_are_redacted_before_they_are_cut() {
     // Each cap (200 for a name, 2,000 for a preview) falls in the middle of the secret.
     let around = |cap: usize| format!("{}topsecret-9 tail", "x".repeat(cap - 5));
     let mut entry = member(1, "a1", "start");
-    for field in ["label", "phaseTitle", "lastToolSummary"] {
+    for field in [
+        "label",
+        "phaseTitle",
+        "lastToolSummary",
+        "lastToolName",
+        "model",
+    ] {
         entry[field] = json!(around(200));
     }
     for field in ["promptPreview", "resultPreview"] {
@@ -837,6 +843,50 @@ fn texts_are_redacted_before_they_are_cut() {
         "ids stay as they are"
     );
     assert_eq!(run.agents[0].agent_id.as_deref(), Some("a1"));
+}
+
+/// Ending a process over an unconfirmed setting and seeing a workflow in it exclude each other.
+#[tokio::test]
+async fn an_unconfirmed_setting_ends_only_a_process_without_a_workflow() {
+    let writer = |f: &Fixture| {
+        let (writer, written) = mpsc::unbounded_channel();
+        *f.inner.writer.lock().unwrap() = Some(writer);
+        written
+    };
+    let f = Fixture::new();
+    let _written = writer(&f);
+    f.start_run();
+    f.inner.leave_unconfirmed().await;
+    assert!(
+        f.inner.writer.lock().unwrap().is_some(),
+        "the process stays"
+    );
+    assert!(f.inner.state.lock().unwrap().controls_unconfirmed);
+
+    // While a frame is being applied the decision waits for it.
+    let f = Fixture::new();
+    let _written = writer(&f);
+    let inner = Arc::clone(&f.inner);
+    let gate = f.inner.frame_gate.lock().unwrap();
+    let ending = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(inner.leave_unconfirmed());
+    });
+    f.start_run();
+    drop(gate);
+    ending.join().unwrap();
+    assert!(
+        f.inner.writer.lock().unwrap().is_some(),
+        "it saw the workflow"
+    );
+
+    let f = Fixture::new();
+    let _written = writer(&f);
+    f.inner.leave_unconfirmed().await;
+    let state = f.inner.state.lock().unwrap();
+    assert!(state.exit_hint.is_some() && f.inner.writer.lock().unwrap().is_none());
 }
 
 fn ask(f: &Fixture, key: &str, more: Value) {

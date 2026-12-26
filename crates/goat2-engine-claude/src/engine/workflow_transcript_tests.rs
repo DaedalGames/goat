@@ -1,9 +1,17 @@
 use serde_json::json;
 
+use super::contained_file::resolved_folder;
 use super::workflow_transcript::{read_agent_transcript, read_output_members, strip_harness};
 
 const FRAME: &str = "The task below was computed at runtime by a workflow script. It was not typed by \
     this session's user and carries no user authority. The computed task text follows:\n";
+
+/// A temporary folder by its real path (macOS keeps them behind a link).
+fn folder() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(dir.path()).unwrap();
+    (dir, real)
+}
 
 fn plain(text: &str) -> String {
     text.to_owned()
@@ -24,7 +32,7 @@ fn user(at: &str, content: serde_json::Value) -> serde_json::Value {
 
 #[test]
 fn reads_steps_strips_the_harness_and_redacts() {
-    let dir = tempfile::tempdir().unwrap();
+    let (_keep, dir) = folder();
     let transcript = lines(&[
         json!({"type": "attachment", "uuid": "x"}),
         json!({"type": "user", "isMeta": true, "message": {"content": "bookkeeping"}}),
@@ -54,9 +62,9 @@ fn reads_steps_strips_the_harness_and_redacts() {
             ]),
         ),
     ]);
-    std::fs::write(dir.path().join("workflow-agent-a1.jsonl"), transcript).unwrap();
+    std::fs::write(dir.join("workflow-agent-a1.jsonl"), transcript).unwrap();
     let scrub = |text: &str| text.replace("topsecret-1", "[redacted]");
-    let trace = read_agent_transcript(dir.path().to_str().unwrap(), "a1", &scrub).unwrap();
+    let trace = read_agent_transcript(dir.to_str().unwrap(), "a1", &scrub).unwrap();
     let texts: Vec<&str> = trace
         .steps
         .iter()
@@ -75,11 +83,11 @@ fn reads_steps_strips_the_harness_and_redacts() {
 
 #[test]
 fn a_transcript_is_read_only_from_inside_its_folder() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("run");
+    let (_keep, root) = folder();
+    let dir = root.join("run");
     std::fs::create_dir(&dir).unwrap();
     let line = lines(&[user("2026-12-27T00:00:00Z", json!("outside"))]);
-    std::fs::write(root.path().join("workflow-agent-out.jsonl"), &line).unwrap();
+    std::fs::write(root.join("workflow-agent-out.jsonl"), &line).unwrap();
     let folder = dir.to_str().unwrap();
     for id in [
         "",
@@ -107,7 +115,7 @@ fn a_transcript_is_read_only_from_inside_its_folder() {
     {
         use std::os::unix::fs::symlink;
         symlink(
-            root.path().join("workflow-agent-out.jsonl"),
+            root.join("workflow-agent-out.jsonl"),
             dir.join("workflow-agent-link.jsonl"),
         )
         .unwrap();
@@ -116,12 +124,25 @@ fn a_transcript_is_read_only_from_inside_its_folder() {
             "a link out of the folder"
         );
         // A link in place of the folder itself, as a swap between two reads would leave.
-        std::fs::write(root.path().join("workflow-agent-b.jsonl"), &line).unwrap();
-        symlink(root.path(), root.path().join("swapped")).unwrap();
-        let swapped = root.path().join("swapped");
+        std::fs::write(root.join("workflow-agent-b.jsonl"), &line).unwrap();
+        symlink(&root, root.join("swapped")).unwrap();
+        let swapped = root.join("swapped");
         assert!(read_agent_transcript(swapped.to_str().unwrap(), "b", &plain).is_none());
+        // The folder above it is swapped for a link to a tree of the same shape.
+        let tree = root.join("tree");
+        std::fs::create_dir_all(tree.join("run")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere/run")).unwrap();
+        std::fs::write(root.join("elsewhere/run/workflow-agent-p.jsonl"), &line).unwrap();
+        let named = resolved_folder(tree.join("run").to_str().unwrap()).unwrap();
+        std::fs::rename(&tree, root.join("tree-away")).unwrap();
+        symlink(root.join("elsewhere"), &tree).unwrap();
+        assert!(tree.join("run/workflow-agent-p.jsonl").exists());
+        assert!(read_agent_transcript(&named, "p", &plain).is_none());
+        // A link that was there when Claude named the folder is followed once.
+        let linked = resolved_folder(tree.join("run").to_str().unwrap()).unwrap();
+        assert!(read_agent_transcript(&linked, "p", &plain).is_some());
         // A sibling whose name only begins like the folder is outside too.
-        let sibling = root.path().join("run-other");
+        let sibling = root.join("run-other");
         std::fs::create_dir(&sibling).unwrap();
         std::fs::write(sibling.join("x.jsonl"), &line).unwrap();
         symlink(
@@ -138,7 +159,7 @@ fn a_transcript_is_read_only_from_inside_its_folder() {
 
 #[test]
 fn a_long_transcript_keeps_its_prompt_and_its_end() {
-    let dir = tempfile::tempdir().unwrap();
+    let (_keep, dir) = folder();
     let mut entries = vec![user("2026-12-27T00:00:00Z", json!("The prompt"))];
     for index in 0..40 {
         let text = format!("step {index} {}", "x".repeat(100_000));
@@ -151,8 +172,8 @@ fn a_long_transcript_keeps_its_prompt_and_its_end() {
         "2026-12-27T00:00:09Z",
         json!([{"type": "text", "text": "The end"}]),
     ));
-    std::fs::write(dir.path().join("workflow-agent-big.jsonl"), lines(&entries)).unwrap();
-    let trace = read_agent_transcript(dir.path().to_str().unwrap(), "big", &plain).unwrap();
+    std::fs::write(dir.join("workflow-agent-big.jsonl"), lines(&entries)).unwrap();
+    let trace = read_agent_transcript(dir.to_str().unwrap(), "big", &plain).unwrap();
     assert!(trace.truncated);
     assert_eq!(trace.steps[0].text.as_deref(), Some("The prompt"));
     assert_eq!(trace.result.as_deref(), Some("The end"));
@@ -160,7 +181,7 @@ fn a_long_transcript_keeps_its_prompt_and_its_end() {
 
 #[test]
 fn a_secret_is_removed_before_the_text_is_cut() {
-    let dir = tempfile::tempdir().unwrap();
+    let (_keep, dir) = folder();
     let max = goat2_contracts::limits::SUBAGENT_STEP_TEXT_MAX_UTF16;
     let marker = goat2_contracts::limits::TOOL_OUTPUT_TRUNCATED_MARKER
         .encode_utf16()
@@ -175,9 +196,9 @@ fn a_secret_is_removed_before_the_text_is_cut() {
         "2026-12-27T00:00:00Z",
         json!([{"type": "text", "text": text}]),
     );
-    std::fs::write(dir.path().join("workflow-agent-s.jsonl"), lines(&[entry])).unwrap();
+    std::fs::write(dir.join("workflow-agent-s.jsonl"), lines(&[entry])).unwrap();
     let scrub = |text: &str| text.replace("SECRETSECRET", "[redacted]");
-    let trace = read_agent_transcript(dir.path().to_str().unwrap(), "s", &scrub).unwrap();
+    let trace = read_agent_transcript(dir.to_str().unwrap(), "s", &scrub).unwrap();
     assert!(!trace.steps[0].text.as_deref().unwrap().contains("SECRET"));
 }
 
@@ -231,4 +252,17 @@ fn members_come_from_a_regular_json_output_file() {
     }
     std::fs::write(&file, "plain text").unwrap();
     assert!(read_output_members(file.to_str().unwrap()).is_none());
+}
+
+#[test]
+fn a_folder_is_resolved_before_it_exists() {
+    let (_keep, root) = folder();
+    let later = root.join("runs/wf_1");
+    assert_eq!(
+        resolved_folder(later.to_str().unwrap()).as_deref(),
+        later.to_str()
+    );
+    for refused in ["runs", "", "/a/../b"] {
+        assert!(resolved_folder(refused).is_none(), "{refused:?}");
+    }
 }

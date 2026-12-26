@@ -104,6 +104,38 @@ impl Inner {
         }
     }
 
+    /// A control request Claude never answered may or may not have taken effect, so the process
+    /// state is unknown: end it (the host resumes the session in a known state). A process with a
+    /// workflow in it stays; the settings are stated again before its next turn
+    /// ([Self::restate_controls]).
+    pub(super) async fn abandon_if_unconfirmed(&self, error: &str) {
+        if error.starts_with("Control request timeout") {
+            self.leave_unconfirmed().await;
+        }
+    }
+
+    pub(super) async fn leave_unconfirmed(&self) {
+        // One step under both locks: a workflow frame is either seen here (and keeps the process) or
+        // read from one that is already being ended.
+        let generation = {
+            let _gate = self.frame_gate.lock();
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if !state.active_workflows.is_empty() {
+                state.controls_unconfirmed = true;
+                return;
+            }
+            let generation = self.generation.load(Ordering::SeqCst);
+            self.begin_close(
+                &mut state,
+                "Claude did not confirm a settings change, so the session was restarted".into(),
+            );
+            generation
+        };
+        self.end_process(generation).await;
+    }
+
     /// States the recorded model and permission mode again after a change Claude did not confirm, so
     /// no turn runs with one GOAT does not know of. Callers hold `stop_gate`.
     pub(super) async fn restate_controls(&self) -> Result<(), String> {

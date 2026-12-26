@@ -153,7 +153,7 @@ pub(super) fn preview(value: Option<&Value>) -> Option<String> {
 }
 
 /// The fields of a workflow frame, launch answer or output file that hold free text.
-const TEXT_FIELDS: [&str; 15] = [
+const TEXT_FIELDS: [&str; 16] = [
     "description",
     "summary",
     "prompt",
@@ -167,6 +167,7 @@ const TEXT_FIELDS: [&str; 15] = [
     "last_tool_name",
     "promptPreview",
     "resultPreview",
+    "model",
     "workflow_name",
     "workflowName",
 ];
@@ -274,7 +275,7 @@ pub struct WorkflowSnapshot {
     pub name: Option<String>,
     /// What `Workflow` takes as `resumeFromRunId`.
     pub run_id: Option<String>,
-    /// What `Workflow` takes as `scriptPath`.
+    /// What `Workflow` takes as `scriptPath`: the path as Claude needs it, not a text to show.
     pub script_path: Option<String>,
     pub status: TurnItemStatus,
     pub end_reason: Option<String>,
