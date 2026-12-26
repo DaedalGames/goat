@@ -54,13 +54,14 @@ pub(super) async fn probe(
 pub(super) fn solo(v: &View) -> bool {
     // A Raft learner cannot receive Hub writes until admitted and
     // format-compatible. An unprotected revision has no copy to seal.
+    // A grant changes nothing before its computer is a member: it may never
+    // join, and once it does its move starts with a new revision.
     v.members.len() == 1
         && v.members.contains(&v.me)
         && v.voters.len() == 1
         && v.voters.contains(&v.me)
         && v.me == v.hub.owner
         && v.hub.ready()
-        && v.hub.grant.is_none()
         && v.hub.clean.is_none()
         && v.hub.dirty.as_ref().is_none_or(|d| d.replicas.is_empty())
 }
@@ -430,13 +431,16 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
     let manifest = Manifest {
         cluster: v.node.lineage().id.clone(),
         owner: v.me.clone(),
-        rank: rank::activity(host, v.hub.roster.clone()).await?,
+        rank: adoption::incumbent_rank(host, &v.hub).await?,
         revision: v.hub.revision,
         dirty: v.hub.dirty.clone().ok_or("missing Hub revision")?,
         bytes: body.len(),
         body_hash: hash(&body),
     };
     let meta = encode(&manifest)?;
+    gates
+        .sender_maybe_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
     let bytes = spool(host, move |db| {
         db.save(OUT, &key, &meta, &body)?;
         Ok(body)
@@ -571,6 +575,7 @@ pub(super) async fn seal_once(
         }
         return replace_receivers(v, dirty, replicas).await;
     }
+    let sealed_key = v.stream()?;
     let (manifest, body, boards) = snapshot(host, v).await?;
     // OUT is immutable. New writes must commit a different revision, and
     // current() and the Clean CAS both reject receipts for this one then.
@@ -612,6 +617,10 @@ pub(super) async fn seal_once(
         .await
     };
     match result {
+        Ok(Reply::Ok {}) => {
+            clear_completed_sender(host, &sealed_key).await;
+            Ok(Reply::Ok {})
+        }
         Err(error) if local_owner(v) => {
             let (now, index) = confirmed_owner(host, v).await?;
             if let Some(clean) = &now.hub.clean {
@@ -626,6 +635,7 @@ pub(super) async fn seal_once(
                         }),
                     "unrelated Hub completion",
                 )?;
+                clear_completed_sender(host, &sealed_key).await;
                 return Ok(Reply::Ok {});
             }
             let pending = now.hub.dirty.ok_or("Hub revision changed")?;
@@ -648,6 +658,28 @@ pub(super) async fn seal_once(
             Ok(Reply::Ok {})
         }
         result => result,
+    }
+}
+
+/// Best-effort clear of the exact `OUT` sender slot just certified `Clean`.
+/// Only runs on confirmed-`Clean` paths while `copying` is held; `clear_if_op` ensures a newer
+/// revision's sender slot can never be touched.
+async fn clear_completed_sender(host: &Host, sealed_key: &str) {
+    if !Store::exists(&host.options().data_dir) {
+        return;
+    }
+    let key = sealed_key.to_owned();
+    match spool(host, move |db| db.clear_if_op(OUT, &key)).await {
+        Ok(store::ClearOutcome::Cleared | store::ClearOutcome::Absent) => {
+            if let Ok(g) = gates(host) {
+                g.sender_maybe_dirty
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(store::ClearOutcome::Kept) => {}
+        Err(error) => {
+            tracing::debug!(%error, "completed Hub sender spool cleanup deferred");
+        }
     }
 }
 

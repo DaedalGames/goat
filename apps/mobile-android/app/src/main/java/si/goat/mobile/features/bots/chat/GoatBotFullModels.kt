@@ -70,6 +70,11 @@ data class GoatBotUserAttachment(
     val sizeLabel: String = "",
     val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
     val sizeBytes: Long = 0L,
+    /**
+     * The file on this phone while its message waits here (queued, or failed and not sent). The computer does not know
+     * [id] yet, so the preview reads this instead.
+     */
+    val localUri: String? = null,
 )
 
 /** A failure in the chat: one sentence for the person, and what the computer reported behind Details. */
@@ -204,8 +209,16 @@ sealed interface GoatBotEntry {
         val artifactId: String,
         val title: String?,
         val version: Int?,
+        /** html, markdown and so on; null when nobody said. */
+        val kind: String? = null,
+        /** The mesh id of the computer a link names, when it may be another one than the bot's. */
+        val host: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
+
+        /** The link's own way finds the computer by the id this phone paired it under. */
+        val linkHref: String?
+            get() = host?.let { "goat-artifact://v1/$artifactId?" + (version?.let { v -> "version=$v&" } ?: "") + "host=$it" }
         val displayTitle: String
             get() = title ?: "Artifact"
     }
@@ -254,6 +267,8 @@ sealed interface GoatBotChatRow {
         val showReceipt: Boolean,
         /** Whether the time and the "..." stand under this bubble, see [goatBotShownRows]. */
         val hasFooter: Boolean = true,
+        /** On the last artifact card of a reply: the reply, whose time and "..." stand under this card. */
+        val footerReply: GoatBotEntry.Bot? = null,
     ) : GoatBotChatRow {
         override val key: String
             get() = entry.rowKey
@@ -716,7 +731,6 @@ object GoatBotDraftGuardCopy {
     const val NEW_ROUTINE_DRAFT = "Set up a routine: "
     const val DRAFT_OCCUPIED_TITLE = "Your message is still in the box"
     const val DRAFT_OCCUPIED_MESSAGE = "Send or clear it, then try again to start this request."
-    const val OK = "OK"
 }
 
 /** Exact RN copy for destructive Reset bot memory confirm and results (`goat2SessionActions.ts:79-93`, `GoatBotScreen.tsx:1342,1359-1363`). */

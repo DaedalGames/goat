@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.79.2-goat.4"
+version = "0.79.2-goat.7"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2377,6 +2377,7 @@ dependencies = [
  "goat2-thread-store",
  "libc",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
