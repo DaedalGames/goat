@@ -33,8 +33,8 @@ Baseline: `origin/goat2` at `7f6457a3aa0`. The reported reply made an artifact w
    under the bubble.
 2. The iPhone viewer shows the name of the computer. A card knows only its id, so `ArtifactViewerDestination.machineLabel` looks the
    name up for every opener. Without a name it says "Paired machine", never the id.
-3. The Android viewer says how a version was made (create, patch, replace, restore) in the nine languages, with the words of iOS. An
-   unknown word stays as the host sent it.
+3. The Android viewer says how a version was made in the nine languages. #7501 landed the same change on `goat2` first and also covers
+   `update` and `rename`, so this branch uses that code and its own copy is removed.
 4. The fold is the same on both phones and stays: more than 500 characters or 12 lines, cut at 240 pt (dp) with a 40 pt (dp) fade.
    An Android bubble is as wide as the chat and an iPhone bubble of plain text is narrower, so the same words take fewer lines on
    Android and more of them stand above the cut. The card does not depend on it.
