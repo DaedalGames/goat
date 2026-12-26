@@ -118,6 +118,8 @@ data class InlineAskPayload(
     val question: String,
     val options: List<String>,
     val selectedAnswer: String? = null,
+    /** The question was closed without an answer. [selectedAnswer] then holds no words of the person. */
+    val isWithdrawn: Boolean = false,
     val questionId: String = askId,
     val allowCustomAnswer: Boolean = true,
     val dismissible: Boolean = false,
@@ -126,6 +128,16 @@ data class InlineAskPayload(
     val header: String? = null,
     val optionDescriptions: Map<String, String> = emptyMap(),
     val optionIdToLabel: Map<String, String> = emptyMap(),
+    /** A decision takes the id of one option or words, and never answers by question. */
+    val isDecision: Boolean = false,
+    /** The item of the turn that asks. */
+    val itemId: String? = null,
+    /** Only the item is here yet. [askId] is then an id of the engine, which the computer takes no answer for. */
+    val isItemOnly: Boolean = false,
+    /** What [askId] was while only the item was here. */
+    val itemOnlyId: String? = null,
+    /** The computer sent no question, only a summary. */
+    val isSummaryOnly: Boolean = false,
     val multiSelect: Boolean = false,
 )
 
@@ -303,6 +315,9 @@ data class ThreadNotifiedWork(
     val taskId: String? = null,
 )
 
+/** A finished tool call whose result names an artifact, as the computer logged it. It may have only read the artifact. */
+data class ArtifactToolCall(val toolName: String, val inputJson: String, val outputJson: String)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -320,6 +335,7 @@ data class ThreadFeedItem(
     val createdAtEpochMs: Long? = null,
     val isReasoning: Boolean = false,
     val artifacts: List<TurnArtifactTarget> = emptyList(),
+    val artifactCall: ArtifactToolCall? = null,
     val hasInlineApp: Boolean = false,
     val revision: String? = null,
     val phase: ThreadFeedAnswerPhase? = null,

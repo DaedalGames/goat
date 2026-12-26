@@ -25,6 +25,7 @@ import { derivePendingUserInputProgress } from "../pendingUserInput";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";
 import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
 import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
@@ -45,6 +46,7 @@ import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
   RESEND_QUESTION_ID,
+  resolveBody,
   resendOutcome,
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
@@ -204,7 +206,7 @@ export function ApprovalCardBody({
   const canRespond = liveApproval.responseCapability !== "not_resumable";
   // Another machine's summary waits for its thread; only a loaded request can say its provider process is gone.
   const detailsPending = !canRespond && loadedApproval === undefined;
-  const kindTitle = approvalKindTitle(liveApproval.requestKind, t);
+  const kindTitle = liveApproval.incomplete ? t("dock.approval.header") : approvalKindTitle(liveApproval.requestKind, t);
 
   const orderedOptions = [...rawOptions].sort((a, b) => {
     const rank = (d: string) =>
@@ -233,9 +235,10 @@ export function ApprovalCardBody({
 
       <McpApprovalSummaryLine kind={liveApproval.requestKind} detail={liveApproval.detail} reason={liveApproval.reason} appName={liveApproval.appName} />
       {!canRespond && !detailsPending ? <p className="m-0 text-xs text-muted-foreground">{t("inbox.approval.notResumable")}</p> : null}
-      <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
+      <pre data-inbox-approval-detail="" tabIndex={0} aria-label={kindTitle} className="goat2-inbox-code-well scroll-edge-fade">
         {liveApproval.detail || kindTitle}
       </pre>
+      <ApprovalIncompleteNote approval={liveApproval} />
 
       {detailsPending ? (
         <p data-inbox-details-pending="" data-goat-skeleton-delay="" className="m-0 text-xs text-muted-foreground">
@@ -381,7 +384,7 @@ export function QuestionCardBody({
   readonly submitting: boolean;
   readonly onSubmitBody: (
     body:
-      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]>; readonly text?: string }
       | { readonly outcome: "resend" | "dropped" | "accept" | "cancel" },
   ) => Promise<boolean>;
   readonly onResolved?: () => void;
@@ -570,6 +573,11 @@ export function QuestionCardBody({
     if (isResend) {
       const resend = resendOutcome(built[RESEND_QUESTION_ID]);
       if (resend) void onSubmitBody(resend);
+      return;
+    }
+    if (liveDock?.summaryQuestions.has(reqId)) {
+      const body = resolveBody(reqId, built, liveDock);
+      if (body?.outcome === "answered" && "answers" in body) void onSubmitBody(body);
       return;
     }
     const cleanAnswers: Record<string, string | string[]> = {};

@@ -72,6 +72,7 @@ internal fun GoatBotTranscript(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: (String, String) -> Unit,
+    onAnswerForm: (String, Map<String, List<String>>) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: (String) -> Unit,
@@ -289,6 +290,10 @@ internal fun GoatBotTranscript(
         clearedAwayCount = awayIntervals.size
         onAnswerFreeform(id, text)
     }
+    val wrappedAnswerForm: (String, Map<String, List<String>>) -> Unit = { id, answers ->
+        clearedAwayCount = awayIntervals.size
+        onAnswerForm(id, answers)
+    }
 
     val transcriptBody: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -315,7 +320,7 @@ internal fun GoatBotTranscript(
                         position = transcript.streamingPosition,
                         bodyState = bodyState, placement = placement, stepsOpenState = stepsOpenState,
                         conversationKey = conversationKey, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
+                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform, onAnswerForm = wrappedAnswerForm,
                         onRespond = onRespond, onResolve = onResolve,
                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                         quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
@@ -337,7 +342,7 @@ internal fun GoatBotTranscript(
                                         else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
                                     }
                                 }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.position.gapAbove).quoteHighlight(row.entry.id)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.gapAbove).quoteHighlight(row.entry.id)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
                                             mark = stepsMark,
@@ -346,10 +351,10 @@ internal fun GoatBotTranscript(
                                         )
                                     }
                                     GoatBotEntryBody(
-                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter,
+                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter, footerReply = row.footerReply,
                                         botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
                                         loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-                                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
+                                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform, onAnswerForm = wrappedAnswerForm,
                                         onRespond = onRespond, onResolve = onResolve,
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                                         quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
@@ -463,6 +468,7 @@ private fun GoatBotStreamingTailRow(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: (String, String) -> Unit,
+    onAnswerForm: (String, Map<String, List<String>>) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: (String) -> Unit,
@@ -487,7 +493,7 @@ private fun GoatBotStreamingTailRow(
             entry = current, position = position, showReceipt = false, hasFooter = true,
             botName = botName, canAnswer = canAnswer, state = bodyState,
             loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-            onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform,
+            onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform, onAnswerForm = onAnswerForm,
             onRespond = onRespond, onResolve = onResolve,
             onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
             quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
