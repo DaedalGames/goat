@@ -2,26 +2,6 @@
 
 use super::*;
 
-/// Withdraws a control request that has no answer yet when its caller no longer waits.
-struct WithdrawnControl<'a> {
-    inner: &'a Inner,
-    id: &'a str,
-}
-
-impl Drop for WithdrawnControl<'_> {
-    fn drop(&mut self) {
-        let waiting = self
-            .inner
-            .controls
-            .lock()
-            .is_ok_and(|mut controls| controls.remove(self.id).is_some());
-        if waiting {
-            self.inner
-                .write(&json!({"type": "control_cancel_request", "request_id": self.id}));
-        }
-    }
-}
-
 impl Inner {
     /// An environment variable as the CLI sees it: the instance env over the inherited one.
     pub(super) fn launch_env(&self, name: &str) -> Option<String> {
@@ -239,9 +219,10 @@ impl Inner {
         if let Ok(mut controls) = self.controls.lock() {
             controls.insert(id.clone(), tx);
         }
-        let _withdrawn = WithdrawnControl {
+        let mut withdrawn = WithdrawnControl {
             inner: self,
             id: &id,
+            sent: false,
         };
         let frame = protocol::control_request(&id, request);
         let sent = match gate {
@@ -256,12 +237,8 @@ impl Inner {
                 Delivery::Failed(reason) => Err(reason),
             },
         };
-        if let Err(error) = sent {
-            if let Ok(mut controls) = self.controls.lock() {
-                controls.remove(&id);
-            }
-            return Err(error);
-        }
+        sent?;
+        withdrawn.sent = true;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result.map_err(|error| self.redact_secrets(&error)),
             Ok(Err(_)) => Err("Claude exited before answering".to_string()),
@@ -935,18 +912,18 @@ impl Inner {
         if state.holds_background_work() {
             return None;
         }
-        self.interrupt_workflows(&mut state, false, REPLACED);
+        self.settle_replaced(&mut state);
         Some(self.generation.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
     /// The next process generation, taken under the state lock so an exit settlement sees either
     /// the old generation with the old session or the new one. The replaced process settles nothing
-    /// when it exits, so its workflows are settled here.
+    /// when it exits, so what it leaves is settled here.
     pub(super) fn bump_generation(&self) -> u64 {
         let _gate = self.frame_gate.lock();
         let mut state = self.state.lock();
         if let Ok(state) = state.as_mut() {
-            self.interrupt_workflows(state, false, REPLACED);
+            self.settle_replaced(state);
         }
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }

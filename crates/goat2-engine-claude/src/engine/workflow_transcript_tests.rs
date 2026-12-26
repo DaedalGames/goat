@@ -231,8 +231,8 @@ fn only_harness_text_is_stripped() {
 
 #[test]
 fn members_come_from_a_regular_json_output_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("w1.output");
+    let (_keep, dir) = folder();
+    let file = dir.join("w1.output");
     std::fs::write(
         &file,
         json!({"workflowProgress": [{"type": "workflow_agent"}]}).to_string(),
@@ -243,10 +243,10 @@ fn members_come_from_a_regular_json_output_file() {
         1
     );
     assert!(read_output_members("w1.output").is_none());
-    assert!(read_output_members(dir.path().to_str().unwrap()).is_none());
+    assert!(read_output_members(dir.to_str().unwrap()).is_none());
     #[cfg(unix)]
     {
-        let link = dir.path().join("link.output");
+        let link = dir.join("link.output");
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(read_output_members(link.to_str().unwrap()).is_none());
     }

@@ -4,7 +4,7 @@
 //! A run lives inside the CLI process, long past the turn that launched it. Its members are not
 //! tool calls of their own, so the run is followed by task id and each member by agent id.
 
-use super::contained_file::resolved_folder;
+use super::contained_file::{resolved_folder, run_output_file};
 use super::workflow_events::Announced;
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
@@ -19,7 +19,7 @@ pub(super) const REPORT_GRACE: Duration = Duration::from_secs(45);
 /// Ended runs whose members, transcripts and resume handles stay readable.
 const MAX_FINISHED_WORKFLOWS: usize = 32;
 /// Why the runs of a process end when a new one takes its place.
-pub(super) const REPLACED: &str = "a new Claude process was started";
+const REPLACED: &str = "a new Claude process was started";
 /// The end reason of a run whose Claude process went away under it.
 pub(super) const SESSION_RESTARTED: &str = "session_restarted";
 
@@ -541,8 +541,8 @@ impl Inner {
             }
             "task_notification" => {
                 workflow.progress.apply_usage(message);
-                workflow.output_file =
-                    protocol::str_field(message, "output_file").filter(|file| !file.is_empty());
+                workflow.output_file = protocol::str_field(message, "output_file")
+                    .and_then(|file| run_output_file(&file, &workflow.task_id));
                 let status = message.get("status").and_then(Value::as_str);
                 Some(WorkflowEnd {
                     status: terminal_status(status).unwrap_or(TurnItemStatus::Cancelled),
@@ -762,6 +762,16 @@ impl Inner {
             self.complete_workflow_item(state, &mut oldest);
         }
         state.finished_workflows.push_back(workflow);
+    }
+
+    /// A new process takes over: the runs of the old one end, and its requests close, as an answer
+    /// would reach a process that never asked.
+    pub(super) fn settle_replaced(&self, state: &mut State) {
+        self.interrupt_workflows(state, false, REPLACED);
+        state.session_requests.clear();
+        for (key, _) in state.pending.drain() {
+            self.emit(EngineEvent::RequestClosed { key });
+        }
     }
 
     /// The Claude process is gone: every run ends as interrupted. What it takes to resume one (run

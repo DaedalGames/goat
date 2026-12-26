@@ -742,7 +742,8 @@ async fn details_come_from_transcripts_and_previews() {
         format!("{line}\n"),
     )
     .unwrap();
-    let output = dir.path().join("out.json");
+    std::fs::create_dir(dir.path().join("tasks")).unwrap();
+    let output = dir.path().join(format!("tasks/{RUN}.output"));
     std::fs::write(
         &output,
         json!({"workflowProgress": [member(2, "a2", "error")]}).to_string(),
@@ -790,6 +791,110 @@ async fn details_come_from_transcripts_and_previews() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Claude names the output file, but only the run's own one is read.
+#[tokio::test]
+async fn a_run_never_shows_another_file_as_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("tasks")).unwrap();
+    std::fs::create_dir(dir.path().join("private")).unwrap();
+    let mut other = member(2, "a2", "error");
+    other["label"] = json!("private");
+    let text = json!({"workflowProgress": [other]}).to_string();
+    let own = format!("{RUN}.output");
+    let mut named = vec![
+        dir.path().join("out.json"),
+        dir.path().join("tasks/other.output"),
+        dir.path().join(&own),
+        dir.path().join("private").join(&own),
+    ];
+    for file in &named {
+        std::fs::write(file, &text).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&named[0], dir.path().join("tasks").join(&own)).unwrap();
+        named.push(dir.path().join("tasks").join(&own));
+        std::fs::create_dir(dir.path().join("linked")).unwrap();
+        symlink(dir.path().join("private"), dir.path().join("linked/tasks")).unwrap();
+        named.push(dir.path().join("linked/tasks").join(&own));
+    }
+    for file in named {
+        let f = Fixture::new();
+        f.launch("/t");
+        f.progress(json!([member(1, "a1", "start")]));
+        f.system(
+            "task_notification",
+            json!({"task_id": RUN, "status": "completed", "summary": "Closing words",
+            "output_file": file.to_str().unwrap()}),
+        );
+        let run = f
+            .session()
+            .read_subagent_detail(CALL)
+            .await
+            .unwrap()
+            .unwrap();
+        let shown = format!("{:?}", run.activity.steps);
+        assert!(
+            shown.contains("review:1") && !shown.contains("private"),
+            "{shown}"
+        );
+    }
+}
+
+/// An answer for the replaced process would go to one that never asked.
+#[test]
+fn a_replaced_process_takes_its_open_requests_along() {
+    for forced in [false, true] {
+        let mut f = Fixture::new();
+        f.launch("/t");
+        f.end_turn();
+        ask(&f, "left", json!({"agent_id": "a1"}));
+        f.notify("stopped");
+        f.drain();
+        if forced {
+            f.inner.bump_generation();
+        } else {
+            assert!(f.inner.bump_generation_unless_background().is_some());
+        }
+        let closed = |event: &EngineEvent| matches!(event, EngineEvent::RequestClosed { key } if key == "left");
+        assert!(f.drain().iter().any(closed), "forced {forced}");
+        let state = f.inner.state.lock().unwrap();
+        assert!(state.pending.is_empty() && state.session_requests.is_empty());
+    }
+}
+
+/// A gate that is never passed.
+struct ClosedGate;
+
+#[async_trait::async_trait]
+impl SendGate for ClosedGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        std::future::pending().await
+    }
+}
+
+/// Only a request Claude was sent is withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_was_never_sent_is_not_withdrawn() {
+    let f = Fixture::new();
+    let (writer, mut written) = mpsc::unbounded_channel();
+    *f.inner.writer.lock().unwrap() = Some(writer);
+    let request = json!({"subtype": "initialize"});
+    let gate = Some(Arc::new(ClosedGate) as Arc<dyn SendGate>);
+    let waiting = f
+        .inner
+        .control_gated(request, Duration::from_secs(60), gate);
+    let gave_up = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+    assert!(gave_up.is_err());
+    assert!(f.inner.controls.lock().unwrap().is_empty());
+    let mut frames = 0;
+    while written.try_recv().is_ok() {
+        frames += 1;
+    }
+    assert_eq!(frames, 1, "the gated request waits in the writer's queue");
 }
 
 /// Every id told as open is told as ended, whatever id a member went by meanwhile.

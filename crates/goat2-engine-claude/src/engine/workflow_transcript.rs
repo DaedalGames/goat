@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::contained_file::{open_in, open_regular};
+use super::contained_file::open_in;
 use super::subagent_trace::{
     SubagentTrace, SubagentTraceStep, cut_subagent_step_text, sanitize_subagent_name,
 };
@@ -242,13 +242,14 @@ pub(super) fn read_agent_transcript(
     })
 }
 
-/// The members a finished run's output file lists (`workflowProgress`).
+/// The members a finished run's output file (a [super::contained_file::run_output_file]) lists
+/// (`workflowProgress`).
 pub(super) fn read_output_members(output_file: &str) -> Option<Vec<Value>> {
     let path = Path::new(output_file);
     if !path.is_absolute() {
         return None;
     }
-    let (file, len) = open_regular(path).ok()?;
+    let (file, len) = open_in(path.parent()?, path.file_name()?.to_str()?).ok()?;
     if len > MAX_OUTPUT_FILE_BYTES {
         return None;
     }

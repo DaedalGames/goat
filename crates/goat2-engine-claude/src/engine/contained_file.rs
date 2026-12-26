@@ -2,18 +2,6 @@
 
 use std::path::{Component, Path};
 
-/// Opens `path` as a regular file, never through a link at its last component.
-pub(super) fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    regular(options.open(path)?)
-}
-
 fn regular(file: std::fs::File) -> std::io::Result<(std::fs::File, u64)> {
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -38,6 +26,22 @@ pub(super) fn resolved_folder(dir: &str) -> Option<String> {
         let rest = dir.strip_prefix(known).ok()?;
         real.join(rest).to_str().map(str::to_owned)
     })
+}
+
+/// The output file of the run `task_id` if `named` is one: `<task id>.output` in a folder `tasks`, where
+/// Claude Code writes it, with every link before it resolved. Any other file a frame names is not read.
+pub(super) fn run_output_file(named: &str, task_id: &str) -> Option<String> {
+    let named = Path::new(named);
+    let name = format!("{task_id}.output");
+    if named.file_name()?.to_str()? != name {
+        return None;
+    }
+    let folder = resolved_folder(named.parent()?.to_str()?)?;
+    let folder = Path::new(&folder);
+    if folder.file_name()? != "tasks" {
+        return None;
+    }
+    folder.join(name).to_str().map(str::to_owned)
 }
 
 /// Opens `name` in the folder `dir` by walking down from the root through folder handles, none of
@@ -87,7 +91,7 @@ pub(super) fn open_in(dir: &Path, name: &str) -> std::io::Result<(std::fs::File,
         }
     };
     let real = inside()?;
-    let opened = open_regular(&real)?;
+    let opened = regular(std::fs::File::open(&real)?)?;
     if inside()? != real {
         return Err(std::io::Error::other("the transcript folder changed"));
     }
