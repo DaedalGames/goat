@@ -991,6 +991,38 @@ async fn an_unconfirmed_setting_ends_only_a_process_without_a_workflow() {
     assert!(state.exit_hint.is_some() && f.inner.writer.lock().unwrap().is_none());
 }
 
+/// Any work that would die with the process keeps it, as for a reopen.
+#[tokio::test]
+async fn an_unconfirmed_setting_ends_no_background_work() {
+    for work in ["command", "agent", "workflow, then command"] {
+        let f = Fixture::new();
+        let (writer, _written) = mpsc::unbounded_channel();
+        *f.inner.writer.lock().unwrap() = Some(writer);
+        if work == "agent" {
+            launch_agent(&f, json!({}), json!({"is_backgrounded": true}));
+            answer_launch(&f);
+            f.end_turn();
+        } else {
+            f.system(
+                "task_started",
+                json!({"task_id": "bash_1", "task_type": "local_bash", "is_backgrounded": true}),
+            );
+        }
+        if work.starts_with("workflow") {
+            f.start_run();
+            f.inner.leave_unconfirmed().await;
+            f.notify("stopped");
+        }
+        f.inner.leave_unconfirmed().await;
+        assert!(f.inner.writer.lock().unwrap().is_some(), "{work}");
+        let state = f.inner.state.lock().unwrap();
+        assert!(
+            state.exit_hint.is_none() && state.controls_unconfirmed,
+            "{work}"
+        );
+    }
+}
+
 /// A stop shares its lock with the settings stated again, and does not wait for Claude's answer.
 #[tokio::test(start_paused = true)]
 async fn a_stop_does_not_wait_for_restated_settings() {
@@ -1000,11 +1032,16 @@ async fn a_stop_does_not_wait_for_restated_settings() {
     f.start_run();
     f.inner.leave_unconfirmed().await;
     assert!(written.recv().await.is_some(), "stated again at once");
+    assert_eq!(f.inner.controls.lock().unwrap().len(), 1);
     let asked = tokio::time::Instant::now();
     f.session().interrupt("another-turn").await.unwrap();
     assert!(asked.elapsed() < Duration::from_secs(1));
+    // Claude is told that nobody waits for that answer.
+    assert!(written.recv().await.is_some());
+    assert!(f.inner.controls.lock().unwrap().is_empty());
     // It is not given up: Claude has not confirmed anything yet.
     assert!(written.recv().await.is_some());
+    assert_eq!(f.inner.controls.lock().unwrap().len(), 1);
     assert!(f.inner.state.lock().unwrap().controls_unconfirmed);
 }
 

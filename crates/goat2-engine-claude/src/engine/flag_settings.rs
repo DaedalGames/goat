@@ -160,8 +160,8 @@ impl Inner {
     }
 
     /// A control request Claude never answered may or may not have taken effect, so the process
-    /// state is unknown: end it (the host resumes the session in a known state). A process with a
-    /// workflow in it stays, and the settings are stated again ([Self::restate_soon]).
+    /// state is unknown: end it (the host resumes the session in a known state). A process that runs
+    /// background work stays, as it does for a reopen, and the settings are stated again ([Self::restate_soon]).
     pub(super) async fn abandon_if_unconfirmed(self: &Arc<Self>, error: &str) {
         if error.starts_with("Control request timeout") {
             self.leave_unconfirmed().await;
@@ -169,14 +169,14 @@ impl Inner {
     }
 
     pub(super) async fn leave_unconfirmed(self: &Arc<Self>) {
-        // One step under both locks: a workflow frame is either seen here (and keeps the process) or
+        // One step under both locks: a frame that starts work is either seen here (and keeps the process) or
         // read from one that is already being ended.
         let generation = {
             let _gate = self.frame_gate.lock();
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            if !state.active_workflows.is_empty() {
+            if state.holds_background_work() {
                 state.controls_unconfirmed = true;
                 drop(state);
                 self.restate_soon();
@@ -202,7 +202,7 @@ impl Inner {
         confirmed
     }
 
-    /// The same without waiting for the next turn: a workflow goes on meanwhile and must not run
+    /// The same without waiting for the next turn: background work goes on meanwhile and must not run
     /// under a permission mode GOAT does not know of. Repeats until Claude confirms, the process is
     /// gone, or none holds it any more (then it ends).
     pub(super) fn restate_soon(self: &Arc<Self>) {

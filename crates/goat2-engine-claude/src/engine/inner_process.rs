@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Withdraws a control request that has no answer yet when its caller no longer waits.
+struct WithdrawnControl<'a> {
+    inner: &'a Inner,
+    id: &'a str,
+}
+
+impl Drop for WithdrawnControl<'_> {
+    fn drop(&mut self) {
+        let waiting = self
+            .inner
+            .controls
+            .lock()
+            .is_ok_and(|mut controls| controls.remove(self.id).is_some());
+        if waiting {
+            self.inner
+                .write(&json!({"type": "control_cancel_request", "request_id": self.id}));
+        }
+    }
+}
+
 impl Inner {
     /// An environment variable as the CLI sees it: the instance env over the inherited one.
     pub(super) fn launch_env(&self, name: &str) -> Option<String> {
@@ -175,8 +195,8 @@ impl Inner {
         format!("req_{n}_{tag}")
     }
 
-    /// Send a control request and wait for its answer (R9-R11). A timed-out request is withdrawn
-    /// with `control_cancel_request` (R13).
+    /// Send a control request and wait for its answer (R9-R11). A request that timed out or whose
+    /// caller stopped waiting is withdrawn with `control_cancel_request` (R13).
     pub(super) async fn control(&self, request: Value, timeout: Duration) -> Result<Value, String> {
         let id = self.request_id();
         self.control_with_id(id, request, timeout).await
@@ -219,6 +239,10 @@ impl Inner {
         if let Ok(mut controls) = self.controls.lock() {
             controls.insert(id.clone(), tx);
         }
+        let _withdrawn = WithdrawnControl {
+            inner: self,
+            id: &id,
+        };
         let frame = protocol::control_request(&id, request);
         let sent = match gate {
             None if self.write(&frame) => Ok(()),
@@ -241,13 +265,7 @@ impl Inner {
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result.map_err(|error| self.redact_secrets(&error)),
             Ok(Err(_)) => Err("Claude exited before answering".to_string()),
-            Err(_) => {
-                if let Ok(mut controls) = self.controls.lock() {
-                    controls.remove(&id);
-                }
-                self.write(&json!({"type": "control_cancel_request", "request_id": id}));
-                Err(format!("Control request timeout: {subtype}"))
-            }
+            Err(_) => Err(format!("Control request timeout: {subtype}")),
         }
     }
 
