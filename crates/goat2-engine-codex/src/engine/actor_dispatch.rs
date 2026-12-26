@@ -763,9 +763,11 @@ impl Actor {
     fn steer_settings_mismatch(&self) -> Option<String> {
         let owned = self.owned.as_ref()?;
         let configured = self.configured_settings.as_ref()?;
-        let active = owned.active_settings.as_ref();
-        // A turn Codex started by itself, with settings GOAT does not know.
-        if active.is_none() && !(owned.started && owned.turn_id != owned.host_turn) {
+        let active = owned
+            .active_settings
+            .as_ref()
+            .filter(|_| !owned.settings_unknown);
+        if active.is_none() && !owned.settings_unknown {
             return None;
         }
         (active != Some(configured)).then(|| {

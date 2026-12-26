@@ -326,6 +326,9 @@ struct Owned {
     /// Turn settings (`model`, `effort`, `service_tier`) of the active Codex turn, used to detect
     /// steer mismatches since `turn/steer` carries none of those parameters.
     active_settings: Option<ActiveTurnSettings>,
+    /// The turn may run with others: Codex did not answer a change, or started the turn itself
+    /// with settings GOAT does not know. No steer goes in until Codex confirms some.
+    settings_unknown: bool,
     /// The current Codex turn of the run. A run can span several Codex turns: one Codex started
     /// by itself to continue the thread goal joins the run (v1 goalRuns,
     /// CodexAdapterV2.ts:4044-4066).

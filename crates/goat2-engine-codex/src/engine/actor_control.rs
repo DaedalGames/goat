@@ -166,7 +166,7 @@ impl Actor {
     /// What the person answered to a secret question is redacted wherever Codex repeats it.
     fn remember_secret_answers(&mut self, questions: &[String], answers: &Map<String, Value>) {
         self.answered_secrets.remember(questions, answers);
-        let secrets = self.answered_secrets.anywhere();
+        let secrets = self.answered_secrets.all();
         self.output_redaction = std::mem::take(&mut self.output_redaction)
             .with_extra_secrets(secrets.iter().map(String::as_str));
     }
@@ -244,6 +244,7 @@ impl Actor {
                 self.owned = Some(Owned {
                     model: None,
                     active_settings: None,
+                    settings_unknown: false,
                     turn_id: host_turn.clone(),
                     host_turn: host_turn.clone(),
                     hold: Some((TurnOutcome::Done, far_future())),
@@ -781,9 +782,13 @@ impl Actor {
             let _ = reply.send(Ok(()));
             return;
         };
-        let selection = owned.active_settings.as_ref().is_some_and(|active| {
-            (unsettled || *active != next) && can_change_in_turn(active, &next)
-        });
+        // An effort Codex may have taken cannot be cleared.
+        let known = !owned.settings_unknown || next.effort.is_some();
+        let selection = known
+            && owned.active_settings.as_ref().is_some_and(|active| {
+                (unsettled || owned.settings_unknown || *active != next)
+                    && can_change_in_turn(active, &next)
+            });
         if !selection && !unsettled && defaults.approvals_reviewer == old_reviewer {
             let _ = reply.send(Ok(()));
             return;
@@ -881,8 +886,15 @@ impl Actor {
             } => {
                 self.turn_settings_in_flight = self.turn_settings_in_flight.saturating_sub(1);
                 self.turn_settings_unsupported |= is_unsupported(&result);
-                // Anything but "applied" leaves the turn's settings as they are known, so a steer
-                // that needs the new ones waits for the next turn.
+                // A refusal leaves the turn's settings as they are known, so a steer that needs the
+                // new ones waits for the next turn. Without an answer Codex may have applied them.
+                let unanswered = matches!(&result, Err(e) if !matches!(e, CallError::Rpc(_)));
+                if unanswered
+                    && settings.is_some()
+                    && let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == turn_id)
+                {
+                    owned.settings_unknown = true;
+                }
                 let applied = result.is_ok_and(|v| v["status"] == "applied");
                 if applied
                     && let Some(settings) = settings
@@ -893,6 +905,7 @@ impl Actor {
                     }
                     self.subagents.set_default_model(&settings.model);
                     owned.active_settings = Some(settings.clone());
+                    owned.settings_unknown = false;
                     self.last_turn_settings = Some(settings);
                 }
                 let _ = reply.send(Ok(()));

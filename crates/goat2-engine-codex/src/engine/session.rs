@@ -95,8 +95,15 @@ pub struct CodexSession {
 const FORCE_SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
 
 impl CodexSession {
+    /// For reasons and errors: also without the answers to secret questions.
+    fn redactor(&self) -> Redactor {
+        self.redact
+            .clone()
+            .with_extra_secrets(self.answered_secrets.all())
+    }
+
     fn redact_start(&self, result: TurnStartResult) -> TurnStartResult {
-        let r = |reason: String| self.redact.diagnostic(&reason);
+        let r = |reason: String| self.redactor().diagnostic(&reason);
         match result {
             TurnStartResult::Accepted { turn_id } => TurnStartResult::Accepted { turn_id },
             TurnStartResult::RefusedUnowned { reason } => {
@@ -108,7 +115,7 @@ impl CodexSession {
     }
 
     fn redact_steer(&self, result: SteerResult) -> SteerResult {
-        let r = |reason: String| self.redact.diagnostic(&reason);
+        let r = |reason: String| self.redactor().diagnostic(&reason);
         match result {
             SteerResult::Accepted => SteerResult::Accepted,
             SteerResult::Declined { reason } => SteerResult::Declined { reason: r(reason) },
@@ -185,7 +192,7 @@ impl CodexSession {
         );
         let scrub_err = |msg: &str| {
             self.output_redaction
-                .scrub_output_text(&self.redact.diagnostic(msg))
+                .scrub_output_text(&self.redactor().diagnostic(msg))
         };
         let value = self
             .conn
@@ -210,6 +217,7 @@ impl CodexSession {
         for entry in &mut response.data {
             self.output_redaction.value_in_place(&mut entry.record);
             crate::output::redact_credentials(&mut entry.record);
+            self.answered_secrets.hide_in_value(&mut entry.record);
         }
         Ok(response)
     }
@@ -284,7 +292,7 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or(Ok(()))
-            .map_err(|e| redact_error(&self.redact, e))
+            .map_err(|e| redact_error(&self.redactor(), e))
     }
 
     async fn pause_persistence(&self, turn_id: &str) -> Result<(), EngineError> {
@@ -325,7 +333,7 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or(Ok(goat2_contracts::StopHeldTurnOutcome::None))
-            .map_err(|e| redact_error(&self.redact, e))
+            .map_err(|e| redact_error(&self.redactor(), e))
     }
 
     async fn read_subagent_detail(
@@ -367,7 +375,7 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or_else(|_| Err(EngineError::Transport("the Codex driver stopped".into())))
-            .map_err(|e| redact_error(&self.redact, e))
+            .map_err(|e| redact_error(&self.redactor(), e))
     }
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
@@ -382,7 +390,7 @@ impl EngineSession for CodexSession {
         result
             .await
             .unwrap_or_else(|_| Err(EngineError::Transport("the Codex driver stopped".into())))
-            .map_err(|e| redact_error(&self.redact, e))
+            .map_err(|e| redact_error(&self.redactor(), e))
     }
 
     /// Codex takes the model and runtime mode with every turn/start (v1 CodexTurnStartParams), so
@@ -404,7 +412,7 @@ impl EngineSession for CodexSession {
         answer
             .await
             .unwrap_or(Ok(()))
-            .map_err(|e| redact_error(&self.redact, e))
+            .map_err(|e| redact_error(&self.redactor(), e))
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
@@ -423,7 +431,7 @@ impl EngineSession for CodexSession {
                 }),
             )
             .await
-            .map_err(|e| EngineError::Transport(self.redact.diagnostic(&e.to_string())))?;
+            .map_err(|e| EngineError::Transport(self.redactor().diagnostic(&e.to_string())))?;
         let entry = result
             .get("data")
             .and_then(Value::as_array)
@@ -435,7 +443,13 @@ impl EngineSession for CodexSession {
             .ok_or_else(|| EngineError::Unavailable("Codex item not found".into()))?;
         let raw = entry.get("item").expect("matched on /item/id");
         let native: crate::protocol::server::ThreadItem = serde_json::from_value(raw.clone())
-            .map_err(|e| fail(&self.redact.diagnostic(&format!("invalid Codex item: {e}"))))?;
+            .map_err(|e| {
+                fail(
+                    &self
+                        .redactor()
+                        .diagnostic(&format!("invalid Codex item: {e}")),
+                )
+            })?;
         let ctx = ItemContext {
             thread_id: &self.thread_id,
             codex_thread_id: &self.codex_thread_id,
@@ -451,7 +465,7 @@ impl EngineSession for CodexSession {
         };
         let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
             .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
-        let secrets = self.answered_secrets.anywhere();
+        let secrets = self.answered_secrets.all();
         let redaction = self
             .output_redaction
             .clone()
@@ -467,11 +481,17 @@ impl EngineSession for CodexSession {
         // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no
         // private home, anywhere in the item.
         let mut json = serde_json::to_value(&item).map_err(|e| {
-            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
+            EngineError::Transport(
+                self.redactor()
+                    .diagnostic(&format!("invalid Codex item: {e}")),
+            )
         })?;
         self.output_redaction.value_in_place(&mut json);
         let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
-            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
+            EngineError::Transport(
+                self.redactor()
+                    .diagnostic(&format!("invalid Codex item: {e}")),
+            )
         })?;
         // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
         // goat_call's target, so this expanded view is the one place they show. The output keeps

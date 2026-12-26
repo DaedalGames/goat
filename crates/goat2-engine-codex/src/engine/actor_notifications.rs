@@ -101,6 +101,7 @@ impl Actor {
                         owned.hold = None;
                         owned.turn_id = turn.clone();
                         owned.active_settings = self.thread_settings.clone();
+                        owned.settings_unknown = owned.active_settings.is_none();
                         owned.persistent = false;
                         owned.started = true;
                         owned.saw_user_message = false;

@@ -72,7 +72,7 @@ impl Actor {
             let redact = self
                 .redact
                 .clone()
-                .with_extra_secrets(self.answered_secrets.anywhere());
+                .with_extra_secrets(self.answered_secrets.all());
             let details = diagnostic_ref(
                 &self.options,
                 &redact,
@@ -172,7 +172,9 @@ impl Actor {
             retarget_turn(&mut event, &|turn| self.host_turn_of(turn));
         }
         let event = redact_event(&self.redact, event);
-        let _ = self.events.send(self.answered_secrets.hide(event));
+        for event in self.answered_secrets.hide(event) {
+            let _ = self.events.send(event);
+        }
     }
 
     /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its

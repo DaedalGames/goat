@@ -167,6 +167,59 @@ async fn a_settings_change_codex_does_not_apply_queues_the_next_steer() {
     }
 }
 
+/// Codex may have applied a change it did not answer in time: going back to the settings from
+/// before is sent too, and no steer goes in until Codex confirmed some.
+#[tokio::test]
+async fn an_unanswered_settings_change_leaves_the_turns_settings_unknown() {
+    let (mut entries, thread) = running_turn();
+    for (rpc, effort, status) in [
+        (70, "low", Some("applied")),
+        (71, "high", None),
+        (72, "low", Some("targetUnavailable")),
+        (73, "low", Some("applied")),
+    ] {
+        entries.push(settings_update(
+            rpc,
+            &thread,
+            json!({"model": "gpt-6-sol", "effort": effort, "serviceTier": null, "approvalsReviewer": "user"}),
+        ));
+        if let Some(status) = status {
+            entries.push(emit(json!({"id": rpc, "result": {"status": status}})));
+        }
+    }
+    entries.push(adopting_steer(74, &thread, "turn-60", "goat-input-3"));
+    entries.push(steer_taken(74, "turn-60"));
+    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    let mode = RuntimeMode::ApprovalRequired;
+    let mut h = start_running("live-settings-unanswered", entries, mode.clone()).await;
+    h.session
+        .set_config(&settings_with("gpt-6-sol", Some("low"), mode.clone()))
+        .await
+        .unwrap();
+    for effort in ["high", "low"] {
+        h.session
+            .set_config(&settings_with("gpt-6-sol", Some(effort), mode.clone()))
+            .await
+            .unwrap();
+        let steer = h
+            .session
+            .steer("turn-60", input("goat-input-2", "hi"))
+            .await;
+        assert!(matches!(steer, SteerResult::Declined { .. }), "{steer:?}");
+    }
+    h.session
+        .set_config(&settings_with("gpt-6-sol", Some("low"), mode))
+        .await
+        .unwrap();
+    let steer = h
+        .session
+        .steer("turn-60", input("goat-input-3", "hi"))
+        .await;
+    assert_eq!(steer, SteerResult::Accepted);
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
 /// turn/settings/update cannot clear an effort (null leaves it as it is), so a switch to the
 /// model's default effort is not sent as if it could.
 #[tokio::test]
@@ -675,6 +728,12 @@ async fn a_secret_answer_reaches_codex_and_never_comes_back_in_an_event() {
     entries.push(expect(
         json!({"id": 9, "result": {"answers": {"pw": {"answers": [SECRET]}}}}),
     ));
+    for delta in ["use hun", "ter2 now", " and hunt"] {
+        entries.push(emit(
+            json!({"method": "item/agentMessage/delta", "params": {
+            "threadId": thread, "turnId": "turn-60", "itemId": "m-1", "delta": delta}}),
+        ));
+    }
     entries.push(item_event(
         "item/completed",
         &thread,
@@ -706,6 +765,15 @@ async fn a_secret_answer_reaches_codex_and_never_comes_back_in_an_event() {
             .any(|e| matches!(e, EngineEvent::ItemCompleted { .. }))
     );
     assert!(!format!("{rest:?}").contains(SECRET), "{rest:#?}");
+    // Nor in the live text put together, which is otherwise whole.
+    let live: String = rest
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(live, "use [redacted] now and hunt");
     finish(h).await;
 }
 

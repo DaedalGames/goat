@@ -208,6 +208,7 @@ impl Actor {
                     self.owned = Some(Owned {
                         model: None,
                         active_settings,
+                        settings_unknown: false,
                         turn_id: taken.clone(),
                         host_turn: taken.clone(),
                         hold: None,

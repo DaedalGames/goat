@@ -55,6 +55,7 @@ impl Actor {
                             .filter(|d| !d.compact)
                             .map(|d| d.settings.model_selection.model.clone()),
                         active_settings,
+                        settings_unknown: false,
                         turn_id: turn.to_string(),
                         host_turn: turn.to_string(),
                         hold: None,
