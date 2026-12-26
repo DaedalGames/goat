@@ -30,6 +30,9 @@ use crate::items::rfc3339_ms;
 use crate::protocol::client::TurnStatusWire;
 use crate::protocol::server::CollabAgentState;
 
+mod stop;
+pub use stop::StopOne;
+
 /// GOAT 2 bound: a subagent's prompt and result are cut to this many characters ("…" last), so
 /// its item stays well under the thread log's 64 KiB line limit. v1 kept them whole in its DB.
 pub const TEXT_MAX_CHARS: usize = 6_000;
@@ -169,15 +172,6 @@ pub enum TurnStart {
     Show(Emit),
     /// Work GOAT stopped started late: interrupt this turn (v1 #1643 `interruptLateTurn`).
     Interrupt,
-}
-
-/// What stopping one subagent takes ([Subagents::stop_one]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StopOne {
-    /// Its running child turns (thread, turn), to be interrupted; it ends when they report.
-    pub interrupts: Vec<(String, String)>,
-    /// It ran no turn and ended now.
-    pub ended: Option<Emit>,
 }
 
 /// A subagent the spawning turn registers.
@@ -752,44 +746,6 @@ impl Subagents {
 
     pub fn is_archived(&self, thread: &str) -> bool {
         self.archived.contains(thread)
-    }
-
-    /// GOAT stops `origin_turn`: its working subagents are stopped, and their running child
-    /// turns (thread, turn) are to be interrupted too (v1 Stop interrupts descendants).
-    pub fn stop(&mut self, origin_turn: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (thread, agent) in &mut self.agents {
-            if agent.origin_turn == origin_turn && !is_terminal(&agent.status) {
-                agent.stopped = true;
-                out.extend(agent.turns.iter().map(|t| (thread.clone(), t.clone())));
-            }
-        }
-        out.sort();
-        out
-    }
-
-    /// GOAT stops this one subagent; the turn that started it and its other subagents go on. None
-    /// when it is unknown or already ended.
-    pub fn stop_one(&mut self, thread: &str) -> Option<StopOne> {
-        let agent = self
-            .agents
-            .get_mut(thread)
-            .filter(|a| !is_terminal(&a.status))?;
-        agent.stopped = true;
-        let mut turns: Vec<String> = agent.turns.iter().cloned().collect();
-        turns.sort();
-        let ended = if turns.is_empty() {
-            self.end(vec![thread.to_owned()]).pop()
-        } else {
-            None
-        };
-        Some(StopOne {
-            interrupts: turns
-                .into_iter()
-                .map(|turn| (thread.to_owned(), turn))
-                .collect(),
-            ended,
-        })
     }
 
     /// The stopped turn ended: its stopped subagents with no turn running end interrupted (v1

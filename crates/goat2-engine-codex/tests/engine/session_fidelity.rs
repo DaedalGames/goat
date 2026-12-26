@@ -2,6 +2,7 @@
 
 use super::*;
 use goat2_contracts::{AutoReviewDecision, NoticeSeverity};
+#[cfg(unix)]
 use goat2_engine_api::ProgramStatus;
 
 fn selection_with(model: &str, effort: Option<&str>) -> ModelSelection {
