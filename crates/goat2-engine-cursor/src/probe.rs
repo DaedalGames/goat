@@ -429,12 +429,9 @@ async fn probe_outcome(
         .map(str::to_owned);
     let scope = crate::stored_sign_in::Scope::from_env(&target, data_dir);
     let command = |name: &str| instance_command(&target, name).map(|launch| scoped(launch, &scope));
-    let (Ok(status_launch), Ok(models_launch), Ok(acp_launch)) = (
-        command("status"),
-        command("--list-models"),
-        // As a session starts it (crate::flavor).
-        command("--disable-auto-update"),
-    ) else {
+    let (Ok(status_launch), Ok(models_launch), Ok(mut acp_launch)) =
+        (command("status"), command("--list-models"), command("acp"))
+    else {
         return Outcome::failed(
             true,
             version,
@@ -442,7 +439,12 @@ async fn probe_outcome(
         );
     };
     let json_launch = status_launch.clone().arg("--format").arg("json");
-    let acp_launch = acp_launch.arg("acp");
+    // The arguments of a session. No session opens here, so no folder needs trust.
+    let instance_args = target.launch.as_ref().map(|launch| launch.args.as_slice());
+    acp_launch.args = crate::args::acp_args(instance_args.unwrap_or_default(), false)
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let (status, email) = read_status(&json_launch, &status_launch).await;
     let api_key = scope.api_key.is_some();
     // GOAT's stored sign-in is checked like an API key: cursor-agent gets it as CURSOR_API_KEY.
