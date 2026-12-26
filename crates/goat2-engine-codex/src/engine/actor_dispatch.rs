@@ -1,5 +1,7 @@
 //! Starting turns: goal control, the dispatch state machine, `turn/start`, compaction and steers.
 
+mod settings;
+
 use super::*;
 
 impl Dispatch {
@@ -8,6 +10,14 @@ impl Dispatch {
             .iter()
             .any(|input| goat2_engine_api::persistence_resume_id(&input.input_id).is_some())
     }
+}
+
+/// The mode's sandbox with the thread's extra folders writable.
+fn sandbox_policy(mut policy: Value, extra_roots: &[String]) -> Value {
+    if policy["type"] == "workspaceWrite" && !extra_roots.is_empty() {
+        policy["writableRoots"] = json!(extra_roots);
+    }
+    policy
 }
 
 impl Actor {
@@ -90,14 +100,7 @@ impl Actor {
             settings.runtime_mode = RuntimeMode::ApprovalRequired;
             settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Default;
         }
-        // v1 endSessionApprovalsOnModeChange (CodexAdapterV2.ts:1150-1158): a mode change ends
-        // every session allowance, so A -> B -> A does not bring A's allowances back.
-        if settings.runtime_mode != self.runtime_mode {
-            self.allowance = SessionAllowance::default();
-            self.subagent_allowances.clear();
-            self.allowance_epoch += 1;
-        }
-        self.runtime_mode = settings.runtime_mode.clone();
+        self.change_runtime_mode(&settings.runtime_mode);
         self.configured_settings = Some(ActiveTurnSettings::from_selection(
             &settings.model_selection,
         ));
@@ -686,7 +689,7 @@ impl Actor {
         dispatch.phase = DispatchPhase::Sending;
         let settings = &dispatch.settings;
         let selection = &settings.model_selection;
-        let mut defaults =
+        let defaults =
             runtime::turn_defaults(settings.runtime_mode.clone(), &settings.interaction_mode);
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
@@ -720,12 +723,10 @@ impl Actor {
         params.cwd = Some(PathBuf::from(&self.cwd));
         params.approval_policy = Some(defaults.approval_policy);
         params.approvals_reviewer = Some(defaults.approvals_reviewer.to_string());
-        if defaults.sandbox_policy["type"] == "workspaceWrite"
-            && !self.additional_workspace_roots.is_empty()
-        {
-            defaults.sandbox_policy["writableRoots"] = json!(self.additional_workspace_roots);
-        }
-        params.sandbox_policy = Some(defaults.sandbox_policy);
+        params.sandbox_policy = Some(sandbox_policy(
+            defaults.sandbox_policy,
+            &self.additional_workspace_roots,
+        ));
         params.summary = Some(summary.unwrap_or_else(|| "auto".into()));
         params.service_tier = runtime::service_tier(selection);
         params.collaboration_mode = Some(runtime::collaboration_mode(

@@ -514,6 +514,7 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         redact,
         output_redaction,
         hooks_gen,
+        force_stop,
     } = test_actor(conn.clone(), inbound);
     actor.spec_thread = ThreadId::from("thr-live-decline");
     actor.cwd = "/tmp/resume-cwd".into();
@@ -532,6 +533,10 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         codex_thread_id: "thr-live".into(),
         hooks_gen,
         spawn_hooks_gen: 0,
+        program: None,
+        ended: Default::default(),
+        force_stop,
+        answered_secrets: Default::default(),
     };
     let settings = TurnSettings::new(
         ModelSelection {

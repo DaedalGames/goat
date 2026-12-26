@@ -171,6 +171,15 @@ pub enum TurnStart {
     Interrupt,
 }
 
+/// What stopping one subagent takes ([Subagents::stop_one]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopOne {
+    /// Its running child turns (thread, turn), to be interrupted; it ends when they report.
+    pub interrupts: Vec<(String, String)>,
+    /// It ran no turn and ended now.
+    pub ended: Option<Emit>,
+}
+
 /// A subagent the spawning turn registers.
 pub struct Spawn<'a> {
     pub thread: &'a str,
@@ -757,6 +766,30 @@ impl Subagents {
         }
         out.sort();
         out
+    }
+
+    /// GOAT stops this one subagent; the turn that started it and its other subagents go on. None
+    /// when it is unknown or already ended.
+    pub fn stop_one(&mut self, thread: &str) -> Option<StopOne> {
+        let agent = self
+            .agents
+            .get_mut(thread)
+            .filter(|a| !is_terminal(&a.status))?;
+        agent.stopped = true;
+        let mut turns: Vec<String> = agent.turns.iter().cloned().collect();
+        turns.sort();
+        let ended = if turns.is_empty() {
+            self.end(vec![thread.to_owned()]).pop()
+        } else {
+            None
+        };
+        Some(StopOne {
+            interrupts: turns
+                .into_iter()
+                .map(|turn| (thread.to_owned(), turn))
+                .collect(),
+            ended,
+        })
     }
 
     /// The stopped turn ended: its stopped subagents with no turn running end interrupted (v1

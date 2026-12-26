@@ -150,6 +150,46 @@ impl Actor {
         Ok(())
     }
 
+    /// Stops one native subagent, not the turn that started it. False when it is not working.
+    pub(super) fn stop_subagent(&mut self, thread: &str) -> bool {
+        let Some(stop) = self.subagents.stop_one(thread) else {
+            return false;
+        };
+        self.spawn_interrupts(stop.interrupts);
+        if let Some(emit) = stop.ended {
+            self.emit_subagent(emit);
+        }
+        true
+    }
+
+    /// What the person answered to a secret question is redacted wherever Codex repeats it.
+    fn remember_secret_answers(&mut self, questions: &[String], answers: &Map<String, Value>) {
+        let mut secrets = Vec::new();
+        for answer in questions.iter().filter_map(|id| answers.get(id)) {
+            let values = answer
+                .as_array()
+                .map_or(std::slice::from_ref(answer), |a| a);
+            secrets.extend(
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.chars().count() >= MIN_REDACTED_ANSWER)
+                    .map(str::to_owned),
+            );
+        }
+        if secrets.is_empty() {
+            return;
+        }
+        self.redact = std::mem::take(&mut self.redact).with_extra_secrets(secrets.clone());
+        self.output_redaction = std::mem::take(&mut self.output_redaction)
+            .with_extra_secrets(secrets.iter().map(String::as_str));
+        self.answered_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(secrets);
+    }
+
     /// Stops only the named unowned native turn currently holding a guarded start, without
     /// cancelling the pending `dispatch` (so the held message starts once Codex finishes that
     /// turn, matching GOAT 1 `CodexHeldTurnStop.ts`).
@@ -247,6 +287,7 @@ impl Actor {
                     saw_user_message: false,
                     hook_block_reason: None,
                     reported_hooks: HashSet::new(),
+                    reviews: Default::default(),
                 });
                 self.goal_activating = true;
                 self.goal_activation_stopped = false;
@@ -422,7 +463,7 @@ impl Actor {
                 approvals::permissions_response(outcome.clone(), requested)
                     .map_err(|e| e.to_string())
             }
-            PendingKind::UserInput { ids } => match outcome {
+            PendingKind::UserInput { ids, .. } => match outcome {
                 RequestOutcome::Answered => Ok(approvals::user_input_answers(
                     &answer.answers.clone().unwrap_or_default(),
                     ids,
@@ -444,10 +485,12 @@ impl Actor {
         };
         let body = body.map_err(EngineError::Transport)?;
         let allowance_kind = match pending.kind {
+            // An "always allow" answered with a rule covers that rule, which Codex keeps itself,
+            // and never every later command.
             PendingKind::Command {
                 allow_session: true,
                 ..
-            } => Some(ProviderRequestKind::Command),
+            } if body["decision"] == "acceptForSession" => Some(ProviderRequestKind::Command),
             PendingKind::FileChange => Some(ProviderRequestKind::FileChange),
             _ => None,
         };
@@ -463,7 +506,14 @@ impl Actor {
                 .kinds_for(mode)
                 .insert(kind);
         }
-        self.pending.remove(key);
+        if let Some(Pending {
+            kind: PendingKind::UserInput { secret, .. },
+            ..
+        }) = self.pending.remove(key)
+            && let Some(answers) = &answer.answers
+        {
+            self.remember_secret_answers(&secret, answers);
+        }
         Ok(())
     }
 

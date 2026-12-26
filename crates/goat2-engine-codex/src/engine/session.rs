@@ -45,6 +45,11 @@ pub(super) enum Command {
         item_id: String,
         reply: oneshot::Sender<Option<goat2_engine_api::SubagentDetail>>,
     },
+    StopSubagent {
+        subagent_id: String,
+        /// Whether it was working.
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -71,7 +76,16 @@ pub struct CodexSession {
     /// Shared config-home hook generation counter and the value observed when this session spawned.
     pub(super) hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     pub(super) spawn_hooks_gen: u64,
+    /// The program this session runs. None: not tracked (tests that start no process).
+    pub(super) program: Option<SessionProgram>,
+    /// Set by the driver as soon as it begins to end ([Actor::exit]).
+    pub(super) ended: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
+    pub(super) answered_secrets: AnsweredSecrets,
 }
+
+/// How long [CodexSession]'s force_shutdown waits for the killed process to be reaped.
+const FORCE_SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
 
 impl CodexSession {
     fn redact_start(&self, result: TurnStartResult) -> TurnStartResult {
@@ -119,6 +133,18 @@ impl CodexSession {
         self.redact_start(answer.await.unwrap_or(TurnStartResult::Unknown {
             reason: "the Codex driver stopped before answering".into(),
         }))
+    }
+
+    /// Stops one native subagent of this session and leaves the turn that started it running.
+    /// `subagent_id` is the Codex child thread, the id its item and updates carry. False when it is
+    /// not working (unknown, or already ended).
+    pub async fn stop_native_subagent(&self, subagent_id: &str) -> bool {
+        let (reply, answer) = oneshot::channel();
+        let sent = self.commands.send(Command::StopSubagent {
+            subagent_id: subagent_id.to_owned(),
+            reply,
+        });
+        sent.is_ok() && answer.await.unwrap_or(false)
     }
 
     /// List paginated turn metadata records for this thread (or one turn) via Codex `0.177.4`'s
@@ -418,6 +444,15 @@ impl EngineSession for CodexSession {
         };
         let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
             .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
+        let redaction = {
+            let secrets = self
+                .answered_secrets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.output_redaction
+                .clone()
+                .with_extra_secrets(secrets.iter().map(String::as_str))
+        };
         // The metadata as the logged item has it (pen-cc-03 round 2), scrubbed on its own first:
         // a replacement can make it longer than the contract's bound, and it is then dropped
         // instead of failing the whole read (pen-cc-02).
@@ -425,13 +460,13 @@ impl EngineSession for CodexSession {
             goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } => output_meta.take(),
             _ => None,
         };
-        crate::output::scrub_output_meta(&mut meta, &self.output_redaction);
+        crate::output::scrub_output_meta(&mut meta, &redaction);
         // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no
         // private home, anywhere in the item.
         let mut json = serde_json::to_value(&item).map_err(|e| {
             EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
         })?;
-        self.output_redaction.value_in_place(&mut json);
+        redaction.value_in_place(&mut json);
         let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
             EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
         })?;
@@ -448,9 +483,8 @@ impl EngineSession for CodexSession {
             patch: Some(patch), ..
         } = &mut item.body
         {
-            *patch = crate::items::scrub_unified_patch_with(patch, |s| {
-                self.output_redaction.scrub_output_text(s)
-            });
+            *patch =
+                crate::items::scrub_unified_patch_with(patch, |s| redaction.scrub_output_text(s));
         }
         Ok(item)
     }
@@ -481,14 +515,26 @@ impl EngineSession for CodexSession {
         Some(self.pgid).filter(|pid| *pid > 0)
     }
 
-    /// Reports `Stale` once a `codex_hooks` update advances the shared config-home generation so
-    /// idle Codex sessions recycle cleanly and busy turns recycle before their next turn.
+    fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+        self.program.as_ref().map(SessionProgram::running)
+    }
+
+    /// Reports `Stale` once a `codex_hooks` update advances the shared config-home generation, the
+    /// instance's launch settings change or its Codex program is replaced, so idle Codex sessions
+    /// recycle cleanly and busy turns recycle before their next turn.
     fn program_status(&self) -> goat2_engine_api::ProgramStatus {
         if self.hooks_gen.load(std::sync::atomic::Ordering::Acquire) != self.spawn_hooks_gen {
-            goat2_engine_api::ProgramStatus::Stale
-        } else {
-            goat2_engine_api::ProgramStatus::Current
+            return goat2_engine_api::ProgramStatus::Stale;
         }
+        self.program
+            .as_ref()
+            .map_or(goat2_engine_api::ProgramStatus::Current, |program| {
+                program.status()
+            })
+    }
+
+    fn is_exited(&self) -> bool {
+        self.ended.load(std::sync::atomic::Ordering::Acquire) || self.commands.is_closed()
     }
 
     /// Part 4 P4-D: a later process continues the thread with thread/resume.
@@ -507,6 +553,19 @@ impl EngineSession for CodexSession {
         if self.commands.send(Command::Shutdown { reply }).is_ok() {
             let _ = done.await;
         }
+    }
+
+    /// The driver owns the process, so it does the kill, also in the middle of an ordinary stop:
+    /// no signal can reach a process id the system has given to someone else meanwhile.
+    async fn force_shutdown(&self, reason: &str) {
+        self.ended.store(true, std::sync::atomic::Ordering::Release);
+        self.force_stop.send_if_modified(|stop| {
+            let first = stop.is_none();
+            stop.get_or_insert_with(|| reason.to_owned());
+            first
+        });
+        self.conn.close_input();
+        let _ = tokio::time::timeout(FORCE_SHUTDOWN_LIMIT, self.commands.closed()).await;
     }
 }
 

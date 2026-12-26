@@ -78,6 +78,7 @@ impl Actor {
                         saw_user_message: false,
                         hook_block_reason: None,
                         reported_hooks: HashSet::new(),
+                        reviews: Default::default(),
                     });
                     if started {
                         self.announce();
@@ -316,6 +317,7 @@ impl Actor {
         if self.exited {
             return;
         }
+        self.ended.store(true, std::sync::atomic::Ordering::Release);
         self.clear_start_hold();
         self.exited = true;
         let keys: Vec<String> = self.pending.drain().map(|(key, _)| key).collect();
@@ -363,14 +365,26 @@ impl Actor {
         }
         self.conn.close_input();
         if let Some(mut child) = self.child.take() {
-            if orderly {
-                child.shutdown().await;
-            } else {
+            // A forced stop also cuts short an ordinary one that is waiting out its grace.
+            let killed = tokio::select! {
+                biased;
+                Ok(_) = self.force_stop.wait_for(Option::is_some) => true,
+                _ = async {
+                    if orderly {
+                        child.shutdown().await
+                    } else {
+                        child.terminate_group().await
+                    }
+                } => false,
+            };
+            if killed {
+                child.kill_group();
                 child.terminate_group().await;
             }
         }
+        let forced = self.force_stop.borrow().clone();
         self.emit(EngineEvent::Exited {
-            reason: reason.to_string(),
+            reason: forced.unwrap_or_else(|| reason.to_string()),
         });
     }
 }

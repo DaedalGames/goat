@@ -36,6 +36,13 @@ pub enum Notification {
     ItemCompleted(ItemNotification),
     HookStarted(HookNotification),
     HookCompleted(HookNotification),
+    /// Codex's automatic reviewer looks at an action (`item/autoApprovalReview/*`).
+    AutoReviewStarted(AutoReview),
+    AutoReviewCompleted(AutoReview),
+    StrictReviewRequired(StrictReviewRequired),
+    GuardianWarning(GuardianWarning),
+    ModelRerouted(ModelRerouted),
+    SafetyBuffering(SafetyBuffering),
     AgentMessageDelta(Delta),
     PlanDelta(Delta),
     ReasoningSummaryDelta(Delta),
@@ -64,7 +71,7 @@ pub enum Notification {
     GoalCleared {
         thread_id: String,
     },
-    McpStartupStatus(Value),
+    McpStartupStatus(McpStartupStatus),
     /// The account's rate limits changed (pinned AccountRateLimitsUpdatedNotification).
     RateLimitsUpdated(crate::usage::RateLimitSnapshot),
     /// Codex finished a login it started (pinned AccountLoginCompletedNotification).
@@ -106,6 +113,10 @@ impl Notification {
             Self::TurnPlanUpdated(n) => Some(&n.turn_id),
             Self::ItemStarted(n) | Self::ItemCompleted(n) => Some(&n.turn_id),
             Self::HookStarted(n) | Self::HookCompleted(n) => n.turn_id.as_deref(),
+            Self::AutoReviewStarted(n) | Self::AutoReviewCompleted(n) => Some(&n.turn_id),
+            Self::StrictReviewRequired(n) => Some(&n.turn_id),
+            Self::ModelRerouted(n) => Some(&n.turn_id),
+            Self::SafetyBuffering(n) => Some(&n.turn_id),
             Self::AgentMessageDelta(d)
             | Self::PlanDelta(d)
             | Self::ReasoningSummaryDelta(d)
@@ -218,6 +229,84 @@ pub struct HookPromptFragment {
     pub text: String,
 }
 
+/// `item/autoApprovalReview/started` and `completed` (unstable in Codex: only what GOAT reads is
+/// typed).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReview {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub review_id: String,
+    /// The reviewed item. None for a network review.
+    #[serde(default)]
+    pub target_item_id: Option<String>,
+    pub review: AutoReviewResult,
+    #[serde(default)]
+    pub action: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReviewResult {
+    /// inProgress, approved, denied, timedOut, aborted.
+    pub status: String,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default)]
+    pub risk_level: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrictReviewRequired {
+    pub thread_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardianWarning {
+    pub thread_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRerouted {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub from_model: String,
+    pub to_model: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// `model/safetyBuffering/updated`: the provider holds the answer for extra checks.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyBuffering {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub show_buffering_ui: bool,
+}
+
+/// `mcpServer/startupStatus/updated`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStartupStatus {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    pub name: String,
+    /// starting, ready, failed, cancelled.
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
+}
+
 /// A streamed text chunk.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,7 +414,13 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
                 usage: p.token_usage,
             })
         }
-        methods::MCP_STARTUP_STATUS => Ok(Notification::McpStartupStatus(params)),
+        methods::MCP_STARTUP_STATUS => decode(params).map(Notification::McpStartupStatus),
+        methods::AUTO_REVIEW_STARTED => decode(params).map(Notification::AutoReviewStarted),
+        methods::AUTO_REVIEW_COMPLETED => decode(params).map(Notification::AutoReviewCompleted),
+        methods::STRICT_REVIEW_REQUIRED => decode(params).map(Notification::StrictReviewRequired),
+        methods::GUARDIAN_WARNING => decode(params).map(Notification::GuardianWarning),
+        methods::MODEL_REROUTED => decode(params).map(Notification::ModelRerouted),
+        methods::SAFETY_BUFFERING_UPDATED => decode(params).map(Notification::SafetyBuffering),
         methods::THREAD_GOAL_UPDATED => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -778,6 +873,9 @@ pub struct UserInputQuestion {
     pub options: Option<Vec<UserInputOption>>,
     #[serde(default)]
     pub is_other: bool,
+    /// The answer is a secret: it goes to Codex and is redacted wherever Codex repeats it.
+    #[serde(default)]
+    pub is_secret: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

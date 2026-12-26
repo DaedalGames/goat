@@ -228,6 +228,7 @@ impl Actor {
                         saw_user_message: false,
                         hook_block_reason: None,
                         reported_hooks: HashSet::new(),
+                        reviews: Default::default(),
                     });
                     self.announce();
                     self.finish_dispatch(TurnStartResult::Accepted {
@@ -526,7 +527,7 @@ impl Actor {
                 }
                 let changes = self
                     .file_change_kinds
-                    .get(&p.item_id)
+                    .get(&file_change_key(&p.thread_id, &p.item_id))
                     .cloned()
                     .unwrap_or_default();
                 let ctx = waiting_ctx(
@@ -589,7 +590,17 @@ impl Actor {
                 );
                 let (item, ids) =
                     approvals::user_input_item(&ctx, &p.questions, subagent_thread.is_some());
-                (item, RequestKind::Question, PendingKind::UserInput { ids })
+                let secret = ids
+                    .iter()
+                    .zip(&p.questions)
+                    .filter(|(_, q)| q.is_secret)
+                    .map(|((id, _), _)| id.clone())
+                    .collect();
+                (
+                    item,
+                    RequestKind::Question,
+                    PendingKind::UserInput { ids, secret },
+                )
             }
             ServerRequest::Elicitation(p) => {
                 if mode == RuntimeMode::FullAccess {
