@@ -1,15 +1,21 @@
 //! Actor methods: the native subagents and workflows that run now, with or without a running turn.
 //!
 //! [Actor::live_subagents] decides what keeps the engine alive. [Actor::live_work] is what people see
-//! of the same work, plus subagents of the running turn that so far have only an item.
+//! of the same work, plus subagents of the running turn that so far have only an item. Those join
+//! the first when their turn completes without them.
 
-use goat2_contracts::{LiveWorkItem, LiveWorkKind, TurnItem, TurnItemStatus};
+use goat2_contracts::{LiveWorkItem, LiveWorkKind, TurnItem, TurnItemStatus, WorkflowRunStatus};
 use goat2_engine_api::SubagentUpdateDetail;
 
 use super::*;
 
 /// Most running tasks kept for one thread. Later ones still protect the engine but are not shown.
 const LIVE_WORK_KEPT: usize = 1024;
+/// UTF-16 units of a task id, as a native `stop_agents` target bounds it. Work under a longer one
+/// could not be addressed, so it is not shown.
+const TASK_ID_MAX_UTF16: usize = 256;
+/// UTF-16 units of a turn item id kept with a task.
+const ITEM_ID_MAX_UTF16: usize = 1024;
 
 impl Actor {
     /// The run of `turn_id` in this session, also after it ended.
@@ -88,7 +94,8 @@ impl Actor {
         let (item_id, run_id) = (item.id.clone(), item.run_id.clone());
         self.change_live_work(subagent_id, move |work| {
             work.status = item.status.clone();
-            work.item_id = Some(item_id);
+            work.item_id =
+                Some(item_id).filter(|id| id.as_str().encode_utf16().count() <= ITEM_ID_MAX_UTF16);
             work.run_id = run_id.or(work.run_id.take());
             // An update names the work better than the first line of its prompt.
             if item.title.is_some() || work.title.is_none() {
@@ -167,6 +174,9 @@ impl Actor {
 
     /// Change one running task, or add it, and publish the list when that changed something.
     fn change_live_work(&mut self, task_id: &str, change: impl FnOnce(&mut LiveWorkItem)) {
+        if task_id.is_empty() || task_id.encode_utf16().count() > TASK_ID_MAX_UTF16 {
+            return;
+        }
         let at = self
             .live_work
             .iter()
@@ -221,39 +231,98 @@ impl Actor {
             Some(at) => self.live_work[at] = work,
             None => self.live_work.push(work),
         }
-        self.publish_live_work();
+        self.publish_live_work(Vec::new());
     }
 
-    /// The task ended. Its finished item tells the rest.
+    /// The engine reported the end of the task. Its finished item tells the rest.
     pub(super) fn end_live_work(&mut self, task_id: &str) {
-        self.keep_live_work(|work| work.task_id != task_id);
+        self.keep_live_work(true, |work| work.task_id != task_id);
     }
 
-    /// The run ended: what is still shown is only what outlives it.
-    pub(super) fn end_turn_live_work(&mut self) {
+    /// The run of `turn_id` ended. Work known only from its item runs on when the turn completed
+    /// without that item, and keeps the engine alive from here as an update would. A turn cut short
+    /// can leave the item of an abandoned call open, so there it is no longer shown. That is no
+    /// reported end.
+    pub(super) fn end_turn_live_work(&mut self, turn_id: &str, completed: bool) {
+        if completed {
+            for work in &self.live_work {
+                self.live_subagents
+                    .entry(work.task_id.clone())
+                    .or_insert_with(|| LiveSubagent {
+                        origin: Some(turn_id.to_owned()),
+                        ended: None,
+                    });
+            }
+            return;
+        }
         let live = std::mem::take(&mut self.live_subagents);
-        self.keep_live_work(|work| {
-            live.get(&work.task_id)
-                .is_some_and(|known| known.ended.is_none())
-        });
+        self.keep_live_work(false, |work| live.contains_key(&work.task_id));
         self.live_subagents = live;
     }
 
-    pub(super) fn clear_live_work(&mut self) {
-        self.keep_live_work(|_| false);
-    }
-
-    fn keep_live_work(&mut self, keep: impl FnMut(&LiveWorkItem) -> bool) {
-        let before = self.live_work.len();
-        self.live_work.retain(keep);
-        if self.live_work.len() != before {
-            self.publish_live_work();
+    /// Remember a row a client gets outside its turn.
+    pub(super) fn note_background_row(&mut self, item: &TurnItem) {
+        if item.run_id == self.active_run_id() {
+            return;
+        }
+        self.background_rows.retain(|row| row.id != item.id);
+        if self.background_rows.len() < LIVE_WORK_KEPT {
+            self.background_rows.push(item.clone());
         }
     }
 
-    fn publish_live_work(&self) {
+    /// The session is gone: its background rows end as interrupted, a workflow with the last state
+    /// it was shown in.
+    pub(super) fn cut_background_rows(&mut self) -> Vec<LogEvent> {
+        let now = crate::util::now_rfc3339();
+        let rows = std::mem::take(&mut self.background_rows);
+        let cut = |mut item: TurnItem| {
+            if let TurnItemBody::Subagent {
+                subagent_id,
+                workflow,
+                ..
+            } = &mut item.body
+            {
+                let shown = self.live_work.iter().find(|w| w.task_id == *subagent_id);
+                if let Some(latest) = shown.and_then(|work| work.workflow.clone()) {
+                    *workflow = Some(latest);
+                }
+                if let Some(run) = workflow.as_mut().filter(|run| !run.status.is_terminal()) {
+                    run.status = WorkflowRunStatus::Interrupted;
+                }
+            }
+            // Values registered since the row arrived.
+            redact_approval_item(&self.host, &mut item);
+            self.host.clean_item_workflow(&mut item);
+            item.status = TurnItemStatus::Interrupted;
+            item.completed_at = Some(now.clone());
+            item.updated_at.clone_from(&now);
+            let run = item.run_id.clone()?;
+            let done = ItemCompleted::new(run, item, None);
+            Some(LogEvent::ItemCompleted(Box::new(done)))
+        };
+        rows.into_iter().filter_map(cut).collect()
+    }
+
+    /// The session is gone, and its tasks with it.
+    pub(super) fn clear_live_work(&mut self) {
+        self.keep_live_work(true, |_| false);
+    }
+
+    fn keep_live_work(&mut self, ended: bool, keep: impl Fn(&LiveWorkItem) -> bool) {
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.live_work)
+            .into_iter()
+            .partition(keep);
+        self.live_work = kept;
+        if !gone.is_empty() {
+            let gone = gone.into_iter().map(|work| work.task_id);
+            self.publish_live_work(if ended { gone.collect() } else { Vec::new() });
+        }
+    }
+
+    fn publish_live_work(&self, ended: Vec<String>) {
         self.host
-            .publish_live_work(&self.id, self.live_work.clone());
+            .publish_live_work(&self.id, self.live_work.clone(), ended);
     }
 }
 

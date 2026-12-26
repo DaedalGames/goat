@@ -109,6 +109,7 @@ impl Actor {
                         }
                     }
                     self.host.clean_item_workflow(&mut item);
+                    self.note_background_row(&item);
                     self.note_started_work(&turn_id, &item);
                     self.host.item_started(&self.id, item);
                 }
@@ -119,6 +120,7 @@ impl Actor {
                 locator,
             } => {
                 self.note_private_tool(&item);
+                self.background_rows.retain(|row| row.id != item.id);
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
                     && is_terminal(item.status.clone())
                 {

@@ -171,6 +171,7 @@ pub(super) fn new_actor(
         cut_items: std::collections::HashMap::new(),
         live_subagents: std::collections::HashMap::new(),
         live_work: Vec::new(),
+        background_rows: Vec::new(),
         last_finished_turn: None,
         session_requests: Vec::new(),
         cardless_session_requests: std::collections::HashSet::new(),

@@ -33,7 +33,10 @@ async fn stop_as(
 async fn show(f: &Fixture, id: &str) {
     f.update(id, TurnItemStatus::Running, None);
     until("the running task", || {
-        f.host.live_work_item(&f.thread, id).is_some()
+        matches!(
+            f.host.native_task(&f.thread, id),
+            NativeTaskState::Running(_)
+        )
     })
     .await;
 }
@@ -100,5 +103,50 @@ async fn a_task_that_does_not_end_in_time_is_still_stopping() {
     assert_eq!(answer, (StopAgentStatus::Stopping, Some(f.run.clone())));
     assert_eq!(*session.stops.lock().unwrap(), ["sub"]);
     assert_eq!(f.host.live_work(&f.thread).unwrap().total, 1);
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_a_frame_leaves_out_keeps_its_own_fence() {
+    let f = Fixture::running().await;
+    for n in 0..70 {
+        f.update(&format!("task-{n}"), TurnItemStatus::Running, None);
+    }
+    show(&f, "hidden").await;
+    let listed = f.host.live_work(&f.thread).unwrap();
+    assert_eq!((listed.items.len(), listed.total), (64, 71));
+    f.finish().await;
+    let second = f.next_run("2").await;
+    let session = TaskSession::install(&f, true);
+    // The run that is active now did not start it.
+    assert_eq!(
+        stop(&f, "hidden", &second).await,
+        (StopAgentStatus::NotRunning, None)
+    );
+    assert!(session.stops.lock().unwrap().is_empty());
+    let stopped = stop(&f, "hidden", &f.run).await;
+    assert_eq!(stopped, (StopAgentStatus::Stopped, Some(f.run.clone())));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_that_only_left_the_list_is_not_called_stopped() {
+    let f = Fixture::running().await;
+    // Known by its row alone: the end of the turn takes it off the list, and nobody said it ended.
+    f.start(f.item("row", TurnItemStatus::Running));
+    until("the row", || {
+        matches!(
+            f.host.native_task(&f.thread, "row"),
+            NativeTaskState::Running(_)
+        )
+    })
+    .await;
+    let session = TaskSession::install(&f, false);
+    let answer = tokio::join!(stop(&f, "row", &f.run), async {
+        until("the stop", || !session.stops.lock().unwrap().is_empty()).await;
+        f.finish().await;
+    })
+    .0;
+    assert_eq!(answer, (StopAgentStatus::Stopping, Some(f.run.clone())));
     f.host.shutdown().await;
 }

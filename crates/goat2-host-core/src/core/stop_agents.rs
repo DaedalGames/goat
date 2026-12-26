@@ -11,12 +11,11 @@
 //! once, and answers `stopping` past it.
 //!
 //! A native target is a subagent or workflow inside the thread's own engine session, stopped with
-//! [goat2_engine_api::EngineSession::stop_subagent]. It is fenced on the run that started it: work
-//! the host shows as running (`thread_live_work`) by that run, which may have ended, and any other
-//! by the parent's active run. The fold only knows subagents whose items completed, so one the host
-//! does not show may still be running, and whether it belongs to this thread is the driver's answer.
-//! `stopped` means the host saw the work end within the same wait. A driver without the call answers
-//! `unsupported`.
+//! [goat2_engine_api::EngineSession::stop_subagent]. Work the host knows to run is fenced on the run
+//! that started it, which may have ended. Any other is fenced on the parent's active run: the
+//! engine may not have reported it yet, and whether it belongs to this thread is the driver's answer.
+//! `stopped` means the engine reported the end of the work within the same wait. A driver without
+//! the call answers `unsupported`.
 
 use futures_util::future::join_all;
 use std::collections::{HashSet, VecDeque};
@@ -30,6 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use super::Host;
+use super::live_work::NativeTaskState;
 use crate::api::{CommandError, InterruptArgs, InterruptStatus, Reason, ThreadLive, command_error};
 
 /// One `stop_agents`: one result per target, in request order. A parent that does not exist
@@ -98,20 +98,7 @@ async fn stop_native(
 ) -> (StopAgentStatus, Option<RunId>) {
     // Subscribed before the stop, so the end of the work cannot be missed.
     let (mut live, _) = host.watch(parent);
-    let shown = host.live_work_item(parent, target.id);
-    let run = shown
-        .as_ref()
-        .and_then(|work| work.run_id.as_ref())
-        .or(target.active);
-    if run != Some(target.expected) {
-        return (StopAgentStatus::NotRunning, None);
-    }
-    if shown
-        .as_ref()
-        .is_some_and(|work| work.driver != *target.driver)
-    {
-        return (StopAgentStatus::Failed, None);
-    }
+    // Read before the fence: work the fence sees runs in this session or in none.
     let session = host
         .inner
         .sessions
@@ -121,6 +108,20 @@ async fn stop_native(
         .map(|(_, session)| std::sync::Arc::clone(session));
     let Some(session) = session else {
         return (StopAgentStatus::NotRunning, None);
+    };
+    let known = match host.native_task(parent, target.id) {
+        NativeTaskState::Running(task) => {
+            if task.run_id.as_ref() != Some(target.expected) {
+                return (StopAgentStatus::NotRunning, None);
+            }
+            if task.driver != *target.driver {
+                return (StopAgentStatus::Failed, None);
+            }
+            true
+        }
+        NativeTaskState::Ended => return (StopAgentStatus::NotRunning, None),
+        NativeTaskState::Unknown if target.active == Some(target.expected) => false,
+        NativeTaskState::Unknown => return (StopAgentStatus::NotRunning, None),
     };
     let run = Some(target.expected.clone());
     match tokio::time::timeout_at(deadline, session.stop_subagent(target.id)).await {
@@ -133,21 +134,20 @@ async fn stop_native(
         }
         Ok(Ok(())) => {}
     }
-    // Work the host never showed has no end it could see.
-    if shown.is_none() {
-        return (StopAgentStatus::Stopping, run);
-    }
-    while host.live_work_item(parent, target.id).is_some() {
-        match tokio::time::timeout_at(deadline, live.recv()).await {
-            Err(_) | Ok(Err(RecvError::Closed)) => {
-                if host.live_work_item(parent, target.id).is_some() {
-                    return (StopAgentStatus::Stopping, run);
-                }
-            }
-            Ok(Ok(_) | Err(RecvError::Lagged(_))) => {}
+    // Only a reported end counts. Work the host never heard of has none it could see.
+    while known {
+        let last = Instant::now() >= deadline;
+        match host.native_task(parent, target.id) {
+            NativeTaskState::Ended => return (StopAgentStatus::Stopped, run),
+            NativeTaskState::Unknown => break,
+            NativeTaskState::Running(_) if last => break,
+            NativeTaskState::Running(_) => {}
+        }
+        if let Ok(Err(RecvError::Closed)) = tokio::time::timeout_at(deadline, live.recv()).await {
+            break;
         }
     }
-    (StopAgentStatus::Stopped, run)
+    (StopAgentStatus::Stopping, run)
 }
 
 /// A child thread target: fenced cascading interrupt on `expected` (holding its queue and stopping

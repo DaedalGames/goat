@@ -41,6 +41,14 @@ pub(in crate::core) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     ended.unwrap_or_else(|_| panic!("never happened: {what}"));
 }
 
+async fn send(host: &Host, thread: &ThreadId, key: &str) {
+    let input = serde_json::json!({"type": "send_input", "reqId": key, "clientRequestId": key,
+        "threadId": thread, "text": "go", "mode": "followup"});
+    host.command(serde_json::from_value(input).unwrap())
+        .await
+        .unwrap();
+}
+
 impl Fixture {
     /// A thread whose first turn runs.
     pub async fn running() -> Self {
@@ -74,11 +82,7 @@ impl Fixture {
         let thread = crate::core::commands::create_thread(&host, None, new)
             .unwrap()
             .id;
-        let send = serde_json::json!({"type": "send_input", "reqId": "1", "clientRequestId": "1",
-            "threadId": thread, "text": "go", "mode": "followup"});
-        host.command(serde_json::from_value(send).unwrap())
-            .await
-            .unwrap();
+        send(&host, &thread, "1").await;
         let active = || host.store().fold(&thread).and_then(|f| f.active_run_id);
         until("the first turn", || {
             fake.active_turn(&thread).is_some() && active().is_some()
@@ -92,6 +96,18 @@ impl Fixture {
             host,
             _dir: dir,
         }
+    }
+
+    /// Starts another turn and returns its run.
+    pub async fn next_run(&self, key: &str) -> RunId {
+        send(&self.host, &self.thread, key).await;
+        let active = || {
+            let fold = self.host.store().fold(&self.thread)?;
+            self.fake.active_turn(&self.thread)?;
+            fold.active_run_id
+        };
+        until("the next turn", || active().is_some()).await;
+        active().unwrap()
     }
 
     /// A thread whose first turn ended.
@@ -126,7 +142,7 @@ impl Fixture {
         });
     }
 
-    fn item(&self, id: &str, status: TurnItemStatus) -> Box<TurnItem> {
+    pub fn item(&self, id: &str, status: TurnItemStatus) -> Box<TurnItem> {
         let at = crate::util::now_rfc3339();
         Box::new(TurnItem {
             id: ItemId::new(format!("item-{id}")),
@@ -159,7 +175,7 @@ impl Fixture {
         })
     }
 
-    fn start(&self, item: Box<TurnItem>) {
+    pub fn start(&self, item: Box<TurnItem>) {
         self.emit(EngineEvent::ItemStarted {
             turn_id: self.turn.clone(),
             item,
@@ -338,15 +354,55 @@ async fn an_item_of_an_ended_turn_is_shown_only_for_running_native_work() {
 }
 
 #[tokio::test]
+async fn work_known_only_from_its_item_outlives_a_completed_turn() {
+    let f = Fixture::running().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    until("the work", || f.shown() == ["sub"]).await;
+    let held = || {
+        let runtime = f.host.runtime_of(&f.thread);
+        runtime.map_or(0, |rt| rt.live_subagents)
+    };
+    f.finish().await;
+    assert_eq!(f.shown(), ["sub"]);
+    until("the hold on the engine", || held() == 1).await;
+    f.complete(f.item("sub", TurnItemStatus::Completed));
+    until("the end of the work", || f.shown().is_empty()).await;
+    until("the end of the hold", || held() == 0).await;
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_item_left_open_by_a_stopped_turn_holds_nothing() {
+    let f = Fixture::running().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    until("the work", || f.shown() == ["sub"]).await;
+    let stop = serde_json::json!({"type": "stop_thread", "reqId": "stop",
+        "clientRequestId": "stop", "threadId": f.thread});
+    f.host
+        .command(serde_json::from_value(stop).unwrap())
+        .await
+        .unwrap();
+    until("the run's end", || {
+        let runtime = f.host.runtime_of(&f.thread);
+        runtime.is_some_and(|rt| !rt.busy && rt.active_run.is_none())
+    })
+    .await;
+    // The session outlives the stop, so it was the turn's end that let the work go.
+    let alive = f.host.runtime_of(&f.thread).map(|rt| rt.session_alive);
+    assert_eq!(alive, Some(true));
+    assert!(f.shown().is_empty());
+    let held = f.host.runtime_of(&f.thread).map(|rt| rt.live_subagents);
+    assert_eq!(held, Some(0));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn finished_work_leaves_the_list_and_is_stored_with_its_workflow() {
     let f = Fixture::running().await;
     let (mut rx, _) = f.host.watch(&f.thread);
     f.update("wf", TurnItemStatus::Running, with_workflow());
     f.update("sub", TurnItemStatus::Running, None);
-    f.start(f.item("foreground", TurnItemStatus::Running));
-    next_work(&mut rx, |work| work.total == 3).await;
-
-    // The turn takes along what no update keeps alive.
+    next_work(&mut rx, |work| work.total == 2).await;
     f.finish().await;
     assert_eq!(f.shown(), ["wf", "sub"]);
 
@@ -381,14 +437,43 @@ async fn finished_work_leaves_the_list_and_is_stored_with_its_workflow() {
 #[tokio::test]
 async fn the_end_of_the_session_ends_its_work() {
     let f = Fixture::idle().await;
-    f.update("sub", TurnItemStatus::Running, None);
-    until("the subagent", || f.shown() == ["sub"]).await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    f.start(f.item("done", TurnItemStatus::Running));
+    f.complete(f.item("done", TurnItemStatus::Completed));
+    f.update("sub", TurnItemStatus::Running, with_workflow());
+    let known = || {
+        let work = f.host.live_work(&f.thread)?;
+        (work.total == 1 && work.items[0].workflow.is_some()).then_some(())
+    };
+    until("the subagent", || known().is_some()).await;
     let (mut rx, _) = f.host.watch(&f.thread);
     f.emit(EngineEvent::Exited {
         reason: "gone".into(),
     });
     next_work(&mut rx, |work| work.items.is_empty() && work.total == 0).await;
     assert_eq!(f.host.live_work(&f.thread), None);
+    // The row a client got outside the turn ends too, once and with what was last known.
+    until("the cut row", || f.stored("item-sub").is_some()).await;
+    let cut = f.stored("item-sub").unwrap();
+    assert_eq!(
+        (&cut.status, &cut.run_id),
+        (&TurnItemStatus::Interrupted, &Some(f.run.clone()))
+    );
+    let TurnItemBody::Subagent {
+        workflow: Some(run),
+        ..
+    } = cut.body
+    else {
+        panic!("no workflow stored");
+    };
+    assert_eq!(
+        (&run.status, run.counts().total),
+        (&WorkflowRunStatus::Interrupted, 90)
+    );
+    assert_eq!(
+        f.stored("item-done").unwrap().status,
+        TurnItemStatus::Completed
+    );
     f.host.shutdown().await;
 }
 
@@ -538,5 +623,65 @@ async fn an_item_without_a_result_shows_the_output_the_engine_kept() {
         };
         assert_eq!(result.as_deref(), output, "{item}");
     }
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_value_registered_later_never_leaves_with_an_older_list() {
+    let f = Fixture::idle().await;
+    let value = "late-approval-value-0001";
+    let note = |tokens| SubagentUpdateDetail {
+        tokens: Some(tokens),
+        last_tool_summary: Some(format!("uses {value}")),
+        ..Default::default()
+    };
+    f.update("sub", TurnItemStatus::Running, Some(note(1)));
+    until("the first list", || f.shown() == ["sub"]).await;
+    let (mut rx, _) = f.host.watch(&f.thread);
+    // Waits for the timer when the value becomes a secret.
+    f.update("sub", TurnItemStatus::Running, Some(note(2)));
+    let newest = || f.host.live_work(&f.thread).unwrap().items[0].tokens;
+    until("the second list", || newest() == Some(2)).await;
+    let approvals = f.host.inner.secrets.approval_values();
+    let _secret = approvals.register(value).unwrap();
+    let late = f.host.live_work(&f.thread).unwrap();
+    assert!(!serde_json::to_string(&*late).unwrap().contains(value));
+    f.update("sub", TurnItemStatus::Waiting, None);
+    let sent = next_work(&mut rx, |w| w.items[0].status == TurnItemStatus::Waiting).await;
+    assert!(!serde_json::to_string(&*sent).unwrap().contains(value));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_after_an_empty_list_still_waits_its_turn() {
+    let f = Fixture::idle().await;
+    let id = &f.thread;
+    f.update("sub", TurnItemStatus::Running, None);
+    until("the subagent", || f.shown() == ["sub"]).await;
+    let item = f.host.live_work(id).unwrap().items[0].clone();
+    let (mut rx, _) = f.host.watch(id);
+    // A list waits for the timer, an empty one overtakes it, and a new one must not use that timer.
+    f.host.publish_live_work(id, vec![item.clone()], Vec::new());
+    f.host.publish_live_work(id, Vec::new(), Vec::new());
+    f.host.publish_live_work(id, vec![item], Vec::new());
+    next_work(&mut rx, |work| work.items.is_empty()).await;
+    let emptied = Instant::now();
+    next_work(&mut rx, |work| !work.items.is_empty()).await;
+    let gap = emptied.elapsed();
+    assert!(
+        gap + Duration::from_millis(20) >= LIVE_WORK_EVERY,
+        "{gap:?}"
+    );
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_with_an_id_no_stop_can_name_is_not_shown() {
+    let f = Fixture::idle().await;
+    f.update(&"x".repeat(257), TurnItemStatus::Running, None);
+    f.update("", TurnItemStatus::Running, None);
+    f.update("sub", TurnItemStatus::Running, None);
+    until("the subagent", || !f.shown().is_empty()).await;
+    assert_eq!(f.shown(), ["sub"]);
     f.host.shutdown().await;
 }
