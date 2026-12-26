@@ -92,8 +92,7 @@ fn in_folder(folder: &Path, inside: &Path, scope: &str) -> Vec<(ServerProviderSk
         .into_iter()
         .filter_map(|entry| {
             let file = root.join(&entry).join("SKILL.md").canonicalize().ok()?;
-            // Checked before opening, so a pipe or device never blocks the scan.
-            if !file.starts_with(&root) || !file.metadata().ok()?.is_file() {
+            if !file.starts_with(&root) {
                 return None;
             }
             let header = read_header(&file)?;
@@ -137,13 +136,41 @@ struct Header {
     user_invocable: Option<bool>,
 }
 
+/// `file`, a canonical path, opened without following a link anywhere on it: something else put in
+/// its place since the path was checked is refused, and a pipe is not waited on.
+#[cfg(unix)]
+fn open(file: &Path) -> std::io::Result<std::fs::File> {
+    use goat2_engine_api::tool_media::anchored;
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let folder = anchored::open_root(file.parent().ok_or_else(invalid)?)?;
+    let name = file.file_name().and_then(|name| name.to_str());
+    anchored::open_file_at(&folder, name.ok_or_else(invalid)?)
+}
+
+#[cfg(windows)]
+fn open(file: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(file)?;
+    // The path still leads where it did when it was checked, with no link on the way.
+    if goat2_engine_api::private_fs::is_link_or_reparse_point(&opened.metadata()?)
+        || file.canonicalize()? != file
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(opened)
+}
+
 fn read_header(file: &Path) -> Option<Header> {
+    let file = open(file).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(file)
-        .ok()?
-        .take(MAX_HEADER)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_HEADER).read_to_end(&mut bytes).ok()?;
     parse_header(&String::from_utf8_lossy(&bytes))
 }
 
@@ -311,5 +338,32 @@ mod tests {
         std::fs::create_dir_all(other.join(".cursor")).unwrap();
         symlink(&outside, other.join(".cursor/skills")).unwrap();
         assert!(in_folder(&other.join(".cursor/skills"), &other, "project").is_empty());
+    }
+
+    /// What a swap between the check and the read leads to: a link on the way or a pipe in place of
+    /// the file is refused, and never waited on.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_after_the_check_is_not_read() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        write(&base, "outside", "---\nname: secret\n---\n");
+        assert!(read_header(&base.join("outside/SKILL.md")).is_some());
+        symlink(base.join("outside"), base.join("folder")).unwrap();
+        assert_eq!(read_header(&base.join("folder/SKILL.md")), None);
+        std::fs::create_dir(base.join("file")).unwrap();
+        symlink(base.join("outside/SKILL.md"), base.join("file/SKILL.md")).unwrap();
+        assert_eq!(read_header(&base.join("file/SKILL.md")), None);
+        std::fs::create_dir(base.join("pipe")).unwrap();
+        let pipe = base.join("pipe/SKILL.md");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(read_header(&pipe)));
+        assert_eq!(
+            answer.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(None)
+        );
     }
 }

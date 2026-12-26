@@ -50,9 +50,11 @@ impl CursorFactory {
         self.data_dir.get().map(PathBuf::as_path)
     }
     /// `target` with the factory's program filled in where its launch names none, so the CLI
-    /// commands the factory runs itself (probe, sign-in) use the same program as sessions.
+    /// commands the factory runs itself (probe, sign-in) use the same program as sessions, and with
+    /// its Cursor variables under the names they are looked up by.
     fn effective(&self, target: &ProviderTarget) -> ProviderTarget {
         let mut target = target.clone();
+        canonical_variables(&mut target, cfg!(windows));
         if let Some(binary) = &self.binary {
             let launch = target.launch.get_or_insert_with(Default::default);
             if launch.binary.is_none() {
@@ -93,6 +95,30 @@ impl CursorFactory {
         self
     }
 }
+/// Windows reads environment names whatever their case. An instance's `cursor_backend_url` moves the
+/// CLI to that backend there, so it must also keep the host's key away from it
+/// (crate::stored_sign_in::Scope looks names up as written).
+fn canonical_variables(target: &mut ProviderTarget, ignore_case: bool) {
+    use crate::stored_sign_in::{API_KEY_ENV, AUTH_TOKEN_ENV, BACKEND_ENV, ENDPOINT_ENV};
+    let Some(launch) = target.launch.as_mut().filter(|_| ignore_case) else {
+        return;
+    };
+    for name in [API_KEY_ENV, AUTH_TOKEN_ENV, BACKEND_ENV, ENDPOINT_ENV] {
+        // The child gets them in map order, so the last spelling is the one it sees.
+        let mut value = None;
+        launch.env.retain(|key, set| {
+            let same = key.eq_ignore_ascii_case(name);
+            if same {
+                value = Some(std::mem::take(set));
+            }
+            !same
+        });
+        if let Some(value) = value {
+            launch.env.insert(name.to_owned(), value);
+        }
+    }
+}
+
 #[async_trait]
 impl EngineFactory for CursorFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
@@ -425,6 +451,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(removed, goat2_engine_api::SessionRemoved::UsedElsewhere);
+    }
+
+    #[test]
+    fn windows_variables_scope_the_key_whatever_their_case() {
+        use crate::stored_sign_in::Scope;
+        let host = |name: &str| (name == "CURSOR_API_KEY").then(|| "host-key".to_owned());
+        let written = target(
+            None,
+            &[
+                ("CURSOR_BACKEND_URL", "https://first.example.test"),
+                ("cursor_backend_url", "https://staging.example.test"),
+                ("Path", "kept"),
+            ],
+        );
+        let mut windows = written.clone();
+        canonical_variables(&mut windows, true);
+        let env = &windows.launch.as_ref().unwrap().env;
+        assert_eq!(env.len(), 2);
+        assert_eq!(env["CURSOR_BACKEND_URL"], "https://staging.example.test");
+        assert_eq!(env["Path"], "kept");
+        let scope = Scope::of(&windows, None, host);
+        assert_eq!(scope.api_key, None, "the host's key stays off staging");
+        assert!(scope.remove.contains(&"CURSOR_API_KEY"));
+
+        // Elsewhere names of another case are other variables.
+        let mut unix = written.clone();
+        canonical_variables(&mut unix, false);
+        assert_eq!(unix.launch.unwrap().env, written.launch.unwrap().env);
     }
 
     #[test]

@@ -396,10 +396,15 @@ async fn usage_is_read_next_to_model_discovery_and_names_the_plan() {
             let mut request = [0; 8192];
             let _ = stream.read(&mut request).await.unwrap();
             // A probe that reads usage first never starts discovery, and times this answer out.
-            let mut poll = tokio::time::interval(std::time::Duration::from_millis(20));
-            while !scratch.join("acp-up").exists() {
-                poll.tick().await;
-            }
+            let started = async {
+                let mut poll = tokio::time::interval(Duration::from_millis(20));
+                while !scratch.join("acp-up").exists() {
+                    poll.tick().await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), started)
+                .await
+                .expect("discovery started");
             let body = body.to_string();
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
