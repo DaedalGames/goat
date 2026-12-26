@@ -25,6 +25,7 @@ interface ArtifactStrings {
     fun versionSummary(versionOf: String, machineLabel: String): String
     fun versionSummaryLatest(versionOf: String, latest: String, machineLabel: String): String
     fun versionDetail(version: Int, change: String, formattedDate: String): String
+    fun versionChange(change: ArtifactVersionChange): String
     fun deleteConfirm(title: String, versionCount: Int): String
     fun pinLimitError(maxPinned: Int): String
     fun pinLimitNote(maxPinned: Int): String
@@ -76,6 +77,18 @@ class ResourcesArtifactStrings(private val res: Resources) : ArtifactStrings {
         "restore" -> res.getString(R.string.b34_artifact_change_restore)
         else -> change
     }
+
+    override fun versionChange(change: ArtifactVersionChange): String = res.getString(
+        when (change) {
+            ArtifactVersionChange.CREATE -> R.string.artifacts_change_create
+            ArtifactVersionChange.PATCH -> R.string.artifacts_change_patch
+            ArtifactVersionChange.REPLACE -> R.string.artifacts_change_replace
+            ArtifactVersionChange.RESTORE -> R.string.artifacts_change_restore
+            ArtifactVersionChange.UPDATE -> R.string.artifacts_change_update
+            ArtifactVersionChange.RENAME -> R.string.artifacts_change_rename
+            ArtifactVersionChange.OTHER -> R.string.artifacts_change_other
+        },
+    )
 
     override fun deleteConfirm(title: String, versionCount: Int): String =
         res.getString(R.string.diagnostics_delete_versions_confirm, title, versionCount)
