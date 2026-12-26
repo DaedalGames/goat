@@ -1176,6 +1176,95 @@ fn a_request_nobody_is_named_for_outlives_an_unrelated_turn() {
     assert_eq!(ended, ["form", "unnamed"]);
 }
 
+/// A subagent of turn `turn-1` whose launch Claude has not answered yet.
+fn launch_agent(f: &Fixture, input: Value, started: Value) {
+    f.begin_turn("turn-1");
+    f.send(
+        json!({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": input}]}}),
+    );
+    let mut frame = json!({"task_id": "agent-1", "tool_use_id": "toolu_agent",
+        "task_type": "local_agent", "description": "Research"});
+    let fields = frame.as_object_mut().unwrap();
+    fields.extend(started.as_object().cloned().unwrap());
+    f.system("task_started", frame);
+}
+
+fn answer_launch(f: &Fixture) {
+    f.send(
+        json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_agent", "content": [{"type": "text",
+         "text": "Async agent launched successfully.\nagentId: agent-1"}]}]}}),
+    );
+}
+
+/// A background agent can ask before Claude answers its launch.
+#[test]
+fn a_background_agent_may_ask_before_its_launch_is_answered() {
+    let form = json!({"subtype": "elicitation", "mode": "form", "message": "Name?",
+        "requested_schema": {"properties": {"name": {"type": "string"}}}});
+    for shown_by in ["start", "input", "update"] {
+        let mut f = Fixture::new();
+        let (input, started) = match shown_by {
+            "start" => (json!({}), json!({"is_backgrounded": true})),
+            "input" => (json!({"run_in_background": true}), json!({})),
+            _ => (json!({}), json!({"is_backgrounded": false})),
+        };
+        launch_agent(&f, input, started);
+        if shown_by == "update" {
+            f.system(
+                "task_updated",
+                json!({"task_id": "agent-1", "patch": {"is_backgrounded": true}}),
+            );
+        }
+        ask(&f, "tool", json!({"agent_id": "agent-1"}));
+        f.inner.on_control_request("form", &form);
+        answer_launch(&f);
+        f.end_turn();
+        let events = f.drain();
+        let on_session =
+            |event: &&EngineEvent| matches!(event, EngineEvent::SessionRequestOpened { .. });
+        assert_eq!(events.iter().filter(on_session).count(), 2, "{shown_by}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::RequestClosed { .. })),
+            "{shown_by}"
+        );
+        assert_eq!(f.inner.state.lock().unwrap().pending.len(), 2, "{shown_by}");
+    }
+}
+
+/// One that turns out to run in the background only after it asked is told that nobody will answer.
+#[test]
+fn a_request_closed_with_its_turn_does_not_leave_a_background_agent_waiting() {
+    for background in [true, false] {
+        let mut f = Fixture::new();
+        let (writer, mut written) = mpsc::unbounded_channel();
+        *f.inner.writer.lock().unwrap() = Some(writer);
+        launch_agent(&f, json!({}), json!({}));
+        ask(&f, "tool", json!({"agent_id": "agent-1"}));
+        f.inner.on_control_request(
+            "confirm",
+            &json!({"subtype": "elicitation", "mode": "url", "message": "Open?",
+                "url": "https://example.com"}),
+        );
+        if background {
+            answer_launch(&f);
+        }
+        f.end_turn();
+        let events = f.drain();
+        let closed = |event: &&EngineEvent| matches!(event, EngineEvent::RequestClosed { .. });
+        assert_eq!(events.iter().filter(closed).count(), 2);
+        let mut answers = 0;
+        while written.try_recv().is_ok() {
+            answers += 1;
+        }
+        // A foreground agent ended with the turn: Claude waits for nothing.
+        assert_eq!(answers, if background { 2 } else { 0 });
+    }
+}
+
 #[test]
 fn init_says_what_the_cli_can_do() {
     let f = Fixture::new();

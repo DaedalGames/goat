@@ -18,19 +18,45 @@ impl State {
         self.pending.remove(key)
     }
 
+    /// Whether the subagent task `started` announces runs in the background. A CLI that does not say
+    /// is asked for it by the launch input.
+    pub(super) fn starts_in_background(&self, started: &Value) -> bool {
+        if let Some(said) = started.get("is_backgrounded").and_then(Value::as_bool) {
+            return said;
+        }
+        let call = started.get("tool_use_id").and_then(Value::as_str);
+        self.turn
+            .as_ref()
+            .zip(call)
+            .and_then(|(turn, call)| turn.tools.get(call))
+            .and_then(|call| call.input.get("run_in_background"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
+    /// Whether an agent runs that outlives the running turn.
+    pub(super) fn has_background_agents(&self) -> bool {
+        !self.active_workflows.is_empty()
+            || !self.async_subagents.is_empty()
+            || !self.background_agent_tasks.is_empty()
+    }
+
     /// Whether `request` may come from an agent that outlives the running turn: one of a workflow,
     /// or a background subagent. Claude does not say which agents run in the background, and names
     /// none at all for an elicitation. So while such agents run, a request is the turn's only when a
     /// call the turn made itself leads to it. The turn's end must not close one of theirs, and
     /// Claude withdraws those it no longer waits for.
     fn may_be_from_background_agent(&self, request: &Value) -> bool {
-        if self.active_workflows.is_empty() && self.async_subagents.is_empty() {
+        if !self.has_background_agents() {
             return false;
         }
         let field = |key: &str| request.get(key).and_then(Value::as_str);
         // Only the main agent leaves plan mode, and it is not named.
         if field("agent_id").is_none() && field("tool_name") == Some("ExitPlanMode") {
             return false;
+        }
+        if field("agent_id").is_some_and(|agent| self.background_agent_tasks.contains(agent)) {
+            return true;
         }
         let call = match field("agent_id") {
             Some(agent) => self.tasks.get(agent).map(String::as_str),
@@ -57,6 +83,26 @@ impl State {
 }
 
 impl Inner {
+    /// Refuses a request that closes with its turn while background agents run: one of them may have
+    /// moved to the background only after it asked, and would wait for good. Claude ignores the
+    /// answer to a request it no longer waits for.
+    pub(super) fn refuse_unanswered(&self, key: &str, pending: &Pending) {
+        match pending {
+            Pending::Approval { tool_use_id, .. } | Pending::Question { tool_use_id, .. } => self
+                .deny(
+                    key,
+                    tool_use_id,
+                    "The turn ended before the user answered this request.",
+                    false,
+                ),
+            Pending::Elicitation { .. } | Pending::ElicitationForm { .. } => {
+                self.write(&protocol::control_success(key, json!({"action": "cancel"})));
+            }
+            // Raised by the CLI itself, never by an agent, and it runs out by its own timeout.
+            Pending::UiRequest { .. } => {}
+        }
+    }
+
     /// Opens a request for a person: on the running turn, or on the session.
     #[allow(clippy::too_many_arguments)] // reason: one request's parts, each used once by the event it becomes
     fn open_request(

@@ -161,6 +161,9 @@ impl Inner {
                         && !state.finished_subagent_tasks.contains(task_id) =>
                 {
                     state.live_subagent_tasks.insert(task_id.clone());
+                    if state.starts_in_background(message) {
+                        state.background_agent_tasks.insert(task_id.clone());
+                    }
                 }
                 "task_started" if ScheduledTasks::is_scheduled(message) => {
                     state.scheduled_tasks.insert(task_id.clone(), message);
@@ -168,13 +171,27 @@ impl Inner {
                 "task_notification" => {
                     state.user_stopped_tasks.remove(task_id);
                     state.live_subagent_tasks.remove(task_id);
+                    state.background_agent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
                     state.scheduled_tasks.remove(task_id);
                 }
                 _ if terminal_update => {
                     state.live_subagent_tasks.remove(task_id);
+                    state.background_agent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
                     state.scheduled_tasks.remove(task_id);
+                }
+                "task_updated" if state.live_subagent_tasks.contains(task_id) => {
+                    let moved = message.get("patch").and_then(|p| p.get("is_backgrounded"));
+                    match moved.and_then(Value::as_bool) {
+                        Some(true) => {
+                            state.background_agent_tasks.insert(task_id.clone());
+                        }
+                        Some(false) => {
+                            state.background_agent_tasks.remove(task_id);
+                        }
+                        None => {}
+                    }
                 }
                 _ => {}
             }

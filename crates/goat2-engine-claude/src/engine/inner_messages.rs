@@ -901,8 +901,13 @@ impl Inner {
             .filter(|key| !state.session_requests.contains(*key))
             .cloned()
             .collect();
+        let agents_go_on = state.has_background_agents();
         for key in ended {
-            state.pending.remove(&key);
+            if let Some(pending) = state.pending.remove(&key)
+                && agents_go_on
+            {
+                self.refuse_unanswered(&key, &pending);
+            }
             self.emit(EngineEvent::RequestClosed { key });
         }
         if let Some(mut turn) = state.turn.take() {

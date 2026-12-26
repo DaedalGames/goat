@@ -338,6 +338,8 @@ struct State {
     /// Subagent tasks Claude started and has not finished, by task id, whatever order the launch
     /// acknowledgement, root result and notification arrive in (v1 sessionSubagentsByTaskId).
     live_subagent_tasks: std::collections::BTreeSet<String>,
+    /// Those of them that run in the background, known before the launch is acknowledged.
+    background_agent_tasks: std::collections::BTreeSet<String>,
     /// Subagent tasks already finished; a late task_started for one does not revive it.
     finished_subagent_tasks: std::collections::BTreeSet<String>,
     /// Workflow runs alive in this process, by task id.
@@ -789,6 +791,7 @@ async fn start_session_parts_with_mode(
             background_commands: std::collections::BTreeSet::new(),
             scheduled_tasks: ScheduledTasks::default(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
+            background_agent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
             active_workflows: BTreeMap::new(),
             finished_workflows: VecDeque::new(),

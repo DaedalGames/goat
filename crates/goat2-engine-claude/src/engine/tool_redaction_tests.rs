@@ -70,6 +70,7 @@ pub(super) fn test_inner_with_events(
             background_commands: std::collections::BTreeSet::new(),
             scheduled_tasks: ScheduledTasks::default(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
+            background_agent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
             active_workflows: BTreeMap::new(),
             finished_workflows: VecDeque::new(),

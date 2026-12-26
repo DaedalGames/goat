@@ -288,6 +288,7 @@ impl State {
         self.background_commands.clear();
         self.scheduled_tasks.clear();
         self.live_subagent_tasks.clear();
+        self.background_agent_tasks.clear();
         self.finished_subagent_tasks.clear();
         self.active_workflows.clear();
         self.workflow_commands.clear();
