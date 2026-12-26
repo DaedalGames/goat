@@ -190,7 +190,8 @@ public struct RemoteBrowserThreadFloat: View {
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(width: 24, height: 24)
-                .background(palette.groupedCard.color, in: Circle())
+                .background(palette.card.color, in: Circle())
+                .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
         }

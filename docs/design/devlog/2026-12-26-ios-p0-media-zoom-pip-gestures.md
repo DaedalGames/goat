@@ -52,4 +52,34 @@ coordinator's audit and re-read in code (inferred from reading code at 9ec4b97e2
 
 ## Verification
 
-Filled in at the end of the cycle (see below).
+Observed on the branch (macOS `swift test`, iOS Simulator `xcodebuild`), 2026-12-26:
+
+- Fail first: with the new and updated tests on baseline sources (9ec4b97e2f), `swift build --build-tests` fails to
+  compile `IOSP0AuditFixTests.swift` (no `viewerItems`, `viewerIndex`, `visibleCard`, `overflowCount`,
+  `hidden`, `RemoteBrowserFloatDismissals`, `isAgentTab`, `ComposerDictationLayout`, `NativeChartScrub`,
+  `GoatTerminalEdgeSwipe`, `artifactMachineLabel`) and `S13aRemoteBrowserFloatTests.swift` (`onHide`).
+- Focused suites on the final head (IOSP0AuditFixTests, S13a float and feeder, Build27UseControlsTests,
+  Build21WorktreesQueueGitBrowserTests, ParityPassSevenTests, ThreadMediaViewerTests, I08SentMediaTests,
+  Build19DevicePreviewTests, LiveWave2DBotAndMediaPerfTests, Build20ComposerQueueOutboxTests,
+  Build26McpAppFullscreenTests): 120 tests, 0 failures, 1 skipped (the float snapshot test without `GOAT_SNAPSHOT_DIR`).
+  With `GOAT_SNAPSHOT_DIR` set, the float renders its placeholder card in Light and Dark.
+- Whole macOS suite: run in pieces because window-hosted tests stall in this session. Classes up to
+  `Build26McpAppFullscreenTests` passed in a sequential run at 0d7d5323d3 except the known failures below (later commits change tests and the hide button style only); the remaining 899 classes ran at d039a90a95
+  in 40-class chunks (5,653 passing cases). Failures seen, all reproduced on baseline 9ec4b97e2f or reported there by the
+  coordinator: `Build19HapticsOverridesDriversTests`, `Wave12DCoordinatorTests`, `Build29KoreanTextTests` (the
+  `LiveQrApprovalClient` string only), and `QuotedReply*` plus `SavedThreadsTests` (46 tests, 20 failures on both
+  baseline and head). `Build20ComposerQueueOutboxTests` failed once in a full run and passes alone on head and baseline.
+- iOS Simulator: `xcodebuild -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator'` BUILD SUCCEEDED with
+  0 warnings; the log shows the UIKit-only files (terminal edge gate, chart pan) compiled.
+- `node scripts/check-native-mobile-ratchets.ts --ios`: PASS, 0 / 0 files over 800 lines.
+- Review: Codex gpt-6.1-terra (high). Round 1 FAIL with one P1 (the feeder tests still expected two frame subscriptions),
+  fixed in 1a6fc80201. Round 2 PASS; its P2 (assert a fresh frame after foregrounding) fixed in d039a90a95.
+
+NOT RUN: `Build26NewTaskListInboxTests` (its link tests stall in a window here; one of them also stalls on baseline).
+NOT RUN: live UI on the GOAT Dev iPhone simulator through Phone Use (pinch, swipe back, chart scroll, dictation).
+NOT RUN: `ci:mobile` CI and the native screenshot upload; no pull request was opened (push only, by request).
+
+## Open
+
+- Live device pass for the gesture changes (P0-07, P0-16, P0-17) on the shared simulator.
+- A hidden float preview comes back only when the app restarts; there is no in-app "show again" control.
