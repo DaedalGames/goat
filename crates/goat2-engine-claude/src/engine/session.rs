@@ -1,5 +1,6 @@
 //! `ClaudeSession` turn start and its `EngineSession` implementation.
 
+use super::flag_settings::FlagSettingsError;
 use super::*;
 
 impl ClaudeSession {
@@ -160,6 +161,9 @@ impl EngineSession for ClaudeSession {
         &self,
         item_id: &str,
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        if let Some(detail) = self.inner.read_workflow_detail(item_id).await {
+            return Ok(Some(detail));
+        }
         let trace = {
             let Ok(state) = self.inner.state.lock() else {
                 return Ok(None);
@@ -524,7 +528,7 @@ impl EngineSession for ClaudeSession {
             .state
             .lock()
             .ok()
-            .and_then(|mut state| state.pending.remove(key));
+            .and_then(|mut state| state.take_pending(key));
         let Some(pending) = pending else {
             return Err(EngineError::Unavailable(format!(
                 "Claude request {key} is no longer open"
@@ -615,15 +619,19 @@ impl EngineSession for ClaudeSession {
                 state.pinned_mode,
             )
         };
-        // Effort, thinking and fast mode are launch settings; a live process cannot take them.
-        if model.effort != current_model.effort
-            || model.settings != current_model.settings
-            || inner.thinking_limits_differ(&current_model, &model)
-        {
-            return Err(EngineError::Unsupported(
+        // Thinking is a launch setting, and so are effort, fast mode and ultracode on a CLI without
+        // `apply_flag_settings`.
+        let new_process = || {
+            EngineError::Unsupported(
                 "changing effort, thinking or fast mode needs a new Claude process".into(),
-            ));
+            )
+        };
+        if inner.thinking_limits_differ(&current_model, &model) {
+            return Err(new_process());
         }
+        let flags = inner
+            .live_flag_change(&current_model, &model)
+            .ok_or_else(new_process)?;
         let mode = if inner.bot_api_confined {
             PermissionMode::Default
         } else if settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan {
@@ -647,67 +655,27 @@ impl EngineSession for ClaudeSession {
                 "switching to or from full access needs a new Claude process".into(),
             ));
         }
-        let model_changed =
-            model.api_model_id != current_model.api_model_id && !model.api_model_id.is_empty();
-        if model_changed
-            && let Err(error) = inner
-                .control(
-                    json!({"subtype": "set_model", "model": model.api_model_id}),
-                    inner.options.control_timeout,
-                )
-                .await
+        // First, because a refusal of it leaves everything as it was.
+        if !flags.is_empty() {
+            match inner.apply_flag_settings(flags).await {
+                Ok(()) => inner.note_applied_flags(&model),
+                Err(FlagSettingsError::Unsupported(_)) => return Err(new_process()),
+                Err(FlagSettingsError::NotApplied(error)) => {
+                    return Err(EngineError::Transport(error));
+                }
+            }
+        }
+        let changed = inner
+            .set_live_model_and_mode(&current_model, &model, current_mode, mode)
+            .await;
+        if changed.is_err()
+            && let Some(back) = inner.live_flag_change(&model, &current_model)
+            && !back.is_empty()
+            && inner.apply_flag_settings(back).await.is_ok()
         {
-            inner.abandon_if_unconfirmed(&error).await;
-            return Err(EngineError::Transport(error));
+            inner.note_applied_flags(&current_model);
         }
-        if model_changed && let Ok(mut state) = inner.state.lock() {
-            state.model.api_model_id = model.api_model_id.clone();
-            state.model.mandatory_thinking = model.mandatory_thinking;
-        }
-        if mode != current_mode {
-            let changed = inner
-                .control(
-                    json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
-                    inner.options.control_timeout,
-                )
-                .await;
-            if let Err(error) = changed {
-                if error.starts_with("Control request timeout") {
-                    inner.abandon_if_unconfirmed(&error).await;
-                    return Err(EngineError::Transport(error));
-                }
-                if !model_changed {
-                    return Err(EngineError::Transport(error));
-                }
-                // The change failed halfway: set the model back so the session is as it was.
-                // The stored model always names the one Claude runs.
-                let restored = inner
-                    .control(
-                        json!({"subtype": "set_model", "model": current_model.api_model_id}),
-                        inner.options.control_timeout,
-                    )
-                    .await;
-                if let Err(rollback_error) = &restored {
-                    inner.abandon_if_unconfirmed(rollback_error).await;
-                }
-                return Err(EngineError::Transport(match restored {
-                    Ok(_) => {
-                        if let Ok(mut state) = inner.state.lock() {
-                            state.model.api_model_id = current_model.api_model_id.clone();
-                        }
-                        format!("{error}; the model was set back")
-                    }
-                    Err(_) => format!(
-                        "{error}; the model stays {} (setting it back failed)",
-                        model.api_model_id
-                    ),
-                }));
-            }
-            if let Ok(mut state) = inner.state.lock() {
-                state.permission_mode = mode;
-            }
-        }
-        Ok(())
+        changed
     }
 
     /// Every GOAT-started turn with a run is announced once with `TurnStarted` before its events.

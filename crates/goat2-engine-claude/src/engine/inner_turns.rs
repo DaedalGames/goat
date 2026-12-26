@@ -125,6 +125,12 @@ impl Inner {
         {
             state.session_id = session_id.to_string();
         }
+        if kind == "system"
+            && !state.replaying
+            && message.get("subtype").and_then(Value::as_str) == Some("init")
+        {
+            state.cli_facts = ClaudeCliFacts::from_init(message);
+        }
         if state.turn.is_none() && self.buffer_wake(state, kind, message) {
             return;
         }
@@ -166,6 +172,7 @@ impl Inner {
                 // A background wake Claude ran inside this turn (before its queued prompt, or as a
                 // task notification): its reply shows here as commentary and the turn waits for its
                 // own result.
+                state.wake_lease = None;
                 self.flush_text(state, AssistantMessagePhase::Commentary);
             }
             "result" => {
@@ -473,6 +480,8 @@ impl Inner {
                 text: WAKE_TEXT.to_string(),
             });
             state.suggestion_turn.clear();
+            // The turn the lease waited for.
+            state.wake_lease = None;
             state.wake = Some(Wake {
                 key,
                 frames: Vec::new(),

@@ -1,0 +1,199 @@
+//! Effort, fast mode and ultracode on a live process: the `apply_flag_settings` control request
+//! (Agent SDK `Query.applyFlagSettings`), so a changed option does not restart the CLI and end what
+//! runs inside it.
+//!
+//! Callers hold the session's `stop_gate`, so one change is applied at a time.
+
+use super::*;
+
+/// The options Claude takes on a live process. Thinking is fixed by launch arguments.
+const LIVE_FLAGS: [&str; 2] = ["fastMode", "ultracode"];
+
+/// Why a live change did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FlagSettingsError {
+    /// This CLI has no such request; remembered for the session.
+    Unsupported(String),
+    /// Claude refused the values or did not answer. A refusal applies none of them, and sending the
+    /// same values again is harmless.
+    NotApplied(String),
+}
+
+impl FlagSettingsError {
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::Unsupported(reason) | Self::NotApplied(reason) => reason,
+        }
+    }
+}
+
+/// The settings that take a live process from `current` to `next`: empty when they agree, None when
+/// the change needs a new process. `launch` holds the launch arguments' own `--settings`, which an
+/// option that is no longer set falls back to.
+pub(super) fn flag_settings_change(
+    current: &CompiledModel,
+    next: &CompiledModel,
+    launch: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    let value = |model: &CompiledModel, key: &str| {
+        model
+            .settings
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| *value)
+    };
+    let stated = |key: &str| match value(next, key) {
+        Some(value) => json!(value),
+        None => launch.get(key).cloned().unwrap_or(Value::Null),
+    };
+    let mut change = Map::new();
+    for (key, _) in current.settings.iter().chain(&next.settings) {
+        if value(current, key) == value(next, key) {
+            continue;
+        }
+        if !LIVE_FLAGS.contains(&key.as_str()) {
+            return None;
+        }
+        change.insert(key.clone(), stated(key));
+    }
+    if current.effort != next.effort {
+        change.insert("effortLevel".into(), json!(next.effort));
+        // Claude turns ultracode off with a new effort unless the request states it too.
+        change.insert("ultracode".into(), stated("ultracode"));
+    }
+    Some(change)
+}
+
+impl Inner {
+    /// [flag_settings_change] for this session; None also when it cannot take live changes.
+    pub(super) fn live_flag_change(
+        &self,
+        current: &CompiledModel,
+        next: &CompiledModel,
+    ) -> Option<Map<String, Value>> {
+        let state = self.state.lock().ok()?;
+        let change = flag_settings_change(current, next, &state.launch_settings)?;
+        let live = !state.flag_settings_unsupported
+            && !self.bot_api_confined
+            && self.strict_mcp_only_tools.is_none();
+        (change.is_empty() || live).then_some(change)
+    }
+
+    /// Sends `change`. Never ends the process: an unanswered request leaves the recorded options
+    /// as they were, so the next change states the same keys again.
+    pub(super) async fn apply_flag_settings(
+        &self,
+        change: Map<String, Value>,
+    ) -> Result<(), FlagSettingsError> {
+        let sent = self
+            .control(
+                protocol::apply_flag_settings_request(change),
+                self.options.control_timeout,
+            )
+            .await;
+        match sent {
+            Ok(_) => Ok(()),
+            Err(error) if session_controls::is_unsupported_control_error(&error) => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.flag_settings_unsupported = true;
+                }
+                Err(FlagSettingsError::Unsupported(error))
+            }
+            Err(error) => Err(FlagSettingsError::NotApplied(error)),
+        }
+    }
+
+    /// Records the options the live process now runs with.
+    pub(super) fn note_applied_flags(&self, applied: &CompiledModel) {
+        if let Ok(mut state) = self.state.lock() {
+            state.model.effort.clone_from(&applied.effort);
+            state.model.settings.clone_from(&applied.settings);
+        }
+    }
+
+    /// The live part of [EngineSession::set_config]: the model, then the permission mode, with the
+    /// model set back when the mode is refused.
+    pub(super) async fn set_live_model_and_mode(
+        &self,
+        current_model: &CompiledModel,
+        model: &CompiledModel,
+        current_mode: PermissionMode,
+        mode: PermissionMode,
+    ) -> Result<(), EngineError> {
+        let model_changed =
+            model.api_model_id != current_model.api_model_id && !model.api_model_id.is_empty();
+        if model_changed
+            && let Err(error) = self
+                .control(
+                    json!({"subtype": "set_model", "model": model.api_model_id}),
+                    self.options.control_timeout,
+                )
+                .await
+        {
+            self.abandon_if_unconfirmed(&error).await;
+            return Err(EngineError::Transport(error));
+        }
+        if model_changed && let Ok(mut state) = self.state.lock() {
+            state.model.api_model_id = model.api_model_id.clone();
+            state.model.mandatory_thinking = model.mandatory_thinking;
+        }
+        if mode != current_mode {
+            let changed = self
+                .control(
+                    json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
+                    self.options.control_timeout,
+                )
+                .await;
+            if let Err(error) = changed {
+                if error.starts_with("Control request timeout") {
+                    self.abandon_if_unconfirmed(&error).await;
+                    return Err(EngineError::Transport(error));
+                }
+                if !model_changed {
+                    return Err(EngineError::Transport(error));
+                }
+                // The change failed halfway: set the model back so the session is as it was.
+                // The stored model always names the one Claude runs.
+                let restored = self
+                    .control(
+                        json!({"subtype": "set_model", "model": current_model.api_model_id}),
+                        self.options.control_timeout,
+                    )
+                    .await;
+                if let Err(rollback_error) = &restored {
+                    self.abandon_if_unconfirmed(rollback_error).await;
+                }
+                return Err(EngineError::Transport(match restored {
+                    Ok(_) => {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.model.api_model_id = current_model.api_model_id.clone();
+                        }
+                        format!("{error}; the model was set back")
+                    }
+                    Err(_) => format!(
+                        "{error}; the model stays {} (setting it back failed)",
+                        model.api_model_id
+                    ),
+                }));
+            }
+            if let Ok(mut state) = self.state.lock() {
+                state.permission_mode = mode;
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a change that needs a new process cannot have one now.
+    pub(super) fn reopen_refusal(&self) -> &'static str {
+        let workflow = self
+            .state
+            .lock()
+            .is_ok_and(|state| !state.active_workflows.is_empty());
+        if workflow {
+            WORKFLOW_BLOCKS_REOPEN
+        } else {
+            BACKGROUND_WORK_BLOCKS_REOPEN
+        }
+    }
+}

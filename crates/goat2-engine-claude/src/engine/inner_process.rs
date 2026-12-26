@@ -448,10 +448,8 @@ impl Inner {
                     state.launch_settings = folds.settings.clone();
                     state.model = model.clone();
                     state.exited = false;
-                    state.background_commands.clear();
-                    state.scheduled_tasks.clear();
-                    state.live_subagent_tasks.clear();
-                    state.finished_subagent_tasks.clear();
+                    state.forget_process_work();
+                    state.cli_facts = ClaudeCliFacts::default();
                     state.stopping = false;
                     state.exit_hint = None;
                     true
@@ -689,7 +687,7 @@ impl Inner {
                 let removed = self
                     .state
                     .lock()
-                    .map(|mut state| state.pending.remove(&request_id).is_some())
+                    .map(|mut state| state.take_pending(&request_id).is_some())
                     .unwrap_or(false);
                 if removed {
                     self.emit(EngineEvent::RequestClosed { key: request_id });
@@ -789,11 +787,6 @@ impl Inner {
             return None;
         }
         state.exited = true;
-        // Background commands and subagents die with the process.
-        state.background_commands.clear();
-        state.scheduled_tasks.clear();
-        state.live_subagent_tasks.clear();
-        state.finished_subagent_tasks.clear();
         let reason = if state.shutting_down {
             "shutdown".to_string()
         } else {
@@ -802,6 +795,7 @@ impl Inner {
                 .clone()
                 .unwrap_or_else(|| observed.to_string())
         };
+        state.session_requests.clear();
         for (key, _) in state.pending.drain() {
             self.emit(EngineEvent::RequestClosed { key });
         }
@@ -858,7 +852,7 @@ impl Inner {
                 progress: None,
             });
             let body = self.subagent_body(&mut state, &tool_use_id, &subagent.call, None);
-            let item = self.item(
+            let mut item = self.item(
                 &mut state,
                 &subagent.turn_id,
                 &tool_use_id,
@@ -866,8 +860,12 @@ impl Inner {
                 status.clone(),
                 body,
             );
+            subagent.call.keep_start(&mut item);
             self.complete(&mut state, &subagent.turn_id, item, Some(&tool_use_id));
         }
+        self.interrupt_workflows(&mut state, stopping, &reason);
+        // Background commands and subagents die with the process.
+        state.forget_process_work();
         drop(state);
         self.settled.notify_waiters();
         self.lifecycle_known.notify_waiters();
@@ -918,25 +916,14 @@ impl Inner {
         let Ok(state) = self.state.lock() else {
             return false;
         };
-        !state.exited
-            && (!state.async_subagents.is_empty()
-                || !state.background_commands.is_empty()
-                || !state.scheduled_tasks.is_empty()
-                || !state.live_subagent_tasks.is_empty()
-                || state.wake.is_some())
+        !state.exited && state.holds_background_work()
     }
 
     /// [Self::bump_generation], unless background work runs (then None, nothing changes).
     pub(super) fn bump_generation_unless_background(&self) -> Option<u64> {
         let _gate = self.frame_gate.lock();
         let state = self.state.lock().ok()?;
-        // A held wake is Claude's own turn after background work: a new process would lose it.
-        if !state.async_subagents.is_empty()
-            || !state.background_commands.is_empty()
-            || !state.scheduled_tasks.is_empty()
-            || !state.live_subagent_tasks.is_empty()
-            || state.wake.is_some()
-        {
+        if state.holds_background_work() {
             return None;
         }
         Some(self.generation.fetch_add(1, Ordering::SeqCst) + 1)
