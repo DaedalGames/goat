@@ -221,11 +221,10 @@ fn parse_episodic_comment_meta(comment: &str) -> Option<EpisodicEntryMeta> {
                 meta.path = Some(v.to_owned());
                 saw_episodic_marker = true;
             }
-        } else if let Some(v) = tok.strip_prefix("observed:")
-            && v.len() >= 10
-            && NaiveDate::parse_from_str(&v[..10], "%Y-%m-%d").is_ok()
+        } else if let Some(day) = tok.strip_prefix("observed:").and_then(|v| v.get(..10))
+            && NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
         {
-            meta.observed = Some(v[..10].to_owned());
+            meta.observed = Some(day.to_owned());
         }
     }
     saw_episodic_marker.then_some(meta)
