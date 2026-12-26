@@ -991,6 +991,23 @@ async fn an_unconfirmed_setting_ends_only_a_process_without_a_workflow() {
     assert!(state.exit_hint.is_some() && f.inner.writer.lock().unwrap().is_none());
 }
 
+/// A stop shares its lock with the settings stated again, and does not wait for Claude's answer.
+#[tokio::test(start_paused = true)]
+async fn a_stop_does_not_wait_for_restated_settings() {
+    let f = Fixture::new();
+    let (writer, mut written) = mpsc::unbounded_channel();
+    *f.inner.writer.lock().unwrap() = Some(writer);
+    f.start_run();
+    f.inner.leave_unconfirmed().await;
+    assert!(written.recv().await.is_some(), "stated again at once");
+    let asked = tokio::time::Instant::now();
+    f.session().interrupt("another-turn").await.unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    // It is not given up: Claude has not confirmed anything yet.
+    assert!(written.recv().await.is_some());
+    assert!(f.inner.state.lock().unwrap().controls_unconfirmed);
+}
+
 fn ask(f: &Fixture, key: &str, more: Value) {
     let mut request = json!({"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": format!("use-{key}"),
         "input": {"command": "cargo test"}});
@@ -1235,21 +1252,26 @@ fn a_background_agent_may_ask_before_its_launch_is_answered() {
     }
 }
 
-/// One that turns out to run in the background only after it asked is told that nobody will answer.
+/// One that turns out to run in the background only after it asked, or after the turn, is told that
+/// nobody will answer.
 #[test]
 fn a_request_closed_with_its_turn_does_not_leave_a_background_agent_waiting() {
-    for background in [true, false] {
+    for known in [true, false] {
         let mut f = Fixture::new();
         let (writer, mut written) = mpsc::unbounded_channel();
         *f.inner.writer.lock().unwrap() = Some(writer);
-        launch_agent(&f, json!({}), json!({}));
+        if known {
+            launch_agent(&f, json!({}), json!({}));
+        } else {
+            f.begin_turn("turn-1");
+        }
         ask(&f, "tool", json!({"agent_id": "agent-1"}));
         f.inner.on_control_request(
             "confirm",
             &json!({"subtype": "elicitation", "mode": "url", "message": "Open?",
                 "url": "https://example.com"}),
         );
-        if background {
+        if known {
             answer_launch(&f);
         }
         f.end_turn();
@@ -1260,8 +1282,7 @@ fn a_request_closed_with_its_turn_does_not_leave_a_background_agent_waiting() {
         while written.try_recv().is_ok() {
             answers += 1;
         }
-        // A foreground agent ended with the turn: Claude waits for nothing.
-        assert_eq!(answers, if background { 2 } else { 0 });
+        assert_eq!(answers, 2, "known {known}");
     }
 }
 

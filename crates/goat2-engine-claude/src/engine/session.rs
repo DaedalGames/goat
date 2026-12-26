@@ -440,6 +440,7 @@ impl EngineSession for ClaudeSession {
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let inner = Arc::clone(&self.inner);
+        inner.stop_asked.notify_waiters();
         let _gate = inner.stop_gate.lock().await;
         // The stop intent and its pending request are set together, so a result read meanwhile
         // is either before both (a normal result) or after both (held for the answer).

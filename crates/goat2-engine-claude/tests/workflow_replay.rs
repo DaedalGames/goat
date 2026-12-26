@@ -302,6 +302,9 @@ async fn an_unanswered_model_change_does_not_end_a_workflow() {
     let unanswered = declined(handle.session.start_turn(input("two"), &other).await);
     assert!(unanswered.contains("timeout"), "{unanswered}");
     assert!(handle.session.has_pending_background_work() && !handle.session.is_exited());
+    // The workflow goes on, so the recorded mode and model are stated again without a next turn.
+    sent(&run, "set_permission_mode", 1).await;
+    sent(&run, "set_model", 2).await;
     let same = settings(MODEL, MODE);
     accepted(handle.session.start_turn(input("two"), &same).await);
     until_finished(&mut handle).await;
@@ -315,8 +318,25 @@ async fn an_unanswered_model_change_does_not_end_a_workflow() {
     run.assert_replayed(1);
 }
 
-/// The same for options: beside a workflow the recorded ones are stated again before the next turn,
-/// and without one the process ends, so none runs with options GOAT does not know of.
+/// Waits (bounded) until Claude was sent `count` control requests of `subtype`.
+async fn sent(run: &Run, subtype: &str, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let seen = || {
+        let frames = run.stdin_frames();
+        let matching = frames.iter().filter(|f| f["request"]["subtype"] == subtype);
+        matching.count()
+    };
+    while seen() < count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {subtype} number {count}"
+        ); // discipline-allow: test-wall-clock bounded wait for the fake CLI
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
+    }
+}
+
+/// The same for options: beside a workflow the recorded ones are stated again at once, and without
+/// one the process ends, so none runs with options GOAT does not know of.
 #[tokio::test]
 async fn unanswered_options_are_never_left_unknown() {
     let run = Run::new("wire/workflow_unconfirmed_options.ndjson");
@@ -333,6 +353,7 @@ async fn unanswered_options_are_never_left_unknown() {
             .await,
     );
     assert!(refused.contains("workflow"), "{refused}");
+    sent(&run, "apply_flag_settings", 2).await;
     accepted(handle.session.start_turn(input("two"), &same).await);
     until_finished(&mut handle).await;
     let frames = run.stdin_frames();
@@ -392,9 +413,14 @@ async fn refused_options_stay_unknown_until_confirmed() {
             .start_turn(input("two"), &other_options())
             .await,
     );
-    let refused = declined(handle.session.start_turn(input("two"), &same).await);
-    assert!(refused.contains("not supported by this model"), "{refused}");
-    accepted(handle.session.start_turn(input("two"), &same).await);
+    // The session states them again by itself too, so either meets the refusal. The replay accepts
+    // the prompt only after the confirmation.
+    let mut start = handle.session.start_turn(input("two"), &same).await;
+    if let TurnStartResult::Declined { reason } = &start {
+        assert!(reason.contains("not supported by this model"), "{reason}");
+        start = handle.session.start_turn(input("two"), &same).await;
+    }
+    accepted(start);
     until_finished(&mut handle).await;
     release(&run, "stop");
     until(&mut handle, |event| {

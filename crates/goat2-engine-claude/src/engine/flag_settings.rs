@@ -6,6 +6,12 @@
 
 use super::*;
 
+/// How long the session waits for one answer when it states its settings again by itself. Short,
+/// because a turn start waits meanwhile.
+const RESTATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The pause before the next attempt doubles from the first to the second.
+const RESTATE_PAUSE: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(30));
+
 /// The options Claude takes on a live process. Thinking is fixed by launch arguments.
 const LIVE_FLAGS: [&str; 2] = ["fastMode", "ultracode"];
 
@@ -112,16 +118,27 @@ impl Inner {
     }
 
     /// Sends `change`. Never ends the process: after an unanswered request the recorded options stay
-    /// as they were and are stated again before the next turn ([Self::restate_controls]).
+    /// as they were and are stated again ([Self::restate_soon]).
     pub(super) async fn apply_flag_settings(
-        &self,
+        self: &Arc<Self>,
         change: Map<String, Value>,
     ) -> Result<(), FlagSettingsError> {
+        let applied = self
+            .send_flag_settings(change, self.options.control_timeout)
+            .await;
+        if applied.is_err() {
+            self.restate_soon();
+        }
+        applied
+    }
+
+    async fn send_flag_settings(
+        &self,
+        change: Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<(), FlagSettingsError> {
         let sent = self
-            .control(
-                protocol::apply_flag_settings_request(change),
-                self.options.control_timeout,
-            )
+            .control(protocol::apply_flag_settings_request(change), timeout)
             .await;
         match sent {
             Ok(_) => Ok(()),
@@ -144,15 +161,14 @@ impl Inner {
 
     /// A control request Claude never answered may or may not have taken effect, so the process
     /// state is unknown: end it (the host resumes the session in a known state). A process with a
-    /// workflow in it stays; the settings are stated again before its next turn
-    /// ([Self::restate_controls]).
-    pub(super) async fn abandon_if_unconfirmed(&self, error: &str) {
+    /// workflow in it stays, and the settings are stated again ([Self::restate_soon]).
+    pub(super) async fn abandon_if_unconfirmed(self: &Arc<Self>, error: &str) {
         if error.starts_with("Control request timeout") {
             self.leave_unconfirmed().await;
         }
     }
 
-    pub(super) async fn leave_unconfirmed(&self) {
+    pub(super) async fn leave_unconfirmed(self: &Arc<Self>) {
         // One step under both locks: a workflow frame is either seen here (and keeps the process) or
         // read from one that is already being ended.
         let generation = {
@@ -162,6 +178,8 @@ impl Inner {
             };
             if !state.active_workflows.is_empty() {
                 state.controls_unconfirmed = true;
+                drop(state);
+                self.restate_soon();
                 return;
             }
             let generation = self.generation.load(Ordering::SeqCst);
@@ -176,7 +194,74 @@ impl Inner {
 
     /// States the recorded permission mode, model and options again after a change Claude did not
     /// confirm, so no turn runs with one GOAT does not know of. Callers hold `stop_gate`.
-    pub(super) async fn restate_controls(&self) -> Result<(), String> {
+    pub(super) async fn restate_controls(self: &Arc<Self>) -> Result<(), String> {
+        let confirmed = self.confirm_recorded(self.options.control_timeout).await;
+        if confirmed.is_err() {
+            self.leave_unconfirmed().await;
+        }
+        confirmed
+    }
+
+    /// The same without waiting for the next turn: a workflow goes on meanwhile and must not run
+    /// under a permission mode GOAT does not know of. Repeats until Claude confirms, the process is
+    /// gone, or none holds it any more (then it ends).
+    pub(super) fn restate_soon(self: &Arc<Self>) {
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let unknown = state.controls_unconfirmed || state.flags_unconfirmed;
+            if !unknown || state.exited || state.restating {
+                return;
+            }
+            state.restating = true;
+        }
+        let session = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut pause = RESTATE_PAUSE.0;
+            while let Some(inner) = session.upgrade() {
+                {
+                    let stopped = inner.stop_asked.notified();
+                    tokio::pin!(stopped);
+                    stopped.as_mut().enable();
+                    let _gate = inner.stop_gate.lock().await;
+                    if inner.is_restated() {
+                        return;
+                    }
+                    let timeout = inner.options.control_timeout.min(RESTATE_TIMEOUT);
+                    // A stop does not wait for Claude's answer. It is asked again if the turn goes on.
+                    let confirmed = tokio::select! {
+                        biased;
+                        () = stopped => None,
+                        confirmed = inner.confirm_recorded(timeout) => Some(confirmed),
+                    };
+                    if matches!(confirmed, Some(Err(_))) && !inner.is_restated() {
+                        inner.leave_unconfirmed().await;
+                    }
+                    if inner.is_restated() {
+                        return;
+                    }
+                }
+                drop(inner);
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(RESTATE_PAUSE.1);
+            }
+        });
+    }
+
+    /// Whether nothing is left to state again. Ends the task of [Self::restate_soon] if so.
+    fn is_restated(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return true;
+        };
+        let done = state.exited || !(state.controls_unconfirmed || state.flags_unconfirmed);
+        if done {
+            state.restating = false;
+        }
+        done
+    }
+
+    async fn confirm_recorded(&self, timeout: Duration) -> Result<(), String> {
         let (model, mode, controls, flags) = {
             let state = self.state.lock().map_err(|_| "state poisoned")?;
             let flags = state
@@ -198,7 +283,7 @@ impl Inner {
         }
         let mut failed = None;
         for request in requests {
-            if let Err(error) = self.control(request, self.options.control_timeout).await {
+            if let Err(error) = self.control(request, timeout).await {
                 failed = Some(error);
                 break;
             }
@@ -207,13 +292,13 @@ impl Inner {
             && let Some(flags) = flags
         {
             // A CLI that does not know the request changed nothing the first time either.
-            if let Err(FlagSettingsError::NotApplied(error)) = self.apply_flag_settings(flags).await
+            if let Err(FlagSettingsError::NotApplied(error)) =
+                self.send_flag_settings(flags, timeout).await
             {
                 failed = Some(error);
             }
         }
         if let Some(error) = failed {
-            self.leave_unconfirmed().await;
             return Err(format!("Claude did not confirm its settings: {error}"));
         }
         if let Ok(mut state) = self.state.lock() {
@@ -234,7 +319,7 @@ impl Inner {
     /// The live part of [EngineSession::set_config]: the model, then the permission mode, with the
     /// model set back when the mode is refused.
     pub(super) async fn set_live_model_and_mode(
-        &self,
+        self: &Arc<Self>,
         current_model: &CompiledModel,
         model: &CompiledModel,
         current_mode: PermissionMode,

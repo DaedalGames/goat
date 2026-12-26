@@ -358,6 +358,8 @@ struct State {
     controls_unconfirmed: bool,
     /// `apply_flag_settings` got no answer: the live options may not be the recorded ones.
     flags_unconfirmed: bool,
+    /// A task states the recorded settings again ([Inner::restate_soon]).
+    restating: bool,
     /// When the session looks for overdue workflow reports next.
     report_watch: Option<tokio::time::Instant>,
     /// Ends of tasks Claude has not introduced yet, oldest first.
@@ -451,6 +453,8 @@ struct Inner {
     /// Held for the whole of an interrupt and of a turn start, so no turn starts on a process an
     /// interrupt is closing.
     stop_gate: tokio::sync::Mutex<()>,
+    /// Woken by an interrupt that waits for `stop_gate`.
+    stop_asked: Notify,
     generation: AtomicU64,
     next_request: AtomicU64,
     pgid: AtomicU32,
@@ -801,6 +805,7 @@ async fn start_session_parts_with_mode(
             flag_settings_unsupported: false,
             controls_unconfirmed: false,
             flags_unconfirmed: false,
+            restating: false,
             report_watch: None,
             early_ends: VecDeque::new(),
             cli_facts: ClaudeCliFacts::default(),
@@ -831,6 +836,7 @@ async fn start_session_parts_with_mode(
         lifecycle_known: Notify::new(),
         frame_gate: Mutex::new(()),
         stop_gate: tokio::sync::Mutex::new(()),
+        stop_asked: Notify::new(),
         generation: AtomicU64::new(0),
         next_request: AtomicU64::new(0),
         pgid: AtomicU32::new(0),

@@ -83,8 +83,8 @@ impl State {
 }
 
 impl Inner {
-    /// Refuses a request that closes with its turn while background agents run: one of them may have
-    /// moved to the background only after it asked, and would wait for good. Claude ignores the
+    /// Refuses a request that closes with its turn. An agent that goes on in the background would
+    /// wait for the answer for good, and GOAT may learn that it does only later. Claude ignores the
     /// answer to a request it no longer waits for.
     pub(super) fn refuse_unanswered(&self, key: &str, pending: &Pending) {
         match pending {
@@ -826,7 +826,7 @@ impl Inner {
 
     /// Switches the live process to `next`'s model, if it is another one.
     async fn set_live_model(
-        &self,
+        self: &Arc<Self>,
         current: &CompiledModel,
         next: &CompiledModel,
     ) -> Result<(), String> {
