@@ -108,12 +108,10 @@ impl MemoryService {
                 let episodic_sessions = if non_pruned_episodic.is_empty() {
                     0u32
                 } else {
-                    let append_ops = ops
+                    let append_ops = outcome
+                        .applied_episodic_paths
                         .iter()
-                        .filter(|op| {
-                            op.kind == MemoryOpKind::AppendEpisodic
-                                && non_pruned_episodic.contains(op.path.as_str())
-                        })
+                        .filter(|path| non_pruned_episodic.contains(path.as_str()))
                         .count();
                     let count = append_ops.max(non_pruned_episodic.len()).min(32);
                     u32::try_from(count).unwrap_or(32)

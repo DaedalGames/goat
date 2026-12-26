@@ -105,7 +105,16 @@ impl MemoryDreamEngine {
         let Some(_permit) = service.try_send_fence_read() else {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         };
-        if !service.is_enabled() || service.policy_generation() != policy_generation {
+        // Approval turned on after this run started: the next run proposes its L1 changes for review.
+        let l1_needs_approval = !opts.require_l1_approval
+            && service.dream_require_l1_approval()
+            && gated_plans
+                .iter()
+                .any(|p| matches!(p.path.as_str(), "MEMORY.md" | "USER.md"));
+        if !service.is_enabled()
+            || service.policy_generation() != policy_generation
+            || l1_needs_approval
+        {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 

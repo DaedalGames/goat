@@ -335,10 +335,21 @@ pub struct ApplyBatchOutcome {
     pub dropped_ops: u32,
     pub conflicts_created: u32,
     pub snapshot_needed: bool,
+    /// The path of each applied episodic append, including buffered ones this batch made contiguous.
+    pub applied_episodic_paths: Vec<String>,
     /// Sorted, deduplicated relative paths created or updated on disk by this batch.
     pub written_paths: Vec<String>,
     /// Sorted, deduplicated relative paths removed from disk by this batch.
     pub removed_paths: Vec<String>,
+}
+
+impl ApplyBatchOutcome {
+    fn record_applied(&mut self, op: &MemorySyncOp) {
+        self.applied_ops = self.applied_ops.saturating_add(1);
+        if op.kind == MemoryOpKind::AppendEpisodic {
+            self.applied_episodic_paths.push(op.path.clone());
+        }
+    }
 }
 
 /// Outcome of applying one snapshot chunk (or complete snapshot).

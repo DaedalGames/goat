@@ -620,8 +620,9 @@ impl MemoryDreamEngine {
     /// Auto-applies clean pending L1 approvals on Home when `require_l1_approval == false`.
     ///
     /// Safety invariants:
-    /// - Home-leader only (`leader_status().await.is_leader`); followers never auto-apply.
-    /// - Serializes with active dream runs via `claim_slot(None)` when `!already_holds_slot`.
+    /// - Home-leader only (`leader_status().await.is_leader`), checked again before each write;
+    ///   followers never auto-apply and a leader that lost Home keeps what is left.
+    /// - Waits for an active dream run to free the slot when `!already_holds_slot`.
     /// - Acquires `service.try_send_fence_read()` and re-checks `service.is_enabled()` and
     ///   `!service.dream_require_l1_approval()` while holding `pending_l1_lock`.
     /// - Expires stale items (SHA mismatch or age > 7 days), validates each surviving item
@@ -645,9 +646,7 @@ impl MemoryDreamEngine {
         let _slot_guard = if already_holds_slot {
             None
         } else {
-            if !self.claim_slot(None) {
-                return Ok(0);
-            }
+            self.claim_slot_when_free().await;
             Some(RunningGuard(self))
         };
         let Some(_permit) = service.try_send_fence_read() else {
@@ -707,7 +706,8 @@ impl MemoryDreamEngine {
 
         let mut applied_count = 0usize;
         let mut retry_items = Vec::new();
-        for pending in items {
+        let mut items = items.into_iter();
+        while let Some(pending) = items.next() {
             let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
             if target_path != "MEMORY.md" && target_path != "USER.md" {
                 continue;
@@ -801,6 +801,11 @@ impl MemoryDreamEngine {
                     "dropping pending L1 during auto-apply drain (claim gate)"
                 );
                 continue;
+            }
+            if !self.leader_status().await.is_leader {
+                retry_items.push(pending);
+                retry_items.extend(items);
+                break;
             }
             let (capped_content, archive_entries) = prepare_history_archival(
                 &self.memory_root,

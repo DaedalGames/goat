@@ -115,7 +115,7 @@ impl MemoryStore {
             if rejected {
                 outcome.dropped_ops = outcome.dropped_ops.saturating_add(1);
             } else {
-                outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+                outcome.record_applied(op);
             }
             outcome.conflicts_created = outcome.conflicts_created.saturating_add(conflicts);
 
@@ -126,7 +126,7 @@ impl MemoryStore {
                 if buf_rejected {
                     outcome.dropped_ops = outcome.dropped_ops.saturating_add(1);
                 } else {
-                    outcome.applied_ops = outcome.applied_ops.saturating_add(1);
+                    outcome.record_applied(&buffered);
                 }
                 outcome.conflicts_created = outcome.conflicts_created.saturating_add(c);
                 next_seq = next_seq.saturating_add(1);

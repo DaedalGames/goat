@@ -44,6 +44,8 @@ use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 #[cfg(test)]
 mod async_now_tests;
 #[cfg(test)]
+mod drain_race_tests;
+#[cfg(test)]
 mod family_tests;
 #[cfg(test)]
 mod fearless_pruning_recovery_tests;
