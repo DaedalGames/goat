@@ -459,7 +459,7 @@ async fn a_stopped_workflow_keeps_its_own_failures_and_no_lease() {
     };
     wait_for(&|event| matches!(event, EngineEvent::SubagentUpdate { subagent_id, .. } if subagent_id == "a2")).await;
     assert!(matches!(
-        session.stop_task("a2").await,
+        session.stop_subagent("a2").await,
         Err(EngineError::Unsupported(_))
     ));
     assert!(matches!(
@@ -467,13 +467,18 @@ async fn a_stopped_workflow_keeps_its_own_failures_and_no_lease() {
         Err(EngineError::Transport(_))
     ));
     assert!(!session.workflows()[0].stopped_by_user);
-    session.stop_task("toolu_wf1").await.unwrap();
+    session.stop_subagent("toolu_wf1").await.unwrap();
     wait_for(&|event| {
         matches!(event, EngineEvent::ItemCompleted { item, .. }
         if item.status == TurnItemStatus::Cancelled)
     })
     .await;
     assert!(!session.has_pending_background_work());
+    // It ended, so nothing is asked of Claude.
+    assert!(matches!(
+        session.stop_subagent("toolu_wf1").await,
+        Err(EngineError::Unavailable(_))
+    ));
     let workflow = &session.workflows()[0];
     assert!(workflow.stopped_by_user);
     let states: Vec<_> = workflow.agents.iter().map(|agent| agent.state).collect();
@@ -489,10 +494,11 @@ async fn a_stopped_workflow_keeps_its_own_failures_and_no_lease() {
         session.get_task_output("bash_1").await,
         Err(EngineError::Transport(_))
     ));
-    assert!(matches!(
-        session.get_task_output("bash_1").await,
-        Err(EngineError::Unsupported(_))
-    ));
+    assert_eq!(
+        session.read_task_output("bash_1").await,
+        Ok(None),
+        "Claude keeps no output for it"
+    );
     assert!(session.get_task_output(" ").await.is_err());
     session.shutdown().await;
     run.assert_replayed(1);

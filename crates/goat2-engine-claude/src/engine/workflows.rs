@@ -9,6 +9,7 @@ use super::workflow_events::Announced;
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::*;
+use goat2_engine_api::SubagentUpdateDetail;
 
 /// How long the process is kept after a run ended, for the summary turn Claude then starts on its
 /// own. Monotonic, and it always runs out, so a CLI that starts none is not kept for good.
@@ -48,6 +49,8 @@ pub(super) struct LiveWorkflow {
     /// Claude's id of this run of the task; a resumed task gets a new, higher one.
     pub(super) task_run: Option<String>,
     pub(super) parent_task_id: Option<String>,
+    /// The id the host knows that parent by.
+    pub(super) parent_id: Option<String>,
     pub(super) tool_use_id: Option<String>,
     /// The turn that launched it.
     pub(super) turn_id: Option<String>,
@@ -65,7 +68,7 @@ pub(super) struct LiveWorkflow {
     /// Its closing report is overdue then ([REPORT_GRACE]).
     pub(super) report_due: Option<tokio::time::Instant>,
     pub(super) process_ended: bool,
-    pub(super) sent: Option<(TurnItemStatus, Option<String>)>,
+    pub(super) sent: Option<(TurnItemStatus, Option<String>, SubagentUpdateDetail)>,
     /// A hash of each member's last entry as Claude sent it, by place in the script.
     entries: HashMap<u64, u64>,
     /// Every id the host was told of a member under.
@@ -83,6 +86,7 @@ impl LiveWorkflow {
             task_id,
             task_run: None,
             parent_task_id: None,
+            parent_id: None,
             tool_use_id,
             turn_id: None,
             call: None,
@@ -294,6 +298,7 @@ impl State {
         self.early_ends.clear();
         self.report_watch = None;
         self.wake_lease = None;
+        self.wake_trigger = None;
         for workflow in &mut self.finished_workflows {
             workflow.process_ended = true;
         }
@@ -324,6 +329,48 @@ impl State {
             }
             w.member(subagent_id).map(|key| (w, Some(key.clone())))
         })
+    }
+
+    /// The id the host knows Claude's task `task_id` by.
+    pub(super) fn shown_id(&self, task_id: &str) -> String {
+        if let Some(tool_use_id) = self.tasks.get(task_id) {
+            return tool_use_id.clone();
+        }
+        match self.workflow_by_subagent(task_id) {
+            Some((workflow, None)) => workflow.subagent_id.clone(),
+            _ => task_id.to_owned(),
+        }
+    }
+
+    /// Claude's id of the task the host knows as `id`, or `id` when it is Claude's own.
+    pub(super) fn claude_task_id(&self, id: &str) -> String {
+        let known = match self.workflow_by_subagent(id) {
+            Some((workflow, None)) => Some(workflow.task_id.clone()),
+            Some((workflow, Some(key))) => {
+                let agent = workflow.progress.agents.get(&key);
+                agent.and_then(|agent| agent.agent_id.clone())
+            }
+            None => {
+                let mut tasks = self.tasks.iter();
+                tasks
+                    .find(|(_, tool_use_id)| tool_use_id.as_str() == id)
+                    .map(|(task_id, _)| task_id.clone())
+            }
+        };
+        known.unwrap_or_else(|| id.to_owned())
+    }
+
+    /// Work ended that Claude may answer with a turn of its own.
+    pub(super) fn note_wake_trigger(&mut self, trigger: goat2_contracts::ContinuationTrigger) {
+        self.wake_trigger = Some((tokio::time::Instant::now() + WAKE_LEASE, trigger));
+    }
+
+    /// The work that turn answers, when it is known.
+    pub(super) fn take_wake_trigger(
+        &mut self,
+    ) -> Option<Box<goat2_contracts::ContinuationTrigger>> {
+        let (until, trigger) = self.wake_trigger.take()?;
+        (tokio::time::Instant::now() < until).then(|| Box::new(trigger))
     }
 
     /// Claims a command started inside a workflow, so it is not counted as the chat's own. The
@@ -432,6 +479,7 @@ impl Inner {
                 return true;
             }
             workflow.note(message);
+            workflow.parent_id = (workflow.parent_task_id.as_deref()).map(|id| state.shown_id(id));
             workflow.report_due = None;
             match Self::reduce_workflow_frame(&mut workflow, &state.session_id, subtype, message) {
                 Some(end) => {
@@ -741,13 +789,15 @@ impl Inner {
         };
         workflow.progress.settle(running, queued);
         // Claude answers a run that ended by itself with a turn of its own.
-        if matches!(
+        let answered = matches!(
             end.status,
             TurnItemStatus::Completed | TurnItemStatus::Failed
-        ) {
-            state.wake_lease = Some(tokio::time::Instant::now() + WAKE_LEASE);
-        }
+        );
         workflow.end = Some(end);
+        if answered {
+            state.wake_lease = Some(tokio::time::Instant::now() + WAKE_LEASE);
+            state.note_wake_trigger(workflow.wake_trigger());
+        }
         state.release_workflow_commands(&workflow.task_id);
         self.publish_workflow(&mut workflow);
         if reported {
@@ -900,11 +950,7 @@ impl Inner {
                     }
                 }
             }
-            None => state
-                .tasks
-                .iter()
-                .find(|(_, tool_use_id)| tool_use_id.as_str() == id)
-                .map_or_else(|| id.to_owned(), |(task_id, _)| task_id.clone()),
+            None => state.claude_task_id(id),
         };
         state.user_stopped_tasks.insert(task_id.clone());
         if let Some(workflow) = state.active_workflows.get_mut(&task_id) {

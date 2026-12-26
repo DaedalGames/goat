@@ -28,24 +28,38 @@ const HARNESS_OPENINGS: [&str; 2] = [
     "NOTE: You are running inside a workflow script.",
 ];
 
-/// The transcript of `agent_id` in `transcript_dir` (a [super::contained_file::resolved_folder]), or None when there is none that lies there.
-/// Claude Code has written both names.
-fn open_transcript(transcript_dir: &str, agent_id: &str) -> Option<(std::fs::File, u64)> {
+/// What the transcript of `agent_id` can be called. Claude Code has written both names.
+fn transcript_names(agent_id: &str) -> Option<[String; 2]> {
     let safe = !agent_id.is_empty()
         && agent_id.len() <= MAX_AGENT_ID
         && agent_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    safe.then(|| {
+        [
+            format!("workflow-agent-{agent_id}.jsonl"),
+            format!("agent-{agent_id}.jsonl"),
+        ]
+    })
+}
+
+/// The transcript of `agent_id` in `transcript_dir` (a [super::contained_file::resolved_folder]), or None
+/// when there is none that lies there.
+fn open_transcript(transcript_dir: &str, agent_id: &str) -> Option<(std::fs::File, u64)> {
     let dir = Path::new(transcript_dir);
-    if !safe || !dir.is_absolute() {
-        return None;
-    }
-    [
-        format!("workflow-agent-{agent_id}.jsonl"),
-        format!("agent-{agent_id}.jsonl"),
-    ]
-    .iter()
-    .find_map(|name| open_in(dir, name).ok())
+    let names = transcript_names(agent_id).filter(|_| dir.is_absolute())?;
+    names.iter().find_map(|name| open_in(dir, name).ok())
+}
+
+/// Where that transcript is, to show. Only an existing one has a path, and nothing is read here.
+pub(super) fn transcript_path(transcript_dir: &str, agent_id: &str) -> Option<String> {
+    let dir = Path::new(transcript_dir);
+    let names = transcript_names(agent_id).filter(|_| dir.is_absolute())?;
+    let path = names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))?;
+    path.to_str().map(str::to_owned)
 }
 
 /// Whole lines of the file: all of it, or its start and end. True when a part was left out.

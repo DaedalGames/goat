@@ -324,11 +324,23 @@ impl Inner {
                 None
             },
             progress: progress.clone(),
-            detail: None,
+            detail: self.task_detail(state, message),
         });
         if subtype == "task_notification"
             && let Some(subagent) = state.async_subagents.remove(&tool_use_id)
         {
+            if state.turn.is_none()
+                && let Some(status) = workflow_contract::answered_end(&status)
+            {
+                state.note_wake_trigger(goat2_contracts::ContinuationTrigger {
+                    task_id: tool_use_id.clone(),
+                    workflow_name: None,
+                    status,
+                    completed_agents: None,
+                    failed_agents: None,
+                    duration_ms: workflow_contract::usage_of(message).duration_ms,
+                });
+            }
             let turn_id = subagent.turn_id;
             let body = self.subagent_body(state, &tool_use_id, &subagent.call, progress);
             let mut item = self.item(

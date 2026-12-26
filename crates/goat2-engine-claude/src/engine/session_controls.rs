@@ -77,12 +77,18 @@ impl ClaudeSession {
     }
 
     /// Non-chat `control_request` (`get_task_output`): the end of a background command's output
-    /// (Claude keeps the last 8 KiB), redacted. Claude refuses it for an agent or a workflow.
+    /// (Claude keeps the last 8 KiB), redacted. Claude refuses it for an agent or a workflow. `task_id`
+    /// is Claude's task id or the id GOAT shows the task under.
     pub async fn get_task_output(&self, task_id: &str) -> Result<TaskOutput, EngineError> {
         let task_id = task_id.trim();
         if task_id.is_empty() {
             return Err(EngineError::Unavailable("task_id must not be empty".into()));
         }
+        let task_id = match self.inner.state.lock() {
+            Ok(state) => state.claude_task_id(task_id),
+            Err(_) => return Err(EngineError::Transport("state poisoned".into())),
+        };
+        let task_id = task_id.as_str();
         let response = match self
             .inner
             .control(

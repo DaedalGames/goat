@@ -5,7 +5,9 @@ use super::workflow_model::{
     WorkflowAgent, WorkflowAgentState, WorkflowSnapshot, name, scrub_texts,
 };
 use super::workflow_progress::AgentKey;
+use super::workflow_transcript::transcript_path;
 use super::*;
+use goat2_engine_api::SubagentUpdateDetail;
 
 const MAX_LISTED_AGENTS: usize = 200;
 
@@ -16,6 +18,7 @@ pub(super) struct Announced {
     attempt: u64,
     status: TurnItemStatus,
     progress: Option<String>,
+    detail: SubagentUpdateDetail,
 }
 
 /// The id the host knows a member by: its own agent, else (until Claude names one) its place in the
@@ -76,7 +79,7 @@ impl Inner {
                     name(Some(&json!(scrub(given))))
                 }),
             result: result.map(|text| scrub(&text)),
-            workflow: None,
+            workflow: workflow.map(|workflow| Box::new(workflow.run_snapshot())),
         }
     }
 
@@ -175,22 +178,32 @@ impl Inner {
             let status = agent.state.status();
             let progress = agent.summary().map(scrub);
             let before = workflow.announced.get(&id);
-            if before.is_some_and(|old| old.status == status && old.progress == progress) {
+            let detail = workflow.agent_detail(agent);
+            if before.is_some_and(|old| {
+                old.status == status && old.progress == progress && old.detail == detail
+            }) {
                 continue;
             }
+            let transcript_path = (workflow.launch.transcript_dir.as_deref())
+                .zip(agent.agent_id.as_deref())
+                .and_then(|(dir, id)| transcript_path(dir, id));
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: workflow.turn_id.clone(),
                 subagent_id: id.clone(),
                 status: status.clone(),
                 title: before.is_none().then(|| scrub(agent.label.clone())),
                 progress: progress.clone(),
-                detail: None,
+                detail: Some(Box::new(SubagentUpdateDetail {
+                    transcript_path,
+                    ..detail.clone()
+                })),
             });
             let told = Announced {
                 member: key.clone(),
                 attempt: agent.attempt.unwrap_or(1),
                 status,
                 progress,
+                detail,
             };
             workflow.announced.insert(id, told);
         }
@@ -198,7 +211,11 @@ impl Inner {
             Some(end) => end.reason.clone().or_else(|| workflow.progress.summary()),
             None => workflow.progress.summary(),
         };
-        let now = (workflow.status(), progress.map(scrub));
+        let now = (
+            workflow.status(),
+            progress.map(scrub),
+            workflow.run_detail(),
+        );
         if workflow.sent.as_ref() == Some(&now) {
             return;
         }
@@ -210,7 +227,7 @@ impl Inner {
                 .then(|| workflow.launch.name.clone().map(scrub))
                 .flatten(),
             progress: now.1.clone(),
-            detail: None,
+            detail: Some(Box::new(now.2.clone())),
         });
         workflow.sent = Some(now);
     }

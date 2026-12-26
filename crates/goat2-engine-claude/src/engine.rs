@@ -93,6 +93,7 @@ mod subagent_trace;
 mod ui_request;
 #[cfg(test)]
 mod ui_request_tests;
+mod workflow_contract;
 mod workflow_detail;
 mod workflow_events;
 mod workflow_model;
@@ -352,6 +353,8 @@ struct State {
     user_stopped_tasks: BTreeSet<String>,
     /// A run ended and Claude has not started its own turn on it yet.
     wake_lease: Option<tokio::time::Instant>,
+    /// The work that ended last, which a turn of Claude's own until then answers.
+    wake_trigger: Option<(tokio::time::Instant, goat2_contracts::ContinuationTrigger)>,
     /// This CLI refused `apply_flag_settings` as unknown.
     flag_settings_unsupported: bool,
     /// A model or permission mode change got no answer while a workflow kept the process.
@@ -802,6 +805,7 @@ async fn start_session_parts_with_mode(
             workflow_commands: BTreeMap::new(),
             user_stopped_tasks: BTreeSet::new(),
             wake_lease: None,
+            wake_trigger: None,
             flag_settings_unsupported: false,
             controls_unconfirmed: false,
             flags_unconfirmed: false,
@@ -892,6 +896,8 @@ mod pre_compaction_tests;
 mod subagent_trace_tests;
 #[cfg(test)]
 mod tool_redaction_tests;
+#[cfg(test)]
+mod workflow_contract_tests;
 #[cfg(test)]
 mod workflow_progress_tests;
 #[cfg(test)]

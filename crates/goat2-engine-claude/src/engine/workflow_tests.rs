@@ -6,18 +6,18 @@ use super::tool_redaction_tests::test_inner_with_events;
 use super::workflows::{REPORT_GRACE, WAKE_LEASE, parse_launch};
 use super::*;
 
-const RUN: &str = "wf-task";
-const CALL: &str = "toolu_wf";
+pub(super) const RUN: &str = "wf-task";
+pub(super) const CALL: &str = "toolu_wf";
 
-const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+pub(super) const SESSION: &str = "11111111-2222-4333-8444-555555555555";
 
-struct Fixture {
-    inner: Arc<Inner>,
+pub(super) struct Fixture {
+    pub(super) inner: Arc<Inner>,
     events: mpsc::UnboundedReceiver<EngineEvent>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (inner, events) = test_inner_with_events("goat-session-tok-123", &["topsecret-9"]);
         Self {
             inner: Arc::new(inner),
@@ -26,7 +26,7 @@ impl Fixture {
     }
 
     /// A session whose Claude home is `home`.
-    fn at_home(home: &std::path::Path) -> Self {
+    pub(super) fn at_home(home: &std::path::Path) -> Self {
         let (mut inner, events) = test_inner_with_events("goat-session-tok-123", &["topsecret-9"]);
         let home = home.to_str().unwrap().to_owned();
         inner.launch.env.push(("CLAUDE_CONFIG_DIR".into(), home));
@@ -37,31 +37,31 @@ impl Fixture {
         }
     }
 
-    fn send(&self, frame: Value) {
+    pub(super) fn send(&self, frame: Value) {
         let mut state = self.inner.state.lock().unwrap();
         self.inner.on_message(&mut state, &frame);
     }
 
-    fn system(&self, subtype: &str, more: Value) {
+    pub(super) fn system(&self, subtype: &str, more: Value) {
         let mut frame = json!({"type": "system", "subtype": subtype});
         let fields = frame.as_object_mut().unwrap();
         fields.extend(more.as_object().cloned().unwrap());
         self.send(frame);
     }
 
-    fn begin_turn(&self, id: &str) {
+    pub(super) fn begin_turn(&self, id: &str) {
         let mut state = self.inner.state.lock().unwrap();
         state.turn = Some(Turn::new(id.into(), None, None, None));
     }
 
-    fn end_turn(&self) {
+    pub(super) fn end_turn(&self) {
         self.send(
             json!({"type": "result", "subtype": "success", "is_error": false, "result": "ok"}),
         );
     }
 
     /// A run launched by a `Workflow` call of turn `turn-1`.
-    fn launch(&self, transcript_dir: &str) {
+    pub(super) fn launch(&self, transcript_dir: &str) {
         self.begin_turn("turn-1");
         self.send(
             json!({"type": "assistant", "message": {"id": "m1", "content": [
@@ -76,7 +76,7 @@ impl Fixture {
                 "scriptPath": "/scripts/review.js"}}));
     }
 
-    fn start_run(&self) {
+    pub(super) fn start_run(&self) {
         self.system(
             "task_started",
             json!({"task_id": RUN, "tool_use_id": CALL,
@@ -84,7 +84,7 @@ impl Fixture {
         );
     }
 
-    fn progress(&self, agents: Value) {
+    pub(super) fn progress(&self, agents: Value) {
         self.system(
             "task_progress",
             json!({"task_id": RUN, "tool_use_id": CALL,
@@ -92,7 +92,7 @@ impl Fixture {
         );
     }
 
-    fn notify(&self, status: &str) {
+    pub(super) fn notify(&self, status: &str) {
         self.system(
             "task_notification",
             json!({"task_id": RUN, "tool_use_id": CALL,
@@ -100,22 +100,22 @@ impl Fixture {
         );
     }
 
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         self.inner.has_pending_background_work()
     }
 
-    fn drain(&mut self) -> Vec<EngineEvent> {
+    pub(super) fn drain(&mut self) -> Vec<EngineEvent> {
         std::iter::from_fn(|| self.events.try_recv().ok()).collect()
     }
 
-    fn session(&self) -> ClaudeSession {
+    pub(super) fn session(&self) -> ClaudeSession {
         ClaudeSession {
             inner: Arc::clone(&self.inner),
         }
     }
 }
 
-fn member(index: u64, id: &str, state: &str) -> Value {
+pub(super) fn member(index: u64, id: &str, state: &str) -> Value {
     let mut entry = json!({"type": "workflow_agent", "index": index, "label": format!("review:{index}"),
         "state": state, "phaseIndex": 1, "phaseTitle": "Review"});
     if !id.is_empty() {
@@ -142,7 +142,7 @@ fn updates(events: &[EngineEvent]) -> Vec<(String, TurnItemStatus)> {
         .collect()
 }
 
-fn completed_items(events: &[EngineEvent]) -> Vec<TurnItem> {
+pub(super) fn completed_items(events: &[EngineEvent]) -> Vec<TurnItem> {
     events
         .iter()
         .filter_map(|event| match event {

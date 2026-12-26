@@ -56,6 +56,8 @@ pub struct WorkflowAgent {
     pub last_tool_summary: Option<String>,
     pub prompt_preview: Option<String>,
     pub result_preview: Option<String>,
+    /// Why it failed.
+    pub error: Option<String>,
     /// The answer was replayed from an earlier run's journal.
     pub cached: bool,
 }
@@ -108,6 +110,7 @@ impl WorkflowAgent {
             last_tool_summary: self.last_tool_summary.or(other.last_tool_summary),
             prompt_preview: self.prompt_preview.or(other.prompt_preview),
             result_preview: self.result_preview.or(other.result_preview),
+            error: self.error.or(other.error),
             cached: self.cached || other.cached,
         }
     }
@@ -227,6 +230,7 @@ pub(super) fn parse_entry(entry: &Value) -> Option<(u64, Reported)> {
         last_tool_summary: name(entry.get("lastToolSummary")),
         prompt_preview: preview(entry.get("promptPreview")),
         result_preview: preview(entry.get("resultPreview")),
+        error: preview(entry.get("error")),
         cached: entry.get("cached").and_then(Value::as_bool) == Some(true),
     };
     let ended_with_run = entry

@@ -683,6 +683,22 @@ impl EngineSession for ClaudeSession {
         changed
     }
 
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.stop_task(target_id).await.map(drop)
+    }
+
+    async fn read_task_output(&self, task_id: &str) -> Result<Option<String>, EngineError> {
+        /// More than Claude keeps, so only a broken CLI reaches it.
+        const MAX_OUTPUT_CHARS: usize = 32 * 1024;
+        match self.get_task_output(task_id).await {
+            Ok(answer) if answer.output.trim().is_empty() => Ok(None),
+            Ok(answer) => Ok(Some(items::truncate(&answer.output, MAX_OUTPUT_CHARS))),
+            // Claude keeps no output for this kind of task.
+            Err(EngineError::Unsupported(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Every GOAT-started turn with a run is announced once with `TurnStarted` before its events.
     fn reports_turn_started(&self) -> bool {
         true

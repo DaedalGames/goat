@@ -77,6 +77,7 @@ pub(super) fn test_inner_with_events(
             workflow_commands: BTreeMap::new(),
             user_stopped_tasks: BTreeSet::new(),
             wake_lease: None,
+            wake_trigger: None,
             flag_settings_unsupported: false,
             controls_unconfirmed: false,
             flags_unconfirmed: false,

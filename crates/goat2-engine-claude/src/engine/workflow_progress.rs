@@ -35,6 +35,8 @@ pub(super) struct WorkflowProgress {
     pub(super) duration_ms: Option<u64>,
     pub(super) last_tool_name: Option<String>,
     pub(super) usage_limit_wait: bool,
+    /// When the limit it waits for, or ended at, resets.
+    pub(super) usage_limit_resets_at: Option<String>,
     /// Members that had already failed when the user pressed stop. Set by the stop.
     failed_before_stop: Option<BTreeSet<AgentKey>>,
     /// Members with `task_*` frames of their own, by task id.
@@ -76,6 +78,9 @@ impl WorkflowProgress {
             message.get("usage_limit_wait"),
             None | Some(Value::Null | Value::Bool(false))
         );
+        self.usage_limit_resets_at = message
+            .get("usage_limit_wait")
+            .and_then(crate::usage::stated_reset);
     }
 
     /// Totals only grow, whatever order the frames arrive in.
@@ -158,6 +163,7 @@ impl WorkflowProgress {
             result_preview: (subtype == "task_notification")
                 .then(|| preview(text("summary")))
                 .flatten(),
+            error: preview(text("error")).or_else(|| preview(patch?.get("error"))),
             cached: false,
         };
         let reported = Reported {

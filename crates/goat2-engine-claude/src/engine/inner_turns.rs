@@ -173,6 +173,7 @@ impl Inner {
                 // task notification): its reply shows here as commentary and the turn waits for its
                 // own result.
                 state.wake_lease = None;
+                state.wake_trigger = None;
                 self.flush_text(state, AssistantMessagePhase::Commentary);
             }
             "result" => {
@@ -478,7 +479,7 @@ impl Inner {
             self.emit(EngineEvent::ContinuationRequested {
                 key: key.clone(),
                 text: WAKE_TEXT.to_string(),
-                trigger: None,
+                trigger: state.take_wake_trigger(),
             });
             state.suggestion_turn.clear();
             // The turn the lease waited for.
