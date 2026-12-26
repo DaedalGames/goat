@@ -70,8 +70,10 @@ final class S13aLiveBrowserFloatFeederTests: XCTestCase {
         let paused = await waitFor { await service.frameSubscriberCount() == 0 }
         XCTAssertTrue(paused, "a backgrounded app streams nothing")
         feeder.setForeground(true)
-        let resumed = await waitFor { await service.frameSubscriberCount() == 1 && feeder.model.visibleCard?.tabId == "c" }
-        XCTAssertTrue(resumed)
+        let resumed = await waitFor {
+            await service.frameSubscriberCount() == 1 && feeder.model.visibleCard?.tabId == "c" && feeder.model.visibleCard?.frame != nil
+        }
+        XCTAssertTrue(resumed, "back in front, the card streams again and shows a fresh frame")
         let closed = await service.closedTabIDs()
         XCTAssertEqual(closed, [], "hiding never closes the tab on the computer")
         feeder.stop()
