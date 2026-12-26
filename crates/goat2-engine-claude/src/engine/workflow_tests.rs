@@ -9,6 +9,8 @@ use super::*;
 const RUN: &str = "wf-task";
 const CALL: &str = "toolu_wf";
 
+const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+
 struct Fixture {
     inner: Arc<Inner>,
     events: mpsc::UnboundedReceiver<EngineEvent>,
@@ -17,6 +19,18 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let (inner, events) = test_inner_with_events("goat-session-tok-123", &["topsecret-9"]);
+        Self {
+            inner: Arc::new(inner),
+            events,
+        }
+    }
+
+    /// A session whose Claude home is `home`.
+    fn at_home(home: &std::path::Path) -> Self {
+        let (mut inner, events) = test_inner_with_events("goat-session-tok-123", &["topsecret-9"]);
+        let home = home.to_str().unwrap().to_owned();
+        inner.launch.env.push(("CLAUDE_CONFIG_DIR".into(), home));
+        inner.state.get_mut().unwrap().session_id = SESSION.into();
         Self {
             inner: Arc::new(inner),
             events,
@@ -735,22 +749,21 @@ fn a_failed_launch_opens_no_run() {
 #[tokio::test]
 async fn details_come_from_transcripts_and_previews() {
     let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("projects/p/subagents/workflows/wf_run_1");
+    std::fs::create_dir_all(&runs).unwrap();
     let line = json!({"type": "assistant", "uuid": "u", "timestamp": "2026-12-27T00:00:00Z",
         "message": {"model": "claude-opus-5", "content": [{"type": "text", "text": "Read topsecret-9"}]}});
-    std::fs::write(
-        dir.path().join("workflow-agent-a1.jsonl"),
-        format!("{line}\n"),
-    )
-    .unwrap();
-    std::fs::create_dir(dir.path().join("tasks")).unwrap();
-    let output = dir.path().join(format!("tasks/{RUN}.output"));
+    std::fs::write(runs.join("workflow-agent-a1.jsonl"), format!("{line}\n")).unwrap();
+    let tasks = dir.path().join(SESSION).join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let output = tasks.join(format!("{RUN}.output"));
     std::fs::write(
         &output,
         json!({"workflowProgress": [member(2, "a2", "error")]}).to_string(),
     )
     .unwrap();
-    let f = Fixture::new();
-    f.launch(dir.path().to_str().unwrap());
+    let f = Fixture::at_home(dir.path());
+    f.launch(runs.to_str().unwrap());
     let mut second = member(2, "a2", "start");
     second["promptPreview"] = json!("Second prompt");
     f.progress(json!([member(1, "a1", "start"), second]));
@@ -797,7 +810,9 @@ async fn details_come_from_transcripts_and_previews() {
 #[tokio::test]
 async fn a_run_never_shows_another_file_as_its_output() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("tasks")).unwrap();
+    let tasks = dir.path().join(SESSION).join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::create_dir_all(dir.path().join("other-session/tasks")).unwrap();
     std::fs::create_dir(dir.path().join("private")).unwrap();
     let mut other = member(2, "a2", "error");
     other["label"] = json!("private");
@@ -805,7 +820,8 @@ async fn a_run_never_shows_another_file_as_its_output() {
     let own = format!("{RUN}.output");
     let mut named = vec![
         dir.path().join("out.json"),
-        dir.path().join("tasks/other.output"),
+        tasks.join("other.output"),
+        dir.path().join("other-session/tasks").join(&own),
         dir.path().join(&own),
         dir.path().join("private").join(&own),
     ];
@@ -815,14 +831,24 @@ async fn a_run_never_shows_another_file_as_its_output() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        symlink(&named[0], dir.path().join("tasks").join(&own)).unwrap();
-        named.push(dir.path().join("tasks").join(&own));
-        std::fs::create_dir(dir.path().join("linked")).unwrap();
-        symlink(dir.path().join("private"), dir.path().join("linked/tasks")).unwrap();
-        named.push(dir.path().join("linked/tasks").join(&own));
+        symlink(&named[0], tasks.join(&own)).unwrap();
+        named.push(tasks.join(&own));
+        std::fs::create_dir_all(dir.path().join("linked").join(SESSION)).unwrap();
+        symlink(
+            dir.path().join("private"),
+            dir.path().join("linked").join(SESSION).join("tasks"),
+        )
+        .unwrap();
+        named.push(
+            dir.path()
+                .join("linked")
+                .join(SESSION)
+                .join("tasks")
+                .join(&own),
+        );
     }
     for file in named {
-        let f = Fixture::new();
+        let f = Fixture::at_home(dir.path());
         f.launch("/t");
         f.progress(json!([member(1, "a1", "start")]));
         f.system(
@@ -840,6 +866,66 @@ async fn a_run_never_shows_another_file_as_its_output() {
         assert!(
             shown.contains("review:1") && !shown.contains("private"),
             "{shown}"
+        );
+    }
+}
+
+/// A transcript folder counts only in Claude's own `projects`, as in GOAT 1.
+#[tokio::test]
+async fn transcripts_are_read_only_from_claudes_projects() {
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("projects")).unwrap();
+    let line =
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "private"}]}});
+    let beside = home.path().join("projects-old");
+    std::fs::create_dir(&beside).unwrap();
+    for dir in [elsewhere.path(), &beside, home.path()] {
+        std::fs::write(dir.join("agent-a1.jsonl"), format!("{line}\n")).unwrap();
+        let f = Fixture::at_home(home.path());
+        f.launch(dir.to_str().unwrap());
+        f.progress(json!([member(1, "a1", "start")]));
+        let shown = f
+            .session()
+            .read_subagent_detail("a1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(shown.result.as_deref(), Some("private"), "{dir:?}");
+    }
+}
+
+/// The commands of a run that is given up are the chat's from the same moment.
+#[tokio::test(start_paused = true)]
+async fn an_overdue_run_hands_over_its_commands_without_a_gap() {
+    let ask_first: [fn(&Fixture) -> bool; 2] = [
+        |f| f.busy(),
+        |f| f.inner.bump_generation_unless_background().is_none(),
+    ];
+    for holds in ask_first {
+        let f = Fixture::new();
+        f.launch("/t");
+        f.end_turn();
+        f.system(
+            "task_started",
+            json!({"task_id": "bash_1", "task_type": "local_bash", "owned_by_subagent": true}),
+        );
+        let bash =
+            json!({"task_id": "bash_1", "task_type": "local_bash", "owned_by_subagent": true});
+        let run = json!({"task_id": RUN, "task_type": "local_workflow"});
+        for tasks in [json!([run, bash.clone()]), json!([bash])] {
+            f.system("background_tasks_changed", json!({"tasks": tasks}));
+        }
+        // The session's own timer has not come round yet.
+        tokio::time::advance(REPORT_GRACE).await;
+        assert!(holds(&f));
+        assert!(
+            f.inner
+                .state
+                .lock()
+                .unwrap()
+                .background_commands
+                .contains("bash_1")
         );
     }
 }

@@ -266,16 +266,14 @@ impl State {
             .push_back((task_id.to_owned(), message.clone()));
     }
 
-    /// Whether work still runs inside the process that would die with it.
+    /// Whether work still runs inside the process that would die with it. Ask after
+    /// [Inner::settle_overdue_workflows]: a run holds the process until it hands over its commands.
     pub(super) fn holds_background_work(&self) -> bool {
         !self.async_subagents.is_empty()
             || !self.background_commands.is_empty()
             || !self.scheduled_tasks.is_empty()
             || !self.live_subagent_tasks.is_empty()
-            || self
-                .active_workflows
-                .values()
-                .any(|w| w.report_due.is_none_or(|due| tokio::time::Instant::now() < due))
+            || !self.active_workflows.is_empty()
             // A held wake is Claude's own turn after background work, and a lease waits for one.
             || self.wake.is_some()
             || self
@@ -435,7 +433,7 @@ impl Inner {
             }
             workflow.note(message);
             workflow.report_due = None;
-            match Self::reduce_workflow_frame(&mut workflow, subtype, message) {
+            match Self::reduce_workflow_frame(&mut workflow, &state.session_id, subtype, message) {
                 Some(end) => {
                     self.finish_workflow(state, workflow, end, subtype == "task_notification")
                 }
@@ -518,6 +516,7 @@ impl Inner {
     /// Applies one frame of the run itself; Some when it ended the run.
     fn reduce_workflow_frame(
         workflow: &mut LiveWorkflow,
+        session_id: &str,
         subtype: &str,
         message: &Value,
     ) -> Option<WorkflowEnd> {
@@ -542,7 +541,7 @@ impl Inner {
             "task_notification" => {
                 workflow.progress.apply_usage(message);
                 workflow.output_file = protocol::str_field(message, "output_file")
-                    .and_then(|file| run_output_file(&file, &workflow.task_id));
+                    .and_then(|file| run_output_file(&file, session_id, &workflow.task_id));
                 let status = message.get("status").and_then(Value::as_str);
                 Some(WorkflowEnd {
                     status: terminal_status(status).unwrap_or(TurnItemStatus::Cancelled),
@@ -568,7 +567,8 @@ impl Inner {
         let Some(mut workflow) = state.finished_workflows.remove(at) else {
             return;
         };
-        if let Some(late) = Self::reduce_workflow_frame(&mut workflow, subtype, message)
+        if let Some(late) =
+            Self::reduce_workflow_frame(&mut workflow, &state.session_id, subtype, message)
             && let Some(end) = workflow.end.as_mut()
             && end.summary.is_none()
         {

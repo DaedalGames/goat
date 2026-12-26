@@ -525,12 +525,14 @@ impl EngineSession for ClaudeSession {
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         let inner = &self.inner;
+        // Taken in one step: a replacement closes the requests under the same lock, so this is the
+        // input of the process that asked.
         let pending = inner
             .state
             .lock()
             .ok()
-            .and_then(|mut state| state.take_pending(key));
-        let Some(pending) = pending else {
+            .and_then(|mut state| Some((state.take_pending(key)?, inner.input())));
+        let Some((pending, input)) = pending else {
             return Err(EngineError::Unavailable(format!(
                 "Claude request {key} is no longer open"
             )));
@@ -588,10 +590,7 @@ impl EngineSession for ClaudeSession {
                 encode_ui_request_answer(&kind, &answer)
             }
         };
-        match inner
-            .deliver(&protocol::control_success(key, response))
-            .await
-        {
+        match Inner::deliver_to(input, &protocol::control_success(key, response), None).await {
             Delivery::Written => Ok(()),
             Delivery::NotRunning => Err(EngineError::Transport("Claude is not running".into())),
             // Not reached (an answer has no gate); a refusal wrote nothing.

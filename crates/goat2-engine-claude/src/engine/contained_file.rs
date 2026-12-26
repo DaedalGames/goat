@@ -28,9 +28,19 @@ pub(super) fn resolved_folder(dir: &str) -> Option<String> {
     })
 }
 
-/// The output file of the run `task_id` if `named` is one: `<task id>.output` in a folder `tasks`, where
+/// Whether the [resolved_folder] `dir` lies in the `projects` of the Claude home `config_dir`, where Claude
+/// Code keeps every transcript (v1 workflowFileRead.ts:15-60).
+pub(super) fn is_in_projects(dir: &str, config_dir: &Path) -> bool {
+    let projects = config_dir.join("projects");
+    projects
+        .to_str()
+        .and_then(resolved_folder)
+        .is_some_and(|projects| Path::new(dir).starts_with(projects))
+}
+
+/// The output file of the run `task_id` if `named` is one: `<session id>/tasks/<task id>.output`, where
 /// Claude Code writes it, with every link before it resolved. Any other file a frame names is not read.
-pub(super) fn run_output_file(named: &str, task_id: &str) -> Option<String> {
+pub(super) fn run_output_file(named: &str, session_id: &str, task_id: &str) -> Option<String> {
     let named = Path::new(named);
     let name = format!("{task_id}.output");
     if named.file_name()?.to_str()? != name {
@@ -38,7 +48,7 @@ pub(super) fn run_output_file(named: &str, task_id: &str) -> Option<String> {
     }
     let folder = resolved_folder(named.parent()?.to_str()?)?;
     let folder = Path::new(&folder);
-    if folder.file_name()? != "tasks" {
+    if folder.file_name()? != "tasks" || folder.parent()?.file_name()? != session_id {
         return None;
     }
     folder.join(name).to_str().map(str::to_owned)

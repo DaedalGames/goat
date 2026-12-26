@@ -1,5 +1,6 @@
 //! `read_subagent_detail` for a workflow run and for each of its agents.
 
+use super::contained_file::is_in_projects;
 use super::workflow_model::{WorkflowAgent, scrub_texts};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::workflow_transcript::{read_agent_transcript, read_output_members};
@@ -134,6 +135,16 @@ impl Inner {
         };
         let inner = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
+            let home = crate::launch::resolve_claude_config_dir(
+                &inner.launch.env,
+                Some(std::path::Path::new(&inner.cwd)),
+            );
+            let mut source = source;
+            source.transcript_dir = source
+                .transcript_dir
+                .zip(home)
+                .filter(|(dir, home)| is_in_projects(dir, home))
+                .map(|(dir, _)| dir);
             let scrub =
                 |text: &str| inner.redact_secrets(&inner.tool_redaction.scrub_output_text(text));
             let mut detail = source.read(&scrub)?;

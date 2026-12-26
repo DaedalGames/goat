@@ -176,6 +176,7 @@ impl Inner {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
+            self.settle_overdue_workflows(&mut state);
             if state.holds_background_work() {
                 state.controls_unconfirmed = true;
                 drop(state);

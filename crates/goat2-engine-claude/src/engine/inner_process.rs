@@ -128,8 +128,7 @@ impl Inner {
     }
 
     pub(super) fn write(&self, frame: &Value) -> bool {
-        let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
-        match writer {
+        match self.input() {
             Some(tx) => tx.send(Outgoing::new(frame, None, None)).is_ok(),
             None => false,
         }
@@ -140,6 +139,11 @@ impl Inner {
         self.deliver_gated(frame, None).await
     }
 
+    /// The input of the process that runs now.
+    pub(super) fn input(&self) -> Option<mpsc::UnboundedSender<Outgoing>> {
+        self.writer.lock().map(|w| w.clone()).ok().flatten()
+    }
+
     /// [Self::deliver]; with a gate (P0-01.8) the writer writes the frame only under a permit of
     /// it, and a refusal writes nothing ([Delivery::Refused]).
     pub(super) async fn deliver_gated(
@@ -147,8 +151,16 @@ impl Inner {
         frame: &Value,
         gate: Option<Arc<dyn SendGate>>,
     ) -> Delivery {
-        let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
-        let Some(tx) = writer else {
+        Self::deliver_to(self.input(), frame, gate).await
+    }
+
+    /// [Self::deliver_gated] to the process that `input` belongs to, even when another one runs by now.
+    pub(super) async fn deliver_to(
+        input: Option<mpsc::UnboundedSender<Outgoing>>,
+        frame: &Value,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Delivery {
+        let Some(tx) = input else {
             return Delivery::NotRunning;
         };
         let (ack, written) = oneshot::channel();
@@ -898,10 +910,14 @@ impl Inner {
 
     /// Whether this live session still has process-bound background work running (`#49438` parity).
     pub(super) fn has_pending_background_work(&self) -> bool {
-        let Ok(state) = self.state.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        !state.exited && state.holds_background_work()
+        if state.exited {
+            return false;
+        }
+        self.settle_overdue_workflows(&mut state);
+        state.holds_background_work()
     }
 
     /// [Self::bump_generation], unless background work runs (then None, nothing changes).
