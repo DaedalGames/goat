@@ -1,9 +1,9 @@
 # Wave 1 stack: provider parity with live workflows from Claude and Codex
 
 ## Goal
-One branch, `stack/parity-zero-w1`, holds the seven Wave 1 pull requests, and a real Claude workflow reaches every
-client while it runs: shown with its phases and agents after its turn ended, stopped by a person, and read when it is
-over. A native Codex subagent can be stopped the same way.
+One branch, `stack/parity-zero-w1`, holds the seven Wave 1 pull requests, and a real Claude workflow reaches the
+person's clients as `thread_live_work` while it runs: with its phases and agents after its turn ended, stopped by a
+person, and read when it is over. A native Codex subagent can be stopped the same way.
 
 ## Baseline & Audit Evidence
 Base `2b747c0bf5349c6d4c205d57186ee3ea63345319`, 2026-12-27. Read from code after the merges:
@@ -18,10 +18,9 @@ Base `2b747c0bf5349c6d4c205d57186ee3ea63345319`, 2026-12-27. Read from code afte
 
 ## Decisions
 - `NativeWork` (`crates/goat2-engine-api/src/native_work/`) alone decides which rows outlive a turn: rows started outside
-  a turn, and subagents of a completed turn that still work. #7513's status filter in the host is gone. The end of a turn
-  touches only rows of its own run.
-- A subagent that outlived its turn and whose end was reported without an item is stored as reported when the grace or
-  the session ends. #7515 stored nothing for one started inside its turn, because clients had dropped the row by then.
+  a turn, and subagents of a completed turn that still work. #7513's status filter in the host is gone.
+- A subagent whose end was reported without an item is stored as reported, with its last workflow, when the grace or the
+  session ends. #7515 stored nothing for one started inside its turn, because clients had dropped the row by then.
 - Ids a client sees are the ones it can send back: `taskId` and `parentTaskId` of a live row, and `taskId` of a
   continuation's trigger, are the `subagentId` of the item. `workflow.taskId` is Claude's own task id.
 - An agent that was stopped, was never needed, or lost its process has the new wire state `stopped`. It counts in `total`
@@ -70,4 +69,11 @@ The pull request lists commands and results for its head commit.
 ## Open Gaps
 - Claude's own notes on `get_task_output` say it refuses agents and workflows. Until a CLI answers, a finished workflow
   without a closing summary shows no output from this path. Its agents and steps come from `read_subagent_detail`.
-- No client draws `thread_live_work` yet (Wave 2).
+- No client draws `thread_live_work` yet (Wave 2). The web store still drops a finished run's item rows
+  (`packages/goat2-client/src/hostStore.ts`), so a connected web client keeps such work only in `ThreadView.liveWork`.
+
+## Plan audit
+An independent read-only audit of plan and conflict resolution (gpt-6.1-terra, xhigh) answered GO-WITH-FIXES with three
+blockers. Two were gaps in the tracker and are fixed with a test: an end reported inside the turn could vanish without a
+stored row, and settling after the grace lost the workflow last shown. The third, the web store dropping item rows, is how
+clients worked before and is the open gap above. The goal no longer claims more.

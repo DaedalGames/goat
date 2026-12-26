@@ -467,8 +467,7 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         // The turn's native work first: it decides which subagents of the run go on.
-        let completed = outcome == RunOutcome::Completed;
-        self.end_turn_live_work((&run.turn_id, &run.run_id), completed);
+        self.end_turn_live_work(&run.turn_id, outcome == RunOutcome::Completed);
         self.host.stream_end(&self.id, &self.outlived_items());
         let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()

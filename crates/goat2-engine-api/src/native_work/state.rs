@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ItemId, LiveWorkItem, RunId, TurnItem, TurnItemBody, TurnItemStatus};
+use goat2_contracts::{
+    ItemId, LiveWorkItem, RunId, TurnItem, TurnItemBody, TurnItemStatus, WorkflowRunSnapshot,
+};
 
 use super::list::{NativeWorkList, NewWork, WorkChange};
 use super::rows::{StartedRows, is_terminal, settle_row, task_of};
@@ -16,6 +18,8 @@ use crate::{EngineEvent, SubagentUpdateDetail};
 struct Held {
     origin: Option<String>,
     ended: Option<Instant>,
+    /// The workflow as it was when the end was reported, for a row whose item never comes.
+    last: Option<Box<WorkflowRunSnapshot>>,
 }
 
 /// One [crate::EngineEvent::SubagentUpdate].
@@ -83,7 +87,7 @@ impl NativeWork {
     /// The items of native work that outlived its turn, which the end of the `active` run leaves
     /// running: rows started outside a turn, and subagents of an earlier one that still run.
     pub fn outlived(&self, active: Option<&RunId>) -> Vec<ItemId> {
-        self.rows.outlived(active)
+        self.rows.outlived(active, |task| runs(&self.held, task))
     }
 
     pub fn holds_engine(&self) -> bool {
@@ -124,6 +128,7 @@ impl NativeWork {
         (self.held.entry(task.to_owned())).or_insert_with(|| Held {
             origin,
             ended: None,
+            last: None,
         })
     }
 
@@ -163,6 +168,9 @@ impl NativeWork {
     ) -> WorkChange {
         let task = &report.subagent_id;
         self.rows.report(task, &report.status);
+        let shown = (self.list.workflow(task))
+            .filter(|_| is_terminal(&report.status))
+            .cloned();
         // The subagent's origin turn: the one an update names; for a first update without one, the
         // turn running now (drivers report a subagent during the turn that started it); with no turn
         // running it stays unknown, which stops all eviction while it lives.
@@ -172,6 +180,10 @@ impl NativeWork {
             // recorded, or until the grace runs out. A subagent first heard of at its end gets the
             // same hold.
             held.ended.get_or_insert_with(Instant::now);
+            let told = report.detail.and_then(|detail| detail.workflow);
+            if let Some(last) = told.or(shown) {
+                held.last = Some(Box::new(last));
+            }
             let ended = self.list.retain(|work| work.task_id != *task);
             return ended
                 .into_iter()
@@ -179,6 +191,7 @@ impl NativeWork {
                 .map_or(WorkChange::Same, WorkChange::Ended);
         }
         held.ended = None;
+        held.last = None;
         // A later named turn replaces it.
         if report.turn_id.is_some() {
             held.origin.clone_from(&report.turn_id);
@@ -237,7 +250,6 @@ impl NativeWork {
     pub fn prune(
         &mut self,
         grace: Duration,
-        active: Option<&RunId>,
         run_of: impl Fn(&str) -> Option<RunId>,
         now: &str,
     ) -> Ends {
@@ -247,17 +259,17 @@ impl NativeWork {
             .collect();
         let mut all = Ends::default();
         for (task, origin) in late {
-            let own = self.rows.take_task(&task, active);
+            let own = self.rows.take_task(&task).map(|mut row| {
+                self.settle(&mut row, now);
+                row
+            });
             let run = origin.as_deref().and_then(&run_of);
             let turn = origin.as_deref().map(|turn| (turn, run.as_ref()));
             let ends = self.end_task(turn, &task, own.as_ref().map(|row| &row.id), now);
             all.tasks.extend(ends.tasks);
             all.rows.extend(ends.rows);
             all.cut.extend(ends.cut);
-            if let Some(mut own) = own {
-                self.settle(&mut own, now);
-                all.rows.push(own);
-            }
+            all.rows.extend(own);
         }
         all
     }
@@ -265,7 +277,7 @@ impl NativeWork {
     /// A turn ended. Work known only from its item runs on when the turn completed without that item.
     /// A turn cut short can leave the item of an abandoned call open, so there it is no longer shown.
     /// That is no reported end. Returns whether the list changed.
-    pub fn end_turn(&mut self, (turn_id, run): (&str, &RunId), completed: bool) -> bool {
+    pub fn end_turn(&mut self, turn_id: &str, completed: bool) -> bool {
         let mut changed = false;
         if completed {
             let shown: Vec<_> = self.items().iter().map(|w| w.task_id.clone()).collect();
@@ -278,13 +290,14 @@ impl NativeWork {
             changed = !gone.is_empty();
         }
         let held = &self.held;
-        self.rows.end_turn(run, |task| runs(held, task));
+        self.rows.end_turn(|task| held.contains_key(task));
         changed
     }
 
     /// The session is gone, and its work with it. Rows of the `active` run are its own end's.
     pub fn end_session(&mut self, active: Option<&RunId>, now: &str) -> Ends {
-        let mut rows = self.rows.end_session(active);
+        let held = &self.held;
+        let mut rows = (self.rows).end_session(active, |task| held.contains_key(task));
         for row in &mut rows {
             self.settle(row, now);
         }
@@ -298,7 +311,10 @@ impl NativeWork {
 
     fn settle(&self, row: &mut TurnItem, now: &str) {
         let shown = match &row.body {
-            TurnItemBody::Subagent { subagent_id, .. } => self.list.workflow(subagent_id),
+            TurnItemBody::Subagent { subagent_id, .. } => {
+                let last = || self.held.get(subagent_id)?.last.as_deref();
+                self.list.workflow(subagent_id).or_else(last)
+            }
             _ => None,
         };
         settle_row(row, shown, now);

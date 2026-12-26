@@ -32,9 +32,10 @@ pub(super) fn is_terminal(status: &TurnItemStatus) -> bool {
 }
 
 impl StartedRows {
-    /// The items no end of the `active` run clears.
-    pub fn outlived(&self, active: Option<&RunId>) -> Vec<ItemId> {
-        let earlier = self.turn.iter().filter(|row| row.run_id.as_ref() != active);
+    /// The items no end of the `active` run clears. Of the subagents, only those that still run.
+    pub fn outlived(&self, active: Option<&RunId>, runs: impl Fn(&str) -> bool) -> Vec<ItemId> {
+        let earlier = (self.turn.iter())
+            .filter(|row| row.run_id.as_ref() != active && task_of(row).is_some_and(&runs));
         let rows = self.background.iter().chain(earlier);
         rows.map(|row| row.id.clone()).collect()
     }
@@ -68,14 +69,19 @@ impl StartedRows {
         }
     }
 
-    /// The turn of `run` ended: of its subagents, those that still run are kept.
-    pub fn end_turn(&mut self, run: &RunId, runs: impl Fn(&str) -> bool) {
-        self.turn
-            .retain(|row| row.run_id.as_ref() != Some(run) || task_of(row).is_some_and(&runs));
+    /// A turn ended: of its subagents, those that are `held` are kept. They still run, or their
+    /// finished item is still to come.
+    pub fn end_turn(&mut self, held: impl Fn(&str) -> bool) {
+        self.turn.retain(|row| task_of(row).is_some_and(&held));
     }
 
     /// The session is gone: the rows to complete. Those of the `active` run are its own end's.
-    pub fn end_session(&mut self, active: Option<&RunId>) -> Vec<TurnItem> {
+    pub fn end_session(
+        &mut self,
+        active: Option<&RunId>,
+        held: impl Fn(&str) -> bool,
+    ) -> Vec<TurnItem> {
+        self.end_turn(held);
         let mut rows = std::mem::take(&mut self.background);
         let turn = std::mem::take(&mut self.turn);
         rows.extend(turn.into_iter().filter(|row| row.run_id.as_ref() != active));
@@ -101,13 +107,11 @@ impl StartedRows {
         gone
     }
 
-    /// A subagent whose finished item never came: its own row, unless it is of the `active` run,
-    /// whose end clears it.
-    pub fn take_task(&mut self, task_id: &str, active: Option<&RunId>) -> Option<TurnItem> {
+    /// A subagent whose finished item never came: its own row.
+    pub fn take_task(&mut self, task_id: &str) -> Option<TurnItem> {
         let of_task = |row: &mut TurnItem| task_of(row) == Some(task_id);
         let turn = self.turn.extract_if(.., of_task).last();
-        let own = self.background.extract_if(.., of_task).last();
-        own.or(turn.filter(|row| row.run_id.as_ref() != active))
+        self.background.extract_if(.., of_task).last().or(turn)
     }
 }
 

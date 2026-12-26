@@ -98,8 +98,8 @@ impl Actor {
         self.native.outlived(self.active_run_id().as_ref())
     }
 
-    pub(super) fn end_turn_live_work(&mut self, turn: (&str, &RunId), completed: bool) {
-        if self.native.end_turn(turn, completed) {
+    pub(super) fn end_turn_live_work(&mut self, turn_id: &str, completed: bool) {
+        if self.native.end_turn(turn_id, completed) {
             self.publish_live_work(Vec::new());
         }
     }
@@ -114,8 +114,7 @@ impl Actor {
     pub(super) fn prune_ended_subagents(&mut self) {
         let grace = self.host.inner.opts.subagent_item_grace;
         let run_of = |turn: &str| run_of(&self.turn_runs, turn);
-        let (active, now) = (self.active_run_id(), crate::util::now_rfc3339());
-        let ends = (self.native).prune(grace, active.as_ref(), run_of, &now);
+        let ends = (self.native).prune(grace, run_of, &crate::util::now_rfc3339());
         let events = self.settle_ends(ends);
         if !events.is_empty() {
             self.append(events);

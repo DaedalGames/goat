@@ -584,6 +584,39 @@ async fn a_subagent_of_a_completed_turn_stays_a_row_until_its_own_end() {
 }
 
 #[tokio::test]
+async fn an_end_reported_in_its_turn_is_stored_with_its_workflow_when_no_item_comes() {
+    let f = Fixture::running().await;
+    f.start(f.item("wf", TurnItemStatus::Running));
+    f.update("wf", TurnItemStatus::Running, with_workflow());
+    until("the workflow", || {
+        let work = f.host.live_work(&f.thread);
+        work.is_some_and(|work| work.items[0].workflow.is_some())
+    })
+    .await;
+    f.update("wf", TurnItemStatus::Failed, None);
+    until("the reported end", || f.shown().is_empty()).await;
+    f.finish().await;
+    assert!(f.host.running_items(&f.thread).is_empty(), "it ended");
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    until("the stored row", || f.stored("item-wf").is_some()).await;
+    let stored = f.stored("item-wf").unwrap();
+    let TurnItemBody::Subagent {
+        workflow: Some(run),
+        ..
+    } = stored.body
+    else {
+        panic!("no workflow stored");
+    };
+    assert_eq!(
+        (&stored.status, &run.status, run.counts().total),
+        (&TurnItemStatus::Failed, &WorkflowRunStatus::Failed, 90)
+    );
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_item_left_open_by_a_stopped_turn_holds_nothing() {
     let f = Fixture::running().await;
     f.start(f.item("sub", TurnItemStatus::Running));

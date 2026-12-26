@@ -103,6 +103,7 @@ pub use child_plan::{
 };
 pub(crate) use folder_status::folders_not_responding;
 use goat2_host_ports::core::disk_reader::disk_rank;
+use goat2_host_ports::core::live_threads::{LiveThread, bound_command_tails, new_live};
 use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_ports::core::start_stop::refuse;
 pub use goat2_host_ports::core::start_stop::{GateState, StartGate, StartInterruptFence};
@@ -418,58 +419,6 @@ pub struct Waiter {
 /// A running engine process: (process generation, session).
 pub type LiveSession = (u64, Arc<dyn EngineSession>);
 
-struct LiveThread {
-    tx: broadcast::Sender<ThreadLive>,
-    streaming: Vec<StreamingText>,
-    running_items: HashMap<ItemId, Arc<goat2_contracts::TurnItem>>,
-    /// The native subagents and workflows that run now ([Host::publish_live_work]).
-    live_work: goat2_engine_api::native_work::NativeWorkFeed,
-    /// Items of the current run whose stream ended ([Host::stream_done]): a late delta for one
-    /// (a driver's trailing delta after the item completed) is dropped, never starting a new
-    /// stream after the item.completed. Cleared with the streams at the run's end
-    /// ([Host::stream_clear]); deltas of an ended run are dropped by the actor (turn check).
-    ended: std::collections::HashSet<ItemId>,
-    /// Its latest watch or creation ([live_residency::next_use]): idle entries over the budget
-    /// go least recently used first.
-    last_use: u64,
-}
-
-impl LiveThread {
-    fn keep_running_items(&mut self, keep: &[ItemId]) {
-        let mut running = std::mem::take(&mut self.running_items);
-        self.running_items = keep
-            .iter()
-            .filter_map(|id| running.remove_entry(id))
-            .collect();
-    }
-}
-
-/// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
-/// keep a tail host-wide: past it the least recently written one drops its text (its length and
-/// base stay, so later appends keep their offsets and a snapshot starts at its end).
-fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
-    loop {
-        let tails = live
-            .values()
-            .flat_map(|t| t.streaming.iter())
-            .filter(|s| s.holds_command_tail())
-            .count();
-        if tails <= goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX {
-            return;
-        }
-        let Some(oldest) = live
-            .values_mut()
-            .flat_map(|t| t.streaming.iter_mut())
-            .filter(|s| s.holds_command_tail())
-            .min_by_key(|s| s.written)
-        else {
-            return;
-        };
-        oldest.text.clear();
-        oldest.base = oldest.units;
-    }
-}
-
 /// Child-thread wait queues, wait-mode ownership, promoted waits, reservations and registration
 /// serialization (grouped out of `Inner`, PART_HOT_W4 §2).
 #[derive(Default)]
@@ -672,17 +621,6 @@ impl Drop for ChildReservation {
                 reserved.remove(&self.parent);
             }
         }
-    }
-}
-
-fn new_live() -> LiveThread {
-    LiveThread {
-        tx: broadcast::channel(live_residency::LIVE_RING_CAPACITY).0,
-        streaming: Vec::new(),
-        running_items: HashMap::new(),
-        live_work: goat2_engine_api::native_work::NativeWorkFeed::default(),
-        ended: std::collections::HashSet::new(),
-        last_use: live_residency::next_use(),
     }
 }
 
