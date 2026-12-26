@@ -9548,3 +9548,6 @@ exit 1
     assert_eq!(handle.engine_ref.id, recorded_thread(&transcript));
     finish(handle).await;
 }
+
+#[path = "engine/session_fidelity.rs"]
+mod session_fidelity;

@@ -1,6 +1,22 @@
 //! The write path: append, tool-output sealing, publish and live streams: [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
 
 use super::*;
+
+/// Leaves only subagents that still work: they outlive the run that started them. A fresh table: a
+/// cleared one keeps its allocation while the entry idles.
+fn keep_unfinished_subagents(items: &mut HashMap<ItemId, Arc<goat2_contracts::TurnItem>>) {
+    use goat2_contracts::{TurnItemBody, TurnItemStatus};
+    *items = std::mem::take(items)
+        .into_iter()
+        .filter(|(_, item)| {
+            matches!(item.body, TurnItemBody::Subagent { .. })
+                && matches!(
+                    item.status,
+                    TurnItemStatus::Pending | TurnItemStatus::Running | TurnItemStatus::Waiting
+                )
+        })
+        .collect();
+}
 use goat2_contracts::PromptSuggestion;
 use goat2_host_ports::core::queue_revision::{
     AsyncPublishOrders, events_touch_queue, run_blocking_with_deadline,
@@ -674,8 +690,7 @@ impl Host {
                     LogEvent::ItemCompleted(done) => {
                         live.running_items.remove(&done.item.id);
                     }
-                    // A fresh table: a cleared one keeps its allocation while the entry idles.
-                    LogEvent::RunFinished(_) => live.running_items = HashMap::new(),
+                    LogEvent::RunFinished(_) => keep_unfinished_subagents(&mut live.running_items),
                     _ => {}
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
@@ -951,19 +966,33 @@ impl Host {
         })
     }
 
+    /// The run ended without a turn: its items leave, a subagent of an earlier run stays.
+    pub(crate) fn run_items_clear(&self, id: &ThreadId) {
+        if let Some(entry) = self.live_threads().get_mut(id) {
+            keep_unfinished_subagents(&mut entry.running_items);
+        }
+    }
+
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
         if let Some(entry) = self.live_threads().get_mut(id) {
             entry.running_items = HashMap::new();
         }
     }
 
-    /// Every stream of the thread ended (the run's end: call it BEFORE appending the cut items
-    /// and run.finished, see [StreamingText]).
+    /// Every stream of the thread ended and nothing of it runs any more.
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
+        self.running_items_clear(id);
+        self.run_stream_clear(id);
+    }
+
+    /// The run's end: every stream of it ended (call it BEFORE appending the cut items and
+    /// run.finished, see [StreamingText]). A subagent that works on stays a running item until its
+    /// finished item, or its session, ends it.
+    pub(crate) fn run_stream_clear(&self, id: &ThreadId) {
         let mut live = self.live_threads();
         if let Some(entry) = live.get_mut(id) {
-            // Fresh tables: cleared ones keep their allocation while the entry idles.
-            entry.running_items = HashMap::new();
+            keep_unfinished_subagents(&mut entry.running_items);
+            // A fresh table: a cleared one keeps its allocation while the entry idles.
             entry.ended = std::collections::HashSet::new();
             for mut s in std::mem::take(&mut entry.streaming) {
                 let tail = s.gate_emit(None).filter(|_| !s.hidden);
