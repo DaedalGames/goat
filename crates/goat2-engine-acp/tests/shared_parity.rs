@@ -744,6 +744,22 @@ async fn a_hidden_sign_in_failure_asks_for_the_sign_in() {
     }
 }
 
+/// What the agent wrote about a failure is cleaned like any other prompt error before it is shown.
+#[tokio::test]
+async fn a_hidden_failure_has_no_session_secrets() {
+    let (events, outcome) = hidden_failure(TestFlavor {
+        hidden_failure: Some("The model stopped, key test-token was refused.".into()),
+        ..Default::default()
+    })
+    .await;
+    let shown = format!("{outcome:?} {events:?}");
+    assert!(
+        shown.contains("The model stopped, key [redacted]"),
+        "{shown}"
+    );
+    assert!(!shown.contains("test-token"), "{shown}");
+}
+
 /// Any other failure stays a failed turn and says nothing about the account, also when it only
 /// quotes a refusal some tool met.
 #[tokio::test]

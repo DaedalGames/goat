@@ -604,7 +604,8 @@ impl Shared {
     /// Returns the turn's failure reason, and the usage limit for the settlement to report. The
     /// flavor's reading comes first; without one the failure's own words count
     /// ([crate::usage_limit]), as only its text is known here. The agent's own name stays out of
-    /// what GOAT says: it is as untrusted as any other text of the agent.
+    /// what GOAT says: it is as untrusted as any other text of the agent, and the reason is cleaned
+    /// as that of a prompt error is.
     fn report_hidden_failure(&self, message: String) -> (String, Option<(String, Option<String>)>) {
         const INTERNAL_ERROR: i32 = -32603;
         const UNAUTHORIZED: u16 = 401;
@@ -645,7 +646,9 @@ impl Shared {
         if let Some(signal) = signal {
             emit(self, EngineEvent::AccountSignal { signal });
         }
-        (read_sign_in.unwrap_or(error.message), usage_limit)
+        let reason = read_sign_in
+            .unwrap_or_else(|| format_prompt_rpc_error(&error.message, None, &self.extra_secrets));
+        (reason, usage_limit)
     }
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {
