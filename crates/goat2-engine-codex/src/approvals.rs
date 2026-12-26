@@ -7,6 +7,7 @@ use crate::contract::{
 use crate::protocol::server::{
     CommandApprovalParams, CommandDecision, FileChangeDecision, ServerRequest, UserInputQuestion,
 };
+use goat2_engine_api::{EngineEvent, TurnOutcome};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -865,5 +866,247 @@ mod bot_api_confinement_decline_tests {
             let text = answer.to_string();
             assert!(!text.contains("accept"), "{name} must not accept: {text}");
         }
+    }
+}
+
+// ---- answers to secret questions ----
+
+/// An answer shorter than this ("42") is hidden only where it stands as a word of its own: inside
+/// other words it would blank most of a transcript.
+const WHOLE_WORD_BELOW: usize = 4;
+const HIDDEN: &str = "[redacted]";
+
+/// Answers a person gave to questions Codex marked secret. They go to Codex, and are taken out of
+/// everything the session reports afterwards. Shared by the driver, which adds them, and the
+/// session's own reads.
+#[derive(Clone, Default)]
+pub(crate) struct AnsweredSecrets(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+/// Members of an item that name or time it, or choose its shape. They never hold an answer, and a
+/// short answer that happens to be part of one ("2026", "completed") must not change them.
+fn is_structure(key: &str) -> bool {
+    key == "id"
+        || ["Id", "Ids", "At"].iter().any(|end| key.ends_with(end))
+        || matches!(
+            key,
+            "type"
+                | "status"
+                | "kind"
+                | "phase"
+                | "driver"
+                | "delivery"
+                | "severity"
+                | "origin"
+                | "decision"
+                | "operation"
+                | "strength"
+                | "requestKind"
+                | "autoReview"
+        )
+}
+
+impl AnsweredSecrets {
+    pub(crate) fn all(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The answers long enough to be hidden anywhere in a text, for redaction before an event is
+    /// made (a cut notice, a command's live output).
+    pub(crate) fn anywhere(&self) -> Vec<String> {
+        let mut all = self.all();
+        all.retain(|secret| secret.chars().count() >= WHOLE_WORD_BELOW);
+        all
+    }
+
+    /// Remembers the answers to these questions; an empty one hides nothing.
+    pub(crate) fn remember(&self, questions: &[String], answers: &Map<String, Value>) {
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for answer in questions.iter().filter_map(|id| answers.get(id)) {
+            let values = answer
+                .as_array()
+                .map_or(std::slice::from_ref(answer), Vec::as_slice);
+            all.extend(
+                values
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty()),
+            );
+        }
+        // The longest first, so no part of one stays behind a shorter one.
+        all.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        all.dedup();
+    }
+
+    /// The event without any answer.
+    pub(crate) fn hide(&self, mut event: EngineEvent) -> EngineEvent {
+        let secrets = self.all();
+        if secrets.is_empty() {
+            return event;
+        }
+        match &mut event {
+            EngineEvent::TextDelta { text, .. } | EngineEvent::ContentDelta { text, .. } => {
+                hide_text(&secrets, text);
+            }
+            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                hide_item(&secrets, item);
+            }
+            EngineEvent::RequestOpened { summary, item, .. }
+            | EngineEvent::SessionRequestOpened { summary, item, .. } => {
+                hide_text(&secrets, summary);
+                if let Some(item) = item {
+                    hide_item(&secrets, item);
+                }
+            }
+            EngineEvent::SubagentUpdate {
+                title, progress, ..
+            } => {
+                for text in [title, progress].into_iter().flatten() {
+                    hide_text(&secrets, text);
+                }
+            }
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { reason },
+                ..
+            }
+            | EngineEvent::Exited { reason } => hide_text(&secrets, reason),
+            EngineEvent::PromptSuggestion { text, .. } => hide_text(&secrets, text),
+            EngineEvent::AuthRequired { message, .. }
+            | EngineEvent::UsageLimited { message, .. } => hide_text(&secrets, message),
+            EngineEvent::ProviderRetry { failure, .. } => hide_text(&secrets, &mut failure.message),
+            EngineEvent::GoalUpdated { goal: Some(goal) } => {
+                hide_text(&secrets, &mut goal.objective);
+            }
+            _ => {}
+        }
+        event
+    }
+
+    /// An item read back from Codex without any answer.
+    pub(crate) fn hide_in_item(&self, mut item: TurnItem) -> TurnItem {
+        let secrets = self.all();
+        if !secrets.is_empty() {
+            hide_item(&secrets, &mut item);
+        }
+        item
+    }
+}
+
+fn hide_text(secrets: &[String], text: &mut String) {
+    for secret in secrets {
+        if !text.contains(secret.as_str()) {
+            continue;
+        }
+        let whole_word = secret.chars().count() < WHOLE_WORD_BELOW;
+        let mut out = String::with_capacity(text.len());
+        let mut done = 0;
+        for (at, _) in text.match_indices(secret.as_str()) {
+            let end = at + secret.len();
+            let inside = text[..at].ends_with(char::is_alphanumeric)
+                || text[end..].starts_with(char::is_alphanumeric);
+            if !(whole_word && inside) {
+                out.push_str(&text[done..at]);
+                out.push_str(HIDDEN);
+                done = end;
+            }
+        }
+        out.push_str(&text[done..]);
+        *text = out;
+    }
+}
+
+fn hide_value(secrets: &[String], value: &mut Value, free: bool) {
+    match value {
+        Value::String(text) => hide_text(secrets, text),
+        Value::Array(values) => {
+            for value in values {
+                hide_value(secrets, value, free);
+            }
+        }
+        Value::Object(members) => {
+            for (key, value) in members {
+                // What a tool took and gave back has members of its own.
+                let free = free || matches!(key.as_str(), "input" | "output");
+                if free || !is_structure(key) || !value.is_string() {
+                    hide_value(secrets, value, free);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hide_item(secrets: &[String], item: &mut TurnItem) {
+    let mut json = serde_json::to_value(&*item).unwrap_or_default();
+    hide_value(secrets, &mut json, false);
+    match serde_json::from_value(json) {
+        Ok(hidden) => *item = hidden,
+        // Never the text itself: an item whose shape the answer is part of is not shown.
+        Err(_) => {
+            item.title = None;
+            item.body = TurnItemBody::SystemNotice {
+                message: "GOAT hid this item because it repeats a secret answer.".into(),
+                severity: Some(goat2_contracts::NoticeSeverity::Warning),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod answered_secrets_tests {
+    use super::*;
+
+    fn command(input: &str, output: &str) -> TurnItem {
+        serde_json::from_value(json!({
+            "id": "exec-1234", "threadId": "t", "runId": null, "providerThreadId": null,
+            "providerTurnId": "turn-1234", "nativeItemRef": null, "parentItemId": null,
+            "ordinal": 1, "status": "completed", "title": "Ran it",
+            "startedAt": "2026-12-26T00:00:00.123Z", "completedAt": "2026-12-26T00:00:00.123Z",
+            "updatedAt": "2026-12-26T00:00:00.123Z", "type": "command_execution",
+            "input": input, "output": output, "exitCode": 0
+        }))
+        .unwrap()
+    }
+
+    /// Short answers and ones that are words of the item's own format are hidden in its text only.
+    #[test]
+    fn an_answer_is_hidden_in_text_and_never_in_what_identifies_an_item() {
+        for secret in ["hunter2", "1234", "2026", "completed", "command_execution"] {
+            let answers = json!({"pw": secret, "other": "visible-value"});
+            let known = AnsweredSecrets::default();
+            known.remember(&["pw".into()], answers.as_object().unwrap());
+            let item = command(
+                &format!("login {secret}"),
+                &format!("used {secret} visible-value"),
+            );
+            let hidden = known.hide_in_item(item.clone());
+            let mut wanted = item;
+            let TurnItemBody::CommandExecution { input, output, .. } = &mut wanted.body else {
+                unreachable!()
+            };
+            *input = "login [redacted]".into();
+            *output = Some("used [redacted] visible-value".into());
+            assert_eq!(hidden, wanted, "{secret}");
+        }
+    }
+
+    #[test]
+    fn a_very_short_answer_is_hidden_as_a_word_and_an_empty_one_hides_nothing() {
+        let known = AnsweredSecrets::default();
+        let answers = json!({"pw": ["42", " "]});
+        known.remember(&["pw".into()], answers.as_object().unwrap());
+        let hidden = known.hide_in_item(command("pin=42 port 8042", "42"));
+        let TurnItemBody::CommandExecution { input, output, .. } = hidden.body else {
+            unreachable!()
+        };
+        assert_eq!(input, "pin=[redacted] port 8042");
+        assert_eq!(output.as_deref(), Some("[redacted]"));
+        assert!(known.anywhere().is_empty());
     }
 }

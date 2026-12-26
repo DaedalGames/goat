@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Below [CodexSession::force_shutdown]'s own limit, so that call sees the end.
+const FORCED_END_LIMIT: Duration = Duration::from_millis(1500);
+
 impl Actor {
     pub(super) async fn on_turn_start_answer(
         &mut self,
@@ -42,7 +45,8 @@ impl Actor {
                             ActiveTurnSettings::from_selection(&d.settings.model_selection)
                         });
                     if let Some(active) = active_settings.clone() {
-                        self.last_turn_settings = Some(active);
+                        self.last_turn_settings = Some(active.clone());
+                        self.thread_settings = Some(active);
                     }
                     self.owned = Some(Owned {
                         model: self
@@ -365,26 +369,41 @@ impl Actor {
         }
         self.conn.close_input();
         if let Some(mut child) = self.child.take() {
-            // A forced stop also cuts short an ordinary one that is waiting out its grace.
-            let killed = tokio::select! {
-                biased;
-                Ok(_) = self.force_stop.wait_for(Option::is_some) => true,
-                _ = async {
-                    if orderly {
-                        child.shutdown().await
-                    } else {
-                        child.terminate_group().await
-                    }
-                } => false,
-            };
-            if killed {
-                child.kill_group();
-                child.terminate_group().await;
-            }
+            self.end_child(&mut child, orderly).await;
         }
         let forced = self.force_stop.borrow().clone();
         self.emit(EngineEvent::Exited {
             reason: forced.unwrap_or_else(|| reason.to_string()),
         });
+    }
+
+    /// Ends the process group. A forced stop also cuts short an ordinary one that is waiting out
+    /// its grace, and then waits only [FORCED_END_LIMIT] for the group to be gone.
+    pub(super) async fn end_child(
+        &mut self,
+        child: &mut ChildProcess,
+        orderly: bool,
+    ) -> crate::process::ExitSummary {
+        let ended = tokio::select! {
+            biased;
+            Ok(_) = self.force_stop.wait_for(Option::is_some) => None,
+            summary = async {
+                if orderly {
+                    child.shutdown().await
+                } else {
+                    child.terminate_group().await
+                }
+            } => Some(summary),
+        };
+        if let Some(summary) = ended {
+            return summary;
+        }
+        child.kill_group();
+        tokio::time::timeout(FORCED_END_LIMIT, child.terminate_group())
+            .await
+            .unwrap_or(crate::process::ExitSummary {
+                status: None,
+                signalled: true,
+            })
     }
 }

@@ -68,10 +68,14 @@ impl Actor {
             && let Some(mut child) = self.child.take()
         {
             self.conn.close_input();
-            let summary = child.terminate_group().await;
+            let summary = self.end_child(&mut child, false).await;
+            let redact = self
+                .redact
+                .clone()
+                .with_extra_secrets(self.answered_secrets.anywhere());
             let details = diagnostic_ref(
                 &self.options,
-                &self.redact,
+                &redact,
                 self.spec_thread.as_str(),
                 "exit",
                 &child.stderr_tail(),
@@ -167,7 +171,8 @@ impl Actor {
         if !self.turn_aliases.is_empty() {
             retarget_turn(&mut event, &|turn| self.host_turn_of(turn));
         }
-        let _ = self.events.send(redact_event(&self.redact, event));
+        let event = redact_event(&self.redact, event);
+        let _ = self.events.send(self.answered_secrets.hide(event));
     }
 
     /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its

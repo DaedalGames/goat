@@ -330,6 +330,57 @@ fn settings_update_model(rpc: u64, thread: &str, model: &str) -> Entry {
     )
 }
 
+/// A goal resumed directly runs with the settings of the last turn: changed ones do not get into it
+/// with a steer.
+#[tokio::test]
+async fn a_steer_into_a_resumed_goal_turn_waits_for_changed_settings() {
+    let (mut entries, thread) = running_turn();
+    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.push(expect(
+        json!({"id": 80, "method": "thread/goal/set", "params": {
+            "threadId": thread, "origin": "user", "status": "active"}}),
+    ));
+    entries.push(emit(json!({"id": 80, "result": {"goal": {
+        "threadId": thread, "objective": "keep going", "status": "active", "tokenBudget": null,
+        "tokensUsed": 1, "timeUsedSeconds": 1, "createdAt": 1, "updatedAt": 2}}})));
+    entries.push(goal_updated(&thread, "active"));
+    entries.push(emit(
+        json!({"method": "turn/started", "params": {"threadId": thread, "turn": {
+            "id": "goal-turn", "items": [], "status": "inProgress", "error": null}}}),
+    ));
+    entries.push(expect(
+        json!({"id": 81, "method": "turn/settings/update", "params": {
+            "threadId": thread, "turnId": "goal-turn", "model": "gpt-6-sol", "effort": "low",
+            "serviceTier": null, "approvalsReviewer": "user"}}),
+    ));
+    entries.push(emit(
+        json!({"id": 81, "error": {"code": -32600, "message": "unknown model"}}),
+    ));
+    let mode = RuntimeMode::ApprovalRequired;
+    let mut h = start_running("goal-resume-settings", entries, mode.clone()).await;
+    until(&mut h, is_finished).await;
+    let resumed = h
+        .session
+        .goal_control(
+            goat2_contracts::GoalControlAction::Resume,
+            Some(goat2_contracts::RunId::new("run-goal")),
+        )
+        .await
+        .unwrap();
+    let turn = resumed.resumed_turn_id.unwrap();
+    until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    h.session
+        .set_config(&settings_with("gpt-6-sol", Some("low"), mode))
+        .await
+        .unwrap();
+    let steer = h.session.steer(&turn, input("goat-input-2", "hi")).await;
+    assert!(
+        matches!(&steer, SteerResult::Declined { reason } if reason.contains("differ")),
+        "{steer:?}"
+    );
+    h.session.shutdown().await;
+}
+
 // ---- lifecycle ----
 
 #[tokio::test]
@@ -398,6 +449,53 @@ async fn force_shutdown_ends_a_stubborn_process_within_its_bound() {
         1
     );
     h.session.force_shutdown("again").await;
+}
+
+/// Codex died and left a child that ignores TERM: the wait for that group is cut short too.
+#[cfg(unix)]
+#[tokio::test]
+async fn force_shutdown_cuts_short_the_end_of_a_process_that_died() {
+    let scratch = GateScratch::new("force-after-close");
+    let wrapper = scratch.path("codex");
+    test_script::write_script(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nsh -c 'trap \"\" TERM; while :; do sleep 1; done' </dev/null >/dev/null 2>&1 &\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_goat2-fake-codex")
+        ),
+    );
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.push(Entry::RuntimeExit {
+        status: goat2_engine_codex::transcript::ExitKind::Error,
+        error: None,
+    });
+    let mut h = start(
+        &synthetic("dies-with-a-child", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |o| {
+            o.program = wrapper;
+            o.kill_grace = Duration::from_secs(30);
+        },
+    )
+    .await;
+    let group = h.session.process_group_id().unwrap();
+    let limit = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !h.session.is_exited() {
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "the end was not noticed"
+        );
+        // discipline-allow: test-fixed-sleep poll tick of a bounded (10 s) wait for the exit flag
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let started = std::time::Instant::now();
+    h.session.force_shutdown("stopped by force").await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(!goat2_engine_codex::process::group_exists(group as u32));
+    until(&mut h, |e| matches!(e, EngineEvent::Exited { .. })).await;
 }
 
 #[cfg(unix)]
@@ -566,7 +664,7 @@ async fn an_always_allowed_rule_is_not_a_session_allowance_for_all_commands() {
 
 #[tokio::test]
 async fn a_secret_answer_reaches_codex_and_never_comes_back_in_an_event() {
-    const SECRET: &str = "hunter2-correct-horse";
+    const SECRET: &str = "hunter2";
     let (mut entries, thread) = running_turn();
     entries.push(emit(
         json!({"id": 9, "method": "item/tool/requestUserInput", "params": {
@@ -690,6 +788,43 @@ async fn automatic_reviews_mark_their_items_and_a_denial_is_told_once() {
     assert_eq!(*severity, Some(NoticeSeverity::Warning));
     assert!(notices[1].0.contains("unavailable"), "{notices:#?}");
     assert!(notices[2].0.contains("strict review"), "{notices:#?}");
+    finish(h).await;
+}
+
+/// Codex can send everything of a short turn before GOAT has read the turn/start answer.
+#[tokio::test]
+async fn a_warning_does_not_overtake_the_denial_it_follows() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let template = basic_turn_start_template(&thread);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    let mut turn = later_turn(&template, 60, &thread, "turn-60");
+    let started = turn.pop().unwrap();
+    let start_answer = turn.pop().unwrap();
+    entries.extend(turn);
+    entries.push(started);
+    let denied = json!({"status": "denied"});
+    entries.push(review(&thread, "turn-60", "r-1", None, denied));
+    entries.push(emit(json!({"method": "guardianWarning", "params": {
+        "threadId": thread, "message": "Reviews are paused"}})));
+    entries.push(start_answer);
+    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    let mut h = start(
+        &synthetic("warning-order", entries),
+        RuntimeMode::Auto,
+        None,
+        |_| {},
+    )
+    .await;
+    accepted(
+        h.session
+            .start_turn(input("goat-input-1", "hi"), &settings(RuntimeMode::Auto))
+            .await,
+    );
+    let told = notices(&until(&mut h, is_finished).await);
+    assert_eq!(told.len(), 2, "{told:#?}");
+    assert!(told[0].0.contains("denied"), "{told:#?}");
+    assert!(told[1].0.contains("paused"), "{told:#?}");
     finish(h).await;
 }
 

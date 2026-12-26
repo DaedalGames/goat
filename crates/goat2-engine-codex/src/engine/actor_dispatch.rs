@@ -1,7 +1,5 @@
 //! Starting turns: goal control, the dispatch state machine, `turn/start`, compaction and steers.
 
-mod settings;
-
 use super::*;
 
 impl Dispatch {
@@ -13,7 +11,7 @@ impl Dispatch {
 }
 
 /// The mode's sandbox with the thread's extra folders writable.
-fn sandbox_policy(mut policy: Value, extra_roots: &[String]) -> Value {
+pub(super) fn sandbox_policy(mut policy: Value, extra_roots: &[String]) -> Value {
     if policy["type"] == "workspaceWrite" && !extra_roots.is_empty() {
         policy["writableRoots"] = json!(extra_roots);
     }
@@ -763,12 +761,17 @@ impl Actor {
     }
 
     fn steer_settings_mismatch(&self) -> Option<String> {
-        let active = self.owned.as_ref()?.active_settings.as_ref()?;
+        let owned = self.owned.as_ref()?;
         let configured = self.configured_settings.as_ref()?;
-        (active != configured).then(|| {
+        let active = owned.active_settings.as_ref();
+        // A turn Codex started by itself, with settings GOAT does not know.
+        if active.is_none() && !(owned.started && owned.turn_id != owned.host_turn) {
+            return None;
+        }
+        (active != Some(configured)).then(|| {
             format!(
                 "Active turn settings ({}) differ from requested settings ({}); turn/steer cannot change model, effort, or service tier, so this message must wait for the next turn.",
-                active.summary(),
+                active.map_or_else(|| "unknown".into(), ActiveTurnSettings::summary),
                 configured.summary(),
             )
         })

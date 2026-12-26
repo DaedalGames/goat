@@ -1,11 +1,8 @@
 //! App-server notifications: items, output, subagent threads and their activity.
 
 mod child_events;
-mod review_events;
 
-use review_events::{MAX_DETAIL_CHARS, MAX_NAME_CHARS, notice_text};
-pub(super) use review_events::{SessionNotices, TurnReviews};
-
+use super::actor_turns::{MAX_DETAIL_CHARS, MAX_NAME_CHARS, notice_text};
 use super::*;
 
 impl Actor {
@@ -103,6 +100,7 @@ impl Actor {
                     Some(owned) if owned.hold.is_some() => {
                         owned.hold = None;
                         owned.turn_id = turn.clone();
+                        owned.active_settings = self.thread_settings.clone();
                         owned.persistent = false;
                         owned.started = true;
                         owned.saw_user_message = false;

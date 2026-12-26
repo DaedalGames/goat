@@ -98,6 +98,7 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         hook_trust,
         configured_settings: None,
         last_turn_settings: None,
+        thread_settings: None,
         settings_answers,
         settings_answers_rx,
         turn_settings_in_flight: 0,

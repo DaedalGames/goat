@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::approvals::{self, SessionAllowance, WaitingCtx};
+use crate::approvals::{self, AnsweredSecrets, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
     EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
@@ -156,7 +156,6 @@ mod fork;
 mod prewarm;
 mod remove;
 mod session;
-mod session_program;
 mod skill_scope;
 mod start;
 pub(crate) use diagnostics::diagnostic_ref;
@@ -168,10 +167,11 @@ use events::{
 use factory::launch_for;
 pub use factory::{CodexEngineFactory, config_overrides};
 pub(crate) use factory::{base_launch, instance_layout, instance_options, materialize};
-pub use session::CodexSession;
-use session::{Command, UsageRouteState, launch_openai_base_url, read_goal, read_usage};
-use session_program::{SessionProgram, SpawnedProgram};
-pub use session_program::{launch_generation, launch_settings_changed};
+pub use session::{CodexSession, launch_generation, launch_settings_changed};
+use session::{
+    Command, SessionProgram, SpawnedProgram, UsageRouteState, launch_openai_base_url, read_goal,
+    read_usage,
+};
 pub use start::extract_codex_native_code_mode;
 use start::start_session;
 #[cfg(test)]
@@ -289,6 +289,8 @@ enum SettingsAnswer {
         result: Result<Value, CallError>,
     },
     Thread {
+        /// The settings the thread has if Codex accepted them; None when they are not all known.
+        settings: Option<ActiveTurnSettings>,
         result: Result<Value, CallError>,
     },
 }
@@ -386,7 +388,7 @@ struct Owned {
     /// Hook run IDs for which a notice has already been emitted in this turn.
     reported_hooks: HashSet<String>,
     /// Automatic reviews of this turn's items and the notices told in it.
-    reviews: actor_notifications::TurnReviews,
+    reviews: actor_turns::TurnReviews,
 }
 
 enum DispatchPhase {
@@ -507,8 +509,6 @@ struct Pending {
 
 /// How long a settings change of the running turn may take to be answered; the host waits for it.
 const SETTINGS_UPDATE_LIMIT: Duration = Duration::from_secs(3);
-/// A shorter secret answer ("yes", "1234") is not redacted later: it would blank ordinary text.
-const MIN_REDACTED_ANSWER: usize = 8;
 const SETTLED_RING: usize = 64;
 /// Continuation turns whose run id is kept for late events (their native subagents can report
 /// long after the turn). Far above a run's practical length; v1 keeps every one (goalRuns).
@@ -638,6 +638,8 @@ struct Actor {
     /// Turn settings of the last owned turn that ran in this session, guarding adopting steers
     /// against silently dropping a model/effort/service_tier change.
     last_turn_settings: Option<ActiveTurnSettings>,
+    /// What the thread's settings are known to be: a turn Codex starts by itself runs with them.
+    thread_settings: Option<ActiveTurnSettings>,
     settings_answers: mpsc::UnboundedSender<SettingsAnswer>,
     settings_answers_rx: mpsc::UnboundedReceiver<SettingsAnswer>,
     /// turn/settings/update calls not answered yet: the turn's settings are not certain meanwhile.
@@ -646,7 +648,7 @@ struct Actor {
     turn_settings_unsupported: bool,
     thread_settings_unsupported: bool,
     /// Notices that wait for a turn to show them in.
-    session_notices: actor_notifications::SessionNotices,
+    session_notices: actor_turns::SessionNotices,
     /// Secret answers the person gave, shared with the session's own reads.
     answered_secrets: AnsweredSecrets,
     /// Shared with [CodexSession::is_exited].
@@ -655,8 +657,6 @@ struct Actor {
     force_stop: tokio::sync::watch::Receiver<Option<String>>,
     exited: bool,
 }
-
-type AnsweredSecrets = Arc<std::sync::Mutex<Vec<String>>>;
 
 fn file_change_key(thread_id: &str, item_id: &str) -> String {
     format!("{thread_id}\0{item_id}")
