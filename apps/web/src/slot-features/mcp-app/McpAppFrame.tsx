@@ -539,10 +539,12 @@ export function McpAppFrame(props: McpAppFrameProps) {
                 // The desktop shell denies every window.open, so an approved link goes over its IPC bridge.
                 const openExternal = window.goat2Desktop?.openExternal;
                 if (typeof openExternal === "function") {
-                  void openExternal(safeUrl).catch(() => undefined);
-                } else {
-                  window.open(safeUrl, "_blank", "noopener,noreferrer");
+                  void openExternal(safeUrl)
+                    .catch(() => false)
+                    .then((opened) => (opened ? respond({}) : fail(-32000, "The link could not be opened.")));
+                  return;
                 }
+                window.open(safeUrl, "_blank", "noopener,noreferrer");
                 respond({});
               },
               () => {

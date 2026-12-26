@@ -208,7 +208,7 @@ describe("P1-7 + P2-9: McpAppFrame ui/open-link consent, strict allow policy, an
     Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
 
     const callsWhileAsking: number[] = [];
-    const decisions = [false, true];
+    const decisions = [false, true, true, true];
     const unsub = subscribeConfirmDialogHost(() => {
       if (readConfirmDialogState().status !== "confirming") return;
       callsWhileAsking.push(openExternal.mock.calls.length);
@@ -237,6 +237,14 @@ describe("P1-7 + P2-9: McpAppFrame ui/open-link consent, strict allow policy, an
       expect(callsWhileAsking).toEqual([0, 0]);
       expect(openExternal.mock.calls).toEqual([["https://example.com/approved"]]);
       expect(replies.at(-1)).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
+
+      // The bridge refuses the link, or its IPC call fails: the app must not be told the link opened.
+      openExternal.mockResolvedValueOnce(false);
+      await send(3, "https://example.com/refused");
+      expect(replies.at(-1)).toMatchObject({ id: 3, error: { code: -32000 } });
+      openExternal.mockRejectedValueOnce(new Error("ipc closed"));
+      await send(4, "https://example.com/ipc-error");
+      expect(replies.at(-1)).toMatchObject({ id: 4, error: { code: -32000 } });
       expect(windowOpen).not.toHaveBeenCalled();
     } finally {
       unsub();
