@@ -306,9 +306,10 @@ fn visible_entry(
     }
     if !project_owners.is_empty() {
         let first = &project_owners[0];
-        return project_owners.iter().all(|o| o == first) && project == Some(first.as_str());
-    }
-    if heading_scope.as_deref() == Some("project")
+        if project_owners.iter().any(|o| o != first) || project != Some(first.as_str()) {
+            return false;
+        }
+    } else if heading_scope.as_deref() == Some("project")
         || entry_meta.and_then(|m| m.scope.as_deref()) == Some("project")
     {
         return false;
@@ -328,23 +329,17 @@ fn visible_entry(
 
     // 4. Monotonic scope resolution: an entry comment can narrow a heading scope, never loosen a
     //    stricter heading scope (e.g. `scope:thread` or unknown heading scope cannot be widened to
-    //    `shared`).
-    if let Some(hs) = heading_scope.as_deref() {
-        match hs {
-            "shared" | "user" => {}
-            "thread" => {
-                return heading_threads.len() == 1 && thread == Some(heading_threads[0].as_str());
-            }
-            _ => return false,
-        }
-    }
-    match effective_scope {
+    //    `shared`). In its own project an entry is visible unless a scope narrows it to a thread.
+    let in_project = !project_owners.is_empty();
+    let in_thread = heading_threads.len() == 1 && thread == Some(heading_threads[0].as_str());
+    let allows = |scope: Option<&str>| match scope {
         Some("shared" | "user") => true,
-        Some("thread") | None => {
-            heading_threads.len() == 1 && thread == Some(heading_threads[0].as_str())
-        }
+        Some("project") => in_project,
+        Some("thread") => in_thread,
         Some(_) => false,
-    }
+        None => in_project || in_thread,
+    };
+    heading_scope.as_deref().is_none_or(|s| allows(Some(s))) && allows(effective_scope)
 }
 
 /// Checks visibility of a legacy `.jsonl` `EpisodicRecord` using the same fail-closed scope rules.
@@ -357,20 +352,26 @@ fn visible_jsonl_record(
     if scope == "bot" || scope.starts_with("bot:") {
         return false;
     }
+    let mut in_project = false;
     if let Some(ref p) = rec.path {
         if p.starts_with("bots/") {
             return false;
         }
         if p.starts_with("projects/") {
-            return project_owner_from_path(p).is_some_and(|owner| project == Some(owner.as_str()));
+            if project_owner_from_path(p).is_none_or(|owner| project != Some(owner.as_str())) {
+                return false;
+            }
+            in_project = true;
         }
-        if p.starts_with("threads/") {
-            return thread_owner_from_path(p).is_some_and(|tid| thread == Some(tid.as_str()));
+        if p.starts_with("threads/")
+            && thread_owner_from_path(p).is_none_or(|tid| thread != Some(tid.as_str()))
+        {
+            return false;
         }
     }
     match scope {
         "shared" | "user" => true,
-        "project" => false,
+        "project" => in_project,
         "thread" => rec
             .source_id
             .as_deref()

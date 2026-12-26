@@ -586,3 +586,55 @@ async fn vuln3_projectless_thread_with_matching_cwd_basename_cannot_recall_proje
     .expect("authoritative project_key must recall its own project:<key> episodic entry");
     assert!(out_auth.rendered_block.contains("vuln3_secret_alpha_token"));
 }
+
+#[test]
+fn a_thread_scoped_entry_stays_in_its_thread_inside_the_same_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let day = temp.path().join("episodic/2026-12-26");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(
+        day.join("home.md"),
+        "## 10:00 UTC · thread:one · project:alpha\n<!-- e:own src:user scope:thread -->\n- zeus_token private note.\n\
+         ## 11:00 UTC · thread:one · scope:thread · project:alpha\n<!-- e:head src:user -->\n- hera_token private note.\n\
+         ## 12:00 UTC · thread:one · project:alpha\n<!-- e:team src:user scope:project -->\n- ares_token project note.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        day.join("legacy.jsonl"),
+        "{\"id\":\"j1\",\"at\":\"2026-12-26T13:00:00Z\",\"deviceId\":\"legacy\",\"actor\":\"user\",\"scope\":\"thread\",\
+         \"path\":\"projects/alpha.md\",\"sourceId\":\"one\",\"text\":\"rhea_token private note.\"}\n",
+    )
+    .unwrap();
+    let recalled = |term: &str, thread: &str| {
+        let hit = RecallSearchHit {
+            hit: MemorySearchHit {
+                external_source: None,
+                path: "episodic/2026-12-26.md".into(),
+                kind: goat2_contracts::MemoryFileKind::Episodic,
+                line: 3,
+                end_line: 3,
+                excerpt: term.into(),
+                match_kind: MemoryMatchKind::Exact,
+                score: 10_000,
+                revision: "v1".into(),
+                updated_at: "2026-12-26T00:00:00Z".into(),
+            },
+            semantic_cosine_bps: None,
+        };
+        let terms = [term.to_owned()];
+        !enrich_shared_hit(
+            Some(temp.path()),
+            &hit,
+            &terms,
+            false,
+            Some("alpha"),
+            Some(thread),
+        )
+        .is_empty()
+    };
+    for private in ["zeus_token", "hera_token", "rhea_token"] {
+        assert!(recalled(private, "one"), "{private} in its own thread");
+        assert!(!recalled(private, "two"), "{private} in another thread");
+    }
+    assert!(recalled("ares_token", "two"), "project notes stay shared");
+}
