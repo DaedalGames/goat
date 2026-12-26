@@ -1,0 +1,542 @@
+//! Native subagents and workflows that outlive their turn: shown live, sent again to a late
+//! subscriber, stored once, and gone with their end or their session.
+
+use std::time::Duration;
+
+use goat2_contracts::{
+    ContinuationTrigger, ItemId, LiveWorkKind, LogEvent, RunId, ThreadKind, TurnItemStatus,
+    WorkflowAgentSnapshot, WorkflowAgentState, WorkflowPhaseSnapshot, WorkflowRunSnapshot,
+    WorkflowRunStatus,
+};
+use goat2_engine_api::{
+    EngineError, EngineInput, EngineSession, RequestAnswer, SteerResult, SubagentUpdateDetail,
+    TurnSettings, TurnStartResult,
+};
+use tokio::sync::broadcast::Receiver;
+
+use super::*;
+use crate::api::WsHost;
+use crate::core::test_hosts::{make_host_with, selection};
+use crate::engine::EngineEvent;
+use crate::engine::fake::{FakeEngine, FakeScript};
+
+pub(in crate::core) struct Fixture {
+    pub host: Host,
+    pub fake: FakeEngine,
+    pub thread: ThreadId,
+    /// The turn that ran first, and its run.
+    pub turn: String,
+    pub run: RunId,
+    _dir: tempfile::TempDir,
+}
+
+pub(in crate::core) async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let wait = async {
+        while !done() {
+            // discipline-allow: test-fixed-sleep bounded poll for the thread's actor
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), wait).await;
+    ended.unwrap_or_else(|_| panic!("never happened: {what}"));
+}
+
+impl Fixture {
+    /// A thread whose first turn runs.
+    pub async fn running() -> Self {
+        let script = FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        };
+        let options = |opts: &mut crate::core::HostOptions| {
+            opts.live_idle_budget_bytes = 0;
+            opts.stop_agents_wait = Duration::from_secs(5);
+        };
+        let (host, dir, fake) = make_host_with(options, script).await;
+        let new = crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            side_chat_of: None,
+            title: "work".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: selection(),
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: dir.path().display().to_string(),
+            },
+            bot_work_kind: None,
+        };
+        let thread = crate::core::commands::create_thread(&host, None, new)
+            .unwrap()
+            .id;
+        let send = serde_json::json!({"type": "send_input", "reqId": "1", "clientRequestId": "1",
+            "threadId": thread, "text": "go", "mode": "followup"});
+        host.command(serde_json::from_value(send).unwrap())
+            .await
+            .unwrap();
+        let active = || host.store().fold(&thread).and_then(|f| f.active_run_id);
+        until("the first turn", || {
+            fake.active_turn(&thread).is_some() && active().is_some()
+        })
+        .await;
+        Self {
+            turn: fake.active_turn(&thread).unwrap(),
+            run: active().unwrap(),
+            thread,
+            fake,
+            host,
+            _dir: dir,
+        }
+    }
+
+    /// A thread whose first turn ended.
+    pub async fn idle() -> Self {
+        let f = Self::running().await;
+        f.finish().await;
+        f
+    }
+
+    pub async fn finish(&self) {
+        assert!(self.fake.finish_turn(&self.thread, "done"));
+        until("the run's end", || {
+            self.host
+                .runtime_of(&self.thread)
+                .is_some_and(|rt| !rt.busy && rt.active_run.is_none())
+        })
+        .await;
+    }
+
+    pub fn emit(&self, event: EngineEvent) {
+        assert!(self.fake.emit(&self.thread, event));
+    }
+
+    pub fn update(&self, id: &str, status: TurnItemStatus, detail: Option<SubagentUpdateDetail>) {
+        self.emit(EngineEvent::SubagentUpdate {
+            turn_id: Some(self.turn.clone()),
+            subagent_id: id.into(),
+            status,
+            title: Some(format!("title of {id}")),
+            progress: None,
+            detail: detail.map(Box::new),
+        });
+    }
+
+    fn item(&self, id: &str, status: TurnItemStatus) -> Box<TurnItem> {
+        let at = crate::util::now_rfc3339();
+        Box::new(TurnItem {
+            id: ItemId::new(format!("item-{id}")),
+            thread_id: self.thread.clone(),
+            run_id: None,
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 1,
+            status,
+            title: None,
+            started_at: Some(at.clone()),
+            completed_at: None,
+            updated_at: at,
+            body: TurnItemBody::Subagent {
+                subagent_id: id.into(),
+                origin: goat2_contracts::SubagentOrigin::ProviderNative,
+                driver: "codex".into(),
+                provider_instance_id: "codex".into(),
+                child_thread_id: None,
+                child_session_id: None,
+                model: None,
+                duration_ms: None,
+                prompt: "\nlook around\nand report".into(),
+                progress: None,
+                result: None,
+                workflow: None,
+            },
+        })
+    }
+
+    fn start(&self, item: Box<TurnItem>) {
+        self.emit(EngineEvent::ItemStarted {
+            turn_id: self.turn.clone(),
+            item,
+        });
+    }
+
+    fn complete(&self, item: Box<TurnItem>) {
+        self.emit(EngineEvent::ItemCompleted {
+            turn_id: self.turn.clone(),
+            item,
+            locator: None,
+        });
+    }
+
+    fn stored(&self, item: &str) -> Option<TurnItem> {
+        let lines = self.host.inner.store.read_after(&self.thread, 0).unwrap();
+        lines.into_iter().find_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) if done.item.id.as_str() == item => Some(done.item),
+            _ => None,
+        })
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.host
+            .live_work(&self.thread)
+            .map_or(Vec::new(), |work| {
+                work.items.iter().map(|i| i.task_id.clone()).collect()
+            })
+    }
+}
+
+/// The next live work `rx` gets, up to one that `done` accepts.
+async fn next_work(
+    rx: &mut Receiver<ThreadLive>,
+    mut done: impl FnMut(&ThreadLiveWork) -> bool,
+) -> Arc<ThreadLiveWork> {
+    let wait = async {
+        loop {
+            if let ThreadLive::LiveWork(work) = rx.recv().await.unwrap()
+                && done(&work)
+            {
+                return work;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("live work")
+}
+
+/// 90 agents in two phases, one of them failed.
+fn workflow() -> WorkflowRunSnapshot {
+    let mut run = WorkflowRunSnapshot::new("wf", WorkflowRunStatus::Running);
+    run.workflow_name = Some("review".into());
+    run.phases = ["Find", "Fix"]
+        .into_iter()
+        .zip(0..)
+        .map(|(title, index)| WorkflowPhaseSnapshot {
+            index,
+            title: title.into(),
+            detail: None,
+            counts: Default::default(),
+        })
+        .collect();
+    run.agents = (0..90)
+        .map(|index| WorkflowAgentSnapshot {
+            index,
+            label: format!("agent {index}"),
+            state: match index {
+                89 => WorkflowAgentState::Failed,
+                60.. => WorkflowAgentState::Running,
+                _ => WorkflowAgentState::Completed,
+            },
+            agent_id: None,
+            phase_index: Some(u32::from(index >= 60)),
+            model: None,
+            error: None,
+            last_tool_name: None,
+            last_tool_summary: None,
+            tokens: None,
+            tool_calls: None,
+            duration_ms: None,
+        })
+        .collect();
+    run
+}
+
+fn with_workflow() -> Option<SubagentUpdateDetail> {
+    Some(SubagentUpdateDetail {
+        workflow: Some(workflow()),
+        tokens: Some(7),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn work_started_after_the_turn_ended_is_shown_and_sent_to_a_late_subscriber() {
+    let f = Fixture::idle().await;
+    let (mut rx, _) = f.host.watch(&f.thread);
+
+    // A workflow heard of only through an update.
+    f.update("wf", TurnItemStatus::Running, with_workflow());
+    let work = next_work(&mut rx, |_| true).await;
+    let item = &work.items[0];
+    assert_eq!(
+        (item.task_id.as_str(), &item.kind),
+        ("wf", &LiveWorkKind::Workflow)
+    );
+    assert_eq!(
+        item.run_id.as_ref(),
+        Some(&f.run),
+        "the run that started it, which ended"
+    );
+    assert_eq!(
+        (item.title.as_deref(), item.tokens),
+        (Some("title of wf"), Some(7))
+    );
+    let run = item.workflow.as_ref().unwrap();
+    assert_eq!((run.agents.len(), run.counts().total), (64, 90));
+    assert_eq!(run.agents[0].state, WorkflowAgentState::Failed);
+    assert_eq!(
+        (run.phases[0].counts.completed, run.phases[1].counts.running),
+        (60, 29)
+    );
+
+    // A subagent heard of only through its item: the row is live too.
+    f.start(f.item("sub", TurnItemStatus::Running));
+    let work = next_work(&mut rx, |work| work.total == 2).await;
+    assert_eq!(work.items[1].title.as_deref(), Some("look around"));
+    assert_eq!(work.items[1].item_id, Some(ItemId::new("item-sub")));
+    let rows = f.host.running_items(&f.thread);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].run_id.as_ref(), Some(&f.run));
+
+    // Nobody watches any more: the list stays, and whoever comes back gets it whole.
+    drop(rx);
+    f.host.sweep_live();
+    assert_eq!(WsHost::live_work(&f.host, &f.thread), Some(work));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_item_of_an_ended_turn_is_shown_only_for_running_native_work() {
+    let f = Fixture::idle().await;
+    let command = |id: &str, parent: Option<&str>| {
+        let mut item = f.item(id, TurnItemStatus::Running);
+        item.parent_item_id = parent.map(ItemId::new);
+        item.body = TurnItemBody::DynamicTool {
+            tool_name: Some("shell".into()),
+            input: serde_json::json!({}),
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+        item
+    };
+    f.start(command("stray", None));
+    f.start(f.item("ended", TurnItemStatus::Completed));
+    f.start(f.item("sub", TurnItemStatus::Running));
+    f.start(command("child", Some("item-sub")));
+    until("the child's row", || {
+        f.host.running_items(&f.thread).len() == 2
+    })
+    .await;
+    let mut rows: Vec<_> = f
+        .host
+        .running_items(&f.thread)
+        .iter()
+        .map(|item| item.id.as_str().to_owned())
+        .collect();
+    rows.sort();
+    assert_eq!(rows, ["item-child", "item-sub"]);
+    assert_eq!(f.shown(), ["sub"]);
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn finished_work_leaves_the_list_and_is_stored_with_its_workflow() {
+    let f = Fixture::running().await;
+    let (mut rx, _) = f.host.watch(&f.thread);
+    f.update("wf", TurnItemStatus::Running, with_workflow());
+    f.update("sub", TurnItemStatus::Running, None);
+    f.start(f.item("foreground", TurnItemStatus::Running));
+    next_work(&mut rx, |work| work.total == 3).await;
+
+    // The turn takes along what no update keeps alive.
+    f.finish().await;
+    assert_eq!(f.shown(), ["wf", "sub"]);
+
+    // An update without details keeps what is known.
+    f.update("wf", TurnItemStatus::Waiting, None);
+    let work = next_work(&mut rx, |w| w.items[0].status == TurnItemStatus::Waiting).await;
+    assert!(work.items[0].workflow.is_some());
+
+    let mut done = f.item("wf", TurnItemStatus::Completed);
+    if let TurnItemBody::Subagent { workflow: slot, .. } = &mut done.body {
+        *slot = Some(Box::new(workflow()));
+    }
+    f.complete(done);
+    f.update("sub", TurnItemStatus::Cancelled, None);
+    next_work(&mut rx, |work| work.items.is_empty()).await;
+    assert_eq!(f.host.live_work(&f.thread), None);
+    // A start that comes after the end starts nothing.
+    f.start(f.item("sub", TurnItemStatus::Running));
+    until("the stored item", || f.stored("item-wf").is_some()).await;
+    let TurnItemBody::Subagent {
+        workflow: Some(run),
+        ..
+    } = f.stored("item-wf").unwrap().body
+    else {
+        panic!("no workflow stored");
+    };
+    assert_eq!((run.agents.len(), run.counts().total), (64, 90));
+    assert_eq!(f.shown(), [""; 0]);
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_end_of_the_session_ends_its_work() {
+    let f = Fixture::idle().await;
+    f.update("sub", TurnItemStatus::Running, None);
+    until("the subagent", || f.shown() == ["sub"]).await;
+    let (mut rx, _) = f.host.watch(&f.thread);
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    next_work(&mut rx, |work| work.items.is_empty() && work.total == 0).await;
+    assert_eq!(f.host.live_work(&f.thread), None);
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn quick_changes_are_sent_together_and_secrets_never() {
+    let f = Fixture::idle().await;
+    let (mut rx, _) = f.host.watch(&f.thread);
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let started = Instant::now();
+    for n in 0..200 {
+        let detail = SubagentUpdateDetail {
+            tokens: Some(n),
+            last_tool_summary: Some(format!("export TOKEN={secret}")),
+            ..Default::default()
+        };
+        f.update("sub", TurnItemStatus::Running, Some(detail));
+    }
+    let mut sent = 0;
+    let last = next_work(&mut rx, |work| {
+        sent += 1;
+        work.items[0].tokens == Some(199)
+    })
+    .await;
+    let windows = started.elapsed().as_millis() / LIVE_WORK_EVERY.as_millis();
+    assert!(sent <= windows + 2, "{sent} sends in {windows} windows");
+    let wire = serde_json::to_string(&*last).unwrap();
+    assert!(wire.contains("export") && !wire.contains(&secret), "{wire}");
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_continuation_keeps_what_triggered_it() {
+    let f = Fixture::idle().await;
+    let trigger = ContinuationTrigger {
+        task_id: "wf".into(),
+        workflow_name: Some("review".into()),
+        status: WorkflowRunStatus::Completed,
+        completed_agents: Some(4),
+        failed_agents: Some(1),
+        duration_ms: Some(9000),
+    };
+    f.emit(EngineEvent::ContinuationRequested {
+        key: "wake".into(),
+        text: "The agent continued.".into(),
+        trigger: Some(Box::new(trigger.clone())),
+    });
+    let accepted = || {
+        let lines = f.host.inner.store.read_after(&f.thread, 0).unwrap();
+        lines.into_iter().find_map(|line| match line.event {
+            LogEvent::InputAccepted(input) if input.client_request_id == "continuation:wake" => {
+                Some(input)
+            }
+            _ => None,
+        })
+    };
+    until("the continuation", || accepted().is_some()).await;
+    assert_eq!(accepted().unwrap().trigger.as_deref(), Some(&trigger));
+    f.host.shutdown().await;
+}
+
+/// An engine session that answers only for one native task.
+pub(in crate::core) struct TaskSession {
+    pub fake: FakeEngine,
+    pub thread: ThreadId,
+    /// Tasks it was asked to stop.
+    pub stops: std::sync::Mutex<Vec<String>>,
+    /// Ends the task when asked to stop it.
+    pub ends: bool,
+}
+
+impl TaskSession {
+    /// Takes the place of `f`'s engine session.
+    pub fn install(f: &Fixture, ends: bool) -> Arc<Self> {
+        let session = Arc::new(Self {
+            fake: f.fake.clone(),
+            thread: f.thread.clone(),
+            stops: Default::default(),
+            ends,
+        });
+        let mut sessions = f.host.inner.sessions.lock().unwrap();
+        sessions.get_mut(&f.thread).unwrap().1 = session.clone();
+        session
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineSession for TaskSession {
+    async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
+        TurnStartResult::Declined {
+            reason: "tasks only".into(),
+        }
+    }
+    async fn steer(&self, _: &str, _: Vec<EngineInput>) -> SteerResult {
+        SteerResult::Declined {
+            reason: "tasks only".into(),
+        }
+    }
+    async fn interrupt(&self, _: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    async fn answer_request(&self, _: &str, _: RequestAnswer) -> Result<(), EngineError> {
+        Ok(())
+    }
+    async fn shutdown(&self) {}
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.stops.lock().unwrap().push(target_id.to_owned());
+        if target_id == "broken" {
+            return Err(EngineError::Unavailable("no such task".into()));
+        }
+        if self.ends {
+            self.fake.emit(
+                &self.thread,
+                EngineEvent::SubagentUpdate {
+                    turn_id: None,
+                    subagent_id: target_id.to_owned(),
+                    status: TurnItemStatus::Cancelled,
+                    title: None,
+                    progress: None,
+                    detail: None,
+                },
+            );
+        }
+        Ok(())
+    }
+    async fn read_task_output(&self, task_id: &str) -> Result<Option<String>, EngineError> {
+        Ok((task_id == "wf").then(|| "the report".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn an_item_without_a_result_shows_the_output_the_engine_kept() {
+    let f = Fixture::idle().await;
+    f.complete(f.item("wf", TurnItemStatus::Completed));
+    f.complete(f.item("other", TurnItemStatus::Completed));
+    until("the stored items", || f.stored("item-other").is_some()).await;
+    TaskSession::install(&f, false);
+    for (item, output) in [("item-wf", Some("the report")), ("item-other", None)] {
+        let read = serde_json::json!({"type": "get_turn_item", "reqId": item, "clientRequestId": item,
+            "threadId": f.thread, "itemId": item});
+        let value = f
+            .host
+            .command(serde_json::from_value(read).unwrap())
+            .await
+            .unwrap();
+        let TurnItemBody::Subagent { result, .. } = value.turn_item.unwrap().body else {
+            panic!("not a subagent");
+        };
+        assert_eq!(result.as_deref(), output, "{item}");
+    }
+    f.host.shutdown().await;
+}

@@ -563,7 +563,7 @@ async fn continuation(handle: &mut EngineHandle) -> String {
     })
     .await;
     match events.last() {
-        Some(EngineEvent::ContinuationRequested { key, text }) => {
+        Some(EngineEvent::ContinuationRequested { key, text, .. }) => {
             assert_eq!(text, "Claude continued after background work finished.");
             key.clone()
         }

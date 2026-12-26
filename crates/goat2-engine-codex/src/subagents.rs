@@ -876,6 +876,7 @@ impl Subagents {
                     prompt: agent.prompt.clone(),
                     progress: agent.progress.clone(),
                     result: agent.result.clone(),
+                    workflow: None,
                 },
             },
         })

@@ -101,14 +101,16 @@ pub(super) async fn get_turn_item(
             .expect("sessions")
             .get(thread)
             .map(|(_, session)| Arc::clone(session));
-        if let Some(session) = session
-            && let Ok(Ok(Some(detail))) = tokio::time::timeout(
+        if let Some(session) = session {
+            let detail = tokio::time::timeout(
                 SUBAGENT_DETAIL_TIMEOUT,
                 session.read_subagent_detail(item.id.as_str()),
             )
-            .await
-        {
-            subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+            .await;
+            if let Ok(Ok(Some(detail))) = detail {
+                subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+            }
+            read_missing_output(host, session.as_ref(), &mut item).await;
         }
     }
     goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
@@ -117,6 +119,32 @@ pub(super) async fn get_turn_item(
         subagent_activity,
         ..Default::default()
     })
+}
+
+/// A finished background task whose item has no result: the output the engine kept for it.
+async fn read_missing_output(
+    host: &Host,
+    session: &dyn goat2_engine_api::EngineSession,
+    item: &mut goat2_contracts::TurnItem,
+) {
+    use goat2_contracts::TurnItemStatus::{Cancelled, Completed, Failed, Interrupted};
+    // What a running task wrote so far is no result.
+    if !matches!(item.status, Completed | Failed | Cancelled | Interrupted) {
+        return;
+    }
+    let TurnItemBody::Subagent {
+        subagent_id,
+        result: result @ None,
+        ..
+    } = &mut item.body
+    else {
+        return;
+    };
+    let read = session.read_task_output(subagent_id);
+    if let Ok(Ok(Some(output))) = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, read).await {
+        *result = Some(host.inner.secrets.approval_values().redact(&output));
+        bound_item_detail(item);
+    }
 }
 
 /// How long get_turn_item waits for a subagent transcript read.

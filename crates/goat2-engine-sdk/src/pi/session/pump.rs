@@ -283,6 +283,7 @@ pub(super) async fn pump(
                     let _ = tx.send(EngineEvent::ContinuationRequested {
                         key,
                         text: "Pi background activity".into(),
+                        trigger: None,
                     });
                     continue;
                 }

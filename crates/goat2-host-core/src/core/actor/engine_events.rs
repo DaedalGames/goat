@@ -76,18 +76,17 @@ impl Actor {
             }
             EngineEvent::ItemStarted { turn_id, mut item } => {
                 self.note_private_tool(&item);
-                if let Phase::Running(run) = &self.phase
-                    && run.turn_id == turn_id
-                {
-                    item.run_id = Some(run.run_id.clone());
+                // A native subagent can start work after the turn that started it ended.
+                if let Some(run_id) = self.run_of_started_item(&turn_id, &item) {
+                    item.run_id = Some(run_id.clone());
                     item.thread_id = self.id.clone();
-                    self.strip_google_data(&run.run_id, &mut item);
+                    self.strip_google_data(&run_id, &mut item);
                     item.redact_screen_tool();
-                    self.host.inner.mcp.cell_recovery().hydrate_started_code(
-                        &self.id,
-                        &run.run_id,
-                        &mut item,
-                    );
+                    self.host
+                        .inner
+                        .mcp
+                        .cell_recovery()
+                        .hydrate_started_code(&self.id, &run_id, &mut item);
                     redact_approval_item(&self.host, &mut item);
                     if matches!(item.body, TurnItemBody::FileChange { .. }) {
                         redact_tool_output_values(&self.host, &mut item.body);
@@ -109,6 +108,8 @@ impl Actor {
                             }
                         }
                     }
+                    self.host.clean_item_workflow(&mut item);
+                    self.note_started_work(&turn_id, &item);
                     self.host.item_started(&self.id, item);
                 }
             }
@@ -118,6 +119,11 @@ impl Actor {
                 locator,
             } => {
                 self.note_private_tool(&item);
+                if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
+                    && is_terminal(item.status.clone())
+                {
+                    self.end_live_work(subagent_id);
+                }
                 // A subagent's finished item ends its hold on its turn and on the engine, also
                 // when the item itself cannot be filed.
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
@@ -190,6 +196,7 @@ impl Actor {
                     .recover_screen_run(&self.id, &run_id, &mut item);
                 item.redact_screen_tool();
                 redact_approval_item(&self.host, &mut item);
+                self.host.clean_item_workflow(&mut item);
                 if crate::core::tool_images::output_has_inline_images(&item)
                     && let TurnItemBody::DynamicTool { output, .. } = &mut item.body
                     && let Some(raw_output) = output.take()
@@ -583,55 +590,11 @@ impl Actor {
                 turn_id,
                 subagent_id,
                 status,
-                ..
+                title,
+                progress,
+                detail,
             } => {
-                // Progress of an unfinished native subagent: not stored (PRD storage.md: no
-                // progress updates in the log). The finished subagent arrives as an item. There
-                // is no live wire frame for it yet (docs/structure/30_wire.md). A running one keeps
-                // the engine from being idle-stopped.
-                tracing::debug!(thread = %self.id, %subagent_id, "subagent progress (not stored)");
-                let running = match &self.phase {
-                    Phase::Running(run) if !run.turn_id.is_empty() => Some(run.turn_id.clone()),
-                    _ => None,
-                };
-                if is_terminal(status) {
-                    // Ended, but its finished item comes separately: keep its origin and the
-                    // idle protection until that item is recorded, or until the grace runs out.
-                    // A subagent first heard of at its end gets the same hold.
-                    let live =
-                        self.live_subagents
-                            .entry(subagent_id)
-                            .or_insert_with(|| LiveSubagent {
-                                origin: turn_id.or(running),
-                                ended: None,
-                            });
-                    live.ended.get_or_insert_with(Instant::now);
-                    if matches!(self.phase, Phase::Idle)
-                        && self.live_subagents.values().all(|s| s.ended.is_some())
-                    {
-                        self.arm_idle();
-                    }
-                } else {
-                    // The subagent's origin turn: the one an update names; for a first update
-                    // without one, the turn running now (drivers report a subagent during the
-                    // turn that started it); with no turn running it stays unknown, which
-                    // stops all eviction while it lives. A later named turn replaces it.
-                    match self.live_subagents.entry(subagent_id) {
-                        std::collections::hash_map::Entry::Occupied(mut known) => {
-                            let known = known.get_mut();
-                            known.ended = None;
-                            if turn_id.is_some() {
-                                known.origin = turn_id;
-                            }
-                        }
-                        std::collections::hash_map::Entry::Vacant(new) => {
-                            new.insert(LiveSubagent {
-                                origin: turn_id.or(running),
-                                ended: None,
-                            });
-                        }
-                    }
-                }
+                self.on_subagent_update(turn_id, subagent_id, status, title, progress, detail);
             }
             EngineEvent::SteerUpdated {
                 turn_id,
@@ -693,8 +656,8 @@ impl Actor {
                 self.on_session_request(key, item_id, kind, summary, item)
                     .await
             }
-            EngineEvent::ContinuationRequested { key, text } => {
-                self.on_continuation(key, text).await;
+            EngineEvent::ContinuationRequested { key, text, trigger } => {
+                self.on_continuation(key, text, trigger).await;
             }
             EngineEvent::ContinuationWithdrawn { key } => {
                 let withdrawn: Vec<InputId> = self

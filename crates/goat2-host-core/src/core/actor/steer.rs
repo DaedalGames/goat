@@ -612,13 +612,25 @@ impl Actor {
     /// `ContinuationRequested`: recorded like a child wake, as a quiet system input that runs
     /// through the normal queue and starts with start_continuation. A later offer replaces a
     /// pending one (cancelled while still queued).
-    pub(super) async fn on_continuation(&mut self, key: String, text: String) {
+    pub(super) async fn on_continuation(
+        &mut self,
+        key: String,
+        text: String,
+        mut trigger: Option<Box<goat2_contracts::ContinuationTrigger>>,
+    ) {
+        if let Some(trigger) = &mut trigger {
+            if let Some(name) = &mut trigger.workflow_name {
+                self.host.clean_live_text(name);
+            }
+            trigger.limit_text();
+        }
         let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&replaced);
         match self
             .accept_with(
                 NewInput {
                     mode: Some(InputMode::Followup),
+                    trigger,
                     ..NewInput::system(text, format!("{CONTINUATION_PREFIX}{key}"))
                 },
                 Vec::new(),

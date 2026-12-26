@@ -100,6 +100,7 @@ fn golden_host_frame_fixtures_all_route_without_drops() {
         "history_backfill",
         "thread_usage",
         "prompt_suggestion",
+        "thread_live_work",
         "agent_cursor",
         "appearance_updated",
         "live_view_remote_changed",

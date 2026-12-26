@@ -788,6 +788,8 @@ struct Actor {
     /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
+    /// The same work as people see it, in start order (actor/live_work.rs).
+    live_work: Vec<goat2_contracts::LiveWorkItem>,
     /// The last turn that finished as a run end, with its run: a native next-prompt suggestion
     /// names the turn after the run ended.
     last_finished_turn: Option<(String, RunId)>,
@@ -864,6 +866,7 @@ mod finish;
 mod google_purge;
 mod handle;
 mod handle_permits;
+mod live_work;
 mod permit;
 mod persistence;
 mod preparation;

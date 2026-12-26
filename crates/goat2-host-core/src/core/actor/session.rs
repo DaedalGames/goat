@@ -275,6 +275,7 @@ impl Actor {
         self.turn_runs.clear();
         self.cut_items.clear();
         self.live_subagents.clear();
+        self.clear_live_work();
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
         let preserved = std::mem::take(&mut self.preserved_signins);

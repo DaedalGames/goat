@@ -10,19 +10,22 @@
 //! the command waits for that at most [super::HostOptions::stop_agents_wait] (10 s), all targets at
 //! once, and answers `stopping` past it.
 //!
-//! A native target is fenced on the parent's active run; no driver can stop a single subagent yet
-//! (the planned `EngineSession::stop_subagent`), so a native target whose run is active answers
-//! `unsupported`. Whether the subagent belongs to this thread is the driver's answer once that
-//! capability exists: the fold only knows subagents whose items completed, so an agent missing
-//! from it may still be running and is not refused as `failed`.
+//! A native target is a subagent or workflow inside the thread's own engine session, stopped with
+//! [goat2_engine_api::EngineSession::stop_subagent]. It is fenced on the run that started it: work
+//! the host shows as running (`thread_live_work`) by that run, which may have ended, and any other
+//! by the parent's active run. The fold only knows subagents whose items completed, so one the host
+//! does not show may still be running, and whether it belongs to this thread is the driver's answer.
+//! `stopped` means the host saw the work end within the same wait. A driver without the call answers
+//! `unsupported`.
 
 use futures_util::future::join_all;
 use std::collections::{HashSet, VecDeque};
 
 const MAX_DESCENDANT_DEPTH: usize = 16;
 use goat2_contracts::{
-    LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
+    EngineDriver, LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
 };
+use goat2_engine_api::EngineError;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -52,15 +55,18 @@ pub(crate) async fn stop_agents(
                     thread_id,
                     expected_run_id,
                 } => stop_child(host, parent, thread_id, expected_run_id, deadline).await,
-                // Fenced on the parent's run; no driver has a single-subagent stop yet.
                 StopAgentTarget::Native {
-                    expected_run_id, ..
+                    driver,
+                    subagent_id,
+                    expected_run_id,
                 } => {
-                    if parent_run.as_ref() == Some(expected_run_id) {
-                        (StopAgentStatus::Unsupported, None)
-                    } else {
-                        (StopAgentStatus::NotRunning, None)
-                    }
+                    let fence = Native {
+                        driver,
+                        id: subagent_id,
+                        expected: expected_run_id,
+                        active: parent_run.as_ref(),
+                    };
+                    stop_native(host, parent, fence, deadline).await
                 }
             };
             StopAgentResult {
@@ -71,6 +77,77 @@ pub(crate) async fn stop_agents(
         }
     });
     Ok(join_all(stops).await)
+}
+
+/// A native target and what fences it.
+struct Native<'a> {
+    driver: &'a EngineDriver,
+    id: &'a str,
+    expected: &'a RunId,
+    /// The parent's active run.
+    active: Option<&'a RunId>,
+}
+
+/// Stop one native subagent or workflow of `parent`'s engine session, then wait for its end until
+/// `deadline`.
+async fn stop_native(
+    host: &Host,
+    parent: &ThreadId,
+    target: Native<'_>,
+    deadline: Instant,
+) -> (StopAgentStatus, Option<RunId>) {
+    // Subscribed before the stop, so the end of the work cannot be missed.
+    let (mut live, _) = host.watch(parent);
+    let shown = host.live_work_item(parent, target.id);
+    let run = shown
+        .as_ref()
+        .and_then(|work| work.run_id.as_ref())
+        .or(target.active);
+    if run != Some(target.expected) {
+        return (StopAgentStatus::NotRunning, None);
+    }
+    if shown
+        .as_ref()
+        .is_some_and(|work| work.driver != *target.driver)
+    {
+        return (StopAgentStatus::Failed, None);
+    }
+    let session = host
+        .inner
+        .sessions
+        .lock()
+        .expect("sessions")
+        .get(parent)
+        .map(|(_, session)| std::sync::Arc::clone(session));
+    let Some(session) = session else {
+        return (StopAgentStatus::NotRunning, None);
+    };
+    let run = Some(target.expected.clone());
+    match tokio::time::timeout_at(deadline, session.stop_subagent(target.id)).await {
+        // The engine may still act on it: the client follows the work itself.
+        Err(_) => return (StopAgentStatus::Stopping, run),
+        Ok(Err(EngineError::Unsupported(_))) => return (StopAgentStatus::Unsupported, None),
+        Ok(Err(error)) => {
+            tracing::warn!(thread = %parent, %error, "a native subagent could not be stopped");
+            return (StopAgentStatus::Failed, None);
+        }
+        Ok(Ok(())) => {}
+    }
+    // Work the host never showed has no end it could see.
+    if shown.is_none() {
+        return (StopAgentStatus::Stopping, run);
+    }
+    while host.live_work_item(parent, target.id).is_some() {
+        match tokio::time::timeout_at(deadline, live.recv()).await {
+            Err(_) | Ok(Err(RecvError::Closed)) => {
+                if host.live_work_item(parent, target.id).is_some() {
+                    return (StopAgentStatus::Stopping, run);
+                }
+            }
+            Ok(Ok(_) | Err(RecvError::Lagged(_))) => {}
+        }
+    }
+    (StopAgentStatus::Stopped, run)
 }
 
 /// A child thread target: fenced cascading interrupt on `expected` (holding its queue and stopping
@@ -226,3 +303,7 @@ async fn finished(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stop_agents_native_tests.rs"]
+mod native_tests;

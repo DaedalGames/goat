@@ -288,6 +288,7 @@ impl Inner {
                 None
             },
             progress: progress.clone(),
+            detail: None,
         });
         if subtype == "task_notification"
             && let Some(subagent) = state.async_subagents.remove(&tool_use_id)
@@ -523,6 +524,7 @@ impl Inner {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             result,
+            workflow: None,
         }
     }
 

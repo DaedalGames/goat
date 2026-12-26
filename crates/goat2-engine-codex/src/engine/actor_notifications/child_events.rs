@@ -25,6 +25,7 @@ impl Actor {
             status: projected.item.status.clone(),
             title: projected.item.title.clone(),
             progress,
+            detail: None,
         });
         let turn_id = projected.origin_turn;
         let item = Box::new(projected.item);
