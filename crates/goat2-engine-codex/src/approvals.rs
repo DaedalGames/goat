@@ -1052,7 +1052,7 @@ impl AnsweredSecrets {
 
     /// A record read from Codex without any answer.
     pub(crate) fn hide_in_value(&self, value: &mut Value) {
-        hide_value(&self.all(), value, false);
+        hide_value(&self.all(), value, Shape::Record);
     }
 
     /// An item read back from Codex without any answer.
@@ -1069,6 +1069,19 @@ fn hide_in_event(secrets: &[String], mut event: EngineEvent) -> EngineEvent {
     match &mut event {
         EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
             hide_item(secrets, item);
+            // What replaces an answer can be longer: the stored output keeps its bound.
+            if let TurnItemBody::DynamicTool {
+                output,
+                output_omitted,
+                ..
+            } = &mut item.body
+                && output.is_some()
+            {
+                *output = crate::items::kept_json(output.take());
+                if output.is_none() {
+                    *output_omitted = Some(true);
+                }
+            }
         }
         EngineEvent::RequestOpened { summary, item, .. }
         | EngineEvent::SessionRequestOpened { summary, item, .. } => {
@@ -1133,21 +1146,49 @@ fn hide_text(secrets: &[String], text: &mut String) {
     }
 }
 
-fn hide_value(secrets: &[String], value: &mut Value, free: bool) {
+/// How much of a value's own shape is known.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// An item: its members and their types are fixed.
+    Item,
+    /// A record of Codex: known members name and place it.
+    Record,
+    /// What a tool took and gave back: anything can be an answer.
+    Free,
+}
+
+fn hide_value(secrets: &[String], value: &mut Value, shape: Shape) {
     match value {
         Value::String(text) => hide_text(secrets, text),
+        Value::Number(_) | Value::Bool(_) if shape != Shape::Item => {
+            let shown = value.to_string();
+            let mut text = shown.clone();
+            hide_text(secrets, &mut text);
+            if text != shown {
+                *value = Value::String(text);
+            }
+        }
         Value::Array(values) => {
             for value in values {
-                hide_value(secrets, value, free);
+                hide_value(secrets, value, shape);
             }
         }
         Value::Object(members) => {
-            for (key, value) in members {
-                // What a tool took and gave back has members of its own.
-                let free = free || matches!(key.as_str(), "input" | "output");
-                if free || !is_structure(key) || !value.is_string() {
-                    hide_value(secrets, value, free);
+            for (mut key, mut value) in std::mem::take(members) {
+                let known = shape != Shape::Free
+                    && (is_structure(&key) || (shape == Shape::Record && key.ends_with("Index")));
+                if !known || value.is_object() || value.is_array() {
+                    let within = if matches!(key.as_str(), "input" | "output") {
+                        Shape::Free
+                    } else {
+                        shape
+                    };
+                    hide_value(secrets, &mut value, within);
                 }
+                if shape != Shape::Item && !known {
+                    hide_text(secrets, &mut key);
+                }
+                members.insert(key, value);
             }
         }
         _ => {}
@@ -1156,7 +1197,7 @@ fn hide_value(secrets: &[String], value: &mut Value, free: bool) {
 
 fn hide_item(secrets: &[String], item: &mut TurnItem) {
     let mut json = serde_json::to_value(&*item).unwrap_or_default();
-    hide_value(secrets, &mut json, false);
+    hide_value(secrets, &mut json, Shape::Item);
     match serde_json::from_value(json) {
         Ok(hidden) => *item = hidden,
         // Never the text itself: an item whose shape the answer is part of is not shown.
@@ -1274,13 +1315,41 @@ mod answered_secrets_tests {
         }
     }
 
+    /// What a tool took and gave back can hold the answer as a number or as a name.
+    #[test]
+    fn an_answer_is_hidden_in_numbers_and_names_of_free_values() {
+        let item: TurnItem = serde_json::from_value(json!({
+            "id": "tool-42", "threadId": "t", "runId": null, "providerThreadId": null,
+            "providerTurnId": "turn-42", "nativeItemRef": null, "parentItemId": null,
+            "ordinal": 42, "status": "completed", "title": null,
+            "startedAt": null, "completedAt": null, "updatedAt": "2026-12-26T00:00:42.000Z",
+            "type": "dynamic_tool", "toolName": "login",
+            "input": {"pin": 42, "42": "x", "n": [142, 7]}, "output": {"used": {"42": 42.5}}
+        }))
+        .unwrap();
+        let hidden = answered(json!("42")).hide_in_item(item.clone());
+        let mut wanted = item;
+        let TurnItemBody::DynamicTool { input, output, .. } = &mut wanted.body else {
+            unreachable!()
+        };
+        *input = json!({"pin": "[redacted]", "[redacted]": "x", "n": ["1[redacted]", 7]});
+        *output = Some(json!({"used": {"[redacted]": "[redacted].5"}}));
+        assert_eq!(hidden, wanted);
+    }
+
     #[test]
     fn a_metadata_record_keeps_its_ids_and_loses_the_answer() {
-        let mut record = json!({"turnId": "turn-42", "input": {"text": "pin42"}});
+        let mut record = json!({
+            "turnId": "turn-42", "contentIndex": 42, "pin": 42, "42": "x",
+            "input": {"text": "pin42"}
+        });
         answered(json!("42")).hide_in_value(&mut record);
         assert_eq!(
             record,
-            json!({"turnId": "turn-42", "input": {"text": "pin[redacted]"}})
+            json!({
+                "turnId": "turn-42", "contentIndex": 42, "pin": "[redacted]", "[redacted]": "x",
+                "input": {"text": "pin[redacted]"}
+            })
         );
     }
 }

@@ -44,7 +44,7 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         process_generation: 1,
         codex_thread: "thr-live".into(),
         runtime_mode: RuntimeMode::FullAccess,
-        child: None,
+        child: Default::default(),
         conn,
         inbound,
         commands: command_rx,

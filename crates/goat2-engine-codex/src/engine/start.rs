@@ -343,6 +343,7 @@ pub(super) async fn start_launched_codex(
     // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let child: SharedChild = Arc::new(tokio::sync::Mutex::new(Some(child)));
     let (force_stop, force_stop_rx) = tokio::sync::watch::channel(None);
     let answered_secrets = AnsweredSecrets::default();
     let (settings_answers, settings_answers_rx) = mpsc::unbounded_channel();
@@ -373,7 +374,7 @@ pub(super) async fn start_launched_codex(
         } else {
             spec.engine.runtime_mode.clone()
         },
-        child: Some(child),
+        child: Arc::clone(&child),
         conn: conn.clone(),
         inbound,
         commands: command_rx,
@@ -479,6 +480,7 @@ pub(super) async fn start_launched_codex(
             program: Some(program),
             ended,
             force_stop,
+            child,
             answered_secrets,
         },
         event_rx,

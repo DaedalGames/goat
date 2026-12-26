@@ -543,7 +543,7 @@ struct Actor {
     process_generation: u64,
     codex_thread: String,
     runtime_mode: RuntimeMode,
-    child: Option<ChildProcess>,
+    child: SharedChild,
     conn: Connection,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -660,6 +660,10 @@ struct Actor {
     force_stop: tokio::sync::watch::Receiver<Option<String>>,
     exited: bool,
 }
+
+/// The Codex process, taken by whoever ends it: the driver, or a forced stop while the driver is
+/// busy. Its owner keeps the lock until the process is gone, so nobody signals a reused id.
+type SharedChild = Arc<tokio::sync::Mutex<Option<ChildProcess>>>;
 
 fn file_change_key(thread_id: &str, item_id: &str) -> String {
     format!("{thread_id}\0{item_id}")

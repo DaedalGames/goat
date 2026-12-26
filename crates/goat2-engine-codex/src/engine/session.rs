@@ -88,6 +88,7 @@ pub struct CodexSession {
     /// Set by the driver as soon as it begins to end ([Actor::exit]).
     pub(super) ended: Arc<std::sync::atomic::AtomicBool>,
     pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
+    pub(super) child: SharedChild,
     pub(super) answered_secrets: AnsweredSecrets,
 }
 
@@ -578,8 +579,8 @@ impl EngineSession for CodexSession {
         }
     }
 
-    /// The driver owns the process, so it does the kill, also in the middle of an ordinary stop:
-    /// no signal can reach a process id the system has given to someone else meanwhile.
+    /// The kill is done here unless the driver is already ending the process, which the reason
+    /// below cuts short: a driver that is busy or stuck does not keep the process alive.
     async fn force_shutdown(&self, reason: &str) {
         self.ended.store(true, std::sync::atomic::Ordering::Release);
         self.force_stop.send_if_modified(|stop| {
@@ -588,7 +589,16 @@ impl EngineSession for CodexSession {
             first
         });
         self.conn.close_input();
-        let _ = tokio::time::timeout(FORCE_SHUTDOWN_LIMIT, self.commands.closed()).await;
+        let _ = tokio::time::timeout(FORCE_SHUTDOWN_LIMIT, async {
+            {
+                let mut slot = self.child.lock().await;
+                if let Some(mut child) = slot.take() {
+                    actor_timers::end_child_now(&mut child).await;
+                }
+            }
+            self.commands.closed().await;
+        })
+        .await;
     }
 }
 

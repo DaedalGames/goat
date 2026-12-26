@@ -65,7 +65,7 @@ impl Actor {
         self.ended.store(true, std::sync::atomic::Ordering::Release);
         let mut reason = "Codex exited unexpectedly (status unknown)".to_string();
         if self.force_stop.borrow().is_none()
-            && let Some(mut child) = self.child.take()
+            && let Some(mut child) = self.take_child().await
         {
             self.conn.close_input();
             let summary = self.end_child(&mut child, false).await;

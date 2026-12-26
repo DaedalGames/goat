@@ -452,10 +452,15 @@ impl Actor {
                     };
                     if let Some(path) = image_file_path {
                         let cwd = self.cwd.clone();
-                        if let Ok(Some(block)) = tokio::task::spawn_blocking(move || {
+                        let read = tokio::task::spawn_blocking(move || {
                             crate::detail::load_raster_image_block(&path, Some(&cwd))
-                        })
-                        .await
+                        });
+                        // A file on a disk that does not answer does not hold up a forced stop.
+                        let block = tokio::select! {
+                            block = read => block.ok().flatten(),
+                            Ok(_) = self.force_stop.wait_for(Option::is_some) => None,
+                        };
+                        if let Some(block) = block
                             && let goat2_contracts::TurnItemBody::DynamicTool {
                                 output,
                                 output_omitted,

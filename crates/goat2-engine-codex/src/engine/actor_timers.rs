@@ -369,13 +369,18 @@ impl Actor {
             self.emit_subagent(emit);
         }
         self.conn.close_input();
-        if let Some(mut child) = self.child.take() {
+        if let Some(mut child) = self.take_child().await {
             self.end_child(&mut child, orderly).await;
         }
         let forced = self.force_stop.borrow().clone();
         self.emit(EngineEvent::Exited {
             reason: forced.unwrap_or_else(|| reason.to_string()),
         });
+    }
+
+    /// The process, unless a forced stop took it; then it is gone once this returns.
+    pub(super) async fn take_child(&mut self) -> Option<ChildProcess> {
+        self.child.lock().await.take()
     }
 
     /// Ends the process group. A forced stop also cuts short an ordinary one that is waiting out
@@ -399,12 +404,17 @@ impl Actor {
         if let Some(summary) = ended {
             return summary;
         }
-        child.kill_group();
-        tokio::time::timeout(FORCED_END_LIMIT, child.terminate_group())
-            .await
-            .unwrap_or(crate::process::ExitSummary {
-                status: None,
-                signalled: true,
-            })
+        end_child_now(child).await
     }
+}
+
+/// Kills the process group and waits [FORCED_END_LIMIT] for it to be gone.
+pub(super) async fn end_child_now(child: &mut ChildProcess) -> crate::process::ExitSummary {
+    child.kill_group();
+    tokio::time::timeout(FORCED_END_LIMIT, child.terminate_group())
+        .await
+        .unwrap_or(crate::process::ExitSummary {
+            status: None,
+            signalled: true,
+        })
 }
