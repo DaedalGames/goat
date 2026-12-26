@@ -274,9 +274,7 @@ impl Actor {
         self.settled_signin_keys.clear();
         self.turn_runs.clear();
         self.cut_items.clear();
-        let cut_rows = self.cut_background_rows();
-        self.live_subagents.clear();
-        self.clear_live_work();
+        let cut_rows = self.end_session_live_work();
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
         closed.extend(cut_rows);

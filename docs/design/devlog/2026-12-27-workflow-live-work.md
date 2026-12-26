@@ -39,6 +39,9 @@ Baseline `7621d07a06b50c4a86d5527af3486d89383edb67`, 2026-12-27. Read from code:
 - A native stop is fenced on the run that started the work, which may have ended. `stopped` means the engine
   reported the end of the work. Work that only left the list, or that the host never heard of, answers `stopping`.
 - The engine event takes one optional `detail` struct in place of eight fields, so a driver without them names one.
+- The state of running work is in `crates/goat2-engine-api/src/native_work/`: the list, the send timing and the started
+  rows. The host core only redacts, stores and sends, and stays within its line ratchet.
+- A client drops its list at `thread_caught_up`, since the host sends none after it when nothing runs.
 - Peers do not get the frame. An older viewing host would drop the whole thread stream on it.
 - The Google disconnect purge clears a subagent's `workflow` and a continuation's `trigger` (found in this work).
 
@@ -57,7 +60,7 @@ The pull request lists commands and results for its head commit.
 - No driver fills `workflow`, `detail`, `trigger`, `stop_subagent` or `read_task_output` yet. The Claude engine lane
   owns that. Until it lands, subagents are live through the updates drivers already send, and a native stop answers
   `unsupported`.
-- No client draws the frame yet. Web lists the type as known and its store ignores it. iOS and Android have the records
+- No client draws the frame yet. The TypeScript store keeps it as `ThreadView.liveWork`. iOS and Android have the records
   (`LiveWorkHandle`, `workflow_item_view_json`) and no screen.
 - A thread shown from another machine gets no live work. Next step: the viewing host asks for the frame in its
   subscription, and only then the owning host sends it.

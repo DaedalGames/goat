@@ -741,7 +741,8 @@ impl Actor {
                 if self.append_async(events).await.is_some() {
                     self.portable_delivered = true;
                 } else {
-                    self.host.running_items_end(&self.id, &self.background_rows);
+                    self.host
+                        .running_items_end(&self.id, self.started_rows.background());
                 }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));

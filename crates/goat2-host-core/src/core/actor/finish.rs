@@ -87,7 +87,8 @@ impl Actor {
             }
         }
         combined.extend(events(self));
-        self.host.running_items_end(&self.id, &self.background_rows);
+        self.host
+            .running_items_end(&self.id, self.started_rows.background());
         self.append_async(combined).await;
         drop(fenced);
         self.stop_wait_children(run_id);
@@ -465,7 +466,8 @@ impl Actor {
         // appended (core/mod.rs StreamingText); the run's phase is already Idle, so no delta of
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
-        self.host.stream_end(&self.id, &self.background_rows);
+        self.host
+            .stream_end(&self.id, self.started_rows.background());
         self.end_turn_live_work(&run.turn_id, outcome == RunOutcome::Completed);
         let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()

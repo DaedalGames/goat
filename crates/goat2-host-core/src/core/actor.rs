@@ -789,13 +789,9 @@ struct Actor {
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
     /// The same work as people see it, in start order (actor/live_work.rs).
-    live_work: Vec<goat2_contracts::LiveWorkItem>,
-    /// Rows started after their turn ended and not completed yet. No run's end clears them for a
-    /// client, so [Actor::cut_background_rows] completes what the session leaves behind.
-    background_rows: Vec<goat2_contracts::TurnItem>,
-    /// Subagent rows started in their turn and not completed yet. Clients drop them at the run's
-    /// end, so they are completed only for work that outlives the turn and ends with the session.
-    turn_subagents: Vec<goat2_contracts::TurnItem>,
+    live_work: goat2_engine_api::native_work::NativeWorkList,
+    /// Started rows whose end the host may have to store itself.
+    started_rows: goat2_engine_api::native_work::StartedRows,
     /// The last turn that finished as a run end, with its run: a native next-prompt suggestion
     /// names the turn after the run ended.
     last_finished_turn: Option<(String, RunId)>,

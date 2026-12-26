@@ -13,12 +13,14 @@ use goat2_engine_api::{
     TurnSettings, TurnStartResult,
 };
 use tokio::sync::broadcast::Receiver;
+use tokio::time::Instant;
 
 use super::*;
 use crate::api::WsHost;
 use crate::core::test_hosts::{make_host_with, selection};
 use crate::engine::EngineEvent;
 use crate::engine::fake::{FakeEngine, FakeScript};
+use goat2_engine_api::native_work::LIVE_WORK_EVERY;
 
 pub(in crate::core) struct Fixture {
     pub host: Host,

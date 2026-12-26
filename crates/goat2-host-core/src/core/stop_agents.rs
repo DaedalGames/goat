@@ -25,11 +25,11 @@ use goat2_contracts::{
     EngineDriver, LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
 };
 use goat2_engine_api::EngineError;
+use goat2_engine_api::native_work::NativeTaskState;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use super::Host;
-use super::live_work::NativeTaskState;
 use crate::api::{CommandError, InterruptArgs, InterruptStatus, Reason, ThreadLive, command_error};
 
 /// One `stop_agents`: one result per target, in request order. A parent that does not exist
@@ -135,7 +135,10 @@ async fn stop_native(
         Ok(Ok(())) => {}
     }
     // Only a reported end counts. Work the host never heard of has none it could see.
-    while known {
+    if !known {
+        return (StopAgentStatus::Stopping, run);
+    }
+    loop {
         let last = Instant::now() >= deadline;
         match host.native_task(parent, target.id) {
             NativeTaskState::Ended => return (StopAgentStatus::Stopped, run),

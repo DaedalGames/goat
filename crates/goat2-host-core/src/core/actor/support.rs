@@ -134,6 +134,15 @@ pub(super) struct LiveSubagent {
     pub(super) ended: Option<Instant>,
 }
 
+impl LiveSubagent {
+    pub(super) fn of(turn_id: &str) -> Self {
+        Self {
+            origin: Some(turn_id.to_owned()),
+            ended: None,
+        }
+    }
+}
+
 /// A subagent status after which nothing more happens.
 pub(super) fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
     use goat2_contracts::TurnItemStatus as S;
