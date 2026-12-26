@@ -18,23 +18,36 @@ impl State {
         self.pending.remove(key)
     }
 
-    /// Whether `request` comes from an agent that outlives the running turn: one of a workflow, or
-    /// a background subagent. Claude names the agent, not whether it runs in the background.
-    fn is_from_background_agent(&self, request: &Value) -> bool {
-        let Some(agent) = request.get("agent_id").and_then(Value::as_str) else {
+    /// Whether `request` may come from an agent that outlives the running turn: one of a workflow,
+    /// or a background subagent. Claude does not say which agents run in the background, and names
+    /// none at all for an elicitation. So while such agents run, a request is the turn's only when a
+    /// call the turn made itself leads to it. The turn's end must not close one of theirs, and
+    /// Claude withdraws those it no longer waits for.
+    fn may_be_from_background_agent(&self, request: &Value) -> bool {
+        if self.active_workflows.is_empty() && self.async_subagents.is_empty() {
             return false;
-        };
-        match self.tasks.get(agent) {
-            Some(tool_use_id) => self.async_subagents.contains_key(tool_use_id),
-            // A foreground subagent always has a task, a workflow's agent has none of its own.
-            None => !self.active_workflows.is_empty(),
         }
+        let field = |key: &str| request.get(key).and_then(Value::as_str);
+        // Only the main agent leaves plan mode, and it is not named.
+        if field("agent_id").is_none() && field("tool_name") == Some("ExitPlanMode") {
+            return false;
+        }
+        let call = match field("agent_id") {
+            Some(agent) => self.tasks.get(agent).map(String::as_str),
+            None => field("tool_use_id"),
+        };
+        !call.is_some_and(|call| {
+            self.turn
+                .as_ref()
+                .is_some_and(|turn| turn.tools.contains_key(call))
+                && !self.async_subagents.contains_key(call)
+        })
     }
 
     /// None when nothing GOAT knows of can have raised the request.
     fn request_origin(&self, request: &Value) -> Option<RequestOrigin> {
         match &self.turn {
-            Some(_) if self.is_from_background_agent(request) => Some(RequestOrigin::Session),
+            Some(_) if self.may_be_from_background_agent(request) => Some(RequestOrigin::Session),
             Some(turn) => Some(RequestOrigin::Turn(turn.id.clone())),
             None => self
                 .holds_background_work()

@@ -1064,6 +1064,10 @@ fn background_requests_reach_the_person_between_turns() {
     assert!(written.try_recv().is_err(), "nothing was denied");
     // A turn that starts and ends meanwhile leaves them open.
     f.begin_turn("turn-2");
+    f.send(
+        json!({"type": "assistant", "message": {"id": "m9", "content": [
+        {"type": "tool_use", "id": "use-own", "name": "Bash", "input": {"command": "ls"}}]}}),
+    );
     ask(&f, "own", json!({}));
     f.end_turn();
     let closed: Vec<_> = f
@@ -1104,6 +1108,72 @@ fn a_background_agents_request_does_not_belong_to_the_running_turn() {
     assert!(
         matches!(&opened[1], EngineEvent::RequestOpened { key, turn_id, .. } if key == "of-front" && turn_id == "turn-1")
     );
+}
+
+/// An elicitation never names who raised it, and a tool request may not. Beside background agents only
+/// a call the turn made itself ties a request to the turn.
+#[test]
+fn a_request_nobody_is_named_for_outlives_an_unrelated_turn() {
+    let form = json!({"subtype": "elicitation", "mode": "form", "message": "Name?",
+        "requested_schema": {"properties": {"name": {"type": "string"}}}});
+    let own_call = json!({"type": "assistant", "message": {"id": "m9", "content": [
+        {"type": "tool_use", "id": "toolu_own", "name": "Bash", "input": {"command": "ls"}}]}});
+    let closed = |f: &mut Fixture| -> Vec<String> {
+        let closed = f.drain().into_iter().filter_map(|event| match event {
+            EngineEvent::RequestClosed { key } => Some(key),
+            _ => None,
+        });
+        closed.collect()
+    };
+    let mut f = Fixture::new();
+    f.launch("/t");
+    f.end_turn();
+    f.begin_turn("turn-2");
+    f.send(own_call.clone());
+    f.drain();
+    f.inner.on_control_request("form", &form);
+    ask(&f, "unnamed", json!({"tool_use_id": "toolu_elsewhere"}));
+    ask(&f, "own", json!({"tool_use_id": "toolu_own"}));
+    let opened: Vec<_> = f
+        .drain()
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::SessionRequestOpened { key, .. } => Some((key, None)),
+            EngineEvent::RequestOpened { key, turn_id, .. } => Some((key, Some(turn_id))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        vec![
+            ("form".into(), None),
+            ("unnamed".into(), None),
+            ("own".into(), Some("turn-2".into())),
+        ]
+    );
+    f.end_turn();
+    assert_eq!(closed(&mut f), vec!["own".to_owned()]);
+    let waiting: Vec<_> = {
+        let state = f.inner.state.lock().unwrap();
+        let mut keys: Vec<_> = state.pending.keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(waiting, ["form", "unnamed"]);
+    // Claude withdraws one it no longer waits for.
+    let withdrawn = json!({"type": "control_cancel_request", "request_id": "form"});
+    f.inner.on_line(0, &withdrawn.to_string());
+    assert_eq!(closed(&mut f), vec!["form".to_owned()]);
+
+    // Without background agents every request is the turn's.
+    let mut f = Fixture::new();
+    f.begin_turn("turn-1");
+    f.inner.on_control_request("form", &form);
+    ask(&f, "unnamed", json!({"tool_use_id": "toolu_elsewhere"}));
+    f.end_turn();
+    let mut ended = closed(&mut f);
+    ended.sort();
+    assert_eq!(ended, ["form", "unnamed"]);
 }
 
 #[test]
