@@ -448,6 +448,7 @@ pub(super) async fn pump(
                     }
                     if record_type == "agent_start" {
                         state.saw_activity = true;
+                        state.agent_running = true;
                         state.idle_probe = None;
                     }
                     // An output record can precede agent_start. Invalidate
@@ -482,6 +483,7 @@ pub(super) async fn pump(
                     }
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
+                        state.agent_running = false;
                         if state.pending_prompts.is_empty() && !state.abort_pending {
                             start_probe(&mut state, shared.clone(), client.clone(), tx.clone())
                                 .await;

@@ -358,6 +358,9 @@ impl EngineFactory for PiFactory {
             .filter(|_| self.profile == PiProfile::Mhc);
         let redaction_secrets =
             collect_pi_redaction_secrets(&spec, private_config.map(|file| file.path()));
+        // With the private home of the instance and the shared rules.
+        let redaction =
+            crate::event_redaction::EngineRedaction::from_spec_with(&spec, &redaction_secrets);
         launch
             .env_remove
             .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
@@ -531,11 +534,6 @@ impl EngineFactory for PiFactory {
                 .map_err(|e| EngineError::StartFailed(e.to_string()))?
                 .join(&spec.engine.cwd)
         };
-        let shown_paths = goat2_engine_api::ToolRedaction::new(
-            "",
-            spec.instance.as_ref().and_then(|t| t.home.as_deref()),
-        )
-        .with_extra_secrets(redaction_secrets.iter().map(String::as_str));
         let flags = SessionFlags::default();
         let pgid = process.pid();
         let process = Arc::new(Mutex::new(process));
@@ -558,6 +556,7 @@ impl EngineFactory for PiFactory {
             process: process.clone(),
             settled: None,
             saw_activity: false,
+            agent_running: false,
             command_candidate: false,
             start_user_pending: false,
             compacting: false,
@@ -577,6 +576,7 @@ impl EngineFactory for PiFactory {
                 spec.engine.provider_instance_id.to_string(),
             )
             .with_secrets(redaction_secrets)
+            .with_redaction(redaction.clone())
             .with_folders(cwd.clone(), home),
         }));
         tokio::spawn(pump(
@@ -595,7 +595,7 @@ impl EngineFactory for PiFactory {
             flags,
             forced: Default::default(),
             program,
-            shown_paths,
+            redaction,
             events: tx,
             next_turn: AtomicU64::new(1),
             turn_prefix: format!("pi-{}-{}", spec.host_generation, spec.process_generation),

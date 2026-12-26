@@ -385,6 +385,8 @@ struct Shared {
     process: Arc<Mutex<ChildProcess>>,
     settled: Option<Value>,
     saw_activity: bool,
+    /// The agent started and has not settled since.
+    agent_running: bool,
     command_candidate: bool,
     /// The start prompt's own user message is still to come; it must not read a queued steer.
     start_user_pending: bool,
@@ -469,8 +471,7 @@ impl Shared {
     }
     /// End the turn as failed: settle unread steers first, then report the failure.
     fn fail_turn(&mut self, turn: &str, reason: &str, tx: &mpsc::UnboundedSender<EngineEvent>) {
-        // Activity that settled before the refusal has nothing left to end.
-        if self.saw_activity && self.settled.is_none() {
+        if self.agent_running {
             self.unowned = true;
         }
         self.translator.fail(reason);
@@ -533,8 +534,7 @@ struct PiSession {
     /// Set by a forced stop: an ordinary one under way lets go of the process.
     forced: tokio::sync::watch::Sender<bool>,
     program: SpawnedProgram,
-    /// Takes the instance's private home and the session's secrets out of a path people see.
-    shown_paths: goat2_engine_api::ToolRedaction,
+    redaction: crate::event_redaction::EngineRedaction,
     events: mpsc::UnboundedSender<EngineEvent>,
     next_turn: AtomicU64,
     turn_prefix: String,

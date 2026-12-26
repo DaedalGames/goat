@@ -139,6 +139,7 @@ impl EngineSession for PiSession {
             state.idle_probe = None;
             state.settled = None;
             state.saw_activity = false;
+            state.agent_running = false;
             state.command_candidate = command_candidate;
             state.start_user_pending = compact.is_none() && !command_candidate;
             state.compacting = false;
@@ -172,9 +173,11 @@ impl EngineSession for PiSession {
                 for record in records {
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
+                        state.agent_running = false;
                     } else {
                         if record.get("type").and_then(Value::as_str) == Some("agent_start") {
                             state.saw_activity = true;
+                            state.agent_running = true;
                         }
                         for event in state.translator.translate(&record, &turn) {
                             let _ = self.events.send(event);
@@ -217,6 +220,7 @@ impl EngineSession for PiSession {
         state.turn = Some(turn.clone());
         state.last_turn = Some(turn.clone());
         state.saw_activity = true;
+        state.agent_running = true;
         state.settled = None;
         state.idle_probe = None;
         state.command_candidate = false;
@@ -227,6 +231,7 @@ impl EngineSession for PiSession {
         for record in records {
             if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                 state.settled = Some(record);
+                state.agent_running = false;
             } else {
                 for event in state.translator.translate(&record, &turn) {
                     let _ = self.events.send(event);
@@ -606,7 +611,7 @@ impl EngineSession for PiSession {
     fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
         let path = self.program.path();
         Some(goat2_engine_api::RunningProgram {
-            path: self.shown_paths.scrub_text(&path.to_string_lossy()),
+            path: self.redaction.scrub_text(&path.to_string_lossy()),
             version: self.program.version(),
         })
     }

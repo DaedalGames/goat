@@ -362,6 +362,11 @@ impl Translator {
         self.secrets = needles;
         self
     }
+    /// The session's whole redaction, where [Self::with_secrets] knows only the secrets.
+    pub(super) fn with_redaction(mut self, redaction: EngineRedaction) -> Self {
+        self.redaction = redaction;
+        self
+    }
     pub(super) fn with_folders(mut self, cwd: PathBuf, home: Option<PathBuf>) -> Self {
         self.folders = Some((cwd, home));
         self

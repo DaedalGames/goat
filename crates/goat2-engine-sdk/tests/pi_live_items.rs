@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const FULL: RuntimeMode = RuntimeMode::FullAccess;
 /// The GOAT MCP token of every spec [Host] makes.
 const TOKEN: &str = "test-token";
+const HOME: &str = "/srv/instances/private-one";
 
 async fn play(profile: PiProfile, records: &[Value]) -> (Host, EngineHandle, Vec<EngineEvent>) {
     let host = Host::new().plays("turn", records);
@@ -151,6 +152,40 @@ async fn a_running_item_shows_no_credential_the_shared_rules_know() {
     let shown = format!("{bodies:?}");
     for private in [secret, "hunter2", TOKEN] {
         assert!(!shown.contains(private), "{shown}");
+    }
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_instances_private_home_is_shown_nowhere() {
+    let host = Host::new().plays(
+        "turn",
+        &[
+            start("a", "bash", json!({"command":format!("ls {HOME}/keys")})),
+            start("sub", "subagent", json!({})),
+            end(
+                "sub",
+                "subagent",
+                json!({"details":{"results":[{"agent":"w","task":"t",
+                "messages":[{"role":"user","content":format!("read {HOME}/keys")}]}]}}),
+            ),
+            settled(),
+        ],
+    );
+    let mut spec = host.spec(FULL, &[], &[]);
+    spec.instance.as_mut().unwrap().home = Some(HOME.into());
+    let mut handle = host.factory_for(PiProfile::Pi).start(spec).await.unwrap();
+    turn(&handle, FULL).await;
+    let events = until(&mut handle, finished).await;
+    let running = format!("{:?}", started(&events)[0].body);
+    let item = completed(&events)
+        .into_iter()
+        .find(|item| matches!(item.body, TurnItemBody::Subagent { .. }))
+        .expect("a finished subagent");
+    let detail = handle.session.read_subagent_detail(item.id.as_str()).await;
+    let detail = format!("{:?}", detail.unwrap().expect("the subagent's steps"));
+    for shown in [running, detail] {
+        assert!(shown.contains("keys") && !shown.contains(HOME), "{shown}");
     }
     handle.session.shutdown().await;
 }
