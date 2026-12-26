@@ -4,7 +4,9 @@
 //! of the same work, plus subagents of the running turn that so far have only an item. Those join
 //! the first when their turn completes without them.
 
-use goat2_contracts::{LiveWorkItem, LiveWorkKind, TurnItem, TurnItemStatus, WorkflowRunStatus};
+use goat2_contracts::{
+    ItemId, LiveWorkItem, LiveWorkKind, TurnItem, TurnItemStatus, WorkflowRunStatus,
+};
 use goat2_engine_api::SubagentUpdateDetail;
 
 use super::*;
@@ -253,29 +255,56 @@ impl Actor {
                         ended: None,
                     });
             }
-            return;
+        } else {
+            let live = std::mem::take(&mut self.live_subagents);
+            self.keep_live_work(false, |work| live.contains_key(&work.task_id));
+            self.live_subagents = live;
         }
-        let live = std::mem::take(&mut self.live_subagents);
-        self.keep_live_work(false, |work| live.contains_key(&work.task_id));
-        self.live_subagents = live;
+        let started = std::mem::take(&mut self.turn_subagents);
+        self.turn_subagents = started
+            .into_iter()
+            .filter(|row| self.row_runs(row))
+            .collect();
     }
 
-    /// Remember a row a client gets outside its turn.
-    pub(super) fn note_background_row(&mut self, item: &TurnItem) {
-        if item.run_id == self.active_run_id() {
+    /// Remember a started row the session's end may have to complete.
+    pub(super) fn note_started_row(&mut self, item: &TurnItem) {
+        self.forget_started_row(&item.id);
+        let rows = if item.run_id != self.active_run_id() {
+            &mut self.background_rows
+        } else if matches!(item.body, TurnItemBody::Subagent { .. }) {
+            &mut self.turn_subagents
+        } else {
             return;
-        }
-        self.background_rows.retain(|row| row.id != item.id);
-        if self.background_rows.len() < LIVE_WORK_KEPT {
-            self.background_rows.push(item.clone());
+        };
+        if rows.len() < LIVE_WORK_KEPT {
+            rows.push(item.clone());
         }
     }
 
-    /// The session is gone: its background rows end as interrupted, a workflow with the last state
-    /// it was shown in.
+    pub(super) fn forget_started_row(&mut self, id: &ItemId) {
+        self.background_rows.retain(|row| row.id != *id);
+        self.turn_subagents.retain(|row| row.id != *id);
+    }
+
+    /// Whether the engine still works on the subagent of this row, as far as the host knows.
+    fn row_runs(&self, item: &TurnItem) -> bool {
+        matches!(&item.body, TurnItemBody::Subagent { subagent_id, .. }
+            if self.live_subagents.get(subagent_id).is_some_and(|known| known.ended.is_none()))
+    }
+
+    /// The session is gone: the rows of its work outside a turn end as interrupted, a workflow with
+    /// the last state it was shown in. The rows of the running turn are the turn's own end's.
     pub(super) fn cut_background_rows(&mut self) -> Vec<LogEvent> {
         let now = crate::util::now_rfc3339();
-        let rows = std::mem::take(&mut self.background_rows);
+        let mut rows = std::mem::take(&mut self.background_rows);
+        let active = self.active_run_id();
+        let started = std::mem::take(&mut self.turn_subagents);
+        rows.extend(
+            started
+                .into_iter()
+                .filter(|row| row.run_id != active && self.row_runs(row)),
+        );
         let cut = |mut item: TurnItem| {
             if let TurnItemBody::Subagent {
                 subagent_id,

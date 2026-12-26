@@ -76,7 +76,7 @@ impl Actor {
                 run.pause_requested = true;
                 run.stopping = true;
                 self.host.set_run_stop(&self.id, &expected, false);
-                self.host.running_items_clear(&self.id);
+                self.host.running_items_end(&self.id, &self.background_rows);
                 // Acceptance is irreversible even if the caller disconnects while the
                 // engine answers. Finish recording and holding it under the screen fence.
                 {

@@ -434,6 +434,16 @@ struct LiveThread {
     last_use: u64,
 }
 
+impl LiveThread {
+    fn keep_running_items(&mut self, keep: &[goat2_contracts::TurnItem]) {
+        let mut running = std::mem::take(&mut self.running_items);
+        self.running_items = keep
+            .iter()
+            .filter_map(|item| running.remove_entry(&item.id))
+            .collect();
+    }
+}
+
 /// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
 /// keep a tail host-wide: past it the least recently written one drops its text (its length and
 /// base stay, so later appends keep their offsets and a snapshot starts at its end).

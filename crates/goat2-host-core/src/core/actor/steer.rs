@@ -242,7 +242,7 @@ impl Actor {
     /// Interrupt the running turn; if the engine cannot, stop its process so the old turn
     /// cannot keep running, and end the run.
     pub(super) async fn interrupt_or_fence(&mut self, turn_id: &str) {
-        self.host.running_items_clear(&self.id);
+        self.host.running_items_end(&self.id, &self.background_rows);
         let ok = match &self.session {
             Some(s) => s.session.interrupt(turn_id).await.is_ok(),
             None => false,

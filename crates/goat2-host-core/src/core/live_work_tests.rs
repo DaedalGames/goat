@@ -372,6 +372,63 @@ async fn work_known_only_from_its_item_outlives_a_completed_turn() {
 }
 
 #[tokio::test]
+async fn work_kept_past_its_turn_is_stored_when_the_session_ends() {
+    let f = Fixture::running().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    f.start(f.item("reported", TurnItemStatus::Running));
+    until("the work", || f.shown().len() == 2).await;
+    f.finish().await;
+    f.update("reported", TurnItemStatus::Completed, None);
+    until("the reported end", || f.shown() == ["sub"]).await;
+    assert!(f.stored("item-sub").is_none());
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    until("the cut row", || f.stored("item-sub").is_some()).await;
+    let cut = f.stored("item-sub").unwrap();
+    assert_eq!(
+        (&cut.status, &cut.run_id),
+        (&TurnItemStatus::Interrupted, &Some(f.run.clone()))
+    );
+    // Work the engine called finished is not stored as interrupted.
+    assert!(f.stored("item-reported").is_none());
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_end_of_a_later_run_leaves_the_rows_of_work_still_running() {
+    let f = Fixture::idle().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    let mut child = f.item("child", TurnItemStatus::Running);
+    child.parent_item_id = Some(ItemId::new("item-sub"));
+    f.start(child);
+    let rows = || {
+        let mut rows: Vec<_> = f
+            .host
+            .running_items(&f.thread)
+            .iter()
+            .map(|item| item.id.as_str().to_owned())
+            .collect();
+        rows.sort();
+        rows
+    };
+    until("the rows", || rows() == ["item-child", "item-sub"]).await;
+    f.next_run("2").await;
+    let turn = f.fake.active_turn(&f.thread).unwrap();
+    f.emit(EngineEvent::ItemStarted {
+        turn_id: turn,
+        item: f.item("own", TurnItemStatus::Running),
+    });
+    until("the later run's own row", || rows().len() == 3).await;
+    f.finish().await;
+    assert_eq!(rows(), ["item-child", "item-sub"]);
+    f.complete(f.item("child", TurnItemStatus::Completed));
+    f.complete(f.item("sub", TurnItemStatus::Completed));
+    until("the end of the rows", || rows().is_empty()).await;
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_item_left_open_by_a_stopped_turn_holds_nothing() {
     let f = Fixture::running().await;
     f.start(f.item("sub", TurnItemStatus::Running));
