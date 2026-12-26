@@ -7,10 +7,10 @@ use goat2_engine_api::tagged_section::{defuse_tag, tagged_section};
 /// they end where the message begins. No other text of a prompt can carry the tag.
 const INSTRUCTIONS_TAG: &str = "goat_session_instructions";
 
-/// Whether a prompt's text is a slash command: `/name` first, ended by whitespace or the text. A path
-/// (`/Users/sam/lib.rs`) or other text that starts with a slash is a message.
+/// Whether a prompt's text is a slash command: `/name` at its very start, ended by whitespace or the
+/// text. A path (`/Users/sam/lib.rs`) or other text that starts with a slash is a message.
 fn is_slash_command(text: &str) -> bool {
-    let Some(command) = text.trim_start().strip_prefix('/') else {
+    let Some(command) = text.strip_prefix('/') else {
         return false;
     };
     let name = command
@@ -603,7 +603,8 @@ impl Shared {
     /// account as a `session/prompt` error: it asks for the sign-in and reports the account signal.
     /// Returns the turn's failure reason, and the usage limit for the settlement to report. The
     /// flavor's reading comes first; without one the failure's own words count
-    /// ([crate::usage_limit]), as only its text is known here.
+    /// ([crate::usage_limit]), as only its text is known here. The agent's own name stays out of
+    /// what GOAT says: it is as untrusted as any other text of the agent.
     fn report_hidden_failure(&self, message: String) -> (String, Option<(String, Option<String>)>) {
         const INTERNAL_ERROR: i32 = -32603;
         const UNAUTHORIZED: u16 = 401;
@@ -612,16 +613,15 @@ impl Shared {
             message,
             data: None,
         };
-        let agent = self
-            .init
-            .get()
-            .and_then(|init| init.agent_title.as_deref().or(init.agent_name.as_deref()))
-            .unwrap_or_else(|| self.flavor.driver());
         let usage_limit = self
             .flavor
             .prompt_usage_limit(&error, &self.extra_secrets)
             .or_else(|| {
-                crate::usage_limit::classify_prompt_usage_limit(agent, &error, &self.extra_secrets)
+                crate::usage_limit::classify_prompt_usage_limit(
+                    self.flavor.driver(),
+                    &error,
+                    &self.extra_secrets,
+                )
             });
         let read_sign_in = self.flavor.is_prompt_auth_error(&error);
         // Counts as a refused sign-in only where the text itself says that and nothing else.
@@ -639,7 +639,7 @@ impl Shared {
         if read_sign_in.is_some() || refused {
             let ask = read_sign_in
                 .clone()
-                .unwrap_or_else(|| format!("Sign in to {agent} to continue."));
+                .unwrap_or_else(|| "Sign in to the agent to continue.".to_owned());
             self.auth_required(None, Some(ask));
         }
         if let Some(signal) = signal {

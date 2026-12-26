@@ -614,11 +614,12 @@ async fn a_leading_path_is_a_message_and_gets_the_instructions() {
         "/2 of the tests fail",
         "/lib.rs: what is in it?",
         "//comment",
+        " /review is what I ran",
     ] {
         let sent = prompts(&[message], vec![]).await;
         assert_eq!(sent, [vec![section.to_owned(), message.to_owned()]]);
     }
-    for command in ["/review", "  /plugin:cmd arg", "/goal\nship it", "/a_b-c"] {
+    for command in ["/review", "/plugin:cmd arg", "/goal\nship it", "/a_b-c"] {
         let sent = prompts(&[command, "hello"], vec![]).await;
         assert_eq!(
             sent,
@@ -678,6 +679,13 @@ async fn hidden_failure(flavor: TestFlavor) -> (Vec<EngineEvent>, TurnOutcome) {
     result
 }
 
+/// What the mock agent calls itself: its own words, which no message about the account repeats.
+const AGENT_NAME: &str = "agent-named-by-itself";
+
+fn named_agent() -> Vec<(String, String)> {
+    vec![("GOAT_ACP_AGENT_NAME".into(), AGENT_NAME.into())]
+}
+
 fn account_codes(events: &[EngineEvent]) -> Vec<(Option<u16>, Option<AccountErrorCode>)> {
     events
         .iter()
@@ -693,9 +701,11 @@ fn account_codes(events: &[EngineEvent]) -> Vec<(Option<u16>, Option<AccountErro
 async fn a_hidden_quota_failure_reports_the_usage_limit() {
     let (events, outcome) = hidden_failure(TestFlavor {
         hidden_failure: Some("Quota exceeded, resets at 2030-01-02T03:04:05Z.".into()),
+        env: named_agent(),
         ..Default::default()
     })
     .await;
+    assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
     assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
     let limits: Vec<_> = events
         .iter()
@@ -717,9 +727,11 @@ async fn a_hidden_sign_in_failure_asks_for_the_sign_in() {
         let (events, outcome) = hidden_failure(TestFlavor {
             hidden_failure: Some(text.into()),
             reads_sign_in,
+            env: named_agent(),
             ..Default::default()
         })
         .await;
+        assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
         assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
         assert_eq!(
             events
