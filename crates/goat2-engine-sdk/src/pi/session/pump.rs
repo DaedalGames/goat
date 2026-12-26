@@ -5,7 +5,7 @@ use crate::pi::events::{Unattended, asked_questions, gate_signal, take_call_id, 
 pub(super) async fn pump(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
     mut startup: VecDeque<Inbound>,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     client: Arc<Client>,
 ) {
@@ -305,7 +305,18 @@ pub(super) async fn pump(
                 let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
                 match record_type {
                     // Nothing here reads them, and a background wake must not buffer them.
-                    "extension_event" | "background_set" | "question_updated" => continue,
+                    "extension_event" | "question_updated" => continue,
+                    // The whole set each time, empty once nothing runs past its turn any more.
+                    "background_set" => {
+                        state.background_items =
+                            record["omittedItems"].as_u64().is_some_and(|n| n > 0)
+                                || record["items"].as_array().is_some_and(|i| !i.is_empty());
+                        continue;
+                    }
+                    // Activity GOAT never took over ended by itself.
+                    "agent_settled" if state.turn.is_none() && state.wake.is_none() => {
+                        state.unowned = false;
+                    }
                     "question_resolved" => {
                         if let Some(id) = record.get("id").and_then(Value::as_str)
                             && state.requests.remove(id).is_some()

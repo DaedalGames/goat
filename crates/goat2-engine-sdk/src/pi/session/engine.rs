@@ -380,7 +380,7 @@ impl EngineSession for PiSession {
             state.abort_generation
         };
         struct AbortPendingGuard {
-            shared: Arc<Mutex<Shared>>,
+            shared: Arc<StateLock>,
             client: Arc<Client>,
             events: mpsc::UnboundedSender<EngineEvent>,
             turn_id: String,
@@ -591,26 +591,37 @@ impl EngineSession for PiSession {
         true
     }
     async fn shutdown(&self) {
-        let mut state = self.shared.lock().await;
-        // After Exited nothing more is emitted (its steers were settled before it).
-        if !state.exited {
-            if let Some((key, _)) = state.wake.take() {
-                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
-            }
-            // Settle accepted steers first: nothing will run them after shutdown.
-            state.cancel_unread(&self.events);
-        }
-        state.idle_probe = None;
-        state.pending_prompts.clear();
-        state.requests.clear();
-        state.custom.clear();
-        drop(state);
-        self.client.conn.close_input().await;
-        self.process.lock().await.shutdown().await;
+        self.stop().await;
+    }
+    async fn force_shutdown(&self, reason: &str) {
+        self.force_stop(reason).await;
+    }
+    /// True from the start of a stop, and before the Exited event of an engine that ended itself.
+    fn is_exited(&self) -> bool {
+        self.flags.exited.load(Ordering::SeqCst)
+    }
+    fn has_pending_background_work(&self) -> bool {
+        self.flags.background_busy.load(Ordering::SeqCst)
+    }
+    fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+        let path = self.program.path();
+        Some(goat2_engine_api::RunningProgram {
+            path: self.shown_paths.scrub_text(&path.to_string_lossy()),
+            version: self.program.version(),
+        })
+    }
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.program.status()
+    }
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        Ok(self.shared.lock().await.translator.subagent_detail(item_id))
     }
 }
 pub(super) async fn finish_uncertain_steer(
-    shared: &Arc<Mutex<Shared>>,
+    shared: &Arc<StateLock>,
     client: &Arc<Client>,
     tx: &mpsc::UnboundedSender<EngineEvent>,
     id: &str,
@@ -629,7 +640,7 @@ pub(super) async fn finish_uncertain_steer(
     }
 }
 pub(super) async fn wait_steer(
-    shared: &Arc<Mutex<Shared>>,
+    shared: &Arc<StateLock>,
     client: &Arc<Client>,
     tx: &mpsc::UnboundedSender<EngineEvent>,
     id: &str,

@@ -530,6 +530,7 @@ fn test_session_with_launch(
         &json!({"type":"extension_ui_request","id":"request","method":"select","title":"Pick"}),
         "turn",
     );
+    let flags = SessionFlags::default();
     let state = Shared {
         session_file: "/tmp/test".into(),
         turn: Some("turn".into()),
@@ -558,6 +559,8 @@ fn test_session_with_launch(
         goat_gate: false,
         approved_calls: HashSet::new(),
         denied: HashSet::new(),
+        background_items: false,
+        flags: flags.clone(),
         translator,
     };
     let (events, events_rx) = mpsc::unbounded_channel();
@@ -566,11 +569,16 @@ fn test_session_with_launch(
             client,
             process: child,
             pgid,
-            shared: Arc::new(Mutex::new(state)),
+            shared: Arc::new(StateLock::new(state)),
             events,
             next_turn: AtomicU64::new(1),
             turn_prefix: "test".into(),
             runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+            flags,
+            forced: Default::default(),
+            program: SpawnedProgram::new(Launch::new("node"), "node".into(), None),
+            shown_paths: Default::default(),
             preamble: Mutex::new(None),
             gate: None,
             command_lock: Mutex::new(()),
@@ -1015,7 +1023,7 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
     let child = Arc::new(Mutex::new(child));
     let (probe_tx, _) = mpsc::unbounded_channel();
     let (ack_tx, ack_rx) = oneshot::channel();
-    let shared = Arc::new(Mutex::new(Shared {
+    let shared = Arc::new(StateLock::new(Shared {
         session_file: "/tmp/test".into(),
         turn: Some("turn".into()),
         last_turn: None,
@@ -1043,6 +1051,8 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
         goat_gate: false,
         approved_calls: HashSet::new(),
         denied: HashSet::new(),
+        background_items: false,
+        flags: SessionFlags::default(),
         translator: Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
     }));
     let outcome = wait_steer(&shared, &client, &probe_tx, "steer", ack_rx, Duration::ZERO).await;

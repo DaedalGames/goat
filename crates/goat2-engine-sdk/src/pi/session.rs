@@ -36,8 +36,11 @@ mod engine;
 mod factory;
 mod image_retry;
 mod omo;
+mod program;
 mod prompt;
 mod pump;
+mod state_lock;
+mod teardown;
 mod turn_control;
 
 #[cfg(test)]
@@ -45,9 +48,11 @@ mod dialog_lifecycle_tests;
 
 pub(super) use factory::{base_launch, exit_when_idle};
 pub(super) use omo::{MODEL_SCOPE, capabilities, model_scope_missing};
+use program::SpawnedProgram;
 use prompt::*;
 use pump::*;
 pub(super) use pump::{spawn, spawn_discovery};
+use state_lock::{SessionFlags, StateGuard, StateLock};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -396,6 +401,9 @@ struct Shared {
     approved_calls: HashSet<String>,
     /// Denied prompts whose reply is still to come; it settles the prompts the denial refused.
     denied: HashSet<String>,
+    /// The engine lists work that runs past its turn (its latest background_set).
+    background_items: bool,
+    flags: SessionFlags,
     translator: Translator,
 }
 /// More approved calls than one turn has open at once.
@@ -436,6 +444,8 @@ impl Shared {
         }
         self.cancel_unread(tx);
         self.exited = true;
+        // Before the event: a message sent on reading it must not reach this session.
+        self.flags.exited.store(true, Ordering::SeqCst);
         self.pending_prompts.clear();
         self.steer_inputs.clear();
         self.idle_probe = None;
@@ -517,11 +527,18 @@ struct PiSession {
     client: Arc<Client>,
     process: Arc<Mutex<ChildProcess>>,
     pgid: u32,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
+    flags: SessionFlags,
+    /// Set by a forced stop: an ordinary one under way lets go of the process.
+    forced: tokio::sync::watch::Sender<bool>,
+    program: SpawnedProgram,
+    /// Takes the instance's private home and the session's secrets out of a path people see.
+    shown_paths: goat2_engine_api::ToolRedaction,
     events: mpsc::UnboundedSender<EngineEvent>,
     next_turn: AtomicU64,
     turn_prefix: String,
     runtime_mode: RuntimeMode,
+    interaction_mode: goat2_contracts::ProviderInteractionMode,
     preamble: Mutex<Option<String>>,
     /// P0-01.8: the gate the session was started with (its instructions carry GOAT memory);
     /// a turn start the host passes no gate for goes through it ([PiSession::start_turn_gated]).
@@ -547,8 +564,20 @@ struct PiSession {
 
 /// Collect longest-first secret needles (GOAT MCP bearer token + redactable external MCP secrets,
 /// plus bare bearer tokens >= 8 chars) to scrub from Pi events before they leave the driver.
-fn collect_pi_redaction_secrets(spec: &SessionSpec) -> Vec<String> {
+/// The path of private_config, a file only the engine should read (mhc's --mcp-config), is one of
+/// them, as given and as the system resolves it.
+fn collect_pi_redaction_secrets(
+    spec: &SessionSpec,
+    private_config: Option<&std::path::Path>,
+) -> Vec<String> {
     let mut needles = Vec::new();
+    for path in private_config
+        .into_iter()
+        .flat_map(|path| [Some(path.to_owned()), path.canonicalize().ok()])
+        .flatten()
+    {
+        needles.push(path.to_string_lossy().into_owned());
+    }
     if !spec.mcp.bearer_token.trim().is_empty() {
         needles.push(spec.mcp.bearer_token.clone());
     }
