@@ -414,6 +414,55 @@ async fn a_row_whose_end_was_reported_keeps_that_end() {
 }
 
 #[tokio::test]
+async fn a_subagent_ends_only_the_open_rows_of_its_own_run() {
+    let f = Fixture::idle().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    let child = |id: &str| {
+        let mut item = f.item(id, TurnItemStatus::Running);
+        item.parent_item_id = Some(ItemId::new("item-sub"));
+        item.body = TurnItemBody::Reasoning {
+            text: "thinking".into(),
+            streaming: true,
+        };
+        item
+    };
+    f.start(child("first"));
+    until("the row", || f.host.running_items(&f.thread).len() == 2).await;
+    f.next_run("2").await;
+    let turn = f.fake.active_turn(&f.thread).unwrap();
+    f.finish().await;
+    f.emit(EngineEvent::ItemStarted {
+        turn_id: turn,
+        item: child("later"),
+    });
+    until("the later row", || {
+        f.host.running_items(&f.thread).len() == 3
+    })
+    .await;
+    f.complete(f.item("sub", TurnItemStatus::Completed));
+    // A row that was still streaming can be stored too.
+    until("the stored child", || f.stored("item-first").is_some()).await;
+    until("the stored subagent", || f.stored("item-sub").is_some()).await;
+    assert!(f.stored("item-later").is_none());
+    // Any other row that ended this way is not stored a second time.
+    let mut late = child("first");
+    late.status = TurnItemStatus::Completed;
+    if let TurnItemBody::Reasoning { streaming, .. } = &mut late.body {
+        *streaming = false;
+    }
+    f.complete(late);
+    f.complete(f.item("next", TurnItemStatus::Completed));
+    until("the next item", || f.stored("item-next").is_some()).await;
+    assert_eq!(
+        f.stored("item-first").unwrap().status,
+        TurnItemStatus::Interrupted
+    );
+    let left = f.host.running_items(&f.thread);
+    assert_eq!((left.len(), left[0].id.as_str()), (1, "item-later"));
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn no_part_of_a_later_value_is_left_where_a_text_is_cut() {
     let f = Fixture::idle().await;
     let secret = "zq-later-registered-value-0123456789";
@@ -463,7 +512,7 @@ async fn the_end_of_a_later_run_leaves_the_rows_of_work_still_running() {
     until("the later run's own row", || rows().len() == 3).await;
     f.finish().await;
     assert_eq!(rows(), ["item-child", "item-sub"]);
-    // The end of the subagent ends the row it left open, and a late result still replaces that.
+    // The end of the subagent ends the subagent it left open, whose own result still replaces that.
     f.complete(f.item("sub", TurnItemStatus::Completed));
     until("the end of the rows", || rows().is_empty()).await;
     let status = |id: &str| f.stored(id).map(|item| item.status);

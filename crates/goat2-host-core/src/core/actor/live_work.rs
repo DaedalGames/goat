@@ -13,9 +13,10 @@ use super::*;
 
 /// Most running tasks kept for one thread. Later ones still protect the engine but are not shown.
 const LIVE_WORK_KEPT: usize = 1024;
-/// Characters kept of one text of a running task: well past what a frame shows, so a value registered
-/// later is still recognised whole where the shown part ends.
-const LIVE_TEXT_KEPT: usize = 16 * 1024;
+/// Characters kept of one text of a running task: the longest secret past the longest text a frame
+/// shows, so a value registered later is still recognised whole where the shown part ends.
+const LIVE_TEXT_KEPT: usize = goat2_contracts::workflow::WORKFLOW_PATH_MAX_CHARS
+    + goat2_contracts::secret::MAX_MANAGED_SECRET_VALUE_BYTES;
 /// UTF-16 units of a task id, as a native `stop_agents` target bounds it. Work under a longer one
 /// could not be addressed, so it is not shown.
 const TASK_ID_MAX_UTF16: usize = 256;
@@ -228,10 +229,10 @@ impl Actor {
             }
         };
         change(&mut work);
-        if let Some(workflow) = &mut work.workflow {
+        if work.workflow.is_some() {
             work.kind = LiveWorkKind::Workflow;
-            workflow.limit_lists();
         }
+        work.limit_lists();
         // Cut to its limits only as it leaves the host ([Host::outgoing_work]).
         work.for_each_text(|text| {
             if let Some((end, _)) = text.char_indices().nth(LIVE_TEXT_KEPT) {
@@ -323,22 +324,34 @@ impl Actor {
             .collect()
     }
 
-    /// Native work ended: rows it started outside a turn and never completed end too, since no
-    /// other event would. The finished item of one that still comes replaces what is stored here.
+    /// Native work of `turn_id` ended: rows it started outside the turn and never completed end too,
+    /// since no other event would. Rows of the same task in another run are left alone.
     pub(super) fn end_child_rows(
         &mut self,
+        turn_id: &str,
         task_id: &str,
         item_id: Option<&ItemId>,
     ) -> Vec<LogEvent> {
-        let (gone, kept) = std::mem::take(&mut self.background_rows)
+        let Some(run) = self.run_of_turn(turn_id) else {
+            return Vec::new();
+        };
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.background_rows)
             .into_iter()
             .partition(|row| {
-                row.parent_item_id
-                    .as_ref()
-                    .is_some_and(|parent| Some(parent) == item_id || parent.as_str() == task_id)
+                row.run_id.as_ref() == Some(&run)
+                    && row
+                        .parent_item_id
+                        .as_ref()
+                        .is_some_and(|parent| Some(parent) == item_id || parent.as_str() == task_id)
             });
         self.background_rows = kept;
-        let gone: Vec<TurnItem> = gone;
+        for row in &gone {
+            // As for a stream the run's end cut: its late item is not stored a second time. Only a
+            // native subagent may complete again under its id.
+            if !matches!(row.body, TurnItemBody::Subagent { .. }) {
+                self.cut_items.insert(row.id.clone(), turn_id.to_owned());
+            }
+        }
         gone.into_iter()
             .filter_map(|row| self.end_row(row))
             .collect()
@@ -346,15 +359,17 @@ impl Actor {
 
     /// Subagents whose finished item never came are forgotten: their rows end as the engine
     /// reported.
-    pub(super) fn end_forgotten_rows(&mut self, tasks: &[String]) {
+    pub(super) fn end_forgotten_rows(&mut self, tasks: Vec<(String, Option<String>)>) {
         let mut events = Vec::new();
-        for task in tasks {
+        for (task, turn) in &tasks {
             let of_task = |row: &TurnItem| matches!(&row.body, TurnItemBody::Subagent { subagent_id, .. } if subagent_id == task);
             self.turn_subagents.retain(|row| !of_task(row));
             let row = self.background_rows.iter().position(of_task);
             let row = row.map(|at| self.background_rows.remove(at));
             let id = row.as_ref().map(|row| row.id.clone());
-            events.extend(self.end_child_rows(task, id.as_ref()));
+            if let Some(turn) = turn {
+                events.extend(self.end_child_rows(turn, task, id.as_ref()));
+            }
             events.extend(row.and_then(|row| self.end_row(row)));
         }
         if !events.is_empty() {
@@ -367,6 +382,12 @@ impl Actor {
     fn end_row(&self, mut item: TurnItem) -> Option<LogEvent> {
         if !is_terminal(item.status.clone()) {
             item.status = TurnItemStatus::Interrupted;
+        }
+        if let TurnItemBody::AssistantMessage { streaming, .. }
+        | TurnItemBody::Reasoning { streaming, .. }
+        | TurnItemBody::ProposedPlan { streaming, .. } = &mut item.body
+        {
+            *streaming = false;
         }
         if let TurnItemBody::Subagent {
             subagent_id,

@@ -296,10 +296,27 @@ impl WorkflowRunSnapshot {
     }
 
     /// The first half of [Self::normalize]: counts, then shortens the lists. The texts stay whole,
-    /// for a host that redacts them before they are cut.
+    /// for a host that redacts them before they are cut. The ids are no such texts and are cut here.
     pub fn limit_lists(&mut self) {
         self.count_agents();
         self.limit_agents(WORKFLOW_AGENTS_MAX);
+        self.limit_ids();
+    }
+
+    /// Cuts what [Self::for_each_text] leaves out.
+    fn limit_ids(&mut self) {
+        let id = |text: &mut String| clamp(text, WORKFLOW_PATH_MAX_CHARS);
+        id(&mut self.task_id);
+        for text in [
+            &mut self.run_id,
+            &mut self.usage_limit_resets_at,
+            &mut self.resumable_run_id,
+        ] {
+            text.iter_mut().for_each(id);
+        }
+        for agent in &mut self.agents {
+            agent.agent_id.iter_mut().for_each(id);
+        }
     }
 
     /// Keeps the first `max` agents in display order. The counts stay as they are, so call it only
@@ -338,7 +355,6 @@ impl WorkflowRunSnapshot {
         let name = |text: &mut String| clamp(text, WORKFLOW_NAME_MAX_CHARS);
         let long = |text: &mut String| clamp(text, WORKFLOW_TEXT_MAX_CHARS);
         let path = |text: &mut String| clamp(text, WORKFLOW_PATH_MAX_CHARS);
-        path(&mut self.task_id);
         for text in [&mut self.workflow_name, &mut self.last_tool_name] {
             text.iter_mut().for_each(name);
         }
@@ -346,12 +362,9 @@ impl WorkflowRunSnapshot {
             text.iter_mut().for_each(long);
         }
         for text in [
-            &mut self.run_id,
-            &mut self.usage_limit_resets_at,
             &mut self.script_path,
             &mut self.transcript_dir,
             &mut self.output_file,
-            &mut self.resumable_run_id,
         ] {
             text.iter_mut().for_each(path);
         }
@@ -367,7 +380,6 @@ impl WorkflowRunSnapshot {
             for text in [&mut agent.error, &mut agent.last_tool_summary] {
                 text.iter_mut().for_each(long);
             }
-            agent.agent_id.iter_mut().for_each(path);
         }
     }
 

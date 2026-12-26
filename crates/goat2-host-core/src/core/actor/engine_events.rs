@@ -125,7 +125,7 @@ impl Actor {
                     && is_terminal(item.status.clone())
                 {
                     self.end_live_work(subagent_id);
-                    let children = self.end_child_rows(subagent_id, Some(&item.id));
+                    let children = self.end_child_rows(&turn_id, subagent_id, Some(&item.id));
                     if !children.is_empty() {
                         self.append_async(children).await;
                     }
@@ -740,11 +740,11 @@ impl Actor {
         self.live_subagents.retain(|id, s| {
             let keep = s.ended.is_none_or(|t| now.duration_since(t) < grace);
             if !keep {
-                forgotten.push(id.clone());
+                forgotten.push((id.clone(), s.origin.clone()));
             }
             keep
         });
-        self.end_forgotten_rows(&forgotten);
+        self.end_forgotten_rows(forgotten);
     }
 
     /// An accepted steer the engine later cancelled (owner 2026-11-29, a deliberate difference

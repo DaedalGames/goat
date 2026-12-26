@@ -92,8 +92,20 @@ pub struct LiveWorkItem {
 }
 
 impl LiveWorkItem {
+    /// Counts the agents and applies the bounds of lists and ids. The texts stay whole
+    /// ([WorkflowRunSnapshot::limit_lists]).
+    pub fn limit_lists(&mut self) {
+        if let Some(parent) = &mut self.parent_task_id {
+            clamp(parent, WORKFLOW_PATH_MAX_CHARS);
+        }
+        if let Some(workflow) = &mut self.workflow {
+            workflow.limit_lists();
+        }
+    }
+
     /// Applies every bound of one task.
     pub fn normalize(&mut self) {
+        self.limit_lists();
         for text in [&mut self.title, &mut self.last_tool_name] {
             text.iter_mut()
                 .for_each(|text| clamp(text, WORKFLOW_NAME_MAX_CHARS));
@@ -102,9 +114,8 @@ impl LiveWorkItem {
             text.iter_mut()
                 .for_each(|text| clamp(text, WORKFLOW_TEXT_MAX_CHARS));
         }
-        for text in [&mut self.parent_task_id, &mut self.transcript_path] {
-            text.iter_mut()
-                .for_each(|text| clamp(text, WORKFLOW_PATH_MAX_CHARS));
+        if let Some(path) = &mut self.transcript_path {
+            clamp(path, WORKFLOW_PATH_MAX_CHARS);
         }
         if let Some(workflow) = &mut self.workflow {
             workflow.normalize();
