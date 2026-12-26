@@ -86,18 +86,10 @@ impl Shared {
             // folder, added workspace folders (`policy.extra_roots`), this session's attachments,
             // and host-resolved read-only skill roots.
             "fs/read_text_file" => {
-                let (cwd, extra_roots) = {
-                    let policy = self.policy.lock().expect("policy");
-                    (
-                        policy.cwd.clone(),
-                        policy
-                            .extra_roots
-                            .iter()
-                            .filter(|r| !r.trim().is_empty())
-                            .map(PathBuf::from)
-                            .collect::<Vec<_>>(),
-                    )
-                };
+                let policy = self.policy_now();
+                let cwd = policy.cwd;
+                let extra_roots: Vec<PathBuf> =
+                    policy.extra_roots.into_iter().map(PathBuf::from).collect();
                 let attachments = self.attachment_files.lock().expect("attachments").clone();
                 let readable_roots =
                     readable_roots_for_client_read(&attachments, &self.skill_read_roots);
@@ -317,6 +309,16 @@ impl Shared {
             })
     }
 
+    /// The session's policy with the added folders that are still the ones resolved at its start: one
+    /// whose path has since become a link (or lies behind one) leads elsewhere, and gives nothing.
+    fn policy_now(&self) -> RuntimePolicy {
+        let mut policy = self.policy.lock().expect("policy").clone();
+        policy.extra_roots.retain(|root| {
+            std::fs::canonicalize(root).is_ok_and(|now| now == std::path::Path::new(root))
+        });
+        policy
+    }
+
     pub(super) fn on_permission(&self, params: Value, responder: ValueResponder) {
         let options: Vec<Value> = self.flavor.answerable_permission_options(
             params
@@ -363,7 +365,7 @@ impl Shared {
                 return;
             }
         }
-        let policy = self.policy.lock().expect("policy").clone();
+        let policy = self.policy_now();
         let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         // P2-B: which tool this approval is for, from the request, the driver's raw record of the
         // call's updates and the tracked (normalized) call. Resolved before any policy can allow
@@ -739,7 +741,16 @@ impl Shared {
                     opened_mutation_seq: presentation.opened_mutation_seq,
                 })
             } else {
-                None
+                // Names no call, so there is nothing to compare: it only keeps that a subagent asked
+                // between turns ([Self::resolve_permission_answer]).
+                background.is_some().then(|| PendingCommand {
+                    session: call_session.clone(),
+                    call_id: String::new(),
+                    expected_digest: None,
+                    recorded: false,
+                    was_dropped_for_size: false,
+                    opened_mutation_seq: 0,
+                })
             };
             let item = self.request_item(
                 &mut state,
@@ -933,11 +944,12 @@ impl Shared {
             None
         };
         // A subagent of an earlier turn asked: its answer says nothing about the turn running now.
-        let of_earlier_turn = identity
-            .map(|shown| shown.session.as_str())
-            .or(shown_command.map(|shown| shown.session.as_str()))
-            .and_then(|session| self.running_subagent_turn(state, session))
-            .is_some_and(|owner| state.turn.as_ref().is_some_and(|t| t.turn_id != owner));
+        let of_earlier_turn = shown_command.is_some_and(|shown| shown.call_id.is_empty())
+            || identity
+                .map(|shown| shown.session.as_str())
+                .or(shown_command.map(|shown| shown.session.as_str()))
+                .and_then(|session| self.running_subagent_turn(state, session))
+                .is_some_and(|owner| state.turn.as_ref().is_some_and(|t| t.turn_id != owner));
         if let Some(turn) = state.turn.as_mut() {
             if of_earlier_turn {
                 if let Some(reason) = refusal {
@@ -1030,5 +1042,91 @@ pub(super) fn text_generation_request_reply(method: &str) -> Option<Value> {
             Some(json!({ "action": { "action": "decline" } }))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{active_turn, test_responder, test_shared};
+    use super::*;
+    use crate::flavor::SubagentUpdate;
+
+    /// The person answers a background subagent's request while a later turn runs: that turn did
+    /// nothing they declined, whatever the request was for.
+    #[tokio::test]
+    async fn an_answer_to_a_background_request_leaves_a_later_turn_alone() {
+        for (kind, input) in [
+            ("edit", json!({"path": "/w/a.rs"})),
+            ("execute", json!({"command": "make"})),
+        ] {
+            let (shared, mut events) = test_shared();
+            shared.policy.lock().unwrap().runtime_mode =
+                goat2_contracts::RuntimeMode::ApprovalRequired;
+            let turn = |counter| turn_id_of(&shared.session_id(), &shared.launch_nonce, counter);
+            {
+                let mut guard = shared.state();
+                let state = &mut *guard;
+                state.turn_counter = 1;
+                state.subagents.set_session("sess-1");
+                let mut first = active_turn(1, "go");
+                first.turn_id = turn(1);
+                let launch = SubagentUpdate {
+                    native_task_id: "task-1".into(),
+                    child_session_id: Some("child-1".into()),
+                    prompt: "look around".into(),
+                    title: None,
+                    model: None,
+                    status: TurnItemStatus::Running,
+                    result: None,
+                };
+                let mut owner = Some(TurnRef {
+                    turn_id: &first.turn_id,
+                    projector: &mut first.projector,
+                });
+                let flavor = Arc::clone(&shared.flavor);
+                state
+                    .subagents
+                    .apply(flavor.as_ref(), launch, &mut owner, &mut Vec::new());
+            }
+            let params = json!({
+                "sessionId": "child-1",
+                "toolCall": {"toolCallId": "c-1", "title": "Change it", "kind": kind,
+                    "rawInput": input},
+                "options": [
+                    {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+                ]
+            });
+            let (responder, _lines) =
+                test_responder("session/request_permission", params.clone()).await;
+            shared.on_permission(params, responder);
+            let key = loop {
+                match events.try_recv().expect("the request is opened") {
+                    EngineEvent::SessionRequestOpened { key, .. } => break key,
+                    _ => continue,
+                }
+            };
+            {
+                let mut state = shared.state();
+                state.turn_counter = 2;
+                let mut later = active_turn(1, "next");
+                later.turn_id = turn(2);
+                state.turn = Some(later);
+            }
+            let session = AcpSession {
+                shared: Arc::clone(&shared),
+            };
+            let decline = RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            };
+            session.answer_request(&key, decline).await.unwrap();
+            let state = shared.state();
+            assert!(
+                state.turn.as_ref().unwrap().permission_decline.is_none(),
+                "{kind}"
+            );
+        }
     }
 }

@@ -16,8 +16,10 @@ use super::{ToolItemType, ToolState, item_type_for_kind};
 use crate::wire::text_field;
 
 /// The start of the id [super::TurnProjector] gives the tool state of a context compaction (v1
-/// `acp-compaction:<id>`, runtimeModel.ts:1459). Its name is the driver.
-pub(super) const COMPACTION_TOOL_PREFIX: &str = "acp-compaction:";
+/// `acp-compaction:<id>`, runtimeModel.ts:1459). Its name is the driver. An agent's own ids are
+/// trimmed ([text_field]), so the leading space keeps every tool call of an agent from being taken
+/// for one, and from skipping the rules for tool output that way.
+pub(super) const COMPACTION_TOOL_PREFIX: &str = " acp-compaction:";
 
 /// The finished body for a tool call. It carries the tool's final output as reported (owner
 /// 2026-12-01: the store keeps it in a blob); [TurnProjector](super::TurnProjector) redacts it and

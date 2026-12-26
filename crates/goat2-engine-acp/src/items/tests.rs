@@ -2509,6 +2509,90 @@ fn a_compaction_summary_has_no_session_secrets() {
     assert!(!shown.contains("0123456789abcdef"), "{shown}");
 }
 
+/// The ids of the driver's own states mean nothing on an agent's tool call: its output goes through
+/// the same redaction as any other, whether or not such a state exists.
+#[test]
+fn a_tool_call_named_like_a_compaction_or_terminal_is_an_ordinary_tool() {
+    let token = "goat-mcp-token-0123456789abcdef";
+    for known in [false, true] {
+        for id in ["acp-compaction:c1", "acp-agent-terminal:t1"] {
+            let mut p = projector().with_redaction(Arc::new(
+                crate::tool_redaction::ToolRedaction::new(token, None),
+            ));
+            let mut out = Vec::new();
+            if known {
+                p.apply(&json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "Kept."}}), &mut out);
+                p.apply(&terminal_chunk("t1", b"printed"), &mut out);
+            }
+            for fields in [json!({"kind": "execute"}), json!({})] {
+                let mut update = json!({"sessionUpdate": "tool_call", "toolCallId": id, "status": "completed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": format!("the key is {token}")}}]});
+                if let Some(kind) = fields.get("kind") {
+                    update["kind"] = kind.clone();
+                }
+                p.apply(&update, &mut out);
+            }
+            p.finish(TurnItemStatus::Completed, &mut out);
+            let shown = format!("{out:?}");
+            assert!(!shown.contains(token), "{id} known={known}: {shown}");
+            let compactions: Vec<_> = finished(&out)
+                .into_iter()
+                .filter(|item| matches!(item.body, TurnItemBody::Compaction { .. }))
+                .collect();
+            assert_eq!(compactions.len(), usize::from(known), "{id}: {shown}");
+            assert!(
+                compactions.iter().all(|item| matches!(&item.body, TurnItemBody::Compaction { summary: Some(s), .. } if s == "Kept.")),
+                "{id}: {shown}"
+            );
+        }
+    }
+}
+
+/// What an agent streams into the driver's own states is bounded while it arrives.
+#[test]
+fn compaction_and_terminal_text_is_bounded_while_it_arrives() {
+    let mut p = projector().with_output_read_max_bytes(64);
+    let mut out = Vec::new();
+    for _ in 0..200 {
+        p.apply(&json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "0123456789"}}), &mut out);
+        p.apply(&terminal_chunk("t1", b"0123456789"), &mut out);
+    }
+    let held = format!("{p:?}").matches("0123456789").count();
+    assert!(held <= 16, "{held} chunks are held");
+    for id in 0..2_000 {
+        p.apply(&terminal_chunk(&format!("many-{id}"), b"x"), &mut out);
+    }
+    let terminals = format!("{p:?}").matches("many-").count();
+    assert!(terminals < 1_500, "{terminals} mentions of terminals");
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let summary = finished(&out)
+        .into_iter()
+        .find_map(|item| match &item.body {
+            TurnItemBody::Compaction { summary, .. } => Some(summary.clone()),
+            _ => None,
+        });
+    assert_eq!(summary, Some(None), "left out, never cut");
+}
+
+/// Output that arrives after its command finished is not lost: it is a row of its own.
+#[test]
+fn terminal_output_after_its_command_finished_is_shown() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&terminal_chunk("t1", b"early"), &mut out);
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "completed", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}]}), &mut out);
+    p.apply(&terminal_chunk("t1", b"late"), &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let outputs: Vec<_> = finished(&out)
+        .into_iter()
+        .map(|item| match &item.body {
+            TurnItemBody::CommandExecution { output, .. } => output.clone().unwrap_or_default(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(outputs, ["early", "late"]);
+}
+
 fn terminal_chunk(id: &str, bytes: &[u8]) -> Value {
     use base64::Engine as _;
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);

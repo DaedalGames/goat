@@ -16,8 +16,11 @@ use crate::policy::{changed_paths_of_tool_call, merge_changed_paths};
 use crate::wire::{str_field, text_field};
 
 /// The id of the tool state that holds what an agent's terminal printed
-/// ([TurnProjector::terminal_output]). It is never a tool call of the agent.
-const TERMINAL_TOOL_PREFIX: &str = "acp-agent-terminal:";
+/// ([TurnProjector::terminal_output]). It is never a tool call of the agent, whose ids do not start
+/// with a space ([COMPACTION_TOOL_PREFIX]).
+const TERMINAL_TOOL_PREFIX: &str = " acp-agent-terminal:";
+/// The terminals of an agent one turn keeps the output of. That of any further one is not shown.
+const MAX_AGENT_TERMINALS: usize = 256;
 
 impl TurnProjector {
     /// Apply one normalized `update` object.
@@ -400,20 +403,31 @@ impl TurnProjector {
                 self.tools.len() - 1
             }
         };
+        let room = self.output_room();
         let state = &mut self.tools[index];
         if chunk {
-            if let Some(text) = content_text(update.get("content")) {
-                put_tool_output(state, &text, true);
+            if let Some(text) = content_text(update.get("content"))
+                && state.raw_input.is_none()
+            {
+                if text.len() <= room {
+                    put_tool_output(state, &text, true);
+                } else {
+                    leave_summary_out(state);
+                }
             }
             return self.start_tool(index, out);
         }
         // An omitted field is unchanged and null clears it.
         match update.get("summary") {
             None => {}
-            summary => match content_text(summary) {
-                Some(text) => put_tool_output(state, &text, false),
-                None => state.content = None,
-            },
+            summary => {
+                state.raw_input = None;
+                match content_text(summary) {
+                    Some(text) if text.len() <= room => put_tool_output(state, &text, false),
+                    Some(_) => leave_summary_out(state),
+                    None => state.content = None,
+                }
+            }
         }
         if let Some(error) = update.get("error") {
             state.raw_output = Some(error.clone()).filter(Value::is_string);
@@ -430,9 +444,29 @@ impl TurnProjector {
             self.tools[index].status = str_field(update, "status").map(str::to_owned);
         }
         self.write_tool(index, Some(ended), out);
+        self.tools[index].content = None;
         if !self.tools[index].is_terminal() {
             self.tools[index].status = Some("failed".into());
         }
+    }
+
+    /// How much more text the compactions and terminals of this turn may hold together until it is
+    /// written.
+    fn output_room(&self) -> usize {
+        let held: usize = self
+            .tools
+            .iter()
+            .map(|state| {
+                if state.tool_call_id.starts_with(TERMINAL_TOOL_PREFIX) {
+                    (state.raw_output.as_ref().and_then(Value::as_str)).map_or(0, str::len)
+                } else if state.tool_call_id.starts_with(COMPACTION_TOOL_PREFIX) {
+                    tool_output_text(state).map_or(0, |text| text.len())
+                } else {
+                    0
+                }
+            })
+            .sum();
+        self.output_read_max_bytes.saturating_sub(held)
     }
 
     /// Before a compaction is written: its text (the error of a `failed` one, else the summary) as
@@ -461,14 +495,24 @@ impl TurnProjector {
     /// base64 bytes an agent's own terminal printed. They are kept in a finished tool state of the
     /// terminal (`rawOutput` the text, `rawInput` the bytes of a character still incomplete), which
     /// holds no turn open, and become the output of the tool that shows the terminal
-    /// ([Self::show_terminal_output]) or a row of their own when none does.
+    /// ([Self::show_terminal_output]) or a row of their own when none does, or when that tool was
+    /// written before. Over [Self::output_room] they are left out as a whole (`rawOutput` null).
     fn terminal_output(&mut self, terminal: &str, data: &str) {
         use base64::Engine as _;
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
             return;
         };
-        let bound = self.output_read_max_bytes;
-        let state = self.terminal_state(terminal);
+        let Some(index) = self.terminal_state(terminal) else {
+            return;
+        };
+        if (self.tools[index].name.as_ref()).is_some_and(|tool| self.written_tools.contains(tool)) {
+            self.tools[index].name = None;
+        }
+        let room = self.output_room();
+        let state = &mut self.tools[index];
+        let Some(Value::String(text)) = &mut state.raw_output else {
+            return;
+        };
         let mut pending: Vec<u8> = state
             .raw_input
             .take()
@@ -476,40 +520,49 @@ impl TurnProjector {
             .unwrap_or_default();
         pending.extend(bytes);
         let rest = pending.split_off(complete_utf8_len(&pending));
-        state.raw_input = (!rest.is_empty()).then(|| json!(rest));
-        // One chunk over the bound already leaves the whole output out ([Self::scrubbed_body]).
-        if let Some(Value::String(text)) = &mut state.raw_output
-            && text.len() <= bound
-        {
-            text.push_str(&String::from_utf8_lossy(&pending));
+        let printed = String::from_utf8_lossy(&pending);
+        if printed.len() <= room {
+            text.push_str(&printed);
+            state.raw_input = (!rest.is_empty()).then(|| json!(rest));
+        } else {
+            state.raw_output = Some(Value::Null);
         }
     }
 
     /// The state of an agent's terminal, made on first sight. It counts as written, so it is no row
-    /// unless [Self::show_terminal_output] makes it one.
-    fn terminal_state(&mut self, terminal: &str) -> &mut ToolState {
+    /// unless [Self::show_terminal_output] makes it one. None over [MAX_AGENT_TERMINALS].
+    fn terminal_state(&mut self, terminal: &str) -> Option<usize> {
         let id = format!("{TERMINAL_TOOL_PREFIX}{terminal}");
-        let index = match self.tools.iter().position(|t| t.tool_call_id == id) {
-            Some(index) => index,
-            None => {
-                self.written_tools.push(id.clone());
-                self.tools.push(ToolState {
-                    tool_call_id: id,
-                    status: Some("completed".into()),
-                    raw_output: Some(json!("")),
-                    started_ms: now_ms(),
-                    ..ToolState::default()
-                });
-                self.tools.len() - 1
-            }
-        };
-        &mut self.tools[index]
+        if let Some(index) = self.tools.iter().position(|t| t.tool_call_id == id) {
+            return Some(index);
+        }
+        let known = (self.tools.iter())
+            .filter(|state| state.tool_call_id.starts_with(TERMINAL_TOOL_PREFIX))
+            .count();
+        if known >= MAX_AGENT_TERMINALS {
+            return None;
+        }
+        self.written_tools.push(id.clone());
+        self.tools.push(ToolState {
+            tool_call_id: id,
+            status: Some("completed".into()),
+            raw_output: Some(json!("")),
+            started_ms: now_ms(),
+            ..ToolState::default()
+        });
+        Some(self.tools.len() - 1)
     }
 
-    /// Remember that `tool` shows these terminals, so their output is no row of its own.
+    /// Remember that `tool` shows these terminals, so their output is no row of its own. A tool
+    /// already written shows nothing more.
     fn link_terminals(&mut self, tool: &ToolState) {
+        if self.written_tools.contains(&tool.tool_call_id) {
+            return;
+        }
         for terminal in shown_terminals(tool) {
-            self.terminal_state(&terminal).name = Some(tool.tool_call_id.clone());
+            if let Some(index) = self.terminal_state(&terminal) {
+                self.tools[index].name = Some(tool.tool_call_id.clone());
+            }
         }
     }
 
@@ -520,17 +573,9 @@ impl TurnProjector {
         let Some(index) = self.tools.iter().position(|t| t.tool_call_id == id) else {
             return;
         };
-        let text = |state: &ToolState| {
-            state
-                .raw_output
-                .as_ref()
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-        };
         if id.starts_with(TERMINAL_TOOL_PREFIX) {
             let state = &mut self.tools[index];
-            if state.name.is_none() && text(state).is_some() {
+            if state.name.is_none() && state.raw_output != Some(json!("")) {
                 state.kind = Some("execute".into());
                 state.title = Some("Terminal".into());
                 state.status = None;
@@ -542,17 +587,39 @@ impl TurnProjector {
             return;
         }
         for terminal in shown_terminals(&self.tools[index]) {
-            let printed = text(self.terminal_state(&terminal));
-            // An entry of its own, so it stays apart from text the agent put there itself.
-            if let Some(printed) = printed
-                && let Some(Value::Array(content)) = &mut self.tools[index].content
-            {
-                content
-                    .push(json!({"type": "content", "content": {"type": "text", "text": printed}}));
-                self.tools[index].output_put = true;
+            // Taken: what the terminal prints from now on is not part of this tool's row.
+            let printed = self
+                .terminal_state(&terminal)
+                .and_then(|state| self.tools[state].raw_output.replace(json!("")));
+            let tool = &mut self.tools[index];
+            let Some(Value::Array(content)) = &mut tool.content else {
+                return;
+            };
+            match printed {
+                // An entry of its own, so it stays apart from text the agent put there itself.
+                Some(Value::String(text)) if !text.is_empty() => {
+                    content.push(
+                        json!({"type": "content", "content": {"type": "text", "text": text}}),
+                    );
+                    tool.output_put = true;
+                }
+                Some(Value::Null) => {
+                    content.retain(|entry| str_field(entry, "type") != Some("content"));
+                    tool.output_put = false;
+                    tool.raw_output.get_or_insert(Value::Null);
+                    return;
+                }
+                _ => {}
             }
         }
     }
+}
+
+/// A compaction whose summary is over the bound shows none, never a part: a set `rawInput` keeps
+/// later chunks out until the agent replaces the summary.
+fn leave_summary_out(state: &mut ToolState) {
+    state.content = None;
+    state.raw_input = Some(Value::Null);
 }
 
 /// The terminals a tool's content shows, each once.

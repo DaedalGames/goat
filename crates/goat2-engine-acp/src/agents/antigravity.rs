@@ -790,6 +790,11 @@ mod tests {
         install(&second, "echo 'agy, some build'");
         assert!(!passes(), "an unknown version may refuse it");
         install(&second, "echo 'cannot start' >&2; exit 1");
+        assert!(
+            !passes(),
+            "one that fails to say its version may still start"
+        );
+        crate::test_script::write_script(&second, "#!/nonexistent/interpreter\n");
         assert!(passes(), "an agy that cannot run is never the one started");
         install(&first, "exit 1");
         assert!(!passes(), "no agy is known to take it");

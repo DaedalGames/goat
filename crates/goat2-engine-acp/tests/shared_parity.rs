@@ -333,16 +333,8 @@ async fn auto_accept_edits_covers_additional_folders_but_not_links_out_of_them()
         .join("\n"),
     )
     .unwrap();
-    // The mock advertises no additional folders: an agent that is told by its launch.
-    let wrapper = dir.path().join("agent");
-    write_script(
-        &wrapper,
-        &format!(
-            "#!/bin/sh\n'{MOCK}' | while IFS= read -r line; do printf '%s\\n' \"$line\" | sed 's/\"sessionCapabilities\":{{/\"sessionCapabilities\":{{\"additionalDirectories\":{{}}/'; done\n"
-        ),
-    );
     let flavor = TestFlavor {
-        program: Some(wrapper),
+        program: Some(advertising_agent(dir.path())),
         env: vec![("GOAT_ACP_SCRIPT".into(), steps.display().to_string())],
         ..Default::default()
     };
@@ -376,6 +368,77 @@ async fn auto_accept_edits_covers_additional_folders_but_not_links_out_of_them()
     handle.session.shutdown().await;
     assert_eq!(asked.len(), 1, "only the edit that leaves the folder asks");
     assert!(format!("{asked:?}").contains("escape"), "{asked:?}");
+}
+
+/// A granted folder that is replaced by a link while the session runs does not take the grant along.
+#[tokio::test]
+async fn auto_accept_edits_ends_for_a_folder_replaced_by_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let [cwd, extra, outside] = ["cwd", "extra", "outside"].map(|name| {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let go = root.join("go");
+    let edit = |id: &str| {
+        json!({"request": "session/request_permission", "params": {
+        "sessionId": "$SESSION",
+        "toolCall": {"toolCallId": id, "title": id, "kind": "edit",
+            "locations": [{"path": extra.join("a.rs").display().to_string()}]},
+        "options": [
+            {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+        ]}})
+    };
+    let steps = root.join("steps.jsonl");
+    let body = [
+        edit("before"),
+        json!({"waitFor": go.display().to_string()}),
+        edit("after"),
+    ];
+    std::fs::write(&steps, body.map(|step| step.to_string()).join("\n")).unwrap();
+    let flavor = TestFlavor {
+        program: Some(advertising_agent(&root)),
+        env: vec![("GOAT_ACP_SCRIPT".into(), steps.display().to_string())],
+        ..Default::default()
+    };
+    let mode = RuntimeMode::AutoAcceptEdits;
+    let mut handle = try_start(flavor, spec(&cwd, mode.clone(), &[&extra]))
+        .await
+        .expect("start");
+    send(&handle, "go", mode).await;
+    // The first edit is answered without asking, and the mock echoes that answer.
+    loop {
+        match next(&mut handle).await {
+            EngineEvent::TextDelta { text, .. } if text.contains("\"yes\"") => break,
+            EngineEvent::RequestOpened { .. } => panic!("an edit in the folder asks"),
+            _ => {}
+        }
+    }
+    std::fs::remove_dir(&extra).unwrap();
+    std::os::unix::fs::symlink(&outside, &extra).unwrap();
+    std::fs::write(&go, "").unwrap();
+    loop {
+        match next(&mut handle).await {
+            EngineEvent::RequestOpened { .. } => break,
+            EngineEvent::TurnFinished { .. } => panic!("the edit through the link did not ask"),
+            _ => {}
+        }
+    }
+    handle.session.shutdown().await;
+}
+
+/// The mock agent, advertising that it takes additional folders.
+fn advertising_agent(dir: &Path) -> PathBuf {
+    let wrapper = dir.join("agent");
+    write_script(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\n'{MOCK}' | while IFS= read -r line; do printf '%s\\n' \"$line\" | sed 's/\"sessionCapabilities\":{{/\"sessionCapabilities\":{{\"additionalDirectories\":{{}}/'; done\n"
+        ),
+    );
+    wrapper
 }
 
 /// Plays a turn that starts a background subagent and ends, then a permission request from
@@ -549,7 +612,7 @@ async fn a_leading_path_is_a_message_and_gets_the_instructions() {
         "/etc/hosts",
         "/ is full",
         "/2 of the tests fail",
-        "/src: what is in it?/",
+        "/lib.rs: what is in it?",
         "//comment",
     ] {
         let sent = prompts(&[message], vec![]).await;

@@ -35,9 +35,9 @@ static CLI_VERSIONS: Mutex<VecDeque<KnownCli>> = Mutex::new(VecDeque::new());
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliVersion {
     Known(String),
-    /// It runs, and said no version (in time).
+    /// It said no version (in time). It may still run otherwise, also when this ended with an error.
     Unknown,
-    /// It cannot run: it did not start, or ended with an error.
+    /// It cannot run: it did not start.
     Broken,
 }
 
@@ -108,7 +108,7 @@ fn cli_version(executable: &Path, env: &BTreeMap<String, String>) -> CliVersion 
                 .map_or(CliVersion::Unknown, CliVersion::Known),
             None,
         ),
-        Some(Ok(Some(_))) => (CliVersion::Broken, None),
+        Some(Ok(Some(_))) => (CliVersion::Unknown, None),
         // Whether it starts can change without its file (a missing interpreter): ask again.
         Some(Err(CliError::Spawn(_) | CliError::CommandNotFound)) => return CliVersion::Broken,
         _ => (
