@@ -213,10 +213,18 @@ impl NativeWork {
         now: &str,
     ) -> Ends {
         self.rows.forget(&item.id);
-        match task_of(item).filter(|_| is_terminal(&item.status)) {
-            Some(task) => self.end_task(Some((turn_id, run)), task, Some(&item.id), now),
-            None => Ends::default(),
+        let Some(task) = task_of(item).filter(|_| is_terminal(&item.status)) else {
+            return Ends::default();
+        };
+        // Clients got such a row as running, so it ends as the item did.
+        let mut others = run.map_or(Vec::new(), |run| self.rows.take_other_rows(run, task));
+        for row in &mut others {
+            row.status = item.status.clone();
+            self.settle(row, now);
         }
+        let mut ends = self.end_task(Some((turn_id, run)), task, Some(&item.id), now);
+        ends.rows.append(&mut others);
+        ends
     }
 
     fn end_task(
@@ -294,10 +302,9 @@ impl NativeWork {
         changed
     }
 
-    /// The session is gone, and its work with it. Rows of the `active` run are its own end's.
-    pub fn end_session(&mut self, active: Option<&RunId>, now: &str) -> Ends {
-        let held = &self.held;
-        let mut rows = (self.rows).end_session(active, |task| held.contains_key(task));
+    /// The session is gone, and its work with it, also that of a turn that still ran.
+    pub fn end_session(&mut self, now: &str) -> Ends {
+        let mut rows = self.rows.end_session();
         for row in &mut rows {
             self.settle(row, now);
         }

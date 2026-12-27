@@ -105,9 +105,7 @@ impl Actor {
     }
 
     pub(super) fn end_session_live_work(&mut self) -> Vec<LogEvent> {
-        let active = self.active_run_id();
-        let now = crate::util::now_rfc3339();
-        let ends = self.native.end_session(active.as_ref(), &now);
+        let ends = self.native.end_session(&crate::util::now_rfc3339());
         self.settle_ends(ends)
     }
 

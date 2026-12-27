@@ -617,6 +617,54 @@ async fn an_end_reported_in_its_turn_is_stored_with_its_workflow_when_no_item_co
 }
 
 #[tokio::test]
+async fn a_session_lost_in_its_turn_ends_the_subagents_of_that_turn() {
+    let f = Fixture::running().await;
+    f.start(f.item("open", TurnItemStatus::Running));
+    f.start(f.item("reported", TurnItemStatus::Running));
+    f.update("reported", TurnItemStatus::Completed, None);
+    until("the reported end", || f.shown() == ["open"]).await;
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    until("the stored rows", || f.stored("item-open").is_some()).await;
+    let status = |id: &str| f.stored(id).map(|item| (item.status, item.run_id));
+    let run = Some(f.run.clone());
+    assert_eq!(
+        status("item-open"),
+        Some((TurnItemStatus::Interrupted, run.clone()))
+    );
+    assert_eq!(
+        status("item-reported"),
+        Some((TurnItemStatus::Completed, run))
+    );
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subagent_finished_under_another_item_id_leaves_no_running_row() {
+    let f = Fixture::idle().await;
+    f.start(f.item("sub", TurnItemStatus::Running));
+    until("the row", || f.host.running_items(&f.thread).len() == 1).await;
+    let mut done = f.item("sub", TurnItemStatus::Completed);
+    done.id = ItemId::new("item-other");
+    f.complete(done);
+    until("no row", || f.host.running_items(&f.thread).is_empty()).await;
+    f.emit(EngineEvent::Exited {
+        reason: "gone".into(),
+    });
+    until("the session's end", || {
+        let runtime = f.host.runtime_of(&f.thread);
+        runtime.is_some_and(|rt| !rt.session_alive)
+    })
+    .await;
+    for id in ["item-sub", "item-other"] {
+        let status = f.stored(id).map(|item| item.status);
+        assert_eq!(status, Some(TurnItemStatus::Completed), "{id}");
+    }
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_item_left_open_by_a_stopped_turn_holds_nothing() {
     let f = Fixture::running().await;
     f.start(f.item("sub", TurnItemStatus::Running));

@@ -75,16 +75,21 @@ impl StartedRows {
         self.turn.retain(|row| task_of(row).is_some_and(&held));
     }
 
-    /// The session is gone: the rows to complete. Those of the `active` run are its own end's.
-    pub fn end_session(
-        &mut self,
-        active: Option<&RunId>,
-        held: impl Fn(&str) -> bool,
-    ) -> Vec<TurnItem> {
-        self.end_turn(held);
+    /// The session is gone, and with it all that ran in it: the rows to complete.
+    pub fn end_session(&mut self) -> Vec<TurnItem> {
         let mut rows = std::mem::take(&mut self.background);
-        let turn = std::mem::take(&mut self.turn);
-        rows.extend(turn.into_iter().filter(|row| row.run_id.as_ref() != active));
+        rows.append(&mut self.turn);
+        rows
+    }
+
+    /// The rows `run` still has of a subagent that finished under another item id.
+    pub fn take_other_rows(&mut self, run: &RunId, task_id: &str) -> Vec<TurnItem> {
+        let mut rows = Vec::new();
+        for of in [&mut self.background, &mut self.turn] {
+            rows.extend(of.extract_if(.., |row| {
+                row.run_id.as_ref() == Some(run) && task_of(row) == Some(task_id)
+            }));
+        }
         rows
     }
 

@@ -19,6 +19,8 @@ pub(super) struct Announced {
     status: TurnItemStatus,
     progress: Option<String>,
     detail: SubagentUpdateDetail,
+    /// Looked up until it is found.
+    transcript_path: Option<String>,
 }
 
 /// The id the host knows a member by: its own agent, else (until Claude names one) its place in the
@@ -184,9 +186,11 @@ impl Inner {
             }) {
                 continue;
             }
-            let transcript_path = (workflow.launch.transcript_dir.as_deref())
-                .zip(agent.agent_id.as_deref())
-                .and_then(|(dir, id)| transcript_path(dir, id));
+            let known = before.and_then(|old| old.transcript_path.clone());
+            let transcript_path = known.or_else(|| {
+                let dir = workflow.launch.transcript_dir.as_deref()?;
+                transcript_path(dir, agent.agent_id.as_deref()?)
+            });
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: workflow.turn_id.clone(),
                 subagent_id: id.clone(),
@@ -194,7 +198,7 @@ impl Inner {
                 title: before.is_none().then(|| scrub(agent.label.clone())),
                 progress: progress.clone(),
                 detail: Some(Box::new(SubagentUpdateDetail {
-                    transcript_path,
+                    transcript_path: transcript_path.clone(),
                     ..detail.clone()
                 })),
             });
@@ -204,6 +208,7 @@ impl Inner {
                 status,
                 progress,
                 detail,
+                transcript_path,
             };
             workflow.announced.insert(id, told);
         }

@@ -4855,7 +4855,7 @@ async fn one_subagent_is_stopped_and_its_parent_turn_goes_on() {
     h.session.stop_subagent("child-1").await.unwrap();
     let events = until(&mut h, is_finished).await;
     let reported = |id: &str| {
-        let ends = events.iter().filter_map(|event| match event {
+        let mut ends = events.iter().filter_map(|event| match event {
             EngineEvent::SubagentUpdate {
                 subagent_id,
                 status,
@@ -4863,7 +4863,7 @@ async fn one_subagent_is_stopped_and_its_parent_turn_goes_on() {
             } if subagent_id == id && *status != TurnItemStatus::Running => Some(status.clone()),
             _ => None,
         });
-        ends.last()
+        ends.next_back()
     };
     assert_eq!(
         reported("child-1"),
