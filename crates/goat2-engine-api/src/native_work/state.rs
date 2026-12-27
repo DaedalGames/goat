@@ -222,7 +222,10 @@ impl NativeWork {
             row.status = item.status.clone();
             self.settle(row, now);
         }
-        let mut ends = self.end_task(Some((turn_id, run)), task, Some(&item.id), now);
+        // What it started may name either item as its parent.
+        let mut ids = vec![item.id.clone()];
+        ids.extend(others.iter().map(|row| row.id.clone()));
+        let mut ends = self.end_task(Some((turn_id, run)), task, &ids, now);
         ends.rows.append(&mut others);
         ends
     }
@@ -231,13 +234,13 @@ impl NativeWork {
         &mut self,
         turn: Option<(&str, Option<&RunId>)>,
         task: &str,
-        item: Option<&ItemId>,
+        items: &[ItemId],
         now: &str,
     ) -> Ends {
         let mut ends = Ends::default();
         let mut gone = vec![task.to_owned()];
         if let Some((turn_id, Some(run))) = turn {
-            for mut row in self.rows.take_children(run, task, item) {
+            for mut row in self.rows.take_children(run, task, items) {
                 self.settle(&mut row, now);
                 match task_of(&row) {
                     Some(child) => gone.push(child.to_owned()),
@@ -271,9 +274,10 @@ impl NativeWork {
                 self.settle(&mut row, now);
                 row
             });
+            let ids: Vec<_> = own.iter().map(|row| row.id.clone()).collect();
             let run = origin.as_deref().and_then(&run_of);
             let turn = origin.as_deref().map(|turn| (turn, run.as_ref()));
-            let ends = self.end_task(turn, &task, own.as_ref().map(|row| &row.id), now);
+            let ends = self.end_task(turn, &task, &ids, now);
             all.tasks.extend(ends.tasks);
             all.rows.extend(ends.rows);
             all.cut.extend(ends.cut);

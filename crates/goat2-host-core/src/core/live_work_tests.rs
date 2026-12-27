@@ -644,11 +644,19 @@ async fn a_session_lost_in_its_turn_ends_the_subagents_of_that_turn() {
 async fn a_subagent_finished_under_another_item_id_leaves_no_running_row() {
     let f = Fixture::idle().await;
     f.start(f.item("sub", TurnItemStatus::Running));
-    until("the row", || f.host.running_items(&f.thread).len() == 1).await;
+    let mut child = f.item("child", TurnItemStatus::Running);
+    child.parent_item_id = Some(ItemId::new("item-sub"));
+    f.start(child);
+    until("the rows", || f.host.running_items(&f.thread).len() == 2).await;
     let mut done = f.item("sub", TurnItemStatus::Completed);
     done.id = ItemId::new("item-other");
     f.complete(done);
+    // What it started under the first id ends with it and holds the engine no longer.
     until("no row", || f.host.running_items(&f.thread).is_empty()).await;
+    let held = || f.host.runtime_of(&f.thread).map(|rt| rt.live_subagents);
+    until("no hold", || held() == Some(0)).await;
+    let child = f.stored("item-child").map(|item| item.status);
+    assert_eq!(child, Some(TurnItemStatus::Interrupted));
     f.emit(EngineEvent::Exited {
         reason: "gone".into(),
     });

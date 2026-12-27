@@ -99,14 +99,14 @@ impl StartedRows {
         &mut self,
         run: &RunId,
         task_id: &str,
-        item_id: Option<&ItemId>,
+        item_ids: &[ItemId],
     ) -> Vec<TurnItem> {
         let mut gone = Vec::new();
         for rows in [&mut self.background, &mut self.turn] {
             gone.extend(rows.extract_if(.., |row| {
                 let parent = row.parent_item_id.as_ref();
                 row.run_id.as_ref() == Some(run)
-                    && parent.is_some_and(|id| Some(id) == item_id || id.as_str() == task_id)
+                    && parent.is_some_and(|id| item_ids.contains(id) || id.as_str() == task_id)
             }));
         }
         gone
