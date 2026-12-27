@@ -19,7 +19,7 @@ fn mail(id: &str, driver: &str, email: &str) -> ServerProviderEntry {
 }
 
 fn names(mut rows: Vec<ServerProviderEntry>) -> Vec<Option<String>> {
-    fill(&mut rows);
+    fill(&mut rows, |_| None);
     rows.into_iter().map(|row| row.account_name).collect()
 }
 
@@ -70,6 +70,53 @@ fn without_an_address_the_organization_or_plan_names_it() {
 }
 
 #[test]
+fn a_label_with_an_address_that_cannot_be_masked_a_link_or_a_key_names_nobody() {
+    let label = |id: &str, text: &str| {
+        signed_in(id, "claudeAgent", |auth| {
+            auth.label = Some(text.into());
+            auth.plan_tier = Some(format!("Plan of {id}"));
+        })
+    };
+    let rows = vec![
+        label("claudeAgent", "alice@localhost"),
+        label("claudeAgent-2", "https://proxy.internal/team"),
+        label("claudeAgent-3", "eve@corp.io and bob@lan"),
+        label(
+            "claudeAgent-4",
+            &["sk-ant", "api03", &"a1B2".repeat(12)].join("-"),
+        ),
+    ];
+    assert_eq!(
+        names(rows),
+        [
+            some("Plan of claudeAgent"),
+            some("Plan of claudeAgent-2"),
+            some("Plan of claudeAgent-3"),
+            some("Plan of claudeAgent-4"),
+        ]
+    );
+}
+
+#[test]
+fn a_row_still_being_checked_is_named_by_the_sign_in_that_just_succeeded() {
+    let mut accepted = ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated);
+    accepted.email = Some("dee@example.com".into());
+    let mut signed_out = entry("codex-3", "codex", None, &[]);
+    signed_out.probe.auth =
+        ServerProviderAuth::with_status(ServerProviderAuthStatus::Unauthenticated);
+    let mut checking = entry("codex-2", "codex", None, &[]);
+    checking.probe.auth = ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown);
+    let mut rows = vec![
+        mail("codex", "codex", "jun@example.com"),
+        checking,
+        signed_out,
+    ];
+    fill(&mut rows, |id| (id != "codex").then_some(&accepted));
+    assert_eq!(rows[1].account_name, some("d•••@example.com"));
+    assert_eq!(rows[2].account_name, None, "the check of the row decides");
+}
+
+#[test]
 fn a_signed_out_account_and_a_registry_agent_have_none() {
     let mut out = mail("codex-2", "codex", "old@example.com");
     out.probe.auth.status = ServerProviderAuthStatus::Unauthenticated;
@@ -112,8 +159,8 @@ fn an_earlier_name_does_not_survive_a_sign_out() {
         mail("codex", "codex", "a@example.com"),
         mail("codex-2", "codex", "b@example.com"),
     ];
-    fill(&mut rows);
+    fill(&mut rows, |_| None);
     rows[1].probe.auth = ServerProviderAuth::with_status(ServerProviderAuthStatus::Unauthenticated);
-    fill(&mut rows);
+    fill(&mut rows, |_| None);
     assert_eq!(rows[1].account_name, None);
 }

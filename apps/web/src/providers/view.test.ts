@@ -140,6 +140,15 @@ describe("first run and accounts", () => {
     expect(madeByRequest([unnamed], { id: "CODEX-2", name: "" })).toBe(unnamed);
   });
 
+  it("never takes over an account where another window began a sign-in", () => {
+    const { displayName: _name, ...base } = byId(demo(), "codex-2");
+    const unnamed = { ...base, probe: { ...base.probe, auth: { status: "unauthenticated" as const } } };
+    for (const phase of ["starting", "waiting", "verifying", "succeeded"] as const) {
+      const theirs = { ...unnamed, authFlow: { instanceId: "codex-2", phase, flowId: "flow-1" } } as typeof unnamed;
+      expect(madeByRequest([theirs], { id: "codex-2", name: "" })).toBeUndefined();
+    }
+  });
+
   it("prefers a typed name to the host automatic account name", () => {
     const { displayName: _name, ...base } = byId(demo(), "codex-2");
     const account = { ...base, accountName: "j•••@example.com" };

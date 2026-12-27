@@ -253288,7 +253288,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connectez-vous ensuite au nouveau compte."
+            "value" : "Laissez vide pour utiliser le nom du compte après la connexion."
           }
         },
         "ja" : {

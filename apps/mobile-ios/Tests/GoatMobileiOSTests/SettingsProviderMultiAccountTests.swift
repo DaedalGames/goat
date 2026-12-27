@@ -172,6 +172,21 @@ struct SettingsProviderMultiAccountTests {
         #expect(!model.adding)
     }
 
+    @Test func aSignedInAccountIsNeverTakenForTheOneOfALostAnswer() async {
+        let source = AccountSource(environment("codex"))
+        source.losesAnswer = true
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onChange: {})
+        await model.save()
+        // Another window got the same id and finished its sign-in.
+        source.environment.providers.removeLast()
+        source.environment.providers.append(account("codex-2", "codex"))
+        source.losesAnswer = false
+        await model.save()
+        guard case let .create(id, _)? = source.mutations.last else { Issue.record("Expected create"); return }
+        #expect(source.mutations.count == 2)
+        #expect(id == "codex-3")
+    }
+
     @Test func aCorrectedFolderIsNotDroppedAfterALostAnswer() async {
         let source = AccountSource(environment("claudeAgent"))
         source.losesAnswer = true

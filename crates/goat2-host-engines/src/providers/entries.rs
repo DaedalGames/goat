@@ -437,7 +437,7 @@ impl Providers {
                 ),
             });
         }
-        account_name::fill(&mut out);
+        account_name::fill(&mut out, |id| sign_in_check::accepted_auth(state, id));
         out
     }
 

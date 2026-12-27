@@ -11,8 +11,12 @@ use super::*;
 
 /// Fills `account_name` on every row of the list that may have one: a signed-in account of a provider with several.
 /// Registry agents share a driver and are separate programs, not accounts. Two accounts of a provider that would read
-/// the same carry their ids.
-pub(super) fn fill(rows: &mut [ServerProviderEntry]) {
+/// the same carry their ids. `accepted` is the account of a sign-in that just succeeded, for the moment in which the row
+/// is still being checked.
+pub(super) fn fill<'a>(
+    rows: &mut [ServerProviderEntry],
+    accepted: impl Fn(&str) -> Option<&'a ServerProviderAuth>,
+) {
     let mut accounts: HashMap<&str, usize> = HashMap::new();
     for row in rows.iter() {
         *accounts.entry(&row.driver).or_default() += 1;
@@ -21,7 +25,13 @@ pub(super) fn fill(rows: &mut [ServerProviderEntry]) {
         .iter()
         .map(|row| {
             let several = row.driver != ACP_REGISTRY && accounts[row.driver.as_str()] > 1;
-            several.then(|| signed_in_as(row)).flatten()
+            let auth = match row.probe.auth.status {
+                ServerProviderAuthStatus::Unknown => accepted(row.instance_id.as_str()),
+                _ => None,
+            };
+            several
+                .then(|| signed_in_as(&row.driver, auth.unwrap_or(&row.probe.auth)))
+                .flatten()
         })
         .collect();
     // What each account reads as, by provider: the typed name wins.
@@ -53,12 +63,11 @@ pub(super) fn fill(rows: &mut [ServerProviderEntry]) {
 
 /// Who the account's sign-in says it is: its masked address, else its organization or plan. Names no token, key,
 /// endpoint or account id.
-fn signed_in_as(row: &ServerProviderEntry) -> Option<String> {
-    let auth = &row.probe.auth;
+fn signed_in_as(driver: &str, auth: &ServerProviderAuth) -> Option<String> {
     if auth.status != ServerProviderAuthStatus::Authenticated {
         return None;
     }
-    goat2_contracts::usage_account_identity(&row.driver, auth.email.as_deref(), None)
+    goat2_contracts::usage_account_identity(driver, auth.email.as_deref(), None)
         .map(|account| account.label)
         .or_else(|| {
             [&auth.label, &auth.plan_tier]
@@ -72,8 +81,13 @@ fn one_line(text: &str) -> Option<String> {
     let text = text.trim();
     let fits = !text.is_empty()
         && text.chars().count() <= MAX_ACCOUNT_NAME_CHARS
-        && !text.chars().any(char::is_control);
-    fits.then(|| mask_emails(text))
+        && !text.chars().any(char::is_control)
+        && !text.contains("://")
+        && goat2_secret_redaction::redact_diagnostic(text) == text;
+    // An address that cannot be masked (alice@localhost) names nobody, so what is left must hold none.
+    let masked = fits.then(|| mask_emails(text))?;
+    let hidden = masked.replace("\u{2022}\u{2022}\u{2022}@", "");
+    (!hidden.contains(['@', '\u{ff20}'])).then_some(masked)
 }
 
 #[cfg(test)]

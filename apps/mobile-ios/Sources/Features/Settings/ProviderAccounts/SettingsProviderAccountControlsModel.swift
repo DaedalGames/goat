@@ -137,8 +137,11 @@ final class SettingsAddProviderAccountModel {
             let folder = hasConfigFolder ? directory.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             let id: String
             if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label, earlier.folder == folder,
-               latest.providers.contains(where: { $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label }) {
-                // The first try worked and only its answer was lost, so a second account would be a duplicate.
+               latest.providers.contains(where: {
+                   $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label && $0.authStatus != "authenticated"
+               }) {
+                // The first try worked and only its answer was lost, so a second account would be a duplicate. One that is
+                // signed in was made elsewhere: the first try never began a sign-in.
                 id = earlier.id
             } else {
                 id = SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))

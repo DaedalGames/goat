@@ -138,6 +138,15 @@ fn known_account<'a>(state: &'a State, sibling: &ProviderInstance) -> Option<Sig
     (*epoch == epoch_of(state, id)).then(|| account.sign_in())
 }
 
+/// Who signed in to the instance last, while nothing about it changed since.
+pub(super) fn accepted_auth<'a>(
+    state: &'a State,
+    instance_id: &str,
+) -> Option<&'a ServerProviderAuth> {
+    let (epoch, account) = state.sign_in_checks.accepted.get(instance_id)?;
+    (*epoch == epoch_of(state, instance_id)).then_some(&account.auth)
+}
+
 fn siblings<'a>(
     state: &'a State,
     own: &'a ProviderInstance,

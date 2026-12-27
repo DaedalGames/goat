@@ -19,9 +19,10 @@ export function holdAccountId(machine: string | null, id: string): () => void {
 
 export interface AskedAccount { readonly id: string; readonly name: string }
 
-/** The listed account a request without an answer made: its id and name, and nobody has signed in to it. */
+/** The listed account a request without an answer made: its id and name. That request never began a sign-in, so an
+ *  account where one runs or is done was made elsewhere (another window that got the same id) and is not this one. */
 export const madeByRequest = (entries: ReadonlyArray<ServerProviderEntry>, asked: AskedAccount): ServerProviderEntry | undefined =>
-  entries.find((e) => e.instanceId === asked.id && (e.displayName ?? "") === asked.name && e.probe.auth.status !== "authenticated" && e.authFlow?.phase !== "succeeded");
+  entries.find((e) => e.instanceId === asked.id && (e.displayName ?? "") === asked.name && e.probe.auth.status !== "authenticated" && !e.authFlow);
 
 /** The provider list as the port holds it now, also after the screen that asked is gone. */
 export function currentEntries(port: HostProviderPort | null): ReadonlyArray<ServerProviderEntry> {
