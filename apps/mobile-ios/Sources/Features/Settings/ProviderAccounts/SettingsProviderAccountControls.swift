@@ -20,7 +20,9 @@ struct SettingsProviderAccountControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.opened != nil {
-                TextField(copy("Account name", "계정 이름"), text: $model.name).autocorrectionDisabled().disabled(model.pending)
+                TextField(copy("Account name", "계정 이름"), text: $model.name,
+                          prompt: model.accountName.map { Text($0) })
+                    .autocorrectionDisabled().disabled(model.pending)
                 if model.hasConfigFolder {
                     TextField(copy("Claude config folder", "Claude 설정 폴더"), text: $model.directory).providerUncorrectedInput().disabled(model.pending)
                     if model.keepsHiddenFolder {
@@ -60,7 +62,8 @@ struct SettingsProviderAccountControls: View {
 
     private var removalTitle: String {
         let name = SettingsProviderAccountsSelection.displayName(
-            driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: nil
+            driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName,
+            accountName: provider.accountName, modelRoute: nil
         )
         return ProviderAccountL10n.text("Remove \(name)?", "\(name) 계정을 제거할까요?", locale: copyLocale)
     }
@@ -73,11 +76,14 @@ struct SettingsAddProviderAccount: View {
     @State private var model: SettingsAddProviderAccountModel
     let environment: SettingsProviderEnvironment
     @MainActor init(environment: SettingsProviderEnvironment, client: any GoatCoreClientProtocol,
-                    onCreated: @escaping @MainActor (String) -> Void, onChange: @escaping @MainActor () async -> Void) {
+                    onCreated: @escaping @MainActor (String) -> Void, onChange: @escaping @MainActor () async -> Void,
+                    startsAdding: Bool = false) {
         self.environment = environment
-        _model = State(initialValue: SettingsAddProviderAccountModel(
+        var initial = SettingsAddProviderAccountModel(
             environment: environment, driver: SettingsProviderAccountPlan.drivers(in: environment)[0],
-            source: SettingsProviderConfigurationClient(client: client), onCreated: onCreated, onChange: onChange))
+            source: SettingsProviderConfigurationClient(client: client), onCreated: onCreated, onChange: onChange)
+        initial.adding = startsAdding
+        _model = State(initialValue: initial)
     }
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     private func copy(_ en: GoatL10nSourceText, _ ko: GoatL10nSourceText) -> String { ProviderAccountL10n.text(en, ko, locale: copyLocale) }
@@ -89,14 +95,14 @@ struct SettingsAddProviderAccount: View {
                     ForEach(model.drivers, id: \.self) { Text(ProviderAccountIdentity.driverName($0) ?? $0).tag($0) }
                 }
                 .disabled(model.pending)
-                TextField(copy("Name, e.g. Work", "이름 (예: 회사)"), text: $model.name).autocorrectionDisabled()
+                TextField(copy("Account name (optional)", "계정 이름(선택)"), text: $model.name).autocorrectionDisabled()
                     .accessibilityLabel(copy("Account name", "계정 이름")).disabled(model.pending)
                 SettingsProviderAccentPicker(selection: $model.accentColor).disabled(model.pending)
                 if model.hasConfigFolder {
                     TextField(copy("Config folder (optional), e.g. ~/.claude-work", "설정 폴더 (선택, 예: ~/.claude-work)"), text: $model.directory)
                         .providerUncorrectedInput().accessibilityLabel(copy("Claude config folder", "Claude 설정 폴더")).disabled(model.pending)
                 }
-                Text(copy("Next, sign in to the new account.", "다음 단계에서 새 계정에 로그인합니다."))
+                Text(copy("Leave it blank to use the account name after sign-in.", "비워 두면 로그인 후 계정 이름을 사용합니다."))
                     .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
                 HStack {

@@ -13,7 +13,11 @@ private final class AccountSource: SettingsProviderConfigurationServing {
     func load(environmentID: String) async throws -> SettingsProviderEnvironment { environment }
     func mutate(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
         mutations.append(mutation)
-        if losesAnswer, case let .create(id, .object(fields)) = mutation, case let .string(driver)? = fields["driver"], case let .string(name)? = fields["displayName"] {
+        if losesAnswer, case let .create(id, .object(fields)) = mutation, case let .string(driver)? = fields["driver"] {
+            let name = fields["displayName"].flatMap { value in
+                if case let .string(text) = value { return text }
+                return nil
+            }
             environment.providers.append(SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: true, installed: true,
                 authStatus: "unknown", authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil))
             throw GoatCoreError.rpcFailure(message: "timed out")
@@ -30,11 +34,11 @@ private final class AccountSource: SettingsProviderConfigurationServing {
 struct SettingsProviderMultiAccountTests {
     nonisolated static let drivers = ["codex", "claudeAgent", "antigravity", "grok", "cursor"]
 
-    private func account(_ id: String, _ driver: String, name: String? = nil, enabled: Bool = true, installed: Bool = true,
+    private func account(_ id: String, _ driver: String, name: String? = nil, accountName: String? = nil, enabled: Bool = true, installed: Bool = true,
                          accent: String? = nil, keys: [String] = []) -> SettingsProviderAccount {
         SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: enabled, installed: installed,
             authStatus: "authenticated", authType: nil, email: "bob@example.org", canLogout: nil, canAuthenticate: false,
-            documentationURL: nil, modelRoute: nil, accentColor: accent, configuredKeys: keys)
+            documentationURL: nil, modelRoute: nil, accountName: accountName, accentColor: accent, configuredKeys: keys)
     }
 
     private func environment(_ driver: String, writable: Bool = true, keys: [String] = []) -> SettingsProviderEnvironment {
@@ -52,15 +56,21 @@ struct SettingsProviderMultiAccountTests {
         var created: String?
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: driver, source: source, onCreated: { created = $0 }, onChange: {})
         await model.save()
-        #expect(source.mutations.isEmpty)
-        #expect(model.errorMessage == "Enter a name for this account.")
-        model.name = " Work "; model.accentColor = "#16A34A"
-        await model.save()
         guard case let .create(id, instance)? = source.mutations.first, case let .object(fields) = instance else { Issue.record("Expected create"); return }
-        #expect(id == "\(driver)_work_2", "an id in use is never reused")
-        #expect(fields == ["driver": .string(driver), "enabled": .bool(true), "displayName": .string("Work")])
-        #expect(source.accents[id] == .some("#16A34A"))
+        #expect(id == "\(driver)-2", "an id in use is never reused")
+        #expect(fields == ["driver": .string(driver), "enabled": .bool(true)])
+        #expect(source.accents[id] == nil)
         #expect(created == id, "sign-in opens on the new account")
+    }
+
+    @Test(arguments: drivers) func typedNameIsOptionalButStillWins(driver: String) async throws {
+        let source = AccountSource(environment(driver))
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: driver, source: source, onChange: {})
+        model.name = " Work "
+        await model.save()
+        guard case let .create(id, .object(fields))? = source.mutations.first else { Issue.record("Expected create"); return }
+        #expect(id == "\(driver)-2")
+        #expect(fields["displayName"] == .string("Work"))
     }
 
     @Test(arguments: drivers) func editsNameAndColour(driver: String) async throws {
@@ -76,6 +86,21 @@ struct SettingsProviderMultiAccountTests {
         #expect(fields["displayName"] == .string("Office"))
         #expect(fields["driver"] == .string(driver))
         #expect(source.accents[id] == .some("#0891B2"))
+    }
+
+    @Test func automaticNameIsAPlaceholderAndNeverAnEditValue() async {
+        let source = AccountSource(environment("codex"))
+        source.environment.providerInstances["codex-2"] = .object(["driver": .string("codex"), "enabled": .bool(true)])
+        source.environment.providers.append(account("codex-2", "codex", accountName: "b•••@example.org"))
+        let model = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: "codex-2", source: source, onChange: {})
+        model.beginEditing()
+        #expect(model.name.isEmpty)
+        #expect(model.accountName == "b•••@example.org")
+        model.accentColor = "#0891B2"
+        await model.saveEdit()
+        guard case let .upsert(_, .object(fields), _)? = source.mutations.first else { Issue.record("Expected upsert"); return }
+        #expect(fields["displayName"] == nil)
+        #expect(fields["accountName"] == nil)
     }
 
     @Test(arguments: drivers) func removesOnlyAnAddedAccount(driver: String) async throws {
@@ -104,11 +129,10 @@ struct SettingsProviderMultiAccountTests {
     }
 
     @Test func idsFollowThePCRule() {
-        func id(_ name: String, _ taken: Set<String> = []) -> String { SettingsProviderAccountPlan.instanceID(driver: "codex", name: name, existingIDs: taken) }
-        #expect(id("My Work!") == "codex_my_work")
-        #expect(id("Work", ["Codex_Work"]) == "codex_work_2", "ids that differ only in case are the same to the host")
-        #expect(id("회사") == "codex_2", "a name without latin letters still gives a valid id")
-        #expect(id(String(repeating: "a", count: 90)).count <= 64)
+        func id(_ taken: Set<String> = []) -> String { SettingsProviderAccountPlan.instanceID(driver: "codex", existingIDs: taken) }
+        #expect(id() == "codex-2")
+        #expect(id(["Codex-2"]) == "codex-3", "ids that differ only in case are the same to the host")
+        #expect(id(["codex-2", "CODEX-3"]) == "codex-4")
     }
 
     @Test func everyAccountInUseIsListedAlsoWhenThePhoneOnlyReads() {
@@ -139,12 +163,12 @@ struct SettingsProviderMultiAccountTests {
         source.losesAnswer = true
         var created: String?
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onCreated: { created = $0 }, onChange: {})
-        model.adding = true; model.name = "Office"
+        model.adding = true
         await model.save()
         #expect(model.adding && model.errorMessage != nil && created == nil)
         await model.save()
         #expect(source.mutations.count == 1)
-        #expect(created == "codex_office")
+        #expect(created == "codex-2")
         #expect(!model.adding)
     }
 
@@ -159,7 +183,7 @@ struct SettingsProviderMultiAccountTests {
         await model.save()
         guard case let .create(id, .object(fields))? = source.mutations.last else { Issue.record("Expected create"); return }
         #expect(source.mutations.count == 2)
-        #expect(id == "claudeAgent_office_2")
+        #expect(id == "claudeAgent-3")
         #expect(fields["config"] == .object(["homePath": .string("/right")]))
     }
 

@@ -10,17 +10,18 @@ import AppKit
 /// Opt-in pictures of two Codex accounts in the picker, the rail and Settings, in both palettes. Set GOAT_SNAPSHOT_DIR to write them.
 @MainActor
 final class ProviderMultiAccountRenderTests: XCTestCase {
-    private func model(_ id: String, _ name: String, _ label: String, _ instance: String, _ driver: String, accent: String? = nil, signIn: String? = nil) -> ComposerModelOption {
+    private func model(_ id: String, _ name: String, _ label: String, _ instance: String, _ driver: String, accent: String? = nil, signIn: String? = nil, accountName: String? = nil) -> ComposerModelOption {
         ComposerModelOption(id: id, displayName: name, providerLabel: label, providerInstanceID: instance,
-                            providerDriver: driver, providerAccentColor: accent, providerAccountLabel: signIn)
+                            providerDriver: driver, providerAccentColor: accent, providerAccountLabel: signIn,
+                            providerAccountName: accountName)
     }
 
     private var models: [ComposerModelOption] {
         [
             model("gpt-6", "GPT-6", "Codex", "codex", "codex", signIn: "a•••@gmail.com"),
             model("gpt-6-mini", "GPT-6 mini", "Codex", "codex", "codex", signIn: "a•••@gmail.com"),
-            model("gpt-6", "GPT-6", "work", "work", "codex", accent: "#DB2777", signIn: "b•••@gmail.com"),
-            model("gpt-6-mini", "GPT-6 mini", "work", "work", "codex", accent: "#DB2777", signIn: "b•••@gmail.com"),
+            model("gpt-6", "GPT-6", "Codex", "work", "codex", accent: "#DB2777", signIn: "b•••@gmail.com", accountName: "bob@example.org"),
+            model("gpt-6-mini", "GPT-6 mini", "Codex", "work", "codex", accent: "#DB2777", signIn: "b•••@gmail.com", accountName: "bob@example.org"),
             model("claude-opus-5", "Claude Opus 5", "Claude", "claudeAgent", "claudeAgent"),
             model("gemini-4", "Gemini 4", "company", "antigravity_company", "antigravity", accent: "#16A34A", signIn: "c•••@company.com"),
         ]
@@ -45,10 +46,17 @@ final class ProviderMultiAccountRenderTests: XCTestCase {
 
         func account(_ id: String, _ driver: String, _ name: String?, _ email: String, accent: String? = nil) -> SettingsProviderAccount {
             SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: true, installed: true, authStatus: "authenticated",
-                authType: nil, email: email, canLogout: nil, canAuthenticate: false, documentationURL: nil, modelRoute: nil, status: "ready", accentColor: accent)
+                authType: nil, email: email, canLogout: nil, canAuthenticate: false, documentationURL: nil, modelRoute: nil,
+                status: "ready", accountName: email, accentColor: accent)
         }
-        let accounts = [account("codex", "codex", "Codex", "anna@gmail.com"), account("work", "codex", "work", "bob@gmail.com", accent: "#DB2777"),
-                        account("antigravity_company", "antigravity", "company", "carl@company.com", accent: "#16A34A")]
+        let accounts = [account("codex", "codex", nil, "anna@gmail.com"), account("work", "codex", nil, "bob@gmail.com", accent: "#DB2777"),
+                        account("antigravity_company", "antigravity", nil, "carl@company.com", accent: "#16A34A")]
+        let writableEnvironment = SettingsProviderEnvironment(id: "mac", label: "MacBook Pro", canManageProviders: true, canMutateProviderInstance: true,
+            canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+            providerInstances: Dictionary(uniqueKeysWithValues: accounts.map { ($0.instanceID, .object(["driver": .string($0.driver)])) }), providers: accounts)
+        try write("add-empty", height: 520) {
+            SettingsAddProviderAccount(environment: writableEnvironment, client: PreviewGoatCoreClient(), onCreated: { _ in }, onChange: {}, startsAdding: true)
+        }
         for writable in [false, true] {
             let environment = SettingsProviderEnvironment(id: "mac", label: "MacBook Pro", canManageProviders: writable, canMutateProviderInstance: writable,
                 canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
@@ -84,16 +92,9 @@ final class ProviderMultiAccountRenderTests: XCTestCase {
                 .environment(\.goatPalette, palette).environment(\.colorScheme, scheme)
             let file = directory.appendingPathComponent("multi-account-\(name)-\(scheme == .dark ? "dark" : "light").png")
             #if canImport(UIKit)
-            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-            window.rootViewController = UIHostingController(rootView: root)
-            window.makeKeyAndVisible()
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 2
-            let image = UIGraphicsImageRenderer(size: size, format: format).image { window.layer.render(in: $0.cgContext) }
-            try XCTUnwrap(image.pngData()).write(to: file)
-            window.isHidden = true
+            let renderer = ImageRenderer(content: root)
+            renderer.scale = 2
+            try XCTUnwrap(renderer.uiImage?.pngData()).write(to: file)
             #elseif canImport(AppKit)
             let host = NSHostingView(rootView: root)
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)

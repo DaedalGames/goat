@@ -739,9 +739,18 @@ extension LiveGoatCoreClient {
 
     private static func parseUsageLimits(_ rows: [[String: Any]]?, machineLabel: String) -> [UsageLimitAccount] {
         (rows ?? []).compactMap { row in
-            guard let p = mapUsageProviderKind((row["provider"] as? String) ?? (row["driver"] as? String) ?? (row["providerInstanceId"] as? String)) else { return nil }
+            let rawDriver = (row["driver"] as? String) ?? (row["provider"] as? String) ?? (row["providerInstanceId"] as? String)
+            guard let p = mapUsageProviderKind(rawDriver) else { return nil }
             let id = (row["accountKey"] as? String) ?? (row["id"] as? String) ?? (row["providerInstanceId"] as? String) ?? p.rawValue
-            let name = ((row["name"] as? String) ?? (row["displayName"] as? String) ?? p.label).trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedName = ((row["displayName"] as? String) ?? (row["name"] as? String))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .flatMap { $0.isEmpty ? nil : $0 }
+            let name = typedName
+                ?? ProviderAccountIdentity.masked((row["accountName"] as? String))
+                ?? SettingsProviderAccountsSelection.displayName(
+                    driver: rawDriver ?? p.rawValue, instanceID: (row["providerInstanceId"] as? String) ?? id,
+                    displayName: nil, accountName: nil, modelRoute: nil
+                )
             let windows: [UsageLimitWindow] = ((row["windows"] as? [[String: Any]]) ?? []).compactMap { w in
                 guard let wid = w["id"] as? String, !wid.isEmpty, let wl = w["label"] as? String, !wl.isEmpty else { return nil }
                 return UsageLimitWindow(

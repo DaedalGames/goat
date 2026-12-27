@@ -40,7 +40,8 @@ public struct LiveProviderWorkspaceSlashSnapshot: Sendable, Equatable {
 public struct LiveProviderSlashCatalogEntry: Sendable, Equatable {
     public let instanceID: String
     public let driver: String
-    public let displayName: String
+    public let displayName: String?
+    public let accountName: String?
     public let showInteractionModeToggle: Bool
     public let planModeSupported: Bool
     public let slashCommands: [ComposerProviderSlashCommand]
@@ -114,7 +115,8 @@ final class LiveProviderSlashCommandsStore: @unchecked Sendable {
                 ?? LiveHostCatalogStore.nonEmpty(provider["driver"]) ?? ""
             let driver = LiveHostCatalogStore.nonEmpty(provider["driver"]) ?? instanceID
             guard !instanceID.isEmpty || !driver.isEmpty else { continue }
-            let displayName = LiveHostCatalogStore.nonEmpty(provider["displayName"]) ?? driver.capitalized
+            let displayName = LiveHostCatalogStore.nonEmpty(provider["displayName"])
+            let accountName = LiveHostCatalogStore.nonEmpty(provider["accountName"])
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let planModeSupported = ((provider["planMode"] as? [String: Any])?["supported"] as? Bool) ?? false
             let probe = provider["probe"] as? [String: Any]
@@ -130,7 +132,7 @@ final class LiveProviderSlashCommandsStore: @unchecked Sendable {
                 provider["workspaceSnapshots"], instanceID: instanceID, driver: driver
             )
             parsed.append(LiveProviderSlashCatalogEntry(
-                instanceID: instanceID, driver: driver, displayName: displayName,
+                instanceID: instanceID, driver: driver, displayName: displayName, accountName: accountName,
                 showInteractionModeToggle: showsToggle, planModeSupported: planModeSupported,
                 slashCommands: mergedCommands, skills: mergedSkills, workspaceSnapshots: snapshots
             ))

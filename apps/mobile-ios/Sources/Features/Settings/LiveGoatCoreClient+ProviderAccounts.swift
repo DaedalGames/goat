@@ -75,7 +75,7 @@ private struct ProviderEntry: Decodable {
     }
     struct Manifest: Decodable { let catalogFreshness: String? }
     let instanceId, driver: String
-    let displayName, authSourceInstanceId, acpAgentId: String?
+    let displayName, accountName, authSourceInstanceId, acpAgentId: String?
     let enabled: Bool
     let setup: Setup?
     let probe: Probe
@@ -100,7 +100,7 @@ private struct ProviderEntry: Decodable {
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
             canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
-            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId,
+            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId, accountName: accountName,
             accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys)
     }
 
@@ -156,8 +156,9 @@ private struct ProviderEntry: Decodable {
         default: probe.auth.status.lowercased() == "unauthenticated" ? .reauth : (!windows.isEmpty ? (isBlocked ? .blocked : .ready) : .unknown)
         }
         let accountID = wire.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? instanceId
-        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
-            ?? SettingsProviderAccountsSelection.label(driver: driver, instanceID: nil) ?? instanceId
+        let name = SettingsProviderAccountsSelection.displayName(
+            driver: driver, instanceID: instanceId, displayName: displayName, accountName: accountName, modelRoute: nil
+        )
         let email = wire.accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
             ?? probe.auth.email?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
         let resetCredits = wire.resetCredits.map { UsageResetCredits(availableCount: max(0, $0.availableCount), expiresIn: $0.expiresIn, canManage: false) }

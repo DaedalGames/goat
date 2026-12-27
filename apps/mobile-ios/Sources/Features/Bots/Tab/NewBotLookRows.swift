@@ -12,7 +12,7 @@ struct NewBotModelRow: View {
                 Picker(BotL10n.model(locale), selection: $model.modelChoiceID) {
                     Text(defaultTitle).tag(String?.none)
                     ForEach(model.modelChoices) { choice in
-                        Text("\(choice.label) · \(choice.providerLabel)").tag(Optional(choice.id))
+                        Text("\(choice.label) · \(choice.accountDisplayName)").tag(Optional(choice.id))
                     }
                 }
             }

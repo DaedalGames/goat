@@ -201,7 +201,7 @@ extension LiveGoatCoreClient {
         let options: [HostModelFavoriteOption] = snap.modelChoices.map { choice in
             HostModelFavoriteOption(
                 provider: choice.instanceID,
-                providerLabel: choice.providerLabel,
+                providerLabel: choice.accountDisplayName,
                 model: choice.model,
                 displayName: choice.label
             )

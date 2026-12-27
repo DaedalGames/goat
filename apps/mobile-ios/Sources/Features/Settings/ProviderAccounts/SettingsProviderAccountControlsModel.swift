@@ -28,6 +28,7 @@ final class SettingsProviderAccountControlsModel {
     var instance: SettingsProviderJSONValue? { environment.providerInstances[instanceID] }
     var provider: SettingsProviderAccount? { environment.providers.first { $0.instanceID == instanceID } }
     var driver: String { Self.string("driver", in: instance) ?? provider?.driver ?? instanceID }
+    var accountName: String? { provider?.accountName }
     var hasConfigFolder: Bool { driver == "claudeAgent" }
     /// The computer keeps a folder for this account but never says which, so an empty field must not read as "none".
     var keepsHiddenFolder: Bool { directory.isEmpty && provider?.configuredKeys.contains("homePath") == true }
@@ -109,7 +110,7 @@ final class SettingsAddProviderAccountModel {
     private(set) var errorMessage: String?
     private(set) var pending = false
     /// The account asked for when the answer got lost. The computer may have added it all the same.
-    private var unconfirmed: (id: String, driver: String, name: String, folder: String)?
+    private var unconfirmed: (id: String, driver: String, name: String?, folder: String)?
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -131,8 +132,8 @@ final class SettingsAddProviderAccountModel {
             let latest = try await source.load(environmentID: environment.id)
             guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance, ProviderAccountIdentity.supportsSeparateAccounts(driver) else { return }
-            let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !label.isEmpty else { errorMessage = ProviderAccountL10n.text("Enter a name for this account.", "계정 이름을 입력하세요."); return }
+            let trimmedLabel = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmedLabel.isEmpty ? nil : trimmedLabel
             let folder = hasConfigFolder ? directory.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             let id: String
             if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label, earlier.folder == folder,
@@ -140,8 +141,9 @@ final class SettingsAddProviderAccountModel {
                 // The first try worked and only its answer was lost, so a second account would be a duplicate.
                 id = earlier.id
             } else {
-                id = SettingsProviderAccountPlan.instanceID(driver: driver, name: label, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
-                var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true), "displayName": .string(label)]
+                id = SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
+                var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true)]
+                if let label { fields["displayName"] = .string(label) }
                 if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
                 unconfirmed = (id, driver, label, folder)
                 let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))

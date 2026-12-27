@@ -7,14 +7,15 @@ struct SettingsProviderAccountHeader: View {
 
     var name: String {
         SettingsProviderAccountsSelection.displayName(
-            driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: provider.modelRoute
+            driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName,
+            accountName: provider.accountName, modelRoute: provider.modelRoute
         )
     }
     /// "Codex · b•••@gmail.com"; the provider's name is left out when the account already carries it.
     var detail: String {
         let driver = ProviderAccountIdentity.driverName(provider.driver)
         let signIn = provider.authStatus.lowercased() == "authenticated" ? ProviderAccountIdentity.masked(provider.email) : nil
-        return [driver == name ? nil : driver, signIn].compactMap { $0 }.joined(separator: " · ")
+        return [driver == name ? nil : driver, signIn == name ? nil : signIn].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {

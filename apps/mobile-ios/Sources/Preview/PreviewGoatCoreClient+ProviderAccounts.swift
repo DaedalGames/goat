@@ -150,9 +150,10 @@ extension PreviewGoatCoreClient {
                 guard case let .object(fields) = instance, case let .string(driver)? = fields["driver"] else { throw GoatCoreError.rpcFailure(message: "Invalid preview account") }
                 providerAccounts.environment.providerInstances[id] = instance
                 let name: String? = if case let .string(value)? = fields["displayName"] { value } else { nil }
+                let accountName: String? = if case let .string(value)? = fields["accountName"] { value } else { nil }
                 providerAccounts.environment.providers.append(.init(instanceID: id, driver: driver, displayName: name, enabled: true,
                     installed: true, authStatus: "unknown", authType: nil, email: nil, canLogout: nil, canAuthenticate: true,
-                    documentationURL: nil, modelRoute: nil))
+                    documentationURL: nil, modelRoute: nil, accountName: accountName))
             case let .upsert(id, instance, expected):
                 guard let old = providerAccounts.environment.providerInstances[id], expected == nil || expected == old else { throw GoatCoreError.rpcFailure(message: "Settings changed on another device.") }
                 providerAccounts.environment.providerInstances[id] = instance
