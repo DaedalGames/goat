@@ -94,7 +94,8 @@ sides also used `profile.release.build-override.strip="none"`, a local workaroun
 - **Start and stop.** With a scratch data folder and a free port the host answered `/health` with 200 and stopped with exit 0,
   also as an ad-hoc signed copy that passed `codesign --verify --strict`.
 - **Diagnostics.** `sample` walked the stacks, with the main thread as deep as in the default build. The dSYM had the binary's
-  UUID and `atos` resolved an address to `goat2_host::main`.
+  UUID, and `atos` gave the name `goat2_host::main` but no source line. The default build has the same gap, which
+  `2026-12-27-macos-dsym-line-numbers.md` explains and fixes.
 - **Wiring.** The edited `scripts/release/build-pen-rust.sh` itself built `goat2-pen-rust` with a small `__eh_frame`. The edited
   `build-dev-app.sh` was only checked by its test.
 - **Size check.** `host-size.ts check --target macos-arm64` fails on the default build and passes with the flags.
