@@ -21,7 +21,7 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  * - [remoteThreadCommands]: `host_status.remoteThreadCommands`. The host forwards pin, settle, snooze and
  *   rename to the machine that owns a thread (RN `remoteThreadCommandsCapability`).
  * - [runsCloudAgents]: the host starts cloud agents with its own accounts, as the shared core reads `host_status`.
- * - [runsProjectServers]: the host keeps local servers for projects and lets a phone ask for them, as the shared core reads it.
+ * - [runsProjectServers]: the host keeps local servers for projects, as the shared core reads `host_status`.
  * - [markReadMany]: `host_status.markReadMany`. One command marks many threads of one machine read.
  * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
  */

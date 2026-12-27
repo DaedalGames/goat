@@ -30,7 +30,7 @@ fn envelope<T: Serialize>(
     }
 }
 
-/// Whether the computer that sent this `host_status` JSON has project servers that a phone may ask for.
+/// Whether the computer that sent this `host_status` JSON keeps local servers for projects.
 #[uniffi::export]
 pub fn project_servers_available_json(host_status_json: String) -> bool {
     catch_unwind(|| project_servers_available(&host_status_json)).unwrap_or(false)

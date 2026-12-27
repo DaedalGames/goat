@@ -172,7 +172,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         lock.withLock { cloudAgentsEnvs.contains(environmentID) }
     }
 
-    /// This machine has project servers that a phone may ask for (`host_status.projectServers`, as the shared core reads it).
+    /// This machine keeps local servers for projects (`host_status.projectServers`, as the shared core reads it).
     func runsProjectServers(environmentID: String) -> Bool {
         lock.withLock { projectServersEnvs.contains(environmentID) }
     }

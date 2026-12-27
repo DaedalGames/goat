@@ -22,56 +22,6 @@
       "expect": false
     }
   ],
-  "phoneScopes": [
-    {
-      "method": "project_server_list",
-      "params": {
-        "projectId": "prj_1"
-      },
-      "scopes": [
-        "orchestration:read"
-      ]
-    },
-    {
-      "method": "project_server_logs",
-      "params": {
-        "serverId": "srv_web"
-      },
-      "scopes": [
-        "orchestration:read"
-      ]
-    },
-    {
-      "method": "project_server_action",
-      "params": {
-        "serverId": "srv_web",
-        "action": "stop"
-      },
-      "scopes": [
-        "orchestration:operate"
-      ]
-    },
-    {
-      "method": "project_server_stop_all",
-      "params": {
-        "projectId": "prj_1"
-      },
-      "scopes": [
-        "orchestration:operate"
-      ]
-    },
-    {
-      "method": "project_server_set_keep_running",
-      "params": {
-        "serverId": "srv_web",
-        "keepRunning": true
-      },
-      "scopes": [
-        "orchestration:operate",
-        "settings:write"
-      ]
-    }
-  ],
   "requests": [
     {
       "step": {
@@ -97,6 +47,20 @@
           "method": "project_server_logs",
           "params": {
             "serverId": "srv_web"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "logs",
+        "serverId": "srv_crash"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_logs",
+          "params": {
+            "serverId": "srv_crash"
           }
         }
       }

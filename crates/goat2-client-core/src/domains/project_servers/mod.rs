@@ -19,10 +19,8 @@ pub use view::{
     ProjectServersView, project_servers,
 };
 
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-
-use crate::contract_verify::validate_phone_client_frame;
+use serde::de::DeserializeOwned;
 
 /// Version of the JSON this module returns.
 pub const PROJECT_SERVERS_SCHEMA_VERSION: i32 = 1;
@@ -68,7 +66,7 @@ fn read<T: DeserializeOwned>(what: &str, json: &str) -> Result<T, String> {
     })
 }
 
-/// Whether the computer that sent this `host_status` has project servers that a phone may ask for.
+/// Whether the computer that sent this `host_status` keeps local servers for projects.
 pub fn project_servers_available(host_status_json: &str) -> bool {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -77,7 +75,6 @@ pub fn project_servers_available(host_status_json: &str) -> bool {
         project_servers: bool,
     }
     read::<Status>("the host status", host_status_json).is_ok_and(|status| status.project_servers)
-        && validate_phone_client_frame("project_server_list", "{}").valid
 }
 
 /// What the `code` of a failed step means. The list is read again after every one of them, because a restart or a stop of all can end

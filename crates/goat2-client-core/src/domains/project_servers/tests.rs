@@ -60,22 +60,42 @@ fn every_shared_case_holds() {
     }
 }
 
-/// The host decides by phone_policy.rs. This is what it was agreed to say, and what the rest of the client core believes.
+/// The scopes in the host's own table for a frame, when it lets owner phones send it.
+fn owner_scopes(policy: &str, method: &str) -> Vec<String> {
+    let variant: String = (method.split('_'))
+        .map(|word| word[..1].to_uppercase() + &word[1..])
+        .collect();
+    let arm = (policy.split_once(&format!("ClientFrame::{variant} {{")))
+        .unwrap_or_else(|| panic!("the host has no policy for {method}"))
+        .1;
+    let decision = arm.split_once("PhoneFramePolicy::").expect("a policy").1;
+    let scopes = decision.strip_prefix("OwnerScopes(&[").expect(method);
+    let scopes = scopes.split_once(']').expect("an end").0;
+    (scopes.split('"').skip(1).step_by(2))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Read from the host's source, because a phone build does not contain the host.
 #[test]
-fn an_owner_phone_may_send_every_command_with_these_scopes() {
-    let mut methods = Vec::new();
-    for case in cases("phoneScopes") {
-        let method = case["method"].as_str().expect("method");
-        let check = validate_phone_client_frame(method, &case["params"].to_string());
-        assert!(check.valid, "{method}: {check:?}");
-        assert_eq!(json!(check.required_scopes), case["scopes"], "{method}");
-        methods.push(method.to_owned());
-    }
+fn the_host_lets_an_owner_phone_send_every_command() {
+    let policy = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../goat2-host-ws/src/ws/phone_policy.rs"
+    );
+    let policy = std::fs::read_to_string(policy).expect("the host's policy");
+    let mut methods = std::collections::BTreeSet::new();
     for case in cases("requests") {
-        if let Some(method) = case["expect"]["data"]["method"].as_str() {
-            assert!(methods.iter().any(|known| known == method), "{method}");
-        }
+        let Ok(command) = project_server_request(&case["step"].to_string()) else {
+            continue;
+        };
+        let check = validate_phone_client_frame(command.method, &command.params.to_string());
+        assert!(check.valid, "{}: {check:?}", command.method);
+        let on_host = owner_scopes(&policy, command.method);
+        assert_eq!(check.required_scopes, on_host, "{}", command.method);
+        methods.insert(command.method);
     }
+    assert_eq!(methods.len(), 5);
 }
 
 /// The contract is the judge of what goes on the wire, not this module's own types.
