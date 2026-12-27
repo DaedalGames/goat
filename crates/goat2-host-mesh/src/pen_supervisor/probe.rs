@@ -65,23 +65,40 @@ impl HealthProbe for ControlSocketProbe {
         Box::pin(pen_node::yield_node(&self.node, self.timeout))
     }
 
-    /// SIGTERM to the pid the node's status reported: goat2-pen up --foreground ends cleanly on it and writes no down
-    /// marker. Not on Windows (the supervisor leaves a Windows node alone).
+    /// Ends the process with the pid the node's status reported, without a down marker. Unix sends SIGTERM, on which
+    /// goat2-pen up --foreground ends cleanly. Windows has no such signal for a process without a console, so it is
+    /// terminated, as Task Scheduler's /End does to a daemon its task runs; Pen's files are written to survive that. Only a
+    /// process that runs this channel's Go program is, checked on the handle that ends it: Windows reuses pids soon.
     fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            let pid = pid
+                .filter(|p| *p > 1 && *p != std::process::id())
+                .ok_or("the node reported no pid to stop")?;
             #[cfg(unix)]
             {
-                let pid = pid
-                    .and_then(|p| libc::pid_t::try_from(p).ok())
-                    .filter(|p| *p > 1 && *p as u32 != std::process::id())
-                    .ok_or("the node reported no pid to stop")?;
+                let pid =
+                    libc::pid_t::try_from(pid).map_err(|_| "the node reported no pid to stop")?;
                 // SAFETY: kill only sends SIGTERM to the pid the node itself reported moments ago.
                 if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
                     return Err(std::io::Error::last_os_error().to_string());
                 }
                 Ok(())
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                use goat2_engine_api::windows_process::{is_alive, terminate_if};
+                let channel = self.node.channel;
+                if terminate_if(pid, |p| pen_node::is_go_program(channel, &p.image))
+                    || !is_alive(pid)
+                {
+                    return Ok(());
+                }
+                Err(format!(
+                    "process {pid} is not {}.exe, or this user may not end it",
+                    pen_node::go_program(channel)
+                ))
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 let _ = pid;
                 Err("stopping an external node is not supported here".into())
@@ -89,3 +106,7 @@ impl HealthProbe for ControlSocketProbe {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "probe_tests.rs"]
+mod tests;
