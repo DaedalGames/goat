@@ -138,12 +138,61 @@ Only the ping differs beyond the noise. Memory was not measured.
 - Frame size limits are checked before decoding and do not change.
 - A new crate that decodes one of these types directly can bring a copy back, above all where opt-level is 3 (goat2-host-cli).
 
+## goat2-host with and without S2
+
+Measured at 63a93524486 (S2 on origin/goat2 fb11b89e2e2), macOS arm64, with the arguments, path remapping and deployment target of the macOS
+release leg and profile.release.build-override.strip = "none". "Without" puts the files S2 changes back to fb11b89e2e2 at the same HEAD. No line
+tables, not signed.
+
+Thin LTO, the macOS release setting.
+
+| | Without S2 | With S2 | Change |
+|---|---:|---:|---:|
+| File | 301,414,736 | 291,865,056 | -9,549,680 (-3.2%) |
+| tar.gz | 112,924,741 | 109,983,939 | -2,940,802 (-2.6%) |
+| __text | 203,610,084 | 197,093,160 | -6,516,924 (-3.2%) |
+| __eh_frame | 33,360,312 | 31,851,652 | -1,508,660 (-4.5%) |
+| __gcc_except_tab | 14,795,472 | 14,381,932 | -413,540 (-2.8%) |
+| __unwind_info | 5,416,888 | 5,234,160 | -182,728 (-3.4%) |
+
+CARGO_PROFILE_RELEASE_LTO=false, the setting of the Linux and Windows nightlies, built here on macOS.
+
+| | Without S2 | With S2 | Change |
+|---|---:|---:|---:|
+| File | 323,053,280 | 313,418,160 | -9,635,120 (-3.0%) |
+| tar.gz | 122,814,925 | 119,485,521 | -3,329,404 (-2.7%) |
+| __text | 211,368,128 | 205,452,660 | -5,915,468 (-2.8%) |
+| __eh_frame | 36,034,508 | 34,502,680 | -1,531,828 (-4.3%) |
+| __gcc_except_tab | 23,115,072 | 22,222,660 | -892,412 (-3.9%) |
+| __unwind_info | 6,168,528 | 5,940,144 | -228,384 (-3.7%) |
+
+S2 saves far less than the simulation and the prototype said. The profile of #7532 had already merged most copies (measured, functions
+that name the type or a field only it has):
+
+| | .4 | #7532 without S2 | #7532 with S2 |
+|---|---:|---:|---:|
+| Functions that touch a CommandValue field (decoders and writers) | 18 | 7 | 7 |
+| ThreadCard | 17 | 6 | 6 |
+| BotProfile | 14 | 4 | 4 |
+
+At opt-level "s" a crate reuses the generic code of the crates it depends on. In the host most users of these types sit above
+goat2-host-peer and share its copies. In the prototype the crates stand side by side and cannot share, so its base had copies the host no
+longer has. What S2 still removes is mainly the second ClientFrame decoder and its closed frame structs.
+
 ## Verification
+
+At 63a93524486 (S2 on origin/goat2 fb11b89e2e2), macOS arm64, dev build, 4 test threads.
 
 - PASS: cargo clippy --all-targets -D warnings for goat2-contracts, host-peer, host-mesh, host-ports, host-core and host-mcp-dispatch.
 - PASS: the equivalence test, short form and full sweep.
-- NOT RUN: Linux and Windows builds, memory.
+- Test suites of the same six crates: 4,091 passed, 3 failed, 9 ignored.
+  - roundtrip.rs normalize_reader_inputs and canonical_and_derived_round_trip_and_validate fail on fb11b89e2e2 without S2 too. The settings
+    now hold browserCaptureRedaction (#7495) and two fixtures do not.
+  - force_stop_answers_when_the_engine_never_stops (host-mcp-dispatch) failed once in the full run. It then passed 3 of 3 alone, and the
+    whole suite of that crate passed on a second run (845 passed). It passes without S2 too.
+- NOT RUN: Linux and Windows builds, memory, a run of the built goat2-host, the other crates' suites.
 
 ## Next
 
-S2 is the pilot and is not for v0.1.0. S3 waits for the lanes that edit goat2-host-ws.
+S2 is ready for review once v0.1.0 has shipped. S3 and S4 were estimated on the .4 profile. Those copies are mostly gone now, so measure
+again before doing them for size.
