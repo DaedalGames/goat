@@ -572,7 +572,7 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
     const closeIdx = rest.indexOf("`");
     if (closeIdx >= 0) {
       if (rest.slice(closeIdx + 1).trim().length > 0) return false;
-      return isBotNoReplyPlaceholder(rest.slice(0, closeIdx));
+      return isWholeNoReplyPlaceholder(rest.slice(0, closeIdx));
     }
     if (rest.includes("\n")) return false;
     return couldBeSilentPrefix(rest) || couldBeNoReplyPhrasePrefix(rest);
@@ -597,7 +597,8 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
     return couldBeSilentPrefix(bodyTrimmed) || couldBeNoReplyPhrasePrefix(bodyTrimmed);
   }
   const firstLine = bodyTrimmed.slice(0, innerNl);
-  if (!isBotNoReplyPlaceholder(firstLine)) return false;
+  // Inside code a directive is text a person asked to see.
+  if (!isWholeNoReplyPlaceholder(firstLine)) return false;
   const after = bodyTrimmed.slice(innerNl + 1).trim();
   if (after.length === 0) return true;
   for (let i = 0; i < after.length; i++) {

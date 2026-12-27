@@ -838,7 +838,7 @@ fn could_be_code_wrapped_prefix(text: &str) -> bool {
             if !rest[close + 1..].trim().is_empty() {
                 return false;
             }
-            return is_no_reply_placeholder(&rest[..close]);
+            return is_whole_placeholder(&rest[..close]);
         }
         if rest.contains('\n') {
             return false;
@@ -866,7 +866,8 @@ fn could_be_code_wrapped_prefix(text: &str) -> bool {
     let Some(inner_nl) = body.find('\n') else {
         return could_be_silent_prefix(body) || could_be_no_reply_phrase_prefix(body);
     };
-    if !is_no_reply_placeholder(&body[..inner_nl]) {
+    // Inside code a directive is text a person asked to see.
+    if !is_whole_placeholder(&body[..inner_nl]) {
         return false;
     }
     let after = body[inner_nl + 1..].trim();

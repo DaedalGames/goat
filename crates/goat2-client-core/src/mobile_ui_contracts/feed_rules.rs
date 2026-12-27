@@ -244,7 +244,7 @@ fn could_be_code_wrapped_prefix(text: &str) -> bool {
             if !rest.get(close + 1..).unwrap_or("").trim().is_empty() {
                 return false;
             }
-            return is_no_reply_suppressed(rest.get(..close).unwrap_or(""));
+            return is_whole_placeholder(rest.get(..close).unwrap_or(""));
         }
         if rest.contains('\n') {
             return false;
@@ -278,7 +278,8 @@ fn could_be_code_wrapped_prefix(text: &str) -> bool {
     let Some(inner_nl) = body.find('\n') else {
         return could_be_silent_prefix(body) || could_be_no_reply_phrase_prefix(body);
     };
-    if !is_no_reply_suppressed(body.get(..inner_nl).unwrap_or("")) {
+    // Inside code a directive is text a person asked to see.
+    if !is_whole_placeholder(body.get(..inner_nl).unwrap_or("")) {
         return false;
     }
     let after = body.get(inner_nl + 1..).unwrap_or("").trim();
