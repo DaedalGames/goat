@@ -5,9 +5,10 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { modalDialogRef } from "../../ui-state/modalDialogRef.ts";
 import { InlineError } from "./ui.tsx";
 
-export function ArchiveBotConfirmation({ botName, busy, error, onCancel, onArchive, portal = true }: {
+export function ArchiveBotConfirmation({ botName, busy, disabled, error, onCancel, onArchive, portal = true }: {
   readonly botName: string;
   readonly busy: boolean;
+  readonly disabled: boolean;
   readonly error: string | null;
   readonly onCancel: () => void;
   readonly onArchive: () => void;
@@ -22,8 +23,8 @@ export function ArchiveBotConfirmation({ botName, busy, error, onCancel, onArchi
       <div id={titleId} style={text(13, INK)}>{tr("settings.bot.lifecycle.archiveConfirm", { name: botName })}</div>
       {error ? <InlineError>{error}</InlineError> : null}
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
-        <Button onClick={onCancel} disabled={busy}>{tr("settings.bot.cancel")}</Button>
-        <Button primary onClick={onArchive} disabled={busy}>{tr("settings.bot.lifecycle.archiveName", { name: botName })}</Button>
+        <Button actionId="cancel" onClick={onCancel} disabled={busy}>{tr("settings.bot.cancel")}</Button>
+        <Button primary onClick={onArchive} disabled={disabled}>{tr("settings.bot.lifecycle.archiveName", { name: botName })}</Button>
       </div>
       <div style={text(12, MUTED)}>{tr("settings.bot.archived.body")}</div>
     </div>

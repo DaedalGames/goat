@@ -4,6 +4,8 @@ import type { BotRowData } from "../host/store.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { pinBot, unpinBot } from "../bot-home/botPins.ts";
 import { pinnedBotIds } from "../bot-home/botHomeModel.ts";
+import { useBotSidebarCopy } from "../bot-home/sidebarCopy.ts";
+import { toastManager } from "../components/ui/toast";
 import type { UiState } from "../ui-state/uiState.ts";
 import { useBotManagementController, type BotManagementController } from "../bot-home/BotManagementMenu.tsx";
 import { SETTINGS_BOTS_CHANNELS_PATH } from "../settings/SettingsMode.tsx";
@@ -55,6 +57,7 @@ export function useWorkspaceBotManagement({
   readonly closeSidebar: () => void;
 }): { readonly controller: BotManagementController; readonly headerManagement: ReactNode } {
   const client = useClient();
+  const copy = useBotSidebarCopy();
   const rowsRef = useRef(rows);
   const returnToAfterArchive = useRef(new Set<string>());
   const archiveTargets = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null }>());
@@ -252,11 +255,16 @@ export function useWorkspaceBotManagement({
     resolveCurrentBot: (botId: string, machine: MachineRef | null) => rowFor(botId, machine) ?? null,
   });
   const headerPinned = bot ? pinnedBotIds(rows).includes(bot.botId) : false;
+  const toggleHeaderPin = (botId: string) => {
+    void (headerPinned ? unpinBot : pinBot)(client, rows, botId).catch(() => false).then((saved) => {
+      if (!saved) toastManager.add({ type: "error", title: copy.pinFailed });
+    });
+  };
   const headerManagement = bot
     ? controller.triggerFor(
         bot,
         headerPinned,
-        () => void (headerPinned ? unpinBot(client, rows, bot.botId) : pinBot(client, rows, bot.botId)),
+        () => toggleHeaderPin(bot.botId),
         "goat2-chrome-btn",
         { allowPin: bot.role !== "main" && bot.card !== null },
       ).moreButton

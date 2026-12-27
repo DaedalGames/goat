@@ -64,7 +64,7 @@ export function LifecycleCard({ bot, online, onDeleted }: { bot: BotProfile; onl
           <Button danger onClick={() => open("delete")} disabled={actionsDisabled}>{tr("settings.bot.lifecycle.deletePermanently")}</Button>
         </div>
       ) : (
-        <ArchiveBotConfirmation botName={bot.name} busy={cmd.busy} error={cmd.error} portal={false} onCancel={() => open(null)} onArchive={() => void archive()} />
+        <ArchiveBotConfirmation botName={bot.name} busy={cmd.busy} disabled={actionsDisabled} error={cmd.error} portal={false} onCancel={() => open(null)} onArchive={() => void archive()} />
       )}
       {confirm === "delete" ? (
         <DeleteBotDialog botName={bot.name} archived={archived} busy={cmd.busy} disabled={actionsDisabled} error={cmd.error}

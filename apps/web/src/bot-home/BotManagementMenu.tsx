@@ -7,8 +7,6 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast";
-import { DeleteBotDialog } from "../settings/bot/DeleteBotDialog.tsx";
-import { ArchiveBotConfirmation } from "../settings/bot/ArchiveBotConfirmation.tsx";
 import { useBotSidebarCopy } from "./sidebarCopy.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
@@ -114,9 +112,9 @@ function moreButtonClass(className: string | undefined): string {
   return className ?? "bh-pin-action bh-more-action";
 }
 
-async function ensureBotCatalog(): Promise<void> {
-  await import("../i18n/groups/bot.ts");
-}
+const loadLifecycle = () => import("./botLifecycleDialogs.ts");
+type Lifecycle = Awaited<ReturnType<typeof loadLifecycle>>;
+type LifecycleText = ReturnType<Lifecycle["botLifecycleText"]>;
 
 export function useBotManagementController({
   onOpenSettings,
@@ -139,6 +137,7 @@ export function useBotManagementController({
   const t = useWebT();
   const copy = useBotSidebarCopy();
   const connected = useHostSelector((state) => state.connection === "open", Object.is);
+  const [lifecycle, setLifecycle] = useState<Lifecycle | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -154,6 +153,12 @@ export function useBotManagementController({
   const commandScope = (machine: MachineRef | null): { readonly machine?: MachineRef } => machine ? { machine } : {};
   const archiveToastKey = (bot: BotRowData, machine: MachineRef | null) => `${machine?.nodeId ?? "local"}:${bot.botId}`;
 
+  const ensureLifecycle = async (): Promise<LifecycleText> => {
+    const loaded = await loadLifecycle();
+    setLifecycle(loaded);
+    return loaded.botLifecycleText(t);
+  };
+
   const showFailure = (title: string, error: unknown) => {
     const description = typeof error === "string" ? error : error instanceof Error && error.message.trim() ? error.message : undefined;
     toastManager.add({
@@ -163,7 +168,7 @@ export function useBotManagementController({
     });
   };
 
-  const restoreArchive = (bot: BotRowData, machine: MachineRef | null, toastId: string) => {
+  const restoreArchive = (bot: BotRowData, machine: MachineRef | null, toastId: string, text: LifecycleText) => {
     void client.command({ type: "restore_bot", botId: bot.botId, ...commandScope(machine) }).then((result) => {
       if (result.ok) {
         onRestored?.(bot.botId, machine);
@@ -171,36 +176,36 @@ export function useBotManagementController({
       }
       toastManager.add({
         type: "error",
-        title: t("settings.bot.archived.restoreFailed"),
+        title: text.restoreFailed,
         description: result.error?.message,
       });
       toastManager.close(toastId);
     }, (error: unknown) => {
       toastManager.add({
         type: "error",
-        title: t("settings.bot.archived.restoreFailed"),
+        title: text.restoreFailed,
         description: typeof error === "string" ? error : error instanceof Error ? error.message : undefined,
       });
       toastManager.close(toastId);
     });
   };
 
-  const showArchiveUndo = (bot: BotRowData, machine: MachineRef | null) => {
+  const showArchiveUndo = (bot: BotRowData, machine: MachineRef | null, text: LifecycleText) => {
     const key = archiveToastKey(bot, machine);
     const previousToast = archiveToasts.current.get(key);
     if (previousToast) toastManager.close(previousToast);
     const toastId = toastManager.add({
       type: "success",
-      title: t("settings.bot.archived.title", { name: bot.name }),
+      title: text.archivedTitle(bot.name),
       description: `${copy.archiveDetail} ${copy.archiveRestoreNote}`,
       timeout: 10_000,
       actionProps: {
-        children: t("settings.bot.archived.restore"),
+        children: text.restore,
         onClick: () => {
           if (archiveToasts.current.get(key) !== toastId) return;
           archiveToasts.current.delete(key);
           toastManager.close(toastId);
-          restoreArchive(bot, machine, toastId);
+          restoreArchive(bot, machine, toastId, text);
         },
       },
     });
@@ -210,15 +215,15 @@ export function useBotManagementController({
   const archive = async (bot: BotRowData, confirmed = false) => {
     let current = currentBot(bot);
     if (!current) {
-      showFailure(t("settings.bot.lifecycle.archiveFailed"), t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
+      showFailure(copy.archiveFailed, t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
       return;
     }
     let currentMachine = botMachine(current);
     try {
-      await ensureBotCatalog();
+      const text = await ensureLifecycle();
       current = currentBot(bot);
       if (!current) {
-        showFailure(t("settings.bot.lifecycle.archiveFailed"), t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
+        showFailure(copy.archiveFailed, t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
         return;
       }
       currentMachine = botMachine(current);
@@ -230,24 +235,24 @@ export function useBotManagementController({
       const result = await client.command({ type: "archive_bot", botId: current.botId, ...commandScope(currentMachine) });
       if (!result.ok) {
         onArchiveFailed?.(current.botId, currentMachine);
-        showFailure(t("settings.bot.lifecycle.archiveFailed"), result.error?.message);
+        showFailure(copy.archiveFailed, result.error?.message);
         return;
       }
       onArchived?.(current.botId, currentMachine);
-      showArchiveUndo(current, currentMachine);
+      showArchiveUndo(current, currentMachine, text);
     } catch (error) {
       if (current) onArchiveFailed?.(current.botId, currentMachine);
-      showFailure(t("settings.bot.lifecycle.archiveFailed"), error);
+      showFailure(copy.archiveFailed, error);
     }
   };
 
-  const finishDelete = async (target: DeleteTarget, archivedNow: boolean): Promise<void> => {
+  const finishDelete = async (target: DeleteTarget, archivedNow: boolean, text: LifecycleText): Promise<void> => {
     try {
       const result = await client.command({ type: "delete_bot", botId: target.bot.botId, ...commandScope(target.machine) });
       if (!result.ok) {
         setDeleteError(archivedNow
-          ? t("settings.bot.lifecycle.archivedNow", { name: target.bot.name, error: result.error?.message ?? t("settings.bot.lifecycle.deleteFailed") })
-          : result.error?.message ?? t("settings.bot.lifecycle.deleteFailed"));
+          ? text.archivedNow(target.bot.name, result.error?.message ?? text.deleteFailed)
+          : result.error?.message ?? text.deleteFailed);
         setDeleteBusy(false);
         return;
       }
@@ -261,12 +266,12 @@ export function useBotManagementController({
       setDeleteBusy(false);
       onDeleted(target.bot.botId, target.machine);
     } catch (error) {
-      setDeleteError(error instanceof Error && error.message.trim() ? error.message : t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteError(error instanceof Error && error.message.trim() ? error.message : text.deleteFailed);
       setDeleteBusy(false);
     }
   };
 
-  const deleteBot = async (target: DeleteTarget) => {
+  const deleteBot = async (target: DeleteTarget, text: LifecycleText) => {
     setDeleteBusy(true);
     setDeleteError(null);
     const current = currentBot(target.bot);
@@ -278,13 +283,13 @@ export function useBotManagementController({
     const currentMachine = botMachine(current);
     const currentArchived = archiveState(current, client);
     if (!botRosterSettled(current, client)) {
-      setDeleteError(t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteError(text.deleteFailed);
       setDeleteBusy(false);
       return;
     }
     if (current.name !== target.bot.name || currentArchived !== target.archived) {
       setDeleteTarget({ bot: current, machine: currentMachine, archived: currentArchived });
-      setDeleteError(t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteError(text.deleteFailed);
       setDeleteBusy(false);
       return;
     }
@@ -295,17 +300,17 @@ export function useBotManagementController({
         const archivedResult = await client.command({ type: "archive_bot", botId: activeTarget.bot.botId, ...commandScope(activeTarget.machine) });
         if (!archivedResult.ok) {
           onArchiveFailed?.(activeTarget.bot.botId, activeTarget.machine);
-          setDeleteError(archivedResult.error?.message ?? t("settings.bot.lifecycle.archiveBeforeDeleteFailed"));
+          setDeleteError(archivedResult.error?.message ?? text.archiveBeforeDeleteFailed);
           setDeleteBusy(false);
           return;
         }
         onArchived?.(activeTarget.bot.botId, activeTarget.machine);
         setDeleteTarget({ ...activeTarget, archived: true });
       }
-      await finishDelete(activeTarget, !activeTarget.archived);
+      await finishDelete(activeTarget, !activeTarget.archived, text);
     } catch (error) {
       onArchiveFailed?.(activeTarget.bot.botId, activeTarget.machine);
-      setDeleteError(error instanceof Error && error.message.trim() ? error.message : t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteError(error instanceof Error && error.message.trim() ? error.message : text.deleteFailed);
       setDeleteBusy(false);
     }
   };
@@ -318,7 +323,7 @@ export function useBotManagementController({
     }
     if (!target) {
       if (action === "archive" || action === "delete") {
-        showFailure(t(action === "archive" ? "settings.bot.lifecycle.archiveFailed" : "settings.bot.lifecycle.deleteFailed"), t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
+        showFailure(action === "archive" ? copy.archiveFailed : copy.deleteFailed, t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
       }
       return;
     }
@@ -330,7 +335,7 @@ export function useBotManagementController({
       if (allowLifecycle && ready && connected && target.role !== "main") {
         if (botIsBusy(target, client)) {
           try {
-            await ensureBotCatalog();
+            await ensureLifecycle();
             setArchiveTarget({ bot: target, machine });
           } catch (error) {
             showFailure(copy.archiveFailed, error);
@@ -340,7 +345,7 @@ export function useBotManagementController({
     } else if (action === "delete") {
       if (ready && connected && target.role !== "main") {
         try {
-          await ensureBotCatalog();
+          await ensureLifecycle();
           setDeleteError(null);
           setDeleteTarget({ bot: target, machine, archived: archiveState(target, client) });
         } catch (error) {
@@ -408,16 +413,17 @@ export function useBotManagementController({
     };
   };
 
-  const dialog = archiveTarget ? (
-    <ArchiveBotConfirmation
+  const dialog = !lifecycle ? null : archiveTarget ? (
+    <lifecycle.ArchiveBotConfirmation
       botName={archiveTarget.bot.name}
       busy={deleteBusy}
+      disabled={!connected || deleteBusy}
       error={deleteError}
       onCancel={() => { if (!deleteBusy) { setArchiveTarget(null); setDeleteError(null); } }}
       onArchive={() => { setArchiveTarget(null); setDeleteError(null); void archive(archiveTarget.bot, true); }}
     />
   ) : deleteTarget ? (
-    <DeleteBotDialog
+    <lifecycle.DeleteBotDialog
       botName={deleteTarget.bot.name}
       archived={deleteTarget.archived}
       busy={deleteBusy}
@@ -425,7 +431,7 @@ export function useBotManagementController({
       error={deleteError}
       onTyping={() => setDeleteError(null)}
       onCancel={() => { if (!deleteBusy) setDeleteTarget(null); }}
-      onDelete={() => void deleteBot(deleteTarget)}
+      onDelete={() => void deleteBot(deleteTarget, lifecycle.botLifecycleText(t))}
     />
   ) : null;
 
