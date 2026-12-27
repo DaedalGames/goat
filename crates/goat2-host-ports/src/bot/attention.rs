@@ -293,21 +293,17 @@ pub fn forget_with(data_dir: &Path, attention: &Mutex<Attention>, thread: &Threa
     }
 }
 
-/// The newest news seq of a thread, from the end of its log.
-fn scan_news(store: &dyn ThreadStore, card: &ThreadCard) -> u64 {
+/// The newest news seq of a thread, from the end of its log. `read`: how far the person read it.
+fn scan_news(store: &dyn ThreadStore, card: &ThreadCard, read: u64) -> u64 {
     let thread = &card.id;
     let bot = card.kind == goat2_contracts::ThreadKind::Bot;
-    // A long stretch of silent bot runs can push the last real answer outside the page window.
-    if bot
-        && let Some(state) = store.rollups().and_then(|r| r.read_state(thread))
-        && state.through >= card.applied_seq
-    {
-        return state.news;
-    }
     let Some(mut before) = store.last_seq(thread).map(|s| s + 1) else {
         return 0;
     };
-    for _ in 0..SCAN_PAGES {
+    let mut pages = 0;
+    // Quiet bot runs are no news and can fill any number of pages: a bot is looked through down to what was read.
+    while pages < SCAN_PAGES || (bot && before > read + 1) {
+        pages += 1;
         let Ok((lines, older)) = store.read_page(thread, before, SCAN_PAGE) else {
             return 0;
         };
@@ -422,7 +418,7 @@ pub fn serve_with(
             a.scanning.insert(card.id.clone());
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
-            let scanned = scan_news(store, &card);
+            let scanned = scan_news(store, &card, read);
             let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {

@@ -108,6 +108,10 @@ impl Store {
     pub(super) fn seed_rollups(&self) {
         let file_reads = read_marks(&self.root);
         let mut shared = lock(&self.shared);
+        if self.read_only.is_none() {
+            // Derived rows: a failure leaves the old marks, and the next open tries again.
+            let _ = shared.index.retire_bot_marks();
+        }
         let marks = shared.index.load_marks();
         shared.cards.rollups.seed(marks, file_reads);
     }
@@ -139,9 +143,17 @@ impl Store {
     }
 
     fn newest_news(&self, id: &ThreadId, head: u64) -> u64 {
-        let bot = lock(&self.shared).cards.rollups.is_bot(id.as_str());
+        let (bot, read) = {
+            let shared = lock(&self.shared);
+            let rollups = &shared.cards.rollups;
+            let read = rollups.read_state(id.as_str()).map_or(0, |s| s.read);
+            (rollups.is_bot(id.as_str()), read)
+        };
         let mut before = head + 1;
-        for _ in 0..SCAN_PAGES {
+        let mut pages = 0;
+        // Quiet bot runs are no news and can fill any number of pages: a bot is looked through down to what was read.
+        while pages < SCAN_PAGES || (bot && before > read + 1) {
+            pages += 1;
             let Ok(page) = self.read_page(id, before, SCAN_PAGE) else {
                 return 0;
             };

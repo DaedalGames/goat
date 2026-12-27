@@ -172,6 +172,16 @@ mod tests {
     use goat2_contracts::LogEvent;
     use std::sync::Arc;
 
+    fn result(text: &str) -> LogEvent {
+        LogEvent::UserNotified(goat2_contracts::UserNotified {
+            stall: None,
+            run_id: None,
+            kind: goat2_contracts::NotifyKind::Result,
+            text: text.into(),
+            source: None,
+        })
+    }
+
     #[tokio::test]
     async fn legacy_snapshot_is_refreshed_after_historical_scan() {
         let dir = tempfile::tempdir().unwrap();
@@ -186,17 +196,10 @@ mod tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let id = host.bots_snapshot()[0].session_thread_id.clone();
+        host.store().append(&id, vec![result("ready")]).unwrap();
+        // More quiet runs than the four pages scanned in an ordinary thread.
         host.store()
-            .append(
-                &id,
-                vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
-                    stall: None,
-                    run_id: None,
-                    kind: goat2_contracts::NotifyKind::Result,
-                    text: "ready".into(),
-                    source: None,
-                })],
-            )
+            .append(&id, vec![result("NO_REPLY"); 260])
             .unwrap();
         // With `thread_marks` seeded by the store, cold snapshots resolve unread without scanning.
         host.inner
@@ -268,18 +271,9 @@ mod tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let id = host.bots_snapshot()[0].session_thread_id.clone();
-        let result = |text: &str| {
-            LogEvent::UserNotified(goat2_contracts::UserNotified {
-                stall: None,
-                run_id: None,
-                kind: goat2_contracts::NotifyKind::Result,
-                text: text.into(),
-                source: None,
-            })
-        };
         let silent = result("`HEARTBEAT_OK`");
         host.append(&id, vec![result("ready")]).unwrap();
-        // More quiet runs than the four pages a history scan reads.
+        // More quiet runs than the four pages scanned in an ordinary thread.
         host.append(&id, vec![silent.clone(); 260]).unwrap();
         host.inner
             .bot

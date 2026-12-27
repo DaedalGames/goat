@@ -246,3 +246,90 @@ fn stale_bot_preview_rebuilds_from_sealed_history_without_changing_the_log() {
         assert_eq!(std::fs::read(path).unwrap(), log);
     }
 }
+
+/// Edits the closed store's index the way an older build left it, and opens it again.
+fn reopen_after(dir: &std::path::Path, store: Store, sql: &str) -> Store {
+    store.flush().unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("cards.sqlite")).unwrap();
+    db.execute_batch(sql).unwrap();
+    drop(db);
+    open(dir).0
+}
+
+#[test]
+fn a_bot_answer_behind_many_quiet_runs_is_found_without_stored_marks() {
+    for read in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = open(dir.path());
+        let id = tid("t");
+        store.create_thread(Some(id.clone()), bot()).unwrap();
+        let visible = store
+            .append(&id, vec![notified("Visible")])
+            .unwrap()
+            .card
+            .applied_seq;
+        store.append(&id, vec![notified("NO_REPLY"); 260]).unwrap();
+        if read {
+            let doc = format!(r#"{{"lastReadSeq":{{"t":{visible}}}}}"#);
+            std::fs::write(dir.path().join("ui-state.json"), doc).unwrap();
+        }
+        let store = reopen_after(
+            dir.path(),
+            store,
+            "DROP TABLE thread_marks; DROP TABLE group_rollups;",
+        );
+        while store.rollups().resolve_unread(10).settled > 0 {}
+        assert_eq!(store.rollups().unread_of(&[id]), [!read]);
+    }
+}
+
+#[test]
+fn marks_an_older_build_kept_for_a_bot_are_looked_through_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let (id, user) = (tid("t"), tid("user"));
+    store.create_thread(Some(id.clone()), bot()).unwrap();
+    store
+        .create_thread(Some(user.clone()), created("User", "/repo"))
+        .unwrap();
+    store.append(&user, full_run("r", "i", "hi")).unwrap();
+    let visible = store
+        .append(&id, vec![notified("Visible")])
+        .unwrap()
+        .card
+        .applied_seq;
+    store.rollups().note_read(&id, visible);
+    // A wake that ended without an answer: the older rule took its lines for news.
+    let mut wake = quiet_turn("");
+    wake.retain(|event| !matches!(event, LogEvent::ItemCompleted(_)));
+    let head = store.append(&id, wake).unwrap().card.applied_seq;
+    let store = reopen_after(
+        dir.path(),
+        store,
+        &format!(
+            "UPDATE thread_marks SET news_seq = {head} WHERE id = 't';
+             DELETE FROM meta WHERE key = 'bot_news_rule';"
+        ),
+    );
+    assert_eq!(
+        store.rollups().rows(10).unread_pending,
+        1,
+        "only the bot's history is looked through"
+    );
+    while store.rollups().resolve_unread(10).settled > 0 {}
+    let marks = store.rollups().read_state(&id).unwrap();
+    assert_eq!((marks.read, marks.news), (visible, visible));
+    assert_eq!(
+        store.rollups().unread_of(&[id.clone(), user]),
+        [false, true]
+    );
+    assert_eq!(
+        store.card(&id).unwrap().unwrap().latest_answer_excerpt,
+        "Visible"
+    );
+    store.flush().unwrap();
+    drop(store);
+    let (store, _) = open(dir.path());
+    assert_eq!(store.rollups().rows(10).unread_pending, 0);
+}
