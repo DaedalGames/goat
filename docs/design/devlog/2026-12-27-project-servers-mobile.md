@@ -58,3 +58,36 @@ The FFI is in `crates/goat2-client-ffi`, where every export of the client core l
 | Branch | Scope | Base |
 |---|---|---|
 | `feat/project-servers-mobile` | client core, FFI, Android, iOS | `b40a153ccf88` (`feat/project-servers-backend`, PR #7556) |
+## Verification Proofs
+
+On `507c28056d`, Linux, without kache. Only this entry changed after it.
+
+- `cargo test -p goat2-client-core`: 1054 passed, 0 failed. `cargo test -p goat2-client-ffi`: 659 passed, 0 failed.
+- `cargo clippy -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings`: exit 0. `cargo fmt --all -- --check`: exit 0.
+- The phone scopes: `the_host_lets_an_owner_phone_send_every_command` compares the client core with the host's `phone_policy.rs`. The first
+  tests failed with `local_ui_only` before the client core was changed.
+- Android with the real Rust library: `ProjectServersTest` 18 passed, 0 skipped, with every shared case through UniFFI.
+  `compilePreviewReleaseKotlin` passes with the library and with the stub.
+- Android without the library: the whole `testPreviewDebugUnitTest` ran on `cfa61af063`, 6156 tests, 4 failed. One was a real finding, a
+  badge that the type rule forbids, and is fixed. One needs JDK 17 and one passes on an idle machine. Both pass on `507c28056d`.
+- `Beta20FfiWire3HostFramesTest.r19C` (92 host frames where it expects 91) and 10 contact sheet tests fail here and in the same way on
+  `b40a153ccf88` without this branch.
+- The new test for two readings at once fails when the old behaviour is put back.
+- Discipline, surface parity, client parity and the native mobile ratchets: 0 findings.
+- Independent review of `cfa61af063` (Codex gpt-6.1-terra, xhigh): approved, no P0 or P1. Its three P2 are fixed in `507c28056d`: a step's
+  error got lost when the list was read again, two checkouts on one computer looked the same, and the text about keeping a server on
+  promised too much.
+
+NOT RUN: Swift compilation, iOS tests and iOS pictures (no Swift on this machine). Both `canImport(GoatClientCore)` ways need a Mac.
+NOT RUN: a phone, simulator or emulator against a live host.
+
+`scripts/disk-preflight.sh` found enough space and then refused the machine, because kache and the OpenSSL headers are missing. The builds ran
+anyway, uncached, because the lane was assigned to this machine.
+
+## Open Gaps
+
+- iOS has to be compiled and its tests run on a Mac before the merge.
+- The pull request needs pictures of the changed screen from both apps. Headless Android ones come from
+  `PROJECT_SERVERS_RENDER_DIR=<dir>` with `ProjectServersTest`.
+- Changes made elsewhere show up when the page opens, after a step, or with refresh, because the host has no feed for servers.
+- A computer behind another one shows no servers. The commands have no `machine` field.
