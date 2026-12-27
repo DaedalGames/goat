@@ -732,3 +732,42 @@ async fn a_quota_notice_completes_neither_a_superseded_steer_nor_a_transcript_en
         }
     )));
 }
+
+/// The notice can belong to the newer prompt: it arrived after the older one had answered.
+#[tokio::test]
+async fn a_quota_notice_after_a_superseded_prompts_answer_leaves_its_steer_completed() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.register_prompt_rpc_id("7".into(), 2);
+        turn.mark_steer_sent(2);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+        state.turn = Some(turn);
+    }
+    let message = |id: &str, text: &str| json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": text}});
+    session_update(&shared, message("step-1", "Answer to the second message."));
+    shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_mut()
+        .expect("turn")
+        .note_prompt_response_by_rpc_id("7", true);
+    session_update(
+        &shared,
+        message("step-2", "⚠ Individual quota reached. Resets in 2h."),
+    );
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        statuses.contains(&(vec![InputId::new("in-2")], SteerStatus::Completed)),
+        "{statuses:?}"
+    );
+}

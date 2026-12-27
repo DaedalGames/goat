@@ -66,7 +66,7 @@ impl Shared {
                     stop != "cancelled"
                         && stop != "rate_limit"
                         && unfinished_stop_message(stop).is_none()
-                        && answer_limit::reported(self.flavor.as_ref(), turn).is_none()
+                        && !answer_limit::ended_prompt(self.flavor.as_ref(), turn, prompt_seq)
                 }
                 Err(_) => false,
             };

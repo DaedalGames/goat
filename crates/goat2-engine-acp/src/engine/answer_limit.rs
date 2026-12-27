@@ -9,8 +9,19 @@ use crate::flavor::AcpFlavor;
 pub(super) type Limit = (String, Option<String>);
 
 /// The limit that the turn's latest message reports.
-pub(super) fn reported(flavor: &dyn AcpFlavor, turn: &ActiveTurn) -> Option<Limit> {
+fn reported(flavor: &dyn AcpFlavor, turn: &ActiveTurn) -> Option<Limit> {
     flavor.answer_usage_limit(turn.projector.last_reply()?)
+}
+
+/// Whether the prompt ended on such a limit. A newer prompt's output can already have arrived when
+/// an older one settles, and then the latest message is not the older one's.
+pub(super) fn ended_prompt(flavor: &dyn AcpFlavor, turn: &ActiveTurn, prompt_seq: u64) -> bool {
+    let answered_at = turn.steps.answered_at_text_seq.get(&prompt_seq);
+    let superseded = turn.prompt_seq != prompt_seq;
+    if superseded && answered_at.is_some_and(|seq| *seq != turn.projector.assistant_text_seq()) {
+        return false;
+    }
+    reported(flavor, turn).is_some()
 }
 
 /// How a prompt that ended normally ends its turn.

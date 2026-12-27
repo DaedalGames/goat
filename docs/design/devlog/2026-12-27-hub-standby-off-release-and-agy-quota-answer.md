@@ -38,10 +38,13 @@ message. The turn then counted as done, which also ends an account's cooldown, s
 An independent plan audit (gpt-6.1-terra, xhigh) asked for two changes to #7510 and two to #7517.
 
 - Older machines can read the receipts of a release as real until they are withdrawn. Taken: the withdrawal follows at once.
-- Copies turned on during a release. Not taken: the edit under way then reserves and certifies a real copy of everything, as if it
-  had started a moment before the switch.
+- Copies turned on during a release. Not taken: whatever the edit under way still writes needs a real copy, or the edit is
+  refused, as if it had started a moment before the switch.
 - A steered prompt that ends on the notice counted its steer as done. Taken.
 - An answer that repeats the notice word for word because a person asked for it. Known limit, below.
+
+The code review (same model) found no P0 or P1. Taken: a notice that arrives after an older steered prompt answered belongs to
+the newer one. The other three P2 findings are known limits.
 
 ## Known limits
 
@@ -49,5 +52,7 @@ An independent plan audit (gpt-6.1-terra, xhigh) asked for two changes to #7510 
   is back. A takeover to one of them is refused, because no stored copy matches.
 - A waiting revision of an owner with no other member left cannot be released with format 4.
 - An owner that does not lead the record keeps its waiting revision until it leads. It cannot edit the roster then either.
-- An answer that is exactly the notice, sign included, counts as a limit also when a person asked for that text.
+- An answer whose last message is exactly the notice, sign included, counts as a limit also when a person asked for that text.
+- Copies turned on after a roster edit began and before it sealed: the edit ends with an unknown outcome, as before this change.
+- An edit cancelled half-way with copies on, then copies off: a new edit within the next coordinator pass can still try one copy.
 - The raw agy answer of #7517 was not captured. The test uses the text in the issue.
