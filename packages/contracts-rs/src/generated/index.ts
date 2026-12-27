@@ -1177,6 +1177,7 @@ export type * from "./ProjectSecretBinding.ts";
 export type * from "./ProjectSecrets.ts";
 export type * from "./ProjectServer.ts";
 export type * from "./ProjectServerAction.ts";
+export type * from "./ProjectServerRef.ts";
 export type * from "./ProjectServerStatus.ts";
 export type * from "./ProjectServersReply.ts";
 export type * from "./ProjectUpdateInput.ts";

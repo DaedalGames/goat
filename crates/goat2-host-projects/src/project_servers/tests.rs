@@ -335,6 +335,7 @@ async fn stopping_all_leaves_no_process_and_no_port() {
         .server;
     servers
         .set_keep_running(&two.server.server_id, true)
+        .await
         .unwrap();
     let (_, logs) = servers.logs(&one.server.server_id, None).await.unwrap();
     let child = logs
@@ -429,6 +430,117 @@ async fn starts_at_the_same_time_make_one_server() {
     assert_eq!(ids.len(), 1);
     assert_eq!(started.iter().filter(|one| !one.deduplicated).count(), 1);
     assert_eq!(fixture.core.run_envs().len(), 1);
+}
+
+#[tokio::test]
+async fn a_start_goes_on_when_its_caller_goes_away() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "everywhere");
+    let start = tokio::spawn({
+        let servers = servers.clone();
+        async move { servers.start(request).await }
+    });
+    let id = until("the row", || {
+        let rows = servers.store.list(None).unwrap();
+        rows.first().map(|row| row.server_id.clone())
+    })
+    .await;
+    start.abort();
+    let row = status(&servers, &id, Status::Crashed).await;
+    assert_eq!(row.exit_reason.as_deref(), Some("loopback_violation"));
+    assert_eq!(fixture.core.run_envs().len(), 1);
+    assert_eq!(fixture.live_pids(), [] as [u32; 0]);
+}
+
+#[tokio::test]
+async fn a_start_whose_answer_was_lost_leaves_no_program() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    fixture.core.lose_runs(true);
+    servers.start(request.clone()).await.unwrap_err();
+    assert_eq!(fixture.core.run_envs().len(), 1, "it was started");
+    assert!(fixture.core.records().is_empty());
+    assert!(servers.list(None).unwrap().is_empty());
+
+    fixture.core.lose_runs(false);
+    let id = (servers.start(request).await.unwrap().server.server).server_id;
+    fixture.core.lose_runs(true);
+    servers.restart(&id, None).await.unwrap_err();
+    assert!(fixture.core.records().is_empty());
+    let row = servers.store.get(&id).unwrap().unwrap();
+    assert_eq!(
+        (row.status, row.exit_reason.as_deref()),
+        (Status::Crashed, Some("start_failed"))
+    );
+    fixture.core.lose_runs(false);
+    let server = servers.restart(&id, None).await.unwrap();
+    assert_eq!(server.server.status, Status::Running);
+}
+
+/// A host ended in the middle of a stop: the row says stopped, and the program goes on.
+#[tokio::test]
+async fn a_new_host_ends_a_program_that_no_row_counts_as_running() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let id = (servers.start(request).await.unwrap().server.server).server_id;
+    let row = servers
+        .store
+        .update(&id, |row| row.status = Status::Stopped)
+        .unwrap()
+        .unwrap();
+    drop(servers);
+    let servers = fixture.host();
+    until("the program ends", || {
+        (fixture.core.records().is_empty() && !port_answers(row.assigned_port)).then_some(())
+    })
+    .await;
+    assert_eq!(
+        servers.list(None).unwrap()[0].server.status,
+        Status::Stopped
+    );
+}
+
+/// A person decides to keep a server while somebody else is about to end it, or already does.
+#[tokio::test]
+async fn keep_running_and_a_stop_take_turns() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let id = (servers.start(request).await.unwrap().server.server).server_id;
+    let key = servers.store.get(&id).unwrap().unwrap().dedup_key;
+
+    let busy = servers.lock(&key).await;
+    let project = ProjectId::from("prj_1");
+    let mut all = std::pin::pin!(servers.stop_all(Some(&project), false));
+    assert!(is_waiting(&mut all).await, "it waits for the server");
+    (servers.store)
+        .update(&id, |row| row.keep_running = true)
+        .unwrap();
+    drop(busy);
+    let all = all.await.unwrap();
+    assert_eq!(all.skipped_keep_running, std::slice::from_ref(&id));
+    assert!(all.stopped.is_empty() && servers.store.get(&id).unwrap().unwrap().is_active());
+
+    let (held, release) = fixture.core.hold_next_kill();
+    let stop = tokio::spawn({
+        let (servers, id) = (servers.clone(), id.clone());
+        async move { servers.stop(&id, None).await }
+    });
+    held.await.unwrap();
+    let mut keep = std::pin::pin!(servers.set_keep_running(&id, false));
+    assert!(is_waiting(&mut keep).await, "it waits for the stop");
+    release.send(()).unwrap();
+    stop.await.unwrap().unwrap();
+    assert_eq!(keep.await.unwrap().server.status, Status::Stopped);
+}
+
+/// True when it cannot finish yet.
+async fn is_waiting<F: Future>(work: &mut std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|context| std::task::Poll::Ready(work.as_mut().poll(context).is_pending()))
+        .await
 }
 
 /// V6
@@ -558,7 +670,7 @@ async fn an_idle_server_stops_unless_a_person_keeps_it_or_it_is_used() {
         start("loopback#2").await,
         start("loopback#3").await,
     );
-    servers.set_keep_running(&kept, true).unwrap();
+    servers.set_keep_running(&kept, true).await.unwrap();
     let row = until("the idle one stops", || {
         servers.open(&used, None).unwrap();
         // Reading the list is no use.
@@ -576,7 +688,7 @@ async fn an_idle_server_stops_unless_a_person_keeps_it_or_it_is_used() {
     );
     assert!(servers.store.get(&kept).unwrap().unwrap().is_active());
     // The time starts again when it is let go.
-    servers.set_keep_running(&kept, false).unwrap();
+    servers.set_keep_running(&kept, false).await.unwrap();
     status(&servers, &kept, Status::Stopped).await;
 }
 

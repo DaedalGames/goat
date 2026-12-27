@@ -53,6 +53,8 @@ struct FakeState {
     run_envs: Vec<Value>,
     /// Answer every `terminal.run` with an error (a core that cannot start a program).
     fail_runs: bool,
+    /// Every `terminal.run` starts its program and answers with an error all the same.
+    lose_runs: bool,
     /// Answer every `terminal.run` with hc 0.1.22's holder build mismatch while this file is
     /// missing (a core whose `hc` file an update replaced; the fake `hc server restart` makes it).
     holder_mismatch_until: Option<PathBuf>,
@@ -156,6 +158,11 @@ impl FakeCore {
     /// From now on every `terminal.run` fails.
     pub fn fail_runs(&self) {
         self.state.lock().unwrap().fail_runs = true;
+    }
+
+    /// Whether every `terminal.run` from now on starts its program but answers with an error, as when the answer is lost.
+    pub fn lose_runs(&self, lose: bool) {
+        self.locked().lose_runs = lose;
     }
 
     /// Every `terminal.run` fails as hc 0.1.22 does when its `hc` file was replaced under it
@@ -560,7 +567,11 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                         }
                     }
                     st.terminals.push(r.clone());
-                    json!({"jsonrpc": "2.0", "id": id, "result": r})
+                    if st.lose_runs {
+                        error(&id, "internal", "the answer was lost".into())
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "result": r})
+                    }
                 }
                 "terminal.list" if st.list_result.is_some() => {
                     json!({"jsonrpc": "2.0", "id": id, "result": st.list_result.clone()})

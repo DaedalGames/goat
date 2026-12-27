@@ -1,6 +1,6 @@
 //! Starting a server, again or for the first time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +22,13 @@ const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 impl ProjectServers {
     /// Starts a server, or answers with the one that already runs this command in this folder.
+    /// It goes on when the caller goes away, so that nothing is left half started.
     pub async fn start(self: &Arc<Self>, request: StartRequest) -> Result<Started> {
+        let servers = self.clone();
+        to_the_end(async move { servers.start_now(request).await }).await
+    }
+
+    async fn start_now(self: &Arc<Self>, request: StartRequest) -> Result<Started> {
         let command = request.command.trim().to_owned();
         policy::check_command(&command)?;
         let cwd = work_folder(&request.workspace, request.cwd.as_deref())?;
@@ -70,6 +76,12 @@ impl ProjectServers {
         project: Option<&ProjectId>,
     ) -> Result<ProjectServer> {
         let row = self.row(server_id, project)?;
+        let servers = self.clone();
+        to_the_end(async move { servers.restart_now(&row).await }).await
+    }
+
+    async fn restart_now(self: &Arc<Self>, row: &ProjectServerRow) -> Result<ProjectServer> {
+        let server_id = row.server_id.as_str();
         self.check_can_start(&row.project_id, Path::new(&row.cwd))
             .await?;
         {
@@ -93,47 +105,64 @@ impl ProjectServers {
                 "The project of this server does not exist.",
             ));
         }
-        // herdr-core starts every program without the fence.
-        match goat2_host_kit::fenced_start::work_request(cwd).await {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) | Err(_) => Err(ProjectServerError::new(
-                VAULT_FENCE_REASON,
-                "Project servers do not run while the Vault fence is on, because they would run without it. Use process.run.",
-            )),
-        }
+        check_fence(cwd).await
     }
 
     /// Runs the command of a server that does not run. The caller holds the server's lock.
     async fn launch(self: &Arc<Self>, row: &ProjectServerRow) -> Result<()> {
+        if self.store.get(&row.server_id)?.is_some() {
+            // Of an earlier start whose outcome was not known.
+            self.end_leftovers(&row.server_id).await?;
+        }
         let is_new = self.admit(row).await?;
+        // From here on the row counts as running. When this host ends now, the looks of the next one find out what became
+        // of it.
+        self.wake.notify_one();
         let row = self.row(&row.server_id, None)?;
-        let opened = self.terminals.server_open(ServerLaunch {
-            server_id: &row.server_id,
-            project_id: row.project_id.as_str(),
-            creator_thread: row.creator_thread.as_ref().map(ThreadId::as_str),
-            cwd: &row.cwd,
-            argv: vec!["/bin/sh".into(), "-c".into(), row.command.clone()],
-            env: environment(row.assigned_port),
-        });
+        let opened = async {
+            // It may have been turned on since the first check.
+            check_fence(Path::new(&row.cwd)).await?;
+            let launch = ServerLaunch {
+                server_id: &row.server_id,
+                project_id: row.project_id.as_str(),
+                creator_thread: row.creator_thread.as_ref().map(ThreadId::as_str),
+                cwd: &row.cwd,
+                argv: vec!["/bin/sh".into(), "-c".into(), row.command.clone()],
+                env: environment(row.assigned_port),
+            };
+            Ok(self.terminals.server_open(launch).await?)
+        };
         let terminal = match opened.await {
             Ok(terminal) => terminal,
             Err(error) => {
-                if is_new {
-                    self.store.remove(&row.server_id)?;
-                } else {
-                    self.change(&row.server_id, |row| {
-                        row.status = ProjectServerStatus::Crashed;
-                        row.exit_reason = Some("start_failed".to_owned());
-                    })?;
-                }
-                return Err(error.into());
+                self.give_up(&row.server_id, is_new).await;
+                return Err(error);
             }
         };
         locked(&self.watched).remove(&row.server_id);
         self.change(&row.server_id, |row| row.terminal = Some(terminal.address))?;
-        self.wake.notify_one();
         self.look_at_first(row.server_id);
         Ok(())
+    }
+
+    /// A start that failed. The program may run all the same, when only the answer was lost, so it is ended first. If that
+    /// is not possible now, the row still counts as running, and the looks try again.
+    async fn give_up(&self, server_id: &str, is_new: bool) {
+        let cleared = async {
+            self.end_leftovers(server_id).await?;
+            if is_new {
+                self.store.remove(server_id)?;
+            } else {
+                self.change(server_id, |row| {
+                    row.status = ProjectServerStatus::Crashed;
+                    row.exit_reason = Some("start_failed".to_owned());
+                })?;
+            }
+            Ok::<_, ProjectServerError>(())
+        };
+        if let Err(error) = cleared.await {
+            tracing::warn!(%error, server = %server_id, "a failed start of a project server could not be cleared yet");
+        }
     }
 
     /// Checks the limits and takes a port. True when the server is new.
@@ -169,10 +198,16 @@ impl ProjectServers {
         }
         let is_new = !all.iter().any(|other| other.server_id == row.server_id);
         if is_new {
-            let taken = |port: &u16| all.iter().any(|other| other.assigned_port == *port);
-            let free = port::candidates(&row.dedup_key)
-                .filter(|port| !taken(port))
-                .find(|port| port::is_free(*port))
+            let taken: HashSet<u16> = all.iter().map(|other| other.assigned_port).collect();
+            let key = row.dedup_key.clone();
+            let find = move || {
+                let mut ports = port::candidates(&key).filter(|port| !taken.contains(port));
+                ports.find(|port| port::is_free(*port))
+            };
+            let free = tokio::task::spawn_blocking(find)
+                .await
+                .ok()
+                .flatten()
                 .ok_or_else(|| {
                     ProjectServerError::new("no_free_port", "No port is free for the server.")
                 })?;
@@ -182,7 +217,9 @@ impl ProjectServers {
                 ..row.clone()
             })?;
         } else {
-            if !port::is_free(row.assigned_port) {
+            let port = row.assigned_port;
+            let is_free = tokio::task::spawn_blocking(move || port::is_free(port)).await;
+            if !is_free.unwrap_or(false) {
                 return Err(ProjectServerError::new(
                     "port_occupied_by_foreign_process",
                     format!(
@@ -222,6 +259,24 @@ impl ProjectServers {
                 return Ok(view(&row));
             }
         }
+    }
+}
+
+async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    let done = tokio::spawn(work).await;
+    done.unwrap_or_else(|error| Err(ProjectServerError::new("internal", error.to_string())))
+}
+
+/// herdr-core starts every program without the Vault fence.
+async fn check_fence(cwd: &Path) -> Result<()> {
+    match goat2_host_kit::fenced_start::work_request(cwd).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) | Err(_) => Err(ProjectServerError::new(
+            VAULT_FENCE_REASON,
+            "Project servers do not run while the Vault fence is on, because they would run without it. Use process.run.",
+        )),
     }
 }
 

@@ -23,6 +23,7 @@ impl ProjectServers {
         let mut interval = GatedInterval::new(self.tuning.look, self.wake.clone());
         let task = tokio::spawn(async move {
             let mut sampled = tokio::time::Instant::now();
+            let mut is_first = true;
             loop {
                 let Some(servers) = weak.upgrade() else {
                     return;
@@ -31,7 +32,8 @@ impl ProjectServers {
                 if samples {
                     sampled = tokio::time::Instant::now();
                 }
-                if let Err(error) = servers.look(samples).await {
+                let looked = servers.look(samples, std::mem::take(&mut is_first)).await;
+                if let Err(error) = looked {
                     tracing::warn!(%error, "project servers could not be looked at");
                 }
                 // The wait must not keep the service alive.
@@ -91,7 +93,7 @@ impl ProjectServers {
         });
     }
 
-    async fn look(self: &Arc<Self>, sample_memory: bool) -> Result<()> {
+    async fn look(self: &Arc<Self>, sample_memory: bool, is_first: bool) -> Result<()> {
         let rows = self.store.list(None)?;
         if rows.is_empty() {
             return Ok(());
@@ -107,6 +109,9 @@ impl ProjectServers {
                 tracing::warn!(%error, "a server of a deleted project could not be ended");
             }
         }
+        if is_first {
+            self.end_forgotten(&rows).await?;
+        }
         let active: Vec<_> = rows
             .into_iter()
             .filter(ProjectServerRow::is_active)
@@ -115,6 +120,23 @@ impl ProjectServers {
             return Ok(());
         }
         self.look_at(&active, true, sample_memory).await
+    }
+
+    /// A host that ended in the middle of a stop or a failed start may have left a program that no row counts as running.
+    async fn end_forgotten(&self, rows: &[ProjectServerRow]) -> Result<()> {
+        let terminals = self.terminals.server_terminals().await?.unwrap_or_default();
+        for terminal in terminals {
+            let row = rows.iter().find(|row| row.server_id == terminal.server_id);
+            let _server = match row {
+                Some(row) => Some(self.lock(&row.dedup_key).await),
+                None => None,
+            };
+            let now = self.store.get(&terminal.server_id)?;
+            if !now.is_some_and(|row| row.is_active()) {
+                self.end_leftovers(&terminal.server_id).await?;
+            }
+        }
+        Ok(())
     }
 
     /// is_regular is false for the looks at a new server, which come too close together to count.
@@ -141,6 +163,15 @@ impl ProjectServers {
                 continue;
             };
             let terminal = mine.iter().find(|terminal| belongs(terminal, &current));
+            // Its start was given up while herdr-core worked on it. The terminal may still come.
+            let age = now_ms().saturating_sub(current.last_used_at_ms);
+            if terminal.is_none()
+                && current.terminal.is_none()
+                && u128::try_from(age)
+                    .is_ok_and(|age| age < self.tuning.first_looks_for.as_millis())
+            {
+                continue;
+            }
             let looked = match terminal {
                 Some(terminal) if terminal.live => {
                     let programs = programs.get(&row.server_id);
@@ -200,12 +231,11 @@ impl ProjectServers {
         let (unknown, strikes) = {
             let mut watched = locked(&self.watched);
             let watched = watched.entry(row.server_id.clone()).or_default();
-            let pids = programs
-                .iter()
-                .flat_map(|programs| programs.pids.iter().copied());
             // One that leaves the terminal later is still known.
             watched.seen.retain(SeenProcess::is_running);
-            watched.seen.extend(pids.filter_map(SeenProcess::now));
+            watched
+                .seen
+                .extend(programs.iter().flat_map(|programs| &programs.processes));
             match listeners {
                 Some(_) => watched.unknown_listeners = 0,
                 None if is_regular => watched.unknown_listeners += 1,
@@ -241,18 +271,13 @@ impl ProjectServers {
             self.end(row, Some(terminal), ended).await?;
             return Ok(());
         }
-        // Its own port first. A program that ignores PORT is reached where it listens.
-        let ports = || {
-            listeners
-                .into_iter()
-                .flatten()
-                .map(std::net::SocketAddr::port)
+        let address = port::best(listeners.map_or(&[], Vec::as_slice), row.assigned_port);
+        let url = address.map_or_else(|| row.url.clone(), port::url_of);
+        let status = if address.is_some() {
+            Running
+        } else {
+            row.status
         };
-        let port = ports()
-            .find(|port| *port == row.assigned_port)
-            .or_else(|| ports().min());
-        let url = port.map_or_else(|| row.url.clone(), port::url);
-        let status = if port.is_some() { Running } else { row.status };
         let is_new = status != row.status || url != row.url || row.terminal.is_none();
         if is_new || sample_memory {
             self.change(&row.server_id, |row| {

@@ -23,23 +23,44 @@ struct Process {
     session: Option<u32>,
     /// Resident memory in bytes, where the list of processes has it.
     rss: u64,
+    /// Its start time, where the list of processes has it.
+    start: Option<u64>,
+}
+
+/// A process with its start time, so that another one with the same id is not taken for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeenProcess {
+    pub(super) pid: u32,
+    pub(super) start: u64,
+}
+
+impl SeenProcess {
+    pub fn now(pid: u32) -> Option<Self> {
+        let start = goat2_host_kit::wait_probe::process_start(pid).ok()??;
+        Some(Self { pid, start })
+    }
+
+    /// It still runs, and its id was not given to another one.
+    pub fn is_running(&self) -> bool {
+        Self::now(self.pid).as_ref() == Some(self) && !has_ended(self.pid)
+    }
 }
 
 /// A terminal to look at.
 pub(super) struct Root {
     /// Its first process.
     pub(super) pid: u32,
-    /// The value of [MARKER] that its programs inherited. On Linux it also finds one that left the terminal.
+    /// The value of [MARKER] that its programs inherited. It also finds one that left the terminal.
     pub(super) marker: Option<String>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MARKER: &str = super::service::SERVER_ID_ENV;
 
 /// What the programs of a terminal are and do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Programs {
-    pub pids: Vec<u32>,
+    pub processes: Vec<SeenProcess>,
     pub rss_bytes: u64,
     /// The TCP addresses they listen on. None when they are not known.
     pub listeners: Option<Vec<SocketAddr>>,
@@ -94,15 +115,55 @@ pub(super) async fn listening_with_addr(roots: Vec<Root>) -> HashMap<u32, Progra
     found.ok().flatten().unwrap_or_default()
 }
 
-/// The processes that inherited this [MARKER]. Only Linux lets this user ask.
-pub(super) fn marked(marker: &str) -> HashSet<u32> {
-    #[cfg(target_os = "linux")]
-    return system::markers().remove(marker).unwrap_or_default();
-    #[cfg(not(target_os = "linux"))]
+/// The processes that inherited this [MARKER].
+pub(super) fn marked(marker: &str) -> HashSet<SeenProcess> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return markers().remove(marker).unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = marker;
         HashSet::new()
     }
+}
+
+/// This user's processes by the [MARKER] in their environment. Nothing else of an environment is kept.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn markers() -> HashMap<String, HashSet<SeenProcess>> {
+    let mut found: HashMap<String, HashSet<SeenProcess>> = HashMap::new();
+    for pid in system::pids().unwrap_or_default() {
+        let Some(process) = SeenProcess::now(pid) else {
+            continue;
+        };
+        let marker = system::environment(pid).and_then(|all| {
+            let value = |one: &[u8]| {
+                let value = one.strip_prefix(MARKER.as_bytes())?.strip_prefix(b"=")?;
+                String::from_utf8(value.to_vec()).ok()
+            };
+            all.split(|byte| *byte == 0).find_map(value)
+        });
+        // The id could have gone to another process between the two reads.
+        if let Some(marker) = marker
+            && SeenProcess::now(pid) == Some(process)
+        {
+            found.entry(marker).or_default().insert(process);
+        }
+    }
+    found
+}
+
+/// The environment in what macOS tells about a process: the number of arguments, the path of the program, padding, the
+/// arguments, then the environment. An argument that looks like a variable is none.
+#[cfg(any(test, target_os = "macos"))]
+fn environment_of(arguments: &[u8]) -> Option<&[u8]> {
+    let (count, rest) = arguments.split_first_chunk::<4>()?;
+    let path_end = rest.iter().position(|byte| *byte == 0)?;
+    let rest = &rest[path_end..];
+    let mut rest = &rest[rest.iter().position(|byte| *byte != 0)?..];
+    for _ in 0..i32::from_ne_bytes(*count) {
+        let end = rest.iter().position(|byte| *byte == 0)?;
+        rest = &rest[end + 1..];
+    }
+    Some(rest)
 }
 
 /// It ended and only waits for its parent.
@@ -135,11 +196,18 @@ mod system {
             sockets.extend(listeners(&v6));
         }
         let any_marker = roots.iter().any(|root| root.marker.is_some());
-        let markers = any_marker.then(markers).unwrap_or_default();
+        let markers = any_marker.then(super::markers).unwrap_or_default();
         let known = roots.iter().map(|root| {
             let mut pids = programs(&table, root.pid);
-            let marked = root.marker.as_ref().and_then(|marker| markers.get(marker));
-            pids.extend(marked.into_iter().flatten());
+            let own = table.iter().filter(|process| pids.contains(&process.pid));
+            let seen = |process: &Process| {
+                let (pid, start) = (process.pid, process.start?);
+                Some(SeenProcess { pid, start })
+            };
+            let mut processes: HashSet<SeenProcess> = own.filter_map(seen).collect();
+            let marked = (root.marker.as_ref()).and_then(|marker| markers.get(marker));
+            processes.extend(marked.into_iter().flatten().copied());
+            pids.extend(processes.iter().map(|process| process.pid));
             let listeners = pids.iter().try_fold(Vec::new(), |mut found, pid| {
                 let open = sockets_of(*pid)?;
                 found.extend(open.iter().filter_map(|inode| sockets.get(inode)).copied());
@@ -148,7 +216,7 @@ mod system {
             let rss = |process: &&Process| pids.contains(&process.pid);
             let programs = Programs {
                 rss_bytes: table.iter().filter(rss).map(|process| process.rss).sum(),
-                pids: pids.iter().copied().collect(),
+                processes: processes.into_iter().collect(),
                 listeners,
             };
             (root.pid, programs)
@@ -156,21 +224,8 @@ mod system {
         Some(known.collect())
     }
 
-    /// The processes by the [MARKER] in their environment. Nothing else of an environment is kept.
-    pub(super) fn markers() -> HashMap<String, HashSet<u32>> {
-        let mut found: HashMap<String, HashSet<u32>> = HashMap::new();
-        for pid in pids().unwrap_or_default() {
-            let Ok(environment) = std::fs::read(format!("/proc/{pid}/environ")) else {
-                continue;
-            };
-            let marker = environment
-                .split(|byte| *byte == 0)
-                .find_map(|one| one.strip_prefix(MARKER.as_bytes())?.strip_prefix(b"="));
-            if let Some(marker) = marker.and_then(|marker| std::str::from_utf8(marker).ok()) {
-                found.entry(marker.to_owned()).or_default().insert(pid);
-            }
-        }
-        found
+    pub(super) fn environment(pid: u32) -> Option<Vec<u8>> {
+        std::fs::read(format!("/proc/{pid}/environ")).ok()
     }
 
     /// Socket inode to address for each listening socket of a /proc/net/tcp table.
@@ -208,7 +263,7 @@ mod system {
         }
     }
 
-    fn pids() -> Option<Vec<u32>> {
+    pub(super) fn pids() -> Option<Vec<u32>> {
         let entries = std::fs::read_dir("/proc").ok()?.flatten();
         Some(
             entries
@@ -244,11 +299,9 @@ mod system {
             pid,
             parent: fields.next()?.parse().ok()?,
             session: fields.nth(1)?.parse().ok(),
-            // Field 24 of the line in pages, 18 after the session (field 6).
-            rss: fields
-                .nth(17)
-                .and_then(|pages| pages.parse::<u64>().ok())
-                .unwrap_or(0)
+            // Fields 22 and 24 of the line, counted on from the session (field 6).
+            start: fields.nth(15).and_then(|start| start.parse().ok()),
+            rss: (fields.nth(1).and_then(|pages| pages.parse::<u64>().ok())).unwrap_or(0)
                 * page_size(),
         })
     }
@@ -288,11 +341,79 @@ mod system {
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    pub(super) fn pids() -> Option<Vec<u32>> {
+        // SAFETY: without a buffer it only answers how many there are.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // Some more, for those that start meanwhile.
+        let mut pids = vec![0_i32; usize::try_from(count).ok()? + 64];
+        let size = i32::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
+        // SAFETY: a buffer of this size, which it fills at most.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        pids.truncate(usize::try_from(count).ok()?);
+        Some(
+            pids.into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .collect(),
+        )
+    }
+
+    /// None for processes of other users and for those the system protects.
+    pub(super) fn environment(pid: u32) -> Option<Vec<u8>> {
+        let mut name = [
+            libc::CTL_KERN,
+            libc::KERN_PROCARGS2,
+            i32::try_from(pid).ok()?,
+        ];
+        let mut size: libc::size_t = 0;
+        // SAFETY: a name of three parts. Without a buffer it only answers the size.
+        let asked = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if asked != 0 {
+            return None;
+        }
+        let mut all = vec![0_u8; size];
+        // SAFETY: a buffer of this size. The size becomes what was written.
+        let read = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                3,
+                all.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        all.truncate(size);
+        (read == 0).then(|| environment_of(&all).map(<[u8]>::to_vec))?
+    }
+
     pub(super) async fn listening(roots: Vec<Root>) -> Option<HashMap<u32, Programs>> {
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_micros();
+        let any_marker = roots.iter().any(|root| root.marker.is_some());
+        let markers = match any_marker {
+            true => tokio::task::spawn_blocking(super::markers).await.ok()?,
+            false => HashMap::new(),
+        };
         let table = parse_ps(&run(Command::new("/bin/ps"), &["-axo", "pid=,ppid=,rss="]).await?);
         let trees: Vec<(u32, HashSet<u32>)> = roots
             .iter()
-            .map(|root| (root.pid, programs(&table, root.pid)))
+            .map(|root| {
+                let mut pids = programs(&table, root.pid);
+                let marked = root.marker.as_ref().and_then(|marker| markers.get(marker));
+                pids.extend(marked.into_iter().flatten().map(|process| process.pid));
+                (root.pid, pids)
+            })
             .collect();
         let all: HashSet<u32> = trees.iter().flat_map(|(_, pids)| pids).copied().collect();
         if all.is_empty() {
@@ -323,7 +444,10 @@ mod system {
             Programs {
                 listeners: Some(open.copied().collect()),
                 rss_bytes: own.map(|process| process.rss).sum(),
-                pids: pids.into_iter().collect(),
+                // One that started after the list was asked for has got the id of one in it.
+                processes: (pids.into_iter().filter_map(SeenProcess::now))
+                    .filter(|process| u128::from(process.start) <= before)
+                    .collect(),
             }
         };
         Some(
@@ -353,6 +477,7 @@ fn parse_ps(text: &str) -> Vec<Process> {
             pid: fields.next()?.parse().ok()?,
             parent: fields.next()?.parse().ok()?,
             session: None,
+            start: None,
             rss: fields
                 .next()
                 .and_then(|kib| kib.parse::<u64>().ok())
@@ -411,6 +536,7 @@ mod tests {
             parent,
             session,
             rss: 0,
+            start: None,
         };
         let table = [
             process(10, 1, Some(10)),
@@ -439,6 +565,18 @@ mod tests {
         assert_eq!(parse_ps("10 1 2048\n")[0].rss, 2048 * 1024);
     }
 
+    #[test]
+    fn an_argument_is_no_variable() {
+        let mut all = 3_i32.to_ne_bytes().to_vec();
+        all.extend(
+            b"/bin/x\0\0\0\0x\0\0GOAT_SERVER_ID=srv_argument\0GOAT_SERVER_ID=srv_1\0HOME=/h\0",
+        );
+        let environment = environment_of(&all).unwrap();
+        assert_eq!(environment, b"GOAT_SERVER_ID=srv_1\0HOME=/h\0");
+        assert_eq!(environment_of(b"\x01\0\0\0/bin/x"), None);
+        assert_eq!(environment_of(b""), None);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn proc_tables_are_read_by_column() {
@@ -451,6 +589,9 @@ mod tests {
         assert_eq!(ip("0000000000000000FFFF00000100007F"), "::ffff:127.0.0.1");
         let process = system::stat(42, "42 (a) b (c) S 7 42 40 34816 42 4194304").unwrap();
         assert_eq!((process.parent, process.session), (7, Some(40)));
+        let own = system::process(std::process::id()).unwrap();
+        assert_eq!(own.start, SeenProcess::now(own.pid).map(|seen| seen.start));
+        assert!(own.rss > 0);
         assert!(system::stat(42, "42 (sh) Z 7 42 40 0 -1 4194304").is_none());
     }
 

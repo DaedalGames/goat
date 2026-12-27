@@ -77,7 +77,7 @@ impl ProjectServers {
                 keep_running,
                 ..
             } => {
-                vec![self.set_keep_running(&server_id, keep_running)?]
+                vec![self.set_keep_running(&server_id, keep_running).await?]
             }
             ClientFrame::ProjectServerStopAll { project_id, .. } => {
                 self.stop_all(project_id.as_ref(), true).await?.stopped

@@ -131,7 +131,7 @@ async fn a_reused_process_id_is_left_alone() {
         .unwrap();
     let mut seen = SeenProcess::now(child.id()).unwrap();
     assert!(seen.is_running());
-    seen.pretend_other_start();
+    seen.start += 1;
     assert!(!seen.is_running());
     let dir = tempfile::tempdir().unwrap();
     let core = FakeCore::start(Vec::new()).await;

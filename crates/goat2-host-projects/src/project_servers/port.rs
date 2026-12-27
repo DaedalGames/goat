@@ -1,6 +1,6 @@
 //! The port of a server: found from its key, so that the same server gets the same address each time.
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 const FIRST: u16 = 19_000;
@@ -22,13 +22,25 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// Nobody listens on it. Whoever does is left alone.
 pub(super) fn is_free(port: u16) -> bool {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    // Some systems allow this bind beside a listener on every address. The connection finds that one.
-    TcpListener::bind(address).is_ok() && TcpStream::connect_timeout(&address, PROBE).is_err()
+    let answers = |ip: IpAddr| TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok();
+    // Some systems allow this bind beside a listener on every address. The connections find that one.
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+        && !answers(Ipv4Addr::LOCALHOST.into())
+        && !answers(Ipv6Addr::LOCALHOST.into())
 }
 
 pub(super) fn url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/")
+    url_of((Ipv4Addr::LOCALHOST, port).into())
+}
+
+pub(super) fn url_of(address: SocketAddr) -> String {
+    format!("http://{address}/")
+}
+
+/// The address to open: the server's own port first, and 127.0.0.1 before [::1]. Many programs listen on only one of them.
+pub(super) fn best(listeners: &[SocketAddr], own: u16) -> Option<SocketAddr> {
+    let rank = |address: &&SocketAddr| (address.port() != own, address.port(), address.is_ipv6());
+    listeners.iter().min_by_key(rank).copied()
 }
 
 #[cfg(test)]
@@ -47,6 +59,19 @@ mod tests {
             ports.iter().collect::<std::collections::HashSet<_>>().len(),
             10_000
         );
+    }
+
+    #[test]
+    fn the_own_port_and_ipv4_come_first() {
+        let all: Vec<SocketAddr> = ["[::1]:9", "127.0.0.1:8", "[::1]:7", "127.0.0.1:9"]
+            .map(|address| address.parse().unwrap())
+            .into();
+        assert_eq!(best(&all, 9), Some(all[3]));
+        assert_eq!(best(&all[..3], 9), Some(all[0]));
+        assert_eq!(best(&all, 5), Some(all[2]));
+        assert_eq!(best(&[], 5), None);
+        assert_eq!(url_of(all[0]), "http://[::1]:9/");
+        assert_eq!(url(9), "http://127.0.0.1:9/");
     }
 
     #[test]

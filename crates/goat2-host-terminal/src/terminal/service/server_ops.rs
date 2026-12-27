@@ -17,7 +17,7 @@ use super::hc_process::is_holder_refusal;
 use super::open::check_cwd;
 use super::{LABEL_DATA, LABEL_ROLE, LABEL_THREAD, TerminalError, TerminalService, brain_holds};
 
-pub use super::super::ports::Programs;
+pub use super::super::ports::{Programs, SeenProcess};
 
 pub const LABEL_SERVER_ID: &str = "goat2.server_id";
 pub const LABEL_PROJECT: &str = "goat2.project";
@@ -66,30 +66,6 @@ pub struct ServerTerminal {
     pub pid: Option<u32>,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
-}
-
-/// A process that was seen below a server's terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SeenProcess {
-    pid: u32,
-    start: String,
-}
-
-impl SeenProcess {
-    pub fn now(pid: u32) -> Option<Self> {
-        let start = goat2_host_kit::pid_wake_guard::probe_live_process_identity(pid)?;
-        Some(Self { pid, start })
-    }
-
-    #[cfg(test)]
-    pub(super) fn pretend_other_start(&mut self) {
-        self.start.push('x');
-    }
-
-    /// It still runs, and its id was not given to another one.
-    pub fn is_running(&self) -> bool {
-        Self::now(self.pid).as_ref() == Some(self) && !ports::has_ended(self.pid)
-    }
 }
 
 /// How a server ended.
@@ -271,8 +247,7 @@ impl TerminalService {
         };
         if now.live {
             let programs = self.server_programs(std::slice::from_ref(&now)).await;
-            let pids = programs.into_values().flat_map(|programs| programs.pids);
-            seen.extend(pids.filter_map(SeenProcess::now));
+            seen.extend((programs.into_values()).flat_map(|programs| programs.processes));
             brain_holds()?;
             match client
                 .call("terminal.kill", json!({"terminal": now.address}))
@@ -333,10 +308,9 @@ async fn end_processes(server_id: &str, seen: &HashSet<SeenProcess>) -> Result<(
     let left = async || {
         let marker = server_id.to_owned();
         let marked = tokio::task::spawn_blocking(move || ports::marked(&marker)).await;
-        let mut left: HashSet<SeenProcess> = (marked.unwrap_or_default().into_iter())
-            .filter_map(SeenProcess::now)
-            .collect();
-        left.extend(seen.iter().filter(|process| process.is_running()).cloned());
+        let mut left = marked.unwrap_or_default();
+        left.retain(SeenProcess::is_running);
+        left.extend(seen.iter().filter(|process| process.is_running()));
         left
     };
     for (kill, wait) in [(false, TERM_WAIT), (true, KILL_WAIT)] {
@@ -349,7 +323,7 @@ async fn end_processes(server_id: &str, seen: &HashSet<SeenProcess>) -> Result<(
             }
             // Also one that was started since the last look.
             for process in left {
-                if told.insert(process.clone()) {
+                if told.insert(process) {
                     signal(&process, kill);
                 }
             }
@@ -367,9 +341,28 @@ fn signal(process: &SeenProcess, kill: bool) {
     let Ok(pid) = libc::pid_t::try_from(process.pid) else {
         return;
     };
+    let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
+    // The descriptor stays with this process, also when its id goes to another one after the look.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        // SAFETY: opens a descriptor for a process and gives -1 when there is none.
+        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if let Some(fd) = i32::try_from(opened).ok().filter(|fd| *fd >= 0) {
+            // SAFETY: a new descriptor that nobody else owns.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if process.is_running() {
+                let none = std::ptr::null::<libc::siginfo_t>();
+                // SAFETY: signals the process of this descriptor. An error means that it ended.
+                unsafe {
+                    libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, none, 0)
+                };
+            }
+            return;
+        }
+    }
     // Looked at again right before, because an id can be given to another process.
     if pid > 1 && process.is_running() {
-        let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
         // SAFETY: signals one process that was just checked. An error means that it ended.
         unsafe { libc::kill(pid, signal) };
     }

@@ -306,7 +306,10 @@ impl ProjectServers {
     }
 
     /// A person's choice. No agent tool leads here.
-    pub fn set_keep_running(&self, server_id: &str, keep: bool) -> Result<ProjectServer> {
+    pub async fn set_keep_running(&self, server_id: &str, keep: bool) -> Result<ProjectServer> {
+        // Not while it is being ended: whoever ends it has decided by the old value.
+        let row = self.row(server_id, None)?;
+        let _server = self.lock(&row.dedup_key).await;
         // The idle time starts again when it is let go.
         let row = self.change(server_id, |row| {
             row.keep_running = keep;
@@ -341,6 +344,8 @@ impl ProjectServers {
         let row = self.row(server_id, None)?;
         let _server = self.lock(&row.dedup_key).await;
         self.stop_locked(server_id).await?;
+        // Afterwards nothing tells whose it is.
+        self.end_leftovers(server_id).await?;
         self.store.remove(server_id)?;
         self.changes.send_modify(|count| *count += 1);
         Ok(())
@@ -363,12 +368,20 @@ impl ProjectServers {
                 continue;
             }
             let servers = self.clone();
-            stops.spawn(async move { servers.stop(&row.server_id, None).await });
+            stops.spawn(async move {
+                let _server = servers.lock(&row.dedup_key).await;
+                // A person may have decided to keep it while this waited.
+                if servers.row(&row.server_id, None)?.keep_running && !keep_running_too {
+                    return Ok(Err(row.server_id));
+                }
+                servers.stop_locked(&row.server_id).await.map(Ok)
+            });
         }
         let mut failed = None;
         while let Some(stopped) = stops.join_next().await {
             match stopped {
-                Ok(Ok(server)) => all.stopped.push(server),
+                Ok(Ok(Ok(row))) => all.stopped.push(view(&row)),
+                Ok(Ok(Err(kept))) => all.skipped_keep_running.push(kept),
                 Ok(Err(error)) => failed = Some(error),
                 Err(error) => {
                     failed = Some(ProjectServerError::new("internal", error.to_string()));
@@ -376,6 +389,22 @@ impl ProjectServers {
             }
         }
         failed.map_or(Ok(all), Err)
+    }
+
+    /// Ends what runs for a server that is not counted as running. The caller holds the server's lock.
+    async fn end_leftovers(&self, server_id: &str) -> Result<()> {
+        let terminals = self.terminals.server_terminals().await?.unwrap_or_default();
+        let none = HashSet::new();
+        for terminal in terminals
+            .iter()
+            .filter(|terminal| terminal.server_id == server_id)
+        {
+            self.terminals
+                .server_end(server_id, Some(terminal), &none, 0)
+                .await?;
+        }
+        self.terminals.server_end(server_id, None, &none, 0).await?;
+        Ok(())
     }
 
     async fn terminal_of(&self, row: &ProjectServerRow) -> Result<Option<ServerTerminal>> {
