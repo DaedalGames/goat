@@ -8,7 +8,8 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 - ClientFrame subscribe_providers {subId}
 - HostFrame providers {subId, providers: ServerProviderEntry[]}  (full list on subscribe and on every change; 11 local
   driver kinds + installed ACP registry agents; small enough to resend whole)
-- ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?, enabled,
+- ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?,
+  accountName? (what the sign-in says the account is, shown while it has no displayName; computed by the host, never sent back), enabled,
   acpAgentId?, setup?: {canAuthenticate, canInstall, documentationUrl?}, capabilities: ProviderCapabilities,
   probe: ProviderProbeResult (lane C, probe.rs), workspaceSnapshots?: ServerProviderWorkspaceSnapshot[],
   catalogDigest?: string, authFlow?: ProviderAuthState, install?: ProviderInstallState}

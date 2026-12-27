@@ -2053,6 +2053,25 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
     assert_eq!(dup["status"], "error", "{dup}");
     assert_eq!(dup["error"]["reason"], "already_exists", "{dup}");
 
+    // Neither an id nor a name is needed: the next free slot of that machine is used and answered.
+    let unnamed = json!({"host": "device-b", "driver": "codex", "clientRequestId": "add-b-next"});
+    let next = goat_call(&mesh.mcp_url, &token, "provider.add", unnamed.clone()).await;
+    assert_eq!(next["status"], "ok", "{next}");
+    assert_eq!(next["value"]["instanceId"], "codex-3");
+    assert_eq!(next["value"]["displayName"], Value::Null);
+    // The same request again is the same account.
+    let again = goat_call(&mesh.mcp_url, &token, "provider.add", unnamed).await;
+    assert_eq!(again["value"]["instanceId"], "codex-3", "{again}");
+    // The first one of this machine.
+    let here = json!({"driver": "codex", "clientRequestId": "add-a-next"});
+    let here = goat_call(&mesh.mcp_url, &token, "provider.add", here).await;
+    assert_eq!(here["value"]["instanceId"], "codex-2", "{here}");
+    // Registry agents are separate programs, so an id is asked for.
+    let agent =
+        json!({"driver": "acpRegistry", "acpAgentId": "goose", "clientRequestId": "add-agent"});
+    let agent = goat_call(&mesh.mcp_url, &token, "provider.add", agent).await;
+    assert_eq!(agent["status"], "error", "{agent}");
+
     // 4. provider.install status works locally and on remote Mac B.
     let inst_status = goat_call(
         &mesh.mcp_url,

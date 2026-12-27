@@ -1,8 +1,7 @@
 //! `provider.add` and `provider.remove` handlers (local and Pen 2 remote).
 
-use goat2_contracts::{
-    ClientFrame, ProviderCodeMode, ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
-};
+use goat2_contracts::account_settings::next_account_id;
+use goat2_contracts::{ClientFrame, ProviderCodeMode, ProviderConfigPatch, ProviderInstanceId};
 use goat2_host_ports::mcp::provider_lifecycle::{ProviderAddArgs, ProviderRemoveArgs};
 use serde_json::{Value, json};
 
@@ -65,28 +64,30 @@ fn build_add_config(args: &ProviderAddArgs) -> ProviderConfigPatch {
     config
 }
 
+/// The id the new instance gets: the asked one unless it is taken, else the next free one of its driver.
 #[allow(
     clippy::result_large_err,
     reason = "SurfaceResult is the crate-wide MCP response envelope returned by handlers"
 )]
-fn check_not_existing(
-    entries: &[ServerProviderEntry],
-    instance_id: &str,
-) -> Result<(), SurfaceResult> {
-    if entries
-        .iter()
-        .any(|e| e.instance_id.as_str().eq_ignore_ascii_case(instance_id))
-    {
+fn new_instance_id<'a>(
+    args: &ProviderAddArgs,
+    taken: impl Iterator<Item = &'a str>,
+) -> Result<String, SurfaceResult> {
+    let taken: Vec<&str> = taken.collect();
+    let Some(asked) = args.instance_id.as_deref() else {
+        return Ok(next_account_id(&args.driver, taken));
+    };
+    if taken.iter().any(|id| id.eq_ignore_ascii_case(asked)) {
         return Err(SurfaceResult::err(
             ErrorCode::Conflict,
             "already_exists",
             format!(
-                "Provider instance '{instance_id}' already exists. Use provider.update to modify it."
+                "Provider instance '{asked}' already exists. Use provider.update to modify it."
             ),
             false,
         ));
     }
-    Ok(())
+    Ok(asked.to_owned())
 }
 
 pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -116,7 +117,6 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
             Err(res) => return res,
         };
     let enabled = decoded.enabled.unwrap_or(true);
-    let isolated_home = !decoded.instance_id.eq_ignore_ascii_case(&decoded.driver);
 
     if let Some(remote) = target {
         let (entries, addable, actual_machine) =
@@ -128,9 +128,12 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
                 Ok(res) => res,
                 Err(res) => return res,
             };
-        if let Err(res) = check_not_existing(&entries, &decoded.instance_id) {
-            return res;
-        }
+        let listed = entries.iter().map(|e| e.instance_id.as_str());
+        let instance_id = match new_instance_id(&decoded, listed) {
+            Ok(id) => id,
+            Err(res) => return res,
+        };
+        let isolated_home = !instance_id.eq_ignore_ascii_case(&decoded.driver);
         if let Some(drivers) = addable
             && !drivers.iter().any(|d| d == &decoded.driver)
         {
@@ -160,7 +163,7 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
                 PATH,
                 &decoded.client_request_id,
             ),
-            instance_id: ProviderInstanceId::new(decoded.instance_id.clone()),
+            instance_id: ProviderInstanceId::new(instance_id.clone()),
             driver: decoded.driver.clone(),
             acp_agent_id: decoded.acp_agent_id.clone(),
             enabled,
@@ -183,7 +186,7 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
                     caller,
                     PATH,
                     Some(&actual_machine),
-                    &decoded.instance_id,
+                    &instance_id,
                     "error",
                     json!({ "driver": decoded.driver }),
                 );
@@ -195,13 +198,13 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
             caller,
             PATH,
             Some(&machine),
-            &decoded.instance_id,
+            &instance_id,
             "ok",
             json!({ "driver": decoded.driver, "isolatedHome": isolated_home }),
         );
         let mut out = json!({
             "machine": machine,
-            "instanceId": decoded.instance_id,
+            "instanceId": instance_id,
             "driver": decoded.driver,
             "displayName": decoded.display_name,
             "enabled": enabled,
@@ -219,10 +222,13 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
             Ok(g) => g,
             Err(res) => return res,
         };
-    let entries = host.provider_registry().current().unwrap_or_default();
-    if let Err(res) = check_not_existing(&entries, &decoded.instance_id) {
-        return res;
-    }
+    // Every saved instance, also one the list leaves out: adding must never write over it.
+    let saved = host.provider_registry().instance_ids();
+    let instance_id = match new_instance_id(&decoded, saved.iter().map(String::as_str)) {
+        Ok(id) => id,
+        Err(res) => return res,
+    };
+    let isolated_home = !instance_id.eq_ignore_ascii_case(&decoded.driver);
     let addable = host.provider_registry().addable_drivers();
     if !addable.iter().any(|d| d == &decoded.driver) {
         return SurfaceResult::err(
@@ -235,7 +241,7 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
     let frame = ClientFrame::SetProviderInstance {
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &decoded.client_request_id),
-        instance_id: ProviderInstanceId::new(decoded.instance_id.clone()),
+        instance_id: ProviderInstanceId::new(instance_id.clone()),
         driver: decoded.driver.clone(),
         acp_agent_id: decoded.acp_agent_id.clone(),
         enabled,
@@ -250,7 +256,7 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
             caller,
             PATH,
             None,
-            &decoded.instance_id,
+            &instance_id,
             "error",
             json!({ "driver": decoded.driver }),
         );
@@ -261,12 +267,12 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
         caller,
         PATH,
         None,
-        &decoded.instance_id,
+        &instance_id,
         "ok",
         json!({ "driver": decoded.driver, "isolatedHome": isolated_home }),
     );
     let mut out = json!({
-        "instanceId": decoded.instance_id,
+        "instanceId": instance_id,
         "driver": decoded.driver,
         "displayName": decoded.display_name,
         "enabled": enabled,
