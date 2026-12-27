@@ -131,8 +131,7 @@ impl MuxPeerConn {
                 silent_at = tokio::time::Instant::now() + crate::remote_links::PEER_SILENCE_TIMEOUT;
                 match msg {
                     Ok(Message::Text(text)) => {
-                        if let Ok(HostFrame::Ping { at }) = serde_json::from_str::<HostFrame>(&text)
-                        {
+                        if let Some(at) = goat2_contracts::wire_decode::host_ping_at(&text) {
                             if let Ok(pong) = serde_json::to_string(&ClientFrame::Pong { at }) {
                                 pong_tx.send_replace(Some(pong));
                             }

@@ -300,7 +300,7 @@ impl PanelReply {
             })?;
         if forge_write
             && let Ok(value) = &inner
-            && serde_json::from_value::<crate::api::CommandValue>(value.clone()).is_err()
+            && goat2_contracts::wire_decode::command_value_from_value(value.clone()).is_err()
         {
             return Err(self.unknown_forge());
         }

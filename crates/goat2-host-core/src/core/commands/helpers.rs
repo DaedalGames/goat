@@ -164,7 +164,7 @@ pub(super) fn route_remote_projects<'a>(
             host, &machine, frame,
         ))
         .await?;
-        serde_json::from_value::<CommandValue>(value).map_err(|_| {
+        goat2_contracts::wire_decode::command_value_from_value(value).map_err(|_| {
             command_error(
                 Reason::Internal,
                 "the other machine returned an invalid project result",

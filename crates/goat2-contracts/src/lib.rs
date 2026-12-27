@@ -179,6 +179,7 @@ pub mod vcs;
 pub use pr_checkout::*;
 pub mod vcs_refs;
 pub mod web_session;
+pub mod wire_decode;
 pub mod workspace;
 pub mod workspace_files;
 pub mod worktree_inventory;

@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+#[cfg(test)]
+use goat2_contracts::HostFrame;
 use goat2_contracts::{
-    ClientFrame, DirectRoute, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, HostFrame,
+    ClientFrame, DirectRoute, FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine,
     MachineInterest, MachineLinkPhase, MachineLinkStatus, MachinePath, MachineRef, MachineState,
     MachineStatus, MeshBinding, MeshCache,
 };

@@ -350,7 +350,10 @@ pub(crate) async fn ui_start_remote(
             )
         })?;
     if response.ok {
-        let value = serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+        let value = goat2_contracts::wire_decode::command_value_from_value(
+            response.value.unwrap_or_default(),
+        )
+        .map_err(|_| {
             Refused::passing(
                 Reason::UnknownOutcome,
                 "invalid remote receipt; retry with the same key",

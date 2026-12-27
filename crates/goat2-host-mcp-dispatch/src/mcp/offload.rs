@@ -609,7 +609,7 @@ async fn run(
             Stopped::Failed(format!("The conversation was not sent: {HOLDS_DATA}."))
         });
     }
-    let frame: ClientFrame = serde_json::from_value(work.start)
+    let frame: ClientFrame = goat2_contracts::wire_decode::client_frame_from_value(work.start)
         .map_err(|e| format!("The saved start is unreadable: {e}"))?;
     match target.start(frame).await {
         Ok(thread) => Ok(thread),

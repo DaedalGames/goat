@@ -506,7 +506,7 @@ where
                 .and_then(|t| t.as_str())
                 .unwrap_or("")
                 .to_owned();
-            let frame = match serde_json::from_value::<HostFrame>(value) {
+            let frame = match goat2_contracts::wire_decode::host_frame_from_value(value) {
                 Ok(frame) => frame,
                 // a frame this link reads that fails to decode is a protocol error: end the link, so the reconnect's
                 // catch-up restores the cards (lane E P2 on 57cd487b04); only types it does not read are skipped

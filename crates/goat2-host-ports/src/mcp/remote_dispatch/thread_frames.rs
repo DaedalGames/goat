@@ -253,7 +253,7 @@ impl ThreadReply {
                 details: None,
             });
         }
-        let reply: crate::api::CommandReply = serde_json::from_value(
+        let reply: crate::api::CommandReply = goat2_contracts::wire_decode::command_reply_from_value(
             response.value.unwrap_or(Value::Null),
         )
         .map_err(|_| {

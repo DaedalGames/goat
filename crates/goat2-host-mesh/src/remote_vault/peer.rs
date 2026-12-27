@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{ClientFrame, CommandError, CommandValue, RemoteVaultItem, RemoteVaultReply};
-use goat2_host_api::{CommandReply, ErrorCode, Reason, SurfaceResult, command_error};
+use goat2_host_api::{ErrorCode, Reason, SurfaceResult, command_error};
 use goat2_host_peer::access::PeerAccess;
 use goat2_host_peer::client::{PeerRpcClient, rpc_round_trip, send_peer_rpc};
 use goat2_host_peer::peer::{MESH_CAP_REMOTE_VAULT, MESH_CAP_UI_SECRET_ENVELOPES, PeerCapability};
@@ -181,13 +181,14 @@ impl Link for PeerLink {
             .await
             .map_err(command_error_of)?;
         match response.into_surface() {
-            SurfaceResult::Ok { value, .. } => serde_json::from_value::<CommandReply>(value)
-                .unwrap_or_else(|_| {
+            SurfaceResult::Ok { value, .. } => {
+                goat2_contracts::wire_decode::command_reply_from_value(value).unwrap_or_else(|_| {
                     Err(command_error(
                         Reason::UnknownOutcome,
                         "The other machine gave an invalid answer",
                     ))
-                }),
+                })
+            }
             other => Err(command_error_of(other)),
         }
     }

@@ -144,7 +144,7 @@ pub(super) async fn handle(
         limit,
         cursor,
         ..
-    }) = serde_json::from_value::<goat2_contracts::ClientFrame>(frame)
+    }) = goat2_contracts::wire_decode::client_frame_from_value(frame)
     else {
         return invalid_params(
             "Invalid search: at most 25 owner/name repositories, 10 organizations, 200 characters of text and limit 1-50; relation all needs a repository or organization.",

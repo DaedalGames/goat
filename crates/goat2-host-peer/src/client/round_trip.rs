@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{HostFrame, ThreadId};
+use goat2_contracts::ThreadId;
 use goat2_host_api::{ErrorCode, SurfaceResult};
 use goat2_host_kit::util::new_id;
 use tokio_tungstenite::tungstenite::Message;
@@ -116,7 +116,7 @@ pub async fn rpc_round_trip_with_id(
             })?;
         match next {
             Some(Ok(Message::Text(text))) => {
-                if let Ok(HostFrame::Ping { at }) = serde_json::from_str::<HostFrame>(&text) {
+                if let Some(at) = goat2_contracts::wire_decode::host_ping_at(&text) {
                     let pong = serde_json::to_string(&goat2_contracts::ClientFrame::Pong { at })
                         .unwrap_or_default();
                     let _ = tokio::time::timeout_at(

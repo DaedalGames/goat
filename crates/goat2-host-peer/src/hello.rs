@@ -4,7 +4,7 @@
 //! goat2-host re-exports each at its old path.
 
 use futures_util::StreamExt;
-use goat2_contracts::{HostFrame, MachineRef};
+use goat2_contracts::MachineRef;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::peer::{MESH_CAPABILITIES, MESH_MIN_PROTOCOL, MESH_PROTOCOL};
@@ -72,8 +72,7 @@ where
             Ok(_) | Err(_) => return Err(HelloError::Missing),
         }
     };
-    let Ok(HostFrame::MeshHello { hello, machine }) = serde_json::from_str::<HostFrame>(&first)
-    else {
+    let Some((hello, machine)) = goat2_contracts::wire_decode::mesh_hello(&first) else {
         return Err(HelloError::NotFirst);
     };
     let ours = crate::ws::peer::MESH_MIN_PROTOCOL..=crate::ws::peer::MESH_PROTOCOL;

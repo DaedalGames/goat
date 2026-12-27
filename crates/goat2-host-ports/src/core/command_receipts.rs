@@ -185,7 +185,7 @@ pub async fn reserve_pr_write(
         if inserted == 1 { return Ok(None); }
         let (saved, reply): (String,String) = db.query_row("SELECT args_digest,reply FROM command_receipts WHERE request_hash=?1", params![key], |row| Ok((row.get(0)?,row.get(1)?)))?;
         if saved != digest { return Ok(Some(Found::Conflict)); }
-        serde_json::from_str(&reply).map(|reply| Some(Found::Replay(Box::new(with_folder_path(reply, &args))))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Text,Box::new(e)))
+        goat2_contracts::wire_decode::command_reply_from_str(&reply).map(|reply| Some(Found::Replay(Box::new(with_folder_path(reply, &args))))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Text,Box::new(e)))
     })).await.map_err(|_| ())?.map_err(|_| ())
 }
 
@@ -308,7 +308,7 @@ async fn reserve_git_mutation(
         if changed == 1 { return Ok(CheckoutReservation::Fresh); }
         let (saved, reply): (String, String) = db.query_row("SELECT args_digest, reply FROM command_receipts WHERE request_hash = ?1", params![key], |row| Ok((row.get(0)?, row.get(1)?)))?;
         if saved != digest { return Ok(CheckoutReservation::Conflict); }
-        serde_json::from_str(&reply).map(|reply| CheckoutReservation::Replay(Box::new(reply))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))
+        goat2_contracts::wire_decode::command_reply_from_str(&reply).map(|reply| CheckoutReservation::Replay(Box::new(reply))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))
     })).await.map_err(|_| ())?.map_err(|_| ())
 }
 
@@ -392,7 +392,7 @@ pub async fn lookup(keys: &KeysHandle, key: &str, args: &Value) -> Result<Option
             match row {
                 None => Ok(None),
                 Some((saved, _)) if saved != digest => Ok(Some(Found::Conflict)),
-                Some((_, reply)) => serde_json::from_str(&reply)
+                Some((_, reply)) => goat2_contracts::wire_decode::command_reply_from_str(&reply)
                     .map(|reply| Some(Found::Replay(Box::new(with_folder_path(reply, &args)))))
                     .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))),
             }
