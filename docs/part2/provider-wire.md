@@ -42,7 +42,7 @@ deliberately follows GOAT 2's resolved-worktree rule.
 | search_acp_registry | server.searchAcpRegistry | {query, limit?} | AcpRegistrySearchResult {agents[]} |
 | prepare_acp_registry_agent | server.prepareAcpRegistryAgent | {agentId} | AcpRegistryPrepareResult |
 | uninstall_acp_registry_managed_binary | server.uninstallAcpRegistryManagedBinary | {agentId} | {registryUninstall: {agentId, removed}}; kept (removed false) while an instance uses the agent or it was prepared in the last 30 s. The Web sends it after deleting a registry agent (GOAT 1) |
-| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?} | none |
+| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?, createOnly?} | none. With `createOnly` a taken id (in any letter case) is refused as `conflict` / `instance_exists`; without it the instance is changed |
 
 EngineEvent::AuthRequired{url} during a run maps to probe.auth.action (AcpRegistryUrlAuthAction) on the entry, so the
 settings card and the inbox show the same URL. Model change stays change_thread (already on the wire); bot model =

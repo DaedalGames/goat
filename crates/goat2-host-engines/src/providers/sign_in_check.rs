@@ -138,6 +138,26 @@ fn known_account<'a>(state: &'a State, sibling: &ProviderInstance) -> Option<Sig
     (*epoch == epoch_of(state, id)).then(|| account.sign_in())
 }
 
+/// A finished check of the row says something else than the last sign-in: signed out, or another account. That sign-in
+/// must not come back when a later check fails.
+pub(super) fn forget_if_contradicted(
+    state: &mut State,
+    instance_id: &str,
+    now: &ServerProviderAuth,
+) {
+    let accepted = &mut state.sign_in_checks.accepted;
+    let same = accepted
+        .get(instance_id)
+        .is_none_or(|(_, then)| match now.status {
+            ServerProviderAuthStatus::Unknown => true,
+            ServerProviderAuthStatus::Unauthenticated => false,
+            ServerProviderAuthStatus::Authenticated => now.email == then.auth.email,
+        });
+    if !same {
+        accepted.remove(instance_id);
+    }
+}
+
 /// Who signed in to the instance last, while nothing about it changed since.
 pub(super) fn accepted_auth<'a>(
     state: &'a State,

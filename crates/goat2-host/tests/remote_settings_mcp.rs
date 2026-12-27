@@ -887,6 +887,7 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-b".into(),
             client_request_id: "add-b".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-b"),
             driver: "codex".into(),
@@ -1337,6 +1338,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-secret-b".into(),
             client_request_id: "add-secret-b".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-b"),
             driver: "codex".into(),
@@ -1593,6 +1595,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-part".into(),
             client_request_id: "add-part".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-part"),
             driver: "codex".into(),
@@ -1692,6 +1695,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-ref-drop".into(),
             client_request_id: "add-ref-drop".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-refresh-drop"),
             driver: "codex".into(),
@@ -1753,6 +1757,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-empty".into(),
             client_request_id: "add-empty".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-empty"),
             driver: "codex".into(),
@@ -1820,6 +1825,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-drop-upd".into(),
             client_request_id: "add-drop-upd".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-drop-upd"),
             driver: "codex".into(),

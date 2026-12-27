@@ -81,6 +81,9 @@ fn a_label_with_an_address_that_cannot_be_masked_a_link_or_a_key_names_nobody() 
         label("claudeAgent", "alice@localhost"),
         label("claudeAgent-2", "https://proxy.internal/team"),
         label("claudeAgent-3", "eve@corp.io and bob@lan"),
+        label("claudeAgent-5", "private.internal:8443"),
+        label("claudeAgent-6", "private.internal"),
+        label("claudeAgent-7", "Q29uZmlkZW50aWFsVmFsdWU0Mg"),
         label(
             "claudeAgent-4",
             &["sk-ant", "api03", &"a1B2".repeat(12)].join("-"),
@@ -92,8 +95,25 @@ fn a_label_with_an_address_that_cannot_be_masked_a_link_or_a_key_names_nobody() 
             some("Plan of claudeAgent"),
             some("Plan of claudeAgent-2"),
             some("Plan of claudeAgent-3"),
+            some("Plan of claudeAgent-5"),
+            some("Plan of claudeAgent-6"),
+            some("Plan of claudeAgent-7"),
             some("Plan of claudeAgent-4"),
         ]
+    );
+}
+
+#[test]
+fn an_address_whose_domain_is_no_domain_names_nobody() {
+    let rows = vec![
+        mail("codex", "codex", "alice@https://private.internal:8443"),
+        mail("codex-2", "codex", "bob@localhost"),
+        mail("codex-3", "codex", "cy@10.0.0.1"),
+        mail("codex-4", "codex", "dee@mail.example.co.uk"),
+    ];
+    assert_eq!(
+        names(rows),
+        [None, None, None, some("d•••@mail.example.co.uk")]
     );
 }
 

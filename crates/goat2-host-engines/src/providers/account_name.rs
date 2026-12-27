@@ -68,7 +68,7 @@ fn signed_in_as(driver: &str, auth: &ServerProviderAuth) -> Option<String> {
         return None;
     }
     goat2_contracts::usage_account_identity(driver, auth.email.as_deref(), None)
-        .map(|account| account.label)
+        .and_then(|account| safe_name(account.label))
         .or_else(|| {
             [&auth.label, &auth.plan_tier]
                 .into_iter()
@@ -77,17 +77,58 @@ fn signed_in_as(driver: &str, auth: &ServerProviderAuth) -> Option<String> {
         })
 }
 
+/// An organization or plan as a name: one line, its addresses masked.
 fn one_line(text: &str) -> Option<String> {
     let text = text.trim();
     let fits = !text.is_empty()
         && text.chars().count() <= MAX_ACCOUNT_NAME_CHARS
-        && !text.chars().any(char::is_control)
-        && !text.contains("://")
-        && goat2_secret_redaction::redact_diagnostic(text) == text;
-    // An address that cannot be masked (alice@localhost) names nobody, so what is left must hold none.
-    let masked = fits.then(|| mask_emails(text))?;
-    let hidden = masked.replace("\u{2022}\u{2022}\u{2022}@", "");
-    (!hidden.contains(['@', '\u{ff20}'])).then_some(masked)
+        && !text.chars().any(char::is_control);
+    fits.then(|| safe_name(mask_emails(text))).flatten()
+}
+
+/// A provider sends these texts, so a name is taken only when every word of it reads like one. What could be a link, a
+/// machine, an address in the clear or a key gives no name at all.
+fn safe_name(name: String) -> Option<String> {
+    let plain = !name.contains([':', '/', '\\', '=', '?', '<', '>', '{', '}', '|', '`'])
+        && name.split_whitespace().all(safe_word)
+        && goat2_secret_redaction::redact_diagnostic(&name) == name;
+    plain.then_some(name)
+}
+
+fn safe_word(word: &str) -> bool {
+    const MASK: &str = "\u{2022}\u{2022}\u{2022}@";
+    /// No word of an organization or plan is longer. One this long with a digit is an id or a key.
+    const LONGEST: usize = 24;
+    const LONGEST_WITH_DIGIT: usize = 15;
+    let word =
+        word.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
+    let word = word
+        .strip_suffix("'s")
+        .or(word.strip_suffix("\u{2019}s"))
+        .unwrap_or(word);
+    if let Some((first, domain)) = word.split_once(MASK) {
+        return first.chars().count() == 1 && is_domain(domain);
+    }
+    let length = word.chars().count();
+    !word.contains(['@', '\u{ff20}'])
+        && !word.trim_end_matches('.').contains('.')
+        && !word.eq_ignore_ascii_case("localhost")
+        && length <= LONGEST
+        && (length <= LONGEST_WITH_DIGIT || !word.chars().any(|c| c.is_ascii_digit()))
+}
+
+/// A public mail domain: labels of letters, digits and hyphens, with a top level that is no number.
+fn is_domain(domain: &str) -> bool {
+    let label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+    };
+    domain
+        .rsplit_once('.')
+        .is_some_and(|(_, top)| top.chars().count() > 1 && !top.chars().all(|c| c.is_ascii_digit()))
+        && domain.split('.').all(label)
 }
 
 #[cfg(test)]

@@ -527,6 +527,7 @@ impl Providers {
                             // subsequent probes even when the account state no longer changes.
                             account_scope_changed = true;
                         }
+                        sign_in_check::forget_if_contradicted(&mut state, &id, &probe.auth);
                         account_select::note_sign_in(&mut state, i, &probe.auth);
                         self.auto_refresh
                             .record_probe(&id, &probe, catalog_cache::now_unix_ms());

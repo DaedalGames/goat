@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_contracts::account_settings::next_account_id;
+use goat2_contracts::account_settings::{MAX_TAKEN_ACCOUNT_IDS, next_account_id};
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, MachineRef, ProviderAccountEdit, ProviderAuthPhase,
     ProviderConfigPatch, ProviderInstanceId, RunningSessionSwitchPolicy, ServerProviderEntry,
@@ -211,23 +211,35 @@ impl On<'_> {
             refuse_used_alias(&providers, &driver, alias, None)?;
         }
         let settings = client.settings_of(self.machine).await?;
-        let id = ProviderInstanceId::from(free_account_id(&providers, &settings, &driver));
-        let req_id = client.next_id("provider-add");
-        let frame = ClientFrame::SetProviderInstance {
-            req_id: req_id.clone(),
-            client_request_id: client.next_id("req"),
-            instance_id: id.clone(),
-            driver: driver.clone(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: alias.map(str::to_owned),
-            config: ProviderConfigPatch::default(),
-            environment: Vec::new(),
-            machine: self.machine.cloned(),
+        // Another window can take the id first: the host then refuses it, and the next free one is asked for.
+        let mut refused: Vec<String> = Vec::new();
+        let id = loop {
+            let id =
+                ProviderInstanceId::from(free_account_id(&providers, &settings, &driver, &refused));
+            let req_id = client.next_id("provider-add");
+            let frame = ClientFrame::SetProviderInstance {
+                req_id: req_id.clone(),
+                client_request_id: client.next_id("req"),
+                instance_id: id.clone(),
+                driver: driver.clone(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: alias.map(str::to_owned),
+                config: ProviderConfigPatch::default(),
+                environment: Vec::new(),
+                create_only: true,
+                machine: self.machine.cloned(),
+            };
+            match client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await {
+                Ok(_) => break id,
+                Err(CliOutcome::Error { code, .. })
+                    if code == "instance_exists" && refused.len() < MAX_TAKEN_ACCOUNT_IDS =>
+                {
+                    refused.push(id.to_string());
+                }
+                Err(why) => return Err(why),
+            }
         };
-        client
-            .send_command(&req_id, &frame, COMMAND_TIMEOUT)
-            .await?;
         let mut answer = json!({
             "added": true,
             "account": {"instanceId": id, "driver": driver, "alias": alias},
@@ -534,6 +546,7 @@ fn free_account_id(
     providers: &[ServerProviderEntry],
     settings: &HostSettings,
     driver: &str,
+    refused: &[String],
 ) -> String {
     let named = settings
         .driver_default_accounts
@@ -547,7 +560,8 @@ fn free_account_id(
         )
         .map(String::as_str);
     let listed = providers.iter().map(|p| p.instance_id.as_str());
-    next_account_id(driver, listed.chain(named))
+    let refused = refused.iter().map(String::as_str);
+    next_account_id(driver, listed.chain(named).chain(refused))
 }
 
 fn with_note(error: CliOutcome, note: &str) -> CliOutcome {

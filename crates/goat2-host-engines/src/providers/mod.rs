@@ -380,6 +380,8 @@ const NOT_INSTALLED: &str = "Not installed on this machine.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderRefusal {
     NotFound(String),
+    /// A new instance was asked for and its id is taken.
+    Exists(String),
     DriverUnavailable(String),
     /// The driver does not offer this (EngineError::Unsupported).
     NotAvailable(String),
