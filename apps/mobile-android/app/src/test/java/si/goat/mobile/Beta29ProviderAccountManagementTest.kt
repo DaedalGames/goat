@@ -101,6 +101,68 @@ class Beta29ProviderAccountManagementTest {
         keys().asSequence().filterNot { it == "clientRequestId" || it == "reqId" }.associateWith { get(it) }
 
     @Test
+    fun unnamedAccountIsAddedAndStartsSignIn() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex", signedIn = true))
+        runCurrent()
+        host.accounts.openAdd("env-1", "Mac", "codex")
+        host.accounts.save()
+        runCurrent()
+        assertEquals(mapOf("instanceId" to "codex-2", "driver" to "codex", "enabled" to true), host.sent("set_provider_instance").single().body())
+        host.list(entry("codex", "codex", signedIn = true), entry("codex-2", "codex"))
+        runCurrent()
+        assertEquals("codex-2", host.sent("provider_auth_start").single().getString("instanceId"))
+    }
+
+    @Test
+    fun automaticNameIsNotWrittenWhenOnlyTheColourChanges() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex"), entry("codex-2", "codex", signedIn = true).put("accountName", "jun@example.com"))
+        runCurrent()
+        val account = host.record("codex-2")
+        assertEquals("j•••@example.com", account.displayName)
+        host.accounts.openEdit("env-1", "Mac", account)
+        assertEquals("", host.accounts.uiState.value.editor?.name)
+        host.accounts.changeAccent(PROVIDER_ACCOUNT_COLORS[1])
+        host.accounts.save()
+        runCurrent()
+        assertTrue(host.sent("set_provider_instance").isEmpty())
+    }
+
+    @Test
+    fun clearingTypedNameSendsNoNameAndRestoresAutomaticName() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex"), entry("codex-2", "codex", "Work", signedIn = true).put("accountName", "jun@example.com"))
+        runCurrent()
+        host.accounts.openEdit("env-1", "Mac", host.record("codex-2"))
+        host.accounts.changeName("")
+        host.accounts.save()
+        runCurrent()
+        assertEquals(mapOf("instanceId" to "codex-2", "driver" to "codex", "enabled" to true), host.sent("set_provider_instance").single().body())
+        host.list(entry("codex", "codex"), entry("codex-2", "codex", signedIn = true).put("accountName", "jun@example.com"))
+        runCurrent()
+        assertEquals("j•••@example.com", host.record("codex-2").displayName)
+    }
+
+    @Test
+    fun retryAdoptsAnUnnamedAccountWhenTheAnswerWasLost() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex"))
+        runCurrent()
+        host.refuse = "set_provider_instance"
+        host.accounts.openAdd("env-1", "Mac", "codex")
+        host.accounts.save()
+        runCurrent()
+        host.list(entry("codex", "codex"), entry("codex-2", "codex"))
+        host.refuse = null
+        host.accounts.save()
+        runCurrent()
+        assertEquals(listOf("codex-2", "codex-2"), host.sent("set_provider_instance").map { it.getString("instanceId") })
+        assertTrue(host.sent("set_provider_instance").none { it.has("displayName") })
+        assertEquals("codex-2", host.sent("provider_auth_start").single().getString("instanceId"))
+    }
+
+    @Test
     fun everyDriverAddsAnAccountWithTheDesktopBodyAndGoesOnToSignIn() = runTest {
         assertEquals(setOf("codex", "claudeAgent", "antigravity", "grok", "cursor"), SEPARATE_ACCOUNT_DRIVERS)
         for (driver in SEPARATE_ACCOUNT_DRIVERS) {
@@ -212,7 +274,6 @@ class Beta29ProviderAccountManagementTest {
         host.list(entry("codex", "codex"), entry("codex-2", "codex", "Work"), entry("grok", "grok", "Lab"))
         runCurrent()
         host.accounts.openAdd("env-1", "Mac", "codex")
-        host.accounts.save()
         host.accounts.changeName("work")
         host.accounts.save()
         runCurrent()
@@ -350,7 +411,7 @@ class Beta29ProviderAccountManagementTest {
             accounts.openAdd("preview-mac", "Mac Studio", "codex")
             screen.settle()
             assertTrue(screen.texts().toString(), screen.has("Codex · Mac Studio"))
-            assertFalse("a name is needed", screen.isEnabled("Add account"))
+            assertTrue("a name is optional", screen.isEnabled("Add account"))
             screen.type("Work")
             screen.click("Color ${PROVIDER_ACCOUNT_COLORS[1]}")
             screen.click("Add account")

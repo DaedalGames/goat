@@ -42,13 +42,13 @@ internal fun providerDriverLabel(driver: String): String = when (driver.trim().l
 }
 
 /** An extra account that has no name of its own reads "Codex 2", never a second "Codex" (PC `resolveProviderInstanceDisplayName`). */
-internal fun providerInstanceDisplayName(driver: String, instanceId: String, wireName: String?): String {
-    val name = wireName?.trim().orEmpty()
+internal fun providerInstanceDisplayName(driver: String, instanceId: String, wireName: String?, accountName: String? = null): String {
+    val name = maskProviderLabel(wireName) ?: maskProviderLabel(accountName).takeUnless { driver == ACP_REGISTRY_DRIVER }
     val driverLabel = providerDriverLabel(driver)
     return when {
-        name.isNotEmpty() && name != driverLabel -> name
-        !isDefaultProviderInstance(driver, instanceId) -> humanizeSlug(instanceId).ifEmpty { name.ifEmpty { driverLabel } }
-        else -> name.ifEmpty { driverLabel }
+        name != null -> name
+        !isDefaultProviderInstance(driver, instanceId) -> humanizeSlug(instanceId).ifEmpty { driverLabel }
+        else -> driverLabel
     }
 }
 

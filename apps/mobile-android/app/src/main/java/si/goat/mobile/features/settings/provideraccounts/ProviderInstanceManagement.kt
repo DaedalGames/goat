@@ -88,7 +88,7 @@ class ProviderAccountsController internal constructor(
         _uiState.update {
             it.copy(
                 editor = ProviderAccountEditor(
-                    environmentId, environmentLabel, record.driver, record, record.displayName,
+                    environmentId, environmentLabel, record.driver, record, record.wireDisplayName.orEmpty(),
                     accent = client.pickedAccent(environmentId, record.instanceId),
                 ),
             )
@@ -110,8 +110,7 @@ class ProviderAccountsController internal constructor(
         val name = editor.name.trim()
         val others = records(editor.environmentId).filter { it.driver == editor.driver && it.instanceId != (editor.record ?: editor.asked)?.let(::idOf) }
         when {
-            name.isEmpty() && editor.record == null -> return
-            name.isNotEmpty() && others.any { it.displayName.equals(name, ignoreCase = true) } -> edit { it.copy(error = MSG_NAME_TAKEN) }
+            name.isNotEmpty() && others.any { it.wireDisplayName.equals(name, ignoreCase = true) } -> edit { it.copy(error = MSG_NAME_TAKEN) }
             else -> {
                 _uiState.update { it.copy(editor = editor.copy(saving = true, error = null)) }
                 scope.launch { if (editor.record == null) add(editor, name) else change(editor, editor.record, name) }
@@ -135,7 +134,7 @@ class ProviderAccountsController internal constructor(
         val id = editor.asked?.takeIf { asked -> listed.none { it.instanceId.equals(asked.instanceId, true) } || adopted(environmentId, asked) != null }?.instanceId
             ?: nextProviderInstanceId(listed, editor.driver, requested)
         requested += id
-        val write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = name)
+        val write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = name.ifEmpty { null })
         _uiState.update { it.copy(editor = it.editor?.copy(asked = write)) }
         val result = client.setProviderInstance(environmentId, write)
         // The answer can be lost after the computer took the account; then it is on the list.
@@ -159,7 +158,7 @@ class ProviderAccountsController internal constructor(
     private suspend fun change(editor: ProviderAccountEditor, record: ProviderAccountRecord, name: String) {
         // The list can have moved on while the dialog was open; the on/off state must be the current one.
         val current = records(editor.environmentId).firstOrNull { it.instanceId == record.instanceId } ?: return fail(LiveProviderAuthClient.MSG_PROVIDER_UNAVAILABLE)
-        if (name != record.displayName) {
+        if (name != record.wireDisplayName.orEmpty()) {
             val result = client.setProviderInstance(
                 editor.environmentId, ProviderInstanceWrite(current.instanceId, current.driver, current.enabled, name.ifEmpty { null }),
             )

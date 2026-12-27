@@ -697,6 +697,14 @@ class Beta21SettingsUsageWorktreesTest {
         val fresh = overlay(online = true, frame = fleetUsageFrame())
         assertFalse(fresh.stale)
         assertEquals(60, fresh.limitGroups.single().accounts.single().windows.single().remainingPercent)
+        val namedFrame = fleetUsageFrame().apply {
+            getJSONArray("machines").getJSONObject(0).getJSONArray("providers").getJSONObject(0).put("accountName", "river@example.com")
+        }
+        val named = overlay(online = true, frame = namedFrame).limitGroups.single()
+        assertEquals("r•••@example.com", named.title)
+        assertEquals("r•••@example.com", named.accounts.single().displayName)
+        namedFrame.getJSONArray("machines").getJSONObject(0).getJSONArray("providers").getJSONObject(0).put("displayName", "Work")
+        assertEquals("Work", overlay(online = true, frame = namedFrame).limitGroups.single().accounts.single().displayName)
         assertTrue(overlay(online = true, frame = fleetUsageFrame(state = "offline")).stale)
         assertTrue(overlay(online = false, frame = fleetUsageFrame()).stale)
         val mixed = fleetUsageFrame().apply {

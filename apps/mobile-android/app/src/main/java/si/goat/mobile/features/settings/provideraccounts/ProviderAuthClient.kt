@@ -597,7 +597,8 @@ internal class PreviewProviderAuthClient : ProviderAuthClient {
     private val accents = ProviderAccentPreferences()
 
     override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
-        val name = providerInstanceDisplayName(write.driver, write.instanceId, write.displayName)
+        val automatic = snapshot(environmentId)?.providers?.firstOrNull { it.instanceId == write.instanceId }?.accountName
+        val name = providerInstanceDisplayName(write.driver, write.instanceId, write.displayName, automatic)
         if (snapshot(environmentId)?.providers?.any { it.instanceId == write.instanceId } == true) {
             mutateProvider(environmentId, write.instanceId) { it.copy(displayName = name, wireDisplayName = write.displayName, enabled = write.enabled) }
         } else {

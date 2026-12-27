@@ -119,6 +119,19 @@ class Beta29MultiAccountTest {
     }
 
     @Test
+    fun automaticAndTypedNamesStaySeparateInTheCatalog() {
+        val automatic = provider("codex-2", "codex").put("accountName", "jun@example.com")
+        val option = catalog(provider("codex", "codex"), automatic).of("codex-2")
+        assertEquals("j•••@example.com", option.provider)
+        assertEquals("j•••@example.com", option.providerAutomaticName)
+        assertNull(option.providerWireDisplayName)
+        val typed = catalog(automatic.put("displayName", "Work")).single()
+        assertEquals("Work", typed.provider)
+        assertEquals("Work", typed.providerWireDisplayName)
+        assertEquals("j•••@example.com", typed.providerAutomaticName)
+    }
+
+    @Test
     fun theUsageLabelStandsInForAMissingSignInLabelAndAddressesStayMasked() {
         val labelled = provider("codex", "codex", "Codex").put("usage", JSONObject().put("accountLabel", "j•••@goat.si"))
         assertEquals("j•••@goat.si", catalog(labelled).single().providerAccountLabel)
@@ -152,9 +165,12 @@ class Beta29MultiAccountTest {
     @Test
     fun namesAndColoursFollowTheDesktopRules() {
         assertEquals("Codex", providerInstanceDisplayName("codex", "codex", null))
-        assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", "Codex"))
+        assertEquals("Codex", providerInstanceDisplayName("codex", "codex-2", "Codex"))
         assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", " Work "))
         assertEquals("Claude", providerInstanceDisplayName("claudeAgent", "claudeAgent", null))
+        assertEquals("j•••@example.com", providerInstanceDisplayName("codex", "codex-2", null, "jun@example.com"))
+        assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", "Work", "jun@example.com"))
+        assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", null, null))
         assertEquals("#aB12cd", normalizeProviderAccent(" #aB12cd "))
         listOf(null, "", "red", "#fff", "#12345G").forEach { assertNull(normalizeProviderAccent(it)) }
     }
