@@ -15,11 +15,15 @@ fn open_home() -> (tempfile::TempDir, Arc<MemoryService>) {
 }
 
 fn stage_pending_rule(svc: &MemoryService) {
+    stage_pending_rule_at(svc, Utc::now());
+}
+
+fn stage_pending_rule_at(svc: &MemoryService, at: DateTime<Utc>) {
     svc.dream_engine()
         .write_pending_l1_approvals(
             &[PendingL1Approval {
                 run_id: "dream-pending".into(),
-                at: Utc::now().to_rfc3339(),
+                at: at.to_rfc3339(),
                 base_sha256: sha256_str_hex(""),
                 path: Some("MEMORY.md".into()),
                 proposed_content: format!("# Global Operating Rules\n\n- {RULE}\n"),
@@ -83,6 +87,26 @@ async fn a_drain_waits_for_the_running_dream_instead_of_giving_up() {
     assert_eq!(drain.await.unwrap().unwrap(), 1);
     let page = svc.read_file("MEMORY.md".into(), false).await.unwrap();
     assert!(page.content.contains(RULE));
+}
+
+#[tokio::test]
+async fn a_proposal_that_expires_while_the_drain_waits_is_not_applied() {
+    let (_dir, svc) = open_home();
+    let toggled_at = Utc::now() - chrono::Duration::days(8);
+    stage_pending_rule_at(&svc, toggled_at);
+    let applied = svc
+        .dream_engine()
+        .drain_pending_l1_for_auto_apply(&svc, toggled_at, false)
+        .await
+        .unwrap();
+    assert_eq!(applied, 0);
+    assert!(svc.read_file("MEMORY.md".into(), false).await.is_err());
+    assert!(
+        svc.dream_engine()
+            .pending_l1_approvals()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -176,4 +200,12 @@ async fn remote_appends_count_once_when_applied_also_when_they_arrive_out_of_ord
         .await
         .unwrap();
     assert_eq!(sessions(), 4, "replayed appends do not count again");
+    let repeated = MemorySyncOp {
+        body: append(1).body,
+        ..append(5)
+    };
+    svc.apply_remote_ops(vec![repeated, append(6)])
+        .await
+        .unwrap();
+    assert_eq!(sessions(), 5, "an append that adds nothing does not count");
 }

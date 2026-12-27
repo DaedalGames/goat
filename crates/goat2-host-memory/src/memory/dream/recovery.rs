@@ -620,9 +620,12 @@ impl MemoryDreamEngine {
     /// Auto-applies clean pending L1 approvals on Home when `require_l1_approval == false`.
     ///
     /// Safety invariants:
-    /// - Home-leader only (`leader_status().await.is_leader`), checked again before each write;
-    ///   followers never auto-apply and a leader that lost Home keeps what is left.
-    /// - Waits for an active dream run to free the slot when `!already_holds_slot`.
+    /// - Home-leader only (`leader_status().await.is_leader`), checked again right before each
+    ///   write; followers never auto-apply and a leader that lost Home keeps what is left. As in the
+    ///   dream commit, leadership is a snapshot: a write already handed to the store still lands when
+    ///   Home moves meanwhile, checked against its base hash and synced like any other edit.
+    /// - Waits for an active dream run to free the slot when `!already_holds_slot`, and then
+    ///   expires against the later of `now` and the clock.
     /// - Acquires `service.try_send_fence_read()` and re-checks `service.is_enabled()` and
     ///   `!service.dream_require_l1_approval()` while holding `pending_l1_lock`.
     /// - Expires stale items (SHA mismatch or age > 7 days), validates each surviving item
@@ -634,7 +637,7 @@ impl MemoryDreamEngine {
     pub async fn drain_pending_l1_for_auto_apply(
         &self,
         service: &MemoryService,
-        now: DateTime<Utc>,
+        mut now: DateTime<Utc>,
         already_holds_slot: bool,
     ) -> Result<usize, MemoryError> {
         if !service.is_enabled() || service.dream_require_l1_approval() {
@@ -647,6 +650,7 @@ impl MemoryDreamEngine {
             None
         } else {
             self.claim_slot_when_free().await;
+            now = now.max(Utc::now());
             Some(RunningGuard(self))
         };
         let Some(_permit) = service.try_send_fence_read() else {
@@ -802,11 +806,6 @@ impl MemoryDreamEngine {
                 );
                 continue;
             }
-            if !self.leader_status().await.is_leader {
-                retry_items.push(pending);
-                retry_items.extend(items);
-                break;
-            }
             let (capped_content, archive_entries) = prepare_history_archival(
                 &self.memory_root,
                 &target_path,
@@ -829,6 +828,11 @@ impl MemoryDreamEngine {
                 archive_entries,
                 retire: false,
             };
+            if !self.leader_status().await.is_leader {
+                retry_items.push(pending);
+                retry_items.extend(items);
+                break;
+            }
             match service
                 .write_family_v2(
                     vec![write],
