@@ -22,6 +22,9 @@ when nobody uses it. A person can keep one running. An agent cannot.
 
 ## Decisions
 
+- The person can do all of this from an owner phone too. Reading needs `orchestration:read`, the actions
+  `orchestration:operate`, and `keepRunning` also `settings:write`. A temporary web session gets nothing, and the four
+  limits stay with the window.
 - A server's terminal has no `goat2.thread` label. Everything that cleans up after a thread selects by that label. A record
   with `goat2.role=project_server` is also refused as a thread's terminal, whatever its other labels say.
 - `terminal.kill` of herdr-core 0.1.23 does not end a program that left the session (observed with `setsid`). A stop
