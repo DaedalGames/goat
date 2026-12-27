@@ -613,6 +613,7 @@ pub struct TerminalService {
     /// Bumped when one of this host's terminals may have finished (a `finished` event, a
     /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
     finished: Arc<tokio::sync::watch::Sender<u64>>,
+    connected: tokio::sync::watch::Sender<()>,
     /// The `--terminal-tui` launcher; None = this goat2-host executable.
     launcher: Option<PathBuf>,
     /// Start a stopped core from the data dir's copy of `hc_program` (paths::stable_hc on macOS
@@ -725,6 +726,7 @@ impl TerminalService {
             generations: Mutex::default(),
             sessions_file_lock: Mutex::new(()),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
+            connected: tokio::sync::watch::channel(()).0,
             launcher: None,
             stable_hc,
             open_guard: std::sync::OnceLock::new(),
@@ -858,6 +860,11 @@ impl TerminalService {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_launcher(&mut self, launcher: PathBuf) {
         self.launcher = Some(launcher);
+    }
+
+    /// Changes with each new connection to herdr-core, so also when it is back.
+    pub fn watch_connected(&self) -> tokio::sync::watch::Receiver<()> {
+        self.connected.subscribe()
     }
 
     /// Changes after this call whenever one of this host's terminals may have finished.
