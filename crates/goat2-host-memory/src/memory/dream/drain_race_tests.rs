@@ -2,7 +2,7 @@
 //! dream session count of remote episodic appends.
 
 use super::*;
-use goat2_contracts::{MemoryHlc, MemoryOpKind, MemorySyncOp};
+use goat2_contracts::{MemoryForgetTarget, MemoryHlc, MemoryOpKind, MemorySyncOp};
 use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
 
@@ -208,4 +208,19 @@ async fn remote_appends_count_once_when_applied_also_when_they_arrive_out_of_ord
         .await
         .unwrap();
     assert_eq!(sessions(), 5, "an append that adds nothing does not count");
+    let forget = MemorySyncOp {
+        kind: MemoryOpKind::Forget,
+        body: None,
+        forget_target: Some(MemoryForgetTarget {
+            tombstone_id: "forget-1".into(),
+            memory_id: None,
+            sentence: Some("Remote note 1.".into()),
+            source_id: None,
+            path: None,
+        }),
+        ..append(7)
+    };
+    let (outcome, _) = svc.apply_remote_ops(vec![forget]).await.unwrap();
+    assert_eq!(outcome.written_paths, ["episodic/2026-12-26/laptop.md"]);
+    assert_eq!(sessions(), 5, "forgetting an entry is not a session");
 }

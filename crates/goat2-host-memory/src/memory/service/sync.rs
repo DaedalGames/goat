@@ -105,17 +105,12 @@ impl MemoryService {
                         })
                     })
                     .collect();
-                let episodic_sessions = if non_pruned_episodic.is_empty() {
-                    0u32
-                } else {
-                    let append_ops = outcome
-                        .applied_episodic_paths
-                        .iter()
-                        .filter(|path| non_pruned_episodic.contains(path.as_str()))
-                        .count();
-                    let count = append_ops.max(non_pruned_episodic.len()).min(32);
-                    u32::try_from(count).unwrap_or(32)
-                };
+                let appends = outcome
+                    .applied_episodic_paths
+                    .iter()
+                    .filter(|path| non_pruned_episodic.contains(path.as_str()))
+                    .count();
+                let episodic_sessions = u32::try_from(appends.min(32)).unwrap_or(32);
                 let vec = s.version_vector()?;
                 Ok(((outcome, vec), episodic_sessions))
             })
