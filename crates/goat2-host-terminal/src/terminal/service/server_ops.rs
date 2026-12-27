@@ -176,6 +176,14 @@ impl TerminalService {
         ))
     }
 
+    /// Whether a process of the server runs, also when herdr-core does not.
+    pub async fn server_has_process(&self, server_id: &str) -> bool {
+        let marker = server_id.to_owned();
+        let marked = tokio::task::spawn_blocking(move || ports::marked(&marker)).await;
+        // Not known counts as running, so that nothing is ended for it.
+        marked.map_or(true, |all| all.iter().any(SeenProcess::is_running))
+    }
+
     /// The processes, memory and listening addresses of live servers, by server id. One that is not known is missing.
     pub async fn server_programs(&self, servers: &[ServerTerminal]) -> HashMap<String, Programs> {
         let roots: Vec<ports::Root> = (servers.iter().filter(|server| server.live))

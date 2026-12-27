@@ -1,0 +1,245 @@
+//! What happens when a caller, a host or herdr-core goes away in the middle.
+
+use super::*;
+
+#[tokio::test]
+async fn a_start_goes_on_when_its_caller_goes_away() {
+    let mut fixture = Fixture::new().await;
+    // The regular looks come too late to help.
+    fixture.tuning.look = Duration::from_secs(600);
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "everywhere");
+    let cwd = request.workspace.canonicalize().unwrap();
+    let busy = servers
+        .lock(&policy::dedup_key(&cwd, &request.command))
+        .await;
+    {
+        let mut start = std::pin::pin!(servers.start(request));
+        assert!(is_waiting(&mut start).await);
+    }
+    drop(busy);
+    let id = until("the row", || {
+        let rows = servers.store.list(None).unwrap();
+        rows.first().map(|row| row.server_id.clone())
+    })
+    .await;
+    let row = status(&servers, &id, Status::Crashed).await;
+    assert_eq!(row.exit_reason.as_deref(), Some("loopback_violation"));
+    assert_eq!(fixture.core.run_envs().len(), 1);
+    assert_eq!(fixture.live_pids(), [] as [u32; 0]);
+}
+
+#[tokio::test]
+async fn a_start_whose_answer_was_lost_leaves_no_program() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    fixture.core.lose_runs(true);
+    servers.start(request.clone()).await.unwrap_err();
+    assert_eq!(fixture.core.run_envs().len(), 1, "it was started");
+    assert!(fixture.core.records().is_empty());
+    assert!(servers.list(None).unwrap().is_empty());
+
+    fixture.core.lose_runs(false);
+    let id = (servers.start(request).await.unwrap().server.server).server_id;
+    fixture.core.lose_runs(true);
+    servers.restart(&id, None).await.unwrap_err();
+    assert!(fixture.core.records().is_empty());
+    let row = servers.store.get(&id).unwrap().unwrap();
+    assert_eq!(
+        (row.status, row.exit_reason.as_deref()),
+        (Status::Crashed, Some("start_failed"))
+    );
+    fixture.core.lose_runs(false);
+    let server = servers.restart(&id, None).await.unwrap();
+    assert_eq!(server.server.status, Status::Running);
+}
+
+/// A host ended in the middle of a stop or a failed start. The row says stopped or is gone, and the program goes on.
+#[tokio::test]
+async fn a_new_host_ends_a_program_that_no_row_counts_as_running() {
+    let fixture = Fixture::new().await;
+    for has_row in [true, false] {
+        let servers = fixture.host();
+        let request = fixture.request("prj_1", "loopback");
+        let server = servers.start(request).await.unwrap().server;
+        let id = server.server.server_id;
+        drop(servers);
+        let store = ProjectServerStore::new(fixture.dir.path());
+        if has_row {
+            store
+                .update(&id, |row| row.status = Status::Stopped)
+                .unwrap();
+        } else {
+            store.remove(&id).unwrap();
+        }
+        // The first try fails.
+        fixture.core.list_result(Some(serde_json::json!({})));
+        let servers = fixture.host();
+        servers.sweep().await.unwrap_err();
+        assert!(port_answers(server.port));
+        fixture.core.list_result(None);
+        until("the program ends", || {
+            (fixture.core.records().is_empty() && !port_answers(server.port)).then_some(())
+        })
+        .await;
+        until("the looks rest again", || {
+            (!servers.has_work()).then_some(())
+        })
+        .await;
+        assert_eq!(servers.list(None).unwrap().len(), usize::from(has_row));
+    }
+}
+
+/// herdr-core is away when the host starts, and its programs go on without it.
+#[tokio::test]
+async fn forgotten_programs_wait_for_herdr_core_without_a_timer() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let (one, two) = ("loopback", "loopback#2");
+    let one = (servers.start(fixture.request("prj_1", one)).await.unwrap()).server;
+    let two = (servers.start(fixture.request("prj_1", two)).await.unwrap()).server;
+    drop(servers);
+    let store = ProjectServerStore::new(fixture.dir.path());
+    store
+        .update(&one.server.server_id, |row| row.status = Status::Stopped)
+        .unwrap();
+    store.remove(&two.server.server_id).unwrap();
+    let away = fixture.dir.path().join("away");
+    std::fs::rename(&fixture.core.socket, &away).unwrap();
+
+    let servers = fixture.host();
+    until("the one with a row ends", || {
+        (!port_answers(one.port)).then_some(())
+    })
+    .await;
+    until("the looks rest", || (!servers.has_work()).then_some(())).await;
+    assert!(port_answers(two.port), "nothing tells yet whose it is");
+    std::fs::rename(&away, &fixture.core.socket).unwrap();
+    // Somebody opens a terminal.
+    servers.terminals.server_terminals().await.unwrap().unwrap();
+    until("the other one ends", || {
+        (!port_answers(two.port)).then_some(())
+    })
+    .await;
+    until("the sweep is over", || {
+        locked(&servers.sweep_until).is_none().then_some(())
+    })
+    .await;
+}
+
+/// herdr-core restarts, or an update replaces it. What it started goes on.
+#[tokio::test]
+async fn a_server_outlives_a_pause_of_herdr_core() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let server = servers.start(request.clone()).await.unwrap().server;
+    let id = server.server.server_id;
+    let pids = fixture.live_pids();
+    let away = fixture.dir.path().join("away");
+    std::fs::rename(&fixture.core.socket, &away).unwrap();
+    fixture.core.drop_clients();
+    until("herdr-core is away", || {
+        (std::os::unix::net::UnixStream::connect(&fixture.core.socket).is_err()).then_some(())
+    })
+    .await;
+    let row = servers.store.get(&id).unwrap().unwrap();
+    while !matches!(servers.terminals.server_terminals().await, Ok(None)) {
+        tokio::task::yield_now().await;
+    }
+    (servers
+        .look_at(std::slice::from_ref(&row), true, false)
+        .await)
+        .unwrap();
+    assert!(servers.start(request).await.unwrap().deduplicated);
+    assert!(port_answers(server.port));
+
+    std::fs::rename(&away, &fixture.core.socket).unwrap();
+    (servers
+        .look_at(std::slice::from_ref(&row), true, false)
+        .await)
+        .unwrap();
+    let row = status(&servers, &id, Status::Running).await;
+    assert_eq!(row.exit_reason, None);
+    assert_eq!(fixture.live_pids(), pids);
+
+    // One that ends meanwhile is not taken for running.
+    std::fs::rename(&fixture.core.socket, &away).unwrap();
+    fixture.core.drop_clients();
+    // SAFETY: a program this test started.
+    unsafe { libc::kill(libc::pid_t::try_from(pids[0]).unwrap(), libc::SIGKILL) };
+    let row = status(&servers, &id, Status::Crashed).await;
+    assert!(row.exit_reason.is_some());
+    std::fs::rename(&away, &fixture.core.socket).unwrap();
+}
+
+/// herdr-core did not answer in time and starts the program after its row is gone.
+#[tokio::test]
+async fn a_program_that_comes_after_its_start_failed_is_ended() {
+    let mut fixture = Fixture::new().await;
+    fixture.tuning.first_looks_for = Duration::from_secs(2);
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    fixture.core.lose_runs(true);
+    servers.start(request.clone()).await.unwrap_err();
+    fixture.core.lose_runs(false);
+    assert!(servers.list(None).unwrap().is_empty());
+    let late = goat2_host_terminal::service::ServerLaunch {
+        server_id: "srv_late",
+        project_id: "prj_1",
+        creator_thread: None,
+        cwd: request.workspace.to_str().unwrap(),
+        argv: vec!["/bin/sleep".into(), "600".into()],
+        env: Default::default(),
+    };
+    servers.terminals.server_open(late).await.unwrap();
+    until("the late program ends", || {
+        fixture.core.records().is_empty().then_some(())
+    })
+    .await;
+    until("the looks rest again", || {
+        (!servers.has_work()).then_some(())
+    })
+    .await;
+}
+
+/// A person decides to keep a server while somebody else is about to end it, or already does.
+#[tokio::test]
+async fn keep_running_and_a_stop_take_turns() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let id = (servers.start(request).await.unwrap().server.server).server_id;
+    let key = servers.store.get(&id).unwrap().unwrap().dedup_key;
+
+    let busy = servers.lock(&key).await;
+    let project = ProjectId::from("prj_1");
+    let mut all = std::pin::pin!(servers.stop_all(Some(&project), false));
+    assert!(is_waiting(&mut all).await, "it waits for the server");
+    (servers.store)
+        .update(&id, |row| row.keep_running = true)
+        .unwrap();
+    drop(busy);
+    let all = all.await.unwrap();
+    assert_eq!(all.skipped_keep_running, std::slice::from_ref(&id));
+    assert!(all.stopped.is_empty() && servers.store.get(&id).unwrap().unwrap().is_active());
+
+    let (held, release) = fixture.core.hold_next_kill();
+    let stop = tokio::spawn({
+        let (servers, id) = (servers.clone(), id.clone());
+        async move { servers.stop(&id, None).await }
+    });
+    held.await.unwrap();
+    let mut keep = std::pin::pin!(servers.set_keep_running(&id, false));
+    assert!(is_waiting(&mut keep).await, "it waits for the stop");
+    release.send(()).unwrap();
+    stop.await.unwrap().unwrap();
+    assert_eq!(keep.await.unwrap().server.status, Status::Stopped);
+}
+
+/// True when it cannot finish yet.
+async fn is_waiting<F: Future>(work: &mut std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|context| std::task::Poll::Ready(work.as_mut().poll(context).is_pending()))
+        .await
+}

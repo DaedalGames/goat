@@ -688,7 +688,7 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
                 _ => ok(&["orchestration:read"]),
             }
         }
-        // An owner phone only, which the host checks. A person decides what outlives the idle limit, so that needs both scopes.
+        // An owner phone only, which the host checks.
         "project_server_list" | "project_server_logs" => ok(&["orchestration:read"]),
         "project_server_action" | "project_server_stop_all" => ok(&["orchestration:operate"]),
         "project_server_set_keep_running" => ok(&["orchestration:operate", "settings:write"]),

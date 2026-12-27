@@ -784,6 +784,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Names of 1Password accounts, never a value.
         ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
 
+        // Servers of projects: the person does from the own phone what the window can do. Output and commands can name
+        // anything, so a temporary web session gets none of them. Keeping one running is a setting as well.
+        ClientFrame::ProjectServerList { .. } | ClientFrame::ProjectServerLogs { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
+        }
+        ClientFrame::ProjectServerAction { .. } | ClientFrame::ProjectServerStopAll { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        ClientFrame::ProjectServerSetKeepRunning { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "settings:write"])
+        }
+
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
@@ -812,12 +824,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PatchMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
-        // - Servers of projects listen on this machine only, and keeping one running is decided at it
-        | ClientFrame::ProjectServerList { .. }
-        | ClientFrame::ProjectServerLogs { .. }
-        | ClientFrame::ProjectServerAction { .. }
-        | ClientFrame::ProjectServerSetKeepRunning { .. }
-        | ClientFrame::ProjectServerStopAll { .. }
         | ClientFrame::ListSecrets { .. }
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }

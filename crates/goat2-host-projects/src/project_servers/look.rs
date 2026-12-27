@@ -1,13 +1,14 @@
 //! The looks at running servers: whether they still run, where they listen, what they use and when they were used last.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 use goat2_contracts::ProjectServerStatus::{Crashed, Running, Starting, Stopped};
 use goat2_host_kit::util::GatedInterval;
 use goat2_host_store::project_servers::ProjectServerRow;
 use goat2_host_terminal::service::{Programs, SeenProcess, ServerTerminal};
 
-use super::{ProjectServers, Result, belongs, locked, now_ms, policy, port};
+use super::{ProjectServerError, ProjectServers, Result, belongs, locked, now_ms, policy, port};
 
 /// Looks in a row that could not tell where a server listens before it is ended.
 const MAX_UNKNOWN: u8 = 3;
@@ -19,6 +20,7 @@ impl ProjectServers {
     pub fn start_looks(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let mut finished = self.terminals.watch_finished();
+        let mut connected = self.terminals.watch_connected();
         let mut projects = self.projects.as_ref().map(|projects| projects.subscribe());
         let mut interval = GatedInterval::new(self.tuning.look, self.wake.clone());
         let task = tokio::spawn(async move {
@@ -49,6 +51,7 @@ impl ProjectServers {
                 tokio::select! {
                     () = interval.tick(has_work) => {}
                     Ok(()) = finished.changed() => {}
+                    Ok(()) = connected.changed() => {}
                     () = project_change => {}
                 }
             }
@@ -59,7 +62,7 @@ impl ProjectServers {
     }
 
     pub(super) fn has_work(&self) -> bool {
-        if locked(&self.sweep_until).is_some() {
+        if locked(&self.sweep_until).is_some() && !self.core_away.load(Relaxed) {
             return true;
         }
         (self.store.list(None)).is_ok_and(|rows| rows.iter().any(ProjectServerRow::is_active))
@@ -131,17 +134,17 @@ impl ProjectServers {
         };
         // Without the file there was never a server.
         if self.store.exists() {
+            for row in self.store.list(None)? {
+                self.end_if_inactive(&row.server_id).await?;
+            }
             let terminals = self.terminals.server_terminals().await?;
-            for terminal in terminals.unwrap_or_default() {
-                let row = self.store.get(&terminal.server_id)?;
-                let _server = match &row {
-                    Some(row) => Some(self.lock(&row.dedup_key).await),
-                    None => None,
-                };
-                let row = self.store.get(&terminal.server_id)?;
-                if !row.is_some_and(|row| row.is_active()) {
-                    self.end_leftovers(&terminal.server_id).await?;
-                }
+            self.core_away.store(terminals.is_none(), Relaxed);
+            // Its programs may run on without it.
+            let Some(terminals) = terminals else {
+                return Ok(());
+            };
+            for terminal in terminals {
+                self.end_if_inactive(&terminal.server_id).await?;
             }
         }
         let mut pending = locked(&self.sweep_until);
@@ -151,15 +154,38 @@ impl ProjectServers {
         Ok(())
     }
 
+    async fn end_if_inactive(&self, server_id: &str) -> Result<()> {
+        let is_active = || {
+            Ok::<_, ProjectServerError>(
+                self.store
+                    .get(server_id)?
+                    .is_some_and(|row| row.is_active()),
+            )
+        };
+        if is_active()? {
+            return Ok(());
+        }
+        let _server = match self.store.get(server_id)? {
+            Some(row) => Some(self.lock(&row.dedup_key).await),
+            None => None,
+        };
+        // It may have been started while this waited.
+        if !is_active()? {
+            self.end_leftovers(server_id).await?;
+        }
+        Ok(())
+    }
+
     /// is_regular is false for the looks at a new server, which come too close together to count.
-    async fn look_at(
+    pub(super) async fn look_at(
         self: &Arc<Self>,
         rows: &[ProjectServerRow],
         is_regular: bool,
         sample_memory: bool,
     ) -> Result<()> {
-        let terminals = self.terminals.server_terminals().await?.unwrap_or_default();
-        let mine: Vec<ServerTerminal> = (terminals.into_iter())
+        let terminals = self.terminals.server_terminals().await?;
+        let is_core_away = terminals.is_none();
+        let mine: Vec<ServerTerminal> = (terminals.into_iter().flatten())
             .filter(|terminal| rows.iter().any(|row| row.server_id == terminal.server_id))
             .collect();
         let programs = self.terminals.server_programs(&mine).await;
@@ -190,6 +216,9 @@ impl ProjectServers {
                     self.look_at_live(&current, terminal, programs, is_regular, sample_memory)
                         .await
                 }
+                None if is_core_away && self.terminals.server_has_process(&row.server_id).await => {
+                    Ok(())
+                }
                 terminal => self.record_end(&current, terminal).await.map(|_| ()),
             };
             // The others are looked at all the same.
@@ -208,8 +237,15 @@ impl ProjectServers {
         if !row.is_active() {
             return Ok(row);
         }
-        match self.terminal_of(&row).await? {
+        let terminals = self.terminals.server_terminals().await?;
+        let is_core_away = terminals.is_none();
+        let terminal = (terminals.into_iter().flatten()).find(|terminal| belongs(terminal, &row));
+        match terminal {
             Some(terminal) if terminal.live => Ok(row),
+            // It is only cut off from herdr-core, which finds its programs again when it is back.
+            None if is_core_away && self.terminals.server_has_process(&row.server_id).await => {
+                Ok(row)
+            }
             terminal => self.record_end(&row, terminal.as_ref()).await,
         }
     }

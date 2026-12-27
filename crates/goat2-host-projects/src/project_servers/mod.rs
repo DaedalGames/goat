@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -154,6 +155,8 @@ pub struct ProjectServers {
     watched: Mutex<HashMap<String, Watched>>,
     /// While set, programs that no row counts as running are looked for, until it worked after this time.
     sweep_until: Mutex<Option<tokio::time::Instant>>,
+    /// herdr-core did not run at the last sweep. The next one waits for it without a timer.
+    core_away: AtomicBool,
     /// A server started: the looks begin.
     wake: Arc<tokio::sync::Notify>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -216,6 +219,7 @@ impl ProjectServers {
             watched: Mutex::default(),
             // The host before this one may have ended in the middle of a stop or a start.
             sweep_until: Mutex::new(Some(tokio::time::Instant::now())),
+            core_away: AtomicBool::new(false),
             wake: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             task: Mutex::default(),
