@@ -345,7 +345,10 @@ async fn stopping_all_leaves_no_process_and_no_port() {
     let project = ProjectId::from("prj_1");
 
     let agent = servers.stop_all(Some(&project), false).await.unwrap();
-    assert_eq!(agent.skipped_keep_running, [two.server.server_id.clone()]);
+    assert_eq!(
+        agent.skipped_keep_running,
+        std::slice::from_ref(&two.server.server_id)
+    );
     assert_eq!(agent.stopped.len(), 1);
     assert!(!child.is_running(), "a child in another group ends as well");
     assert!(!port_answers(one.port));
@@ -517,7 +520,7 @@ async fn a_crash_stays_listed_with_its_code_and_output_until_a_restart_or_remova
         (Some(3), Some("exited"))
     );
     let next_host = fixture.host();
-    assert_eq!(next_host.list(None).unwrap(), [server.clone()]);
+    assert_eq!(next_host.list(None).unwrap(), std::slice::from_ref(&server));
     let (_, logs) = next_host.logs(&id, None).await.unwrap();
     assert!(
         logs.contains("host=127.0.0.1") && !logs.contains("ghp_0123456789"),
