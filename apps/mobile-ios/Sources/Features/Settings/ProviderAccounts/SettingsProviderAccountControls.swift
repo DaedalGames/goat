@@ -79,7 +79,7 @@ struct SettingsAddProviderAccount: View {
                     onCreated: @escaping @MainActor (String) -> Void, onChange: @escaping @MainActor () async -> Void,
                     startsAdding: Bool = false) {
         self.environment = environment
-        var initial = SettingsAddProviderAccountModel(
+        let initial = SettingsAddProviderAccountModel(
             environment: environment, driver: SettingsProviderAccountPlan.drivers(in: environment)[0],
             source: SettingsProviderConfigurationClient(client: client), onCreated: onCreated, onChange: onChange)
         initial.adding = startsAdding

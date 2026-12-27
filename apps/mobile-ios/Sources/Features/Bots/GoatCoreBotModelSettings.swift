@@ -16,18 +16,11 @@ public struct SettingsBotModelChoice: Identifiable, Equatable, Sendable {
     public let model: String
     public let label: String
     public let providerLabel: String
-    /// The person's typed account name, separate from the host-derived `accountName`.
-    public let displayName: String?
-    /// The host-derived account name, never sent back as a display name.
-    public let accountName: String?
     public let options: [SettingsBotModelOption]
     public var id: String { "\(instanceID)::\(model)" }
-    public init(instanceID: String, model: String, label: String, providerLabel: String,
-                displayName: String? = nil, accountName: String? = nil, options: [SettingsBotModelOption] = []) {
-        self.instanceID = instanceID; self.model = model; self.label = label; self.providerLabel = providerLabel
-        self.displayName = displayName; self.accountName = accountName; self.options = options
+    public init(instanceID: String, model: String, label: String, providerLabel: String, options: [SettingsBotModelOption] = []) {
+        self.instanceID = instanceID; self.model = model; self.label = label; self.providerLabel = providerLabel; self.options = options
     }
-    public var accountDisplayName: String { displayName ?? ProviderAccountIdentity.masked(accountName) ?? providerLabel }
     public func sameSelection(as other: Self) -> Bool {
         instanceID == other.instanceID && model == other.model &&
             options.sorted(by: { $0.id < $1.id }) == other.options.sorted(by: { $0.id < $1.id })

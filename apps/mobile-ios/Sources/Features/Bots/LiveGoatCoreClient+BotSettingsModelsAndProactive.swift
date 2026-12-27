@@ -649,8 +649,6 @@ extension LiveGoatCoreClient {
             model: model,
             label: matched?.label ?? model,
             providerLabel: matched?.providerLabel ?? instanceID.capitalized,
-            displayName: matched?.displayName,
-            accountName: matched?.accountName,
             options: options
         )
     }

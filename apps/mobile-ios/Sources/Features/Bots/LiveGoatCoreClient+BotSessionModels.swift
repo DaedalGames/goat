@@ -435,9 +435,7 @@ extension LiveGoatCoreClient {
                     isUnavailable: option.isUnavailable,
                     providerDriver: option.providerDriver,
                     providerAccentColor: option.providerAccentColor,
-                    providerAccountLabel: option.providerAccountLabel,
-                    providerDisplayName: option.providerDisplayName,
-                    providerAccountName: option.providerAccountName
+                    providerAccountLabel: option.providerAccountLabel
                 )
             } else {
                 enrichedOption = option
@@ -456,9 +454,7 @@ extension LiveGoatCoreClient {
                 id: choice.model,
                 displayName: choice.label,
                 providerLabel: choice.providerLabel,
-                providerInstanceID: trimmedInstance,
-                providerDisplayName: choice.displayName,
-                providerAccountName: choice.accountName
+                providerInstanceID: trimmedInstance
             ))
         }
         return models

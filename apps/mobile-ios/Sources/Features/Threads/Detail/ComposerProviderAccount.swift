@@ -12,7 +12,7 @@ public struct ComposerProviderAccount: Sendable, Equatable, Hashable, Identifiab
 
     public init(model: ComposerModelOption) {
         id = model.providerKey
-        name = model.accountDisplayName
+        name = model.providerLabel
         instanceID = model.providerInstanceID
         driver = model.providerDriver
         accentColor = model.providerAccentColor

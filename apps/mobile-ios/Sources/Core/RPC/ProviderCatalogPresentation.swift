@@ -4,8 +4,6 @@ import Foundation
 struct ProviderCatalogAccount: Equatable, Sendable {
     let instanceID: String
     let driver: String
-    let displayName: String?
-    let accountName: String?
     let hostAccent: String?
     let isReady: Bool
 
@@ -16,8 +14,6 @@ struct ProviderCatalogAccount: Equatable, Sendable {
                   seen.insert(instanceID).inserted else { return nil }
             return ProviderCatalogAccount(
                 instanceID: instanceID, driver: LiveHostCatalogStore.nonEmpty(entry["driver"]) ?? instanceID,
-                displayName: LiveHostCatalogStore.nonEmpty(entry["displayName"]),
-                accountName: LiveHostCatalogStore.nonEmpty(entry["accountName"]),
                 hostAccent: ProviderAccentPalette.normalized(entry["accentColor"] as? String),
                 isReady: (entry["enabled"] as? Bool) ?? true && ComposerProviderAvailability(entry: entry) == .ready
             )

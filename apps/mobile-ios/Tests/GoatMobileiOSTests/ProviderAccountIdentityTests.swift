@@ -35,8 +35,7 @@ struct ProviderAccountIdentityTests {
         #expect(work.providerDriver == "codex")
         #expect(work.providerAccentColor == "#DB2777")
         #expect(work.providerAccountLabel == "b•••@gmail.com")
-        #expect(work.providerAccountName == "bob@example.org")
-        #expect(work.accountDisplayName == "work", "a typed displayName wins over accountName")
+        #expect(work.providerLabel == "work", "a typed displayName wins over accountName")
         let mark = ComposerProviderMark(account: ComposerProviderAccount(model: work))
         #expect(mark.resolvedProvider == .codex)
         #expect(ProviderAccountMark(kind: mark.resolvedProvider, accentColor: mark.accentColor).accent != nil)
@@ -138,15 +137,16 @@ struct ProviderAccountIdentityTests {
         #expect(models(catalog).map(\.canStartWork) == [true, false], "a new task must not start on a paused account")
     }
 
-    @Test func accountNameIsParsedForBotChoicesAndKeptSeparateFromTypedName() throws {
-        let choices = LiveGoatCoreClientBotSettingsStore.parseBotModelChoices(from: [[
-            "instanceId": "codex-2", "driver": "codex", "accountName": "bob@example.org",
-            "probe": ["models": [["slug": "gpt-6", "name": "GPT 6"]]],
-        ]])
-        let choice = try #require(choices.first)
-        #expect(choice.displayName == nil)
-        #expect(choice.accountName == "bob@example.org")
-        #expect(choice.accountDisplayName == "b•••@example.org")
+    @Test func anUnnamedAccountGoesByItsSignInInEveryModelPicker() {
+        let accounts = [
+            entry("codex", "codex", extra: ["accountName": "Team Pro"]),
+            entry("codex-2", "codex", extra: ["accountName": "bob@example.org"]),
+            entry("codex-3", "codex", name: "Office", extra: ["accountName": "c•••@example.org"]),
+        ]
+        let catalog = LiveHostCatalogStore(accents: store())
+        catalog.updateProviders(from: ["providers": accounts], environmentID: "mac")
+        #expect(models(catalog).map(\.providerLabel) == ["Team Pro", "b•••@example.org", "Office"])
+        #expect(LiveGoatCoreClientBotSettingsStore.parseBotModelChoices(from: accounts).map(\.providerLabel) == ["Team Pro", "b•••@example.org", "Office"])
     }
 
     /// The host leaves `displayName` out until the person names an account.
@@ -155,7 +155,7 @@ struct ProviderAccountIdentityTests {
         catalog.updateProviders(from: ["providers": [
             entry("claudeAgent", "claudeAgent"), entry("codex", "codex"), entry("codex-2", "codex"), entry("codex-3", "codex", name: "Codex"),
         ]], environmentID: "mac")
-        #expect(models(catalog).map(\.providerLabel) == ["Claude", "Codex", "Codex 2", "Codex"])
+        #expect(models(catalog).map(\.providerLabel) == ["Claude", "Codex", "Codex 2", "Codex 3"])
 
         func linked(_ provider: String) -> [String?] { NewTaskFlowStore.linkedModels(models(catalog), provider: provider).map(\.providerInstanceID) }
         #expect(linked("claudeAgent") == ["claudeAgent"], "a link that names the driver still finds the renamed account")

@@ -196,10 +196,6 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public internal(set) var providerAccentColor: String?
     /// The account's sign-in, with an address masked ("b•••@gmail.com").
     public let providerAccountLabel: String?
-    /// The person's typed account name, kept separate from the automatic host-derived name.
-    public let providerDisplayName: String?
-    /// The host-derived account name, kept separate from `providerDisplayName`.
-    public let providerAccountName: String?
     /// Place of the account in the picker. The model list itself keeps the host's order.
     public internal(set) var providerSortIndex: Int?
     /// The person paused the account on the PC; the picker leaves it out unless it is the selected one.
@@ -216,11 +212,6 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public var providerKey: String {
         if let providerInstanceID, !providerInstanceID.isEmpty { return providerInstanceID }
         return providerLabel
-    }
-
-    /// The account label shown by pickers and the composer rail.
-    public var accountDisplayName: String {
-        providerDisplayName ?? ProviderAccountIdentity.masked(providerAccountName) ?? providerLabel
     }
 
     public init(
@@ -240,9 +231,7 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         isUnavailable: Bool = false,
         providerDriver: String? = nil,
         providerAccentColor: String? = nil,
-        providerAccountLabel: String? = nil,
-        providerDisplayName: String? = nil,
-        providerAccountName: String? = nil
+        providerAccountLabel: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -261,8 +250,6 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.providerDriver = providerDriver
         self.providerAccentColor = providerAccentColor
         self.providerAccountLabel = providerAccountLabel
-        self.providerDisplayName = providerDisplayName
-        self.providerAccountName = providerAccountName
     }
 
     /// Resolves a model option by `(providerInstanceID, modelID)` first so shared slugs like `"default"`

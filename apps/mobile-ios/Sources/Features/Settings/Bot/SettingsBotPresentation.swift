@@ -19,7 +19,7 @@ struct SettingsBotBackupRow: Equatable {
     let subtitle: String
     init(index: Int, fallback: SettingsBotFallback, selected: SettingsBotModelChoice, locale: Locale = GoatL10n.activeLocale) {
         title = "\(index + 1). \(fallback.selection.label)"
-        let provider = fallback.selection.accountDisplayName
+        let provider = fallback.selection.providerLabel
         subtitle = fallback.selection.instanceID == selected.instanceID
             ? GoatL10n.sourceText("\(provider) · Remove", locale: locale)
             : GoatL10n.sourceText("\(provider) · another provider · Remove", locale: locale)

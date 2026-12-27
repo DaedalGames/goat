@@ -43,7 +43,8 @@ enum SettingsProviderAccountsSelection {
         return names[driver] ?? driver
     }
 
-    /// packages/client-runtime/src/state/providerInstanceDisplay.ts:12-35, origin/goat2.
+    /// The name the person typed, else `accountName`, what the sign-in says the account is, else the slot. An extra account
+    /// called like its provider still reads "Codex 3", never a second "Codex" (providerInstanceDisplay.ts, packages/goat2-client).
     static func displayName(driver: String, instanceID: String, displayName: String?, accountName: String? = nil, modelRoute: String?) -> String {
         func humanize(_ value: String) -> String {
             let separated = value.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
@@ -60,8 +61,8 @@ enum SettingsProviderAccountsSelection {
         let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode"]
         let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
         let value: String
-        if let explicit { value = explicit }
-        else if let automatic { value = automatic }
+        if let explicit, explicit != kind { value = explicit }
+        else if let automatic, driver != ProviderAccountIdentity.registryDriver { value = automatic }
         else if instanceID.caseInsensitiveCompare(driver) != .orderedSame {
             let humanized = humanize(instanceID)
             value = humanized.isEmpty ? kind : humanized

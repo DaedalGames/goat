@@ -345,9 +345,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
                     canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
-                    providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel,
-                    providerDisplayName: Self.nonEmpty(provider["displayName"]),
-                    providerAccountName: Self.nonEmpty(provider["accountName"])
+                    providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel
                 )
                 models.append(option)
                 let mTraits = ComposerModelTraits(effortLevels: supportsReasoning ? ReasoningEffortLevel.allCases : [], defaultEffort: supportsReasoning ? .high : nil, isDefault: isDefault)

@@ -42,7 +42,7 @@ struct SettingsBotModelsSection: View {
                 DisclosureGroup(GoatL10n.sourceText("GOAT Bot model · \(snapshot.selected.label)", locale: copyLocale), isExpanded: $pickerOpen) {
                     ForEach(snapshot.choices) { choice in
                         Button { Task { await model.select(choice) }; pickerOpen = false } label: {
-                            HStack { VStack(alignment: .leading) { Text(choice.label); Text(choice.accountDisplayName).font(.footnote) }
+                            HStack { VStack(alignment: .leading) { Text(choice.label); Text(choice.providerLabel).font(.footnote) }
                                 Spacer(); if choice.sameSelection(as: snapshot.selected) { Image(systemName: "checkmark") } }
                         }.disabled(!allowed)
                     }
@@ -65,7 +65,7 @@ struct SettingsBotModelsSection: View {
                         ForEach(snapshot.choices.filter { choice in
                             !choice.sameSelection(as: snapshot.selected) && !snapshot.fallbacks.contains { $0.selection.sameSelection(as: choice) }
                         }) { choice in
-                            Button("\(choice.label) · \(choice.accountDisplayName)") {
+                            Button("\(choice.label) · \(choice.providerLabel)") {
                                 backupOpen = false
                                 if choice.instanceID == snapshot.selected.instanceID {
                                     Task { await model.addBackup(choice, consented: false) }
@@ -79,7 +79,7 @@ struct SettingsBotModelsSection: View {
                     ? GoatL10n.sourceText("Models GOAT Bot may use, in this order, when its own model can't run. Each reply says which model answered.", locale: copyLocale)
                     : GoatL10n.sourceText("This host can't keep backup models. Update GOAT on it to choose models GOAT Bot may use instead.", locale: copyLocale))
             }
-            .alert(GoatL10n.sourceText("Allow \(candidate?.accountDisplayName ?? "")?", locale: copyLocale), isPresented: Binding(
+            .alert(GoatL10n.sourceText("Allow \(candidate?.providerLabel ?? "")?", locale: copyLocale), isPresented: Binding(
                 get: { candidate != nil }, set: { if !$0 { candidate = nil } }
             )) {
                 Button(GoatL10n.sourceText("Cancel", locale: copyLocale), role: .cancel) { candidate = nil; consentFrom = nil }
@@ -91,8 +91,8 @@ struct SettingsBotModelsSection: View {
                     consentFrom = nil
                 }
             } message: {
-                let provider = candidate?.accountDisplayName ?? GoatL10n.sourceText("another provider", locale: copyLocale)
-                let current = consentFrom?.accountDisplayName ?? snapshot.selected.accountDisplayName
+                let provider = candidate?.providerLabel ?? GoatL10n.sourceText("another provider", locale: copyLocale)
+                let current = consentFrom?.providerLabel ?? snapshot.selected.providerLabel
                 Text(GoatL10n.sourceText("When GOAT Bot's model can't run, this conversation would go to \(provider) instead of \(current), and its data terms would apply. Until this host supports cross-provider replies, GOAT asks you instead of switching.", locale: copyLocale))
             }
             if let error = model.error { Section { Text(SettingsBotSentence.text(error, locale: copyLocale)) } }
