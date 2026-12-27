@@ -27,7 +27,7 @@ struct ProjectServerSheet: View {
                 }
             }
         }
-        .modifier(ProjectServerPromptAlert(model: model, computer: computer))
+        .modifier(ProjectServerPromptAlert(model: model, place: computer))
     }
 }
 

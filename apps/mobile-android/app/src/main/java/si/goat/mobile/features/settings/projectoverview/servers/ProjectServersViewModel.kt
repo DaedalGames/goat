@@ -44,13 +44,16 @@ internal data class ProjectServersUiState(
     val isBusy: Boolean = false,
     /** The idle time of the open server was just started again. Nothing else on the page would show it. */
     val isIdleReset: Boolean = false,
-    val problem: ProjectServersProblem? = null,
+    /** What went wrong with the last step. It stays while the list is read again, which only shows where things stand now. */
+    val stepProblem: ProjectServersProblem? = null,
+    val listProblem: ProjectServersProblem? = null,
     val prompt: ProjectServerPrompt? = null,
     val openId: String? = null,
     val output: ProjectServerOutput? = null,
     val isReadingOutput: Boolean = false,
     val outputProblem: ProjectServersProblem? = null,
 ) {
+    val problem: ProjectServersProblem? get() = stepProblem ?: listProblem
     val open: ProjectServerItem? get() = page?.servers?.firstOrNull { it.id == openId }
 }
 
@@ -77,19 +80,25 @@ internal class ProjectServersViewModel(
 
     fun load(access: ProjectEditAccess = this.access) {
         this.access = access
-        activeScope.launch { readList(after = null) }
+        activeScope.launch { readList() }
     }
 
-    /** [after] is what went wrong with the step before. It stays, because the list only shows where things stand now. */
-    private suspend fun readList(after: ProjectServersProblem?) {
+    /** The person asks for the list, so what went wrong before is over. */
+    fun refresh() {
+        _uiState.update { it.copy(stepProblem = null) }
+        load()
+    }
+
+    /** False when a newer reading overtook this one, whose answer is then left out. */
+    private suspend fun readList(): Boolean {
         val current = ++listGeneration
-        _uiState.update { it.copy(isLoading = true, problem = after) }
+        _uiState.update { it.copy(isLoading = true, listProblem = null) }
         val answer = ask(ProjectServerStep.List(projectId)) { rules.page(it, access) }
-        if (current != listGeneration) return
+        if (current != listGeneration) return false
         _uiState.update { state ->
             when (answer) {
                 is Outcome.Failed -> state.copy(
-                    isLoading = false, isHidden = answer.kind == "not_allowed", problem = after ?: answer.problem,
+                    isLoading = false, isHidden = answer.kind == "not_allowed", listProblem = answer.problem,
                 )
                 is Outcome.Done -> state.copy(
                     isLoading = false, isHidden = false, page = answer.value,
@@ -97,10 +106,11 @@ internal class ProjectServersViewModel(
                 )
             }
         }
+        return true
     }
 
     fun open(serverId: String) {
-        _uiState.update { it.copy(openId = serverId, output = null, outputProblem = null, problem = null, isIdleReset = false) }
+        _uiState.update { it.copy(openId = serverId, output = null, outputProblem = null, stepProblem = null, isIdleReset = false) }
         readOutput()
     }
 
@@ -161,11 +171,14 @@ internal class ProjectServersViewModel(
     /** The list is read again after every step, a failed one too: a restart or a stop of all can end halfway. */
     private fun perform(step: ProjectServerStep) {
         if (_uiState.value.isBusy) return
-        _uiState.update { it.copy(isBusy = true, problem = null, isIdleReset = false) }
+        _uiState.update { it.copy(isBusy = true, stepProblem = null, isIdleReset = false) }
         activeScope.launch {
             try {
                 val answer = ask(step) { }
-                readList(after = (answer as? Outcome.Failed)?.problem)
+                _uiState.update { it.copy(stepProblem = (answer as? Outcome.Failed)?.problem) }
+                // Busy until the page shows a list from after the step.
+                @Suppress("ControlFlowWithEmptyBody")
+                while (!readList()) { }
                 val isReset = answer is Outcome.Done && step is ProjectServerStep.Act && step.action == "open"
                 _uiState.update { it.copy(isIdleReset = isReset && it.openId == step.serverId) }
             } finally {

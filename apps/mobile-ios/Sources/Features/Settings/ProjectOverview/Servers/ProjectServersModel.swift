@@ -24,7 +24,10 @@ final class ProjectServersModel {
     private(set) var isBusy = false
     /// The idle time of the open server was just started again. Nothing else on the page would show it.
     private(set) var isIdleReset = false
-    private(set) var problem: String?
+    /// What went wrong with the last step. It stays while the list is read again, which only shows where things stand now.
+    private var stepProblem: String?
+    private var listProblem: String?
+    var problem: String? { stepProblem ?? listProblem }
     private(set) var openID: String?
     private(set) var output: ProjectServerOutput?
     private(set) var isReadingOutput = false
@@ -53,19 +56,26 @@ final class ProjectServersModel {
 
     func load(access: ProjectServersAccess? = nil) async {
         if let access { self.access = access }
-        await readList(after: nil)
+        await readList()
     }
 
-    /// `after` is what went wrong with the step before. It stays, because the list only shows where things stand now.
-    private func readList(after: String?) async {
+    /// The person asks for the list, so what went wrong before is over.
+    func refresh() async {
+        stepProblem = nil
+        await readList()
+    }
+
+    /// False when a newer reading overtook this one, whose answer is then left out.
+    @discardableResult
+    private func readList() async -> Bool {
         listGeneration += 1
         let current = listGeneration
         isLoading = true
-        problem = after
+        listProblem = nil
         let answer: Result<ProjectServersPage, ProjectServersFailure> = await ask(.list(projectID: projectID)) { [rules, access] in
             rules.page(reply: $0, access: access)
         }
-        guard current == listGeneration else { return }
+        guard current == listGeneration else { return false }
         isLoading = false
         switch answer {
         case .success(let next):
@@ -74,14 +84,15 @@ final class ProjectServersModel {
             if !next.servers.contains(where: { $0.id == openID }) { openID = nil }
         case .failure(let failure):
             isHidden = failure.code != nil && rules.failure(failure.code) == "not_allowed"
-            problem = after ?? shown(failure)
+            listProblem = shown(failure)
         }
+        return true
     }
 
     func show(_ serverID: String) async {
         openID = serverID
         output = nil
-        problem = nil
+        stepProblem = nil
         isIdleReset = false
         await readOutput()
     }
@@ -150,14 +161,14 @@ final class ProjectServersModel {
         guard !isBusy else { return }
         isBusy = true
         isIdleReset = false
-        problem = nil
+        stepProblem = nil
         let answer: Result<Bool, ProjectServersFailure> = await ask(step) { _ in true }
-        var failed: String?
-        if case .failure(let failure) = answer { failed = shown(failure) }
-        await readList(after: failed)
+        if case .failure(let failure) = answer { stepProblem = shown(failure) }
+        // Busy until the page shows a list from after the step.
+        while await !readList() {}
         isBusy = false
         guard case .act(let serverID, let action) = step, openID == serverID else { return }
-        isIdleReset = action == "open" && failed == nil
+        isIdleReset = action == "open" && stepProblem == nil
         await readOutput()
     }
 
@@ -199,6 +210,8 @@ final class ProjectServersPageModel {
         let environmentID: String
         let projectID: String
         let computer: String
+        /// The computer, with the folder when it holds several of these checkouts. Stop all is for one of them.
+        let place: String
         let access: ProjectServersAccess
     }
 

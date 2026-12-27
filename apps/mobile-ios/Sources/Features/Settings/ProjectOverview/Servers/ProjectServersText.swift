@@ -4,8 +4,8 @@ import Foundation
 enum ProjectServersText {
     private static func pair(_ en: GoatL10nSourceText, _ ko: GoatL10nSourceText) -> String { SettingsL10n.pair(en: en, ko: ko) }
 
-    static func title(computer: String?) -> String {
-        [pair("Local servers", "로컬 서버"), computer].compactMap { $0 }.joined(separator: " · ")
+    static func title(place: String?) -> String {
+        [pair("Local servers", "로컬 서버"), place].compactMap { $0 }.joined(separator: " · ")
     }
     static func loading() -> String { pair("Loading the servers", "서버를 불러오는 중") }
     static func empty() -> String {
@@ -88,16 +88,16 @@ enum ProjectServersText {
         }
     }
 
-    static func promptBody(_ prompt: ProjectServersModel.Prompt, computer: String) -> String {
+    static func promptBody(_ prompt: ProjectServersModel.Prompt, place: String) -> String {
         switch prompt {
         case .remove(_, "removes"): pair("It leaves the list with its last output.", "마지막 출력과 함께 목록에서 사라져요.")
         case .remove: pair("It is stopped and leaves the list with its output.", "중지되고 출력과 함께 목록에서 사라져요.")
         case .keep:
-            pair("It uses memory on \(computer) until you stop it or turn this off.",
-                 "직접 중지하거나 이 설정을 끌 때까지 \(computer) 컴퓨터의 메모리를 사용해요.")
+            pair("It runs past the idle limit and uses memory on \(place). The memory and address limits still end it.",
+                 "유휴 한도가 지나도 실행되며 \(place) 컴퓨터의 메모리를 사용해요. 메모리와 주소 제한을 넘으면 그래도 종료돼요.")
         case .stopAll:
-            pair("This stops every local server of this project on \(computer), also those kept running.",
-                 "\(computer) 컴퓨터에서 이 프로젝트의 로컬 서버를 모두 중지해요. 계속 실행으로 둔 서버도 중지돼요.")
+            pair("This stops every local server of this project on \(place), also those kept running.",
+                 "\(place) 에서 이 프로젝트의 로컬 서버를 모두 중지해요. 계속 실행으로 둔 서버도 중지돼요.")
         }
     }
 

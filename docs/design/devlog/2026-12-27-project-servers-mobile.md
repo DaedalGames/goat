@@ -9,7 +9,8 @@ server's output, copy its address, restart, stop or remove it, stop all of them,
 
 Baseline: `df8e14e075c0165834eb1fb032c74899ac989be1` (branch `feat/project-servers-backend`, PR #7556), 2026-12-27. Observed by reading:
 
-- `crates/goat2-host-ws/src/ws/phone_policy.rs:815-820` refuses all five `project_server_*` commands to every phone, owner phones too.
+- `crates/goat2-host-ws/src/ws/phone_policy.rs:815-820` refused all five `project_server_*` commands to every phone, owner phones too.
+  Changed on the host side in `b40a153ccf88`, which this branch contains.
 - `crates/goat2-host-projects/src/project_servers/mod.rs:280-288`: the `open` action checks that the server is active and sets its
   last use. It starts no browser on the computer.
 - `crates/goat2-client-core/src/rpc/remote_gates_tables.rs` `CLIENT_FRAME_LOCAL_ONLY` lists the frames without a `machine` field, not
@@ -33,7 +34,7 @@ Baseline: `df8e14e075c0165834eb1fb032c74899ac989be1` (branch `feat/project-serve
 
 | # | What a person does | Rust rule (`domains/project_servers`) | FFI (`domains_parity_ffi/project_servers.rs`) | Android and iOS |
 |---|---|---|---|---|
-| 1 | Connects a computer | `project_servers_available` | `project_servers_available_json` | `ThreadHostAccessStore`, `LiveHostCatalog` |
+| 1 | Connects a computer | `project_servers_available` | `project_servers_available_json` | `ThreadHostAccessStore`, the host catalog |
 | 2 | Opens a project | `List` | `project_server_request_json` | view model `load` |
 | 3 | Sees the servers | `project_servers` | `project_servers_json` | section |
 | 4 | Sees status and why it ended | `status`, `tone`, `reason` | same | row, sheet |
@@ -46,5 +47,14 @@ Baseline: `df8e14e075c0165834eb1fb032c74899ac989be1` (branch `feat/project-serve
 | 11 | Removes, after a question | `Act remove`, `confirm` | same | sheet, dialog |
 | 12 | Stops all, after a question | `StopAll` | same | section, dialog |
 | 13 | Keeps it on, after a question | `Keep`, `canKeep` | same | switch, caption, dialog |
-| 14 | Gets a refusal or no answer | `project_server_failure` | `project_server_failure` | message, list read again |
+| 14 | Gets a refusal or no answer | `project_server_failure` | `project_server_failure_kind` | message, list read again |
 | 15 | Uses a phone without the scopes | `contract_verify`, access | access arguments | actions left out, reason shown |
+
+The FFI is in `crates/goat2-client-ffi`, where every export of the client core lives. Android compiles `uniffiDirect` with the library and
+`uniffiStub` without it. iOS decides with `canImport(GoatClientCore)`.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Base |
+|---|---|---|
+| `feat/project-servers-mobile` | client core, FFI, Android, iOS | `b40a153ccf88` (`feat/project-servers-backend`, PR #7556) |

@@ -7,7 +7,7 @@ struct ProjectServersSections: View {
 
     var body: some View {
         ForEach(servers.entries.filter { !$0.model.isHidden }) { entry in
-            Section(ProjectServersText.title(computer: servers.entries.count > 1 ? entry.checkout.computer : nil)) {
+            Section(ProjectServersText.title(place: servers.entries.count > 1 ? entry.checkout.place : nil)) {
                 content(entry).listRowBackground(palette.groupedCard.color)
             }
         }
@@ -31,7 +31,7 @@ struct ProjectServersSections: View {
         } else if let problem = model.problem, !model.isLoading {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionErrorBanner(text: problem)
-                Button(ProjectServersText.retry()) { Task { await model.load() } }.buttonStyle(.settingsRowAction)
+                Button(ProjectServersText.retry()) { Task { await model.refresh() } }.buttonStyle(.settingsRowAction)
             }
         } else {
             Text(ProjectServersText.loading()).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
@@ -49,7 +49,7 @@ struct ProjectServersSections: View {
             }
             Spacer(minLength: 8)
             ProjectServerIconButton(symbol: "arrow.clockwise", label: ProjectServersText.refresh(), isDisabled: model.isLoading || model.isBusy) {
-                Task { await model.load() }
+                Task { await model.refresh() }
             }
         }
         // Two buttons in one row of a list. Without a style the row itself would press both.
@@ -143,11 +143,15 @@ struct ProjectServersPresentation: ViewModifier {
     let servers: ProjectServersPageModel
 
     private var checkouts: [ProjectServersPageModel.Checkout] {
-        overview.selectedMembers.map { member in
+        let members = overview.selectedMembers
+        return members.map { member -> ProjectServersPageModel.Checkout in
             let environment = overview.environment(for: member.environmentID)
+            let computer = environment?.label ?? ""
+            let sharesComputer = members.count { $0.environmentID == member.environmentID } > 1
             let isConnected = environment?.isConnected == true
-            return .init(
-                environmentID: member.environmentID, projectID: member.projectID, computer: environment?.label ?? "",
+            return ProjectServersPageModel.Checkout(
+                environmentID: member.environmentID, projectID: member.projectID, computer: computer,
+                place: sharesComputer ? "\(computer) (\(member.workspaceRoot))" : computer,
                 access: ProjectServersAccess(
                     canOperate: isConnected && environment?.canOperate == true,
                     canWriteSettings: isConnected && environment?.canWriteSettings == true
@@ -166,7 +170,7 @@ struct ProjectServersPresentation: ViewModifier {
             .sheet(item: Binding(get: { servers.openEntry }, set: { if $0 == nil { servers.openEntry?.model.close() } })) { entry in
                 ProjectServerSheet(model: entry.model, computer: entry.checkout.computer)
             }
-            .modifier(ProjectServerPromptAlert(model: stopping?.model, computer: stopping?.checkout.computer ?? ""))
+            .modifier(ProjectServerPromptAlert(model: stopping?.model, place: stopping?.checkout.place ?? ""))
     }
 
     /// The other questions belong to the sheet.
@@ -176,7 +180,8 @@ struct ProjectServersPresentation: ViewModifier {
 /// The question before a step. Only the steps that end something are red.
 struct ProjectServerPromptAlert: ViewModifier {
     let model: ProjectServersModel?
-    let computer: String
+    /// The computer, and the folder for the question about all servers when one computer holds several checkouts.
+    let place: String
 
     func body(content: Content) -> some View {
         content.alert(
@@ -189,7 +194,7 @@ struct ProjectServerPromptAlert: ViewModifier {
             }
             Button(ProjectServersText.cancel(), role: .cancel) {}
         } message: { prompt in
-            Text(ProjectServersText.promptBody(prompt, computer: computer))
+            Text(ProjectServersText.promptBody(prompt, place: place))
         }
     }
 

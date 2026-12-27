@@ -39,7 +39,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
-import si.goat.mobile.designsystem.components.GoatSemanticBadge
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -96,25 +95,28 @@ internal fun LazyListScope.projectServerItems(checkouts: List<SettingsProjectChe
     checkouts.forEach { checkout ->
         val ref = ProjectRef(checkout.environmentId, checkout.id)
         val viewModel = servers[ref] ?: return@forEach
+        // One computer can hold several checkouts, and Stop all is for one of them.
+        val sharesComputer = checkouts.count { it.environmentId == checkout.environmentId } > 1
+        val place = if (sharesComputer) "${checkout.environmentLabel} (${checkout.workspaceRoot})" else checkout.environmentLabel
         item(key = "project-servers:$ref") {
-            ProjectServersSection(viewModel, computer = checkout.environmentLabel, namesComputer = checkouts.size > 1)
+            ProjectServersSection(viewModel, checkout.environmentLabel, place, namesPlace = checkouts.size > 1)
         }
     }
 }
 
 @Composable
-internal fun ProjectServersSection(viewModel: ProjectServersViewModel, computer: String, namesComputer: Boolean) {
+internal fun ProjectServersSection(viewModel: ProjectServersViewModel, computer: String, place: String, namesPlace: Boolean) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     if (state.isHidden) return
     val strings = rememberProjectServersStrings()
-    AutomationInsetSection(title = strings.title(computer.takeIf { namesComputer })) {
+    AutomationInsetSection(title = strings.title(place.takeIf { namesPlace })) {
         ProjectServersCard(state, strings, viewModel)
     }
     state.open?.let { ProjectServerSheet(it, state, strings, computer, viewModel) }
     state.prompt?.let { prompt ->
         GoatConfirmDialog(
             title = strings.promptTitle(prompt),
-            message = strings.promptBody(prompt, computer),
+            message = strings.promptBody(prompt, computer, place),
             confirmLabel = strings.promptConfirm(prompt),
             dismissLabel = strings.cancel,
             onConfirm = viewModel::agree,
@@ -133,8 +135,8 @@ private fun ProjectServersCard(state: ProjectServersUiState, strings: ProjectSer
             if (state.problem == null || state.isLoading) {
                 Text(strings.loading, style = GoatType.Caption, color = muted)
             } else {
-                ProjectServersProblemText(state.problem, strings)
-                GoatSecondaryButton(text = strings.retry, onClick = { viewModel.load() })
+                state.problem?.let { ProjectServersProblemText(it, strings) }
+                GoatSecondaryButton(text = strings.retry, onClick = viewModel::refresh)
             }
         }
         return
@@ -145,7 +147,7 @@ private fun ProjectServersCard(state: ProjectServersUiState, strings: ProjectSer
     }
     if (page.servers.isEmpty()) SectionPadding { Text(strings.empty, style = GoatType.Caption, color = muted) }
     // The open sheet shows it beside the step that caused it.
-    if (state.problem != null && state.open == null) SectionPadding { ProjectServersProblemText(state.problem, strings) }
+    state.problem?.takeIf { state.open == null }?.let { problem -> SectionPadding { ProjectServersProblemText(problem, strings) } }
     SectionDivider()
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -161,7 +163,7 @@ private fun ProjectServersCard(state: ProjectServersUiState, strings: ProjectSer
             )
             Box(Modifier.weight(1f))
         }
-        RowIcon(Icons.Rounded.Refresh, strings.refresh, enabled = !state.isLoading && !state.isBusy) { viewModel.load() }
+        RowIcon(Icons.Rounded.Refresh, strings.refresh, enabled = !state.isLoading && !state.isBusy, onClick = viewModel::refresh)
     }
 }
 
@@ -181,7 +183,12 @@ private fun ProjectServerRow(server: ProjectServerItem, strings: ProjectServersS
                 Text(it, style = GoatType.Mono, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (server.keepRunning) GoatSemanticBadge(strings.kept, containerColor = colors.groupedCard, contentColor = colors.foreground)
+        if (server.keepRunning) {
+            Text(
+                strings.kept, Modifier.background(colors.groupedCard, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
+                style = GoatType.Badge, color = colors.foreground, maxLines = 1,
+            )
+        }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
     }
 }

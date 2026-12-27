@@ -309,6 +309,36 @@ class ProjectServersTest {
         assertFalse(model.state.isLoading)
     }
 
+    /** A changed permission or a reconnect reads the list while a step is under way. */
+    @Test
+    fun anotherReadingNeitherHidesWhatWentWrongNorEndsTheStepEarly() {
+        val computer = Computer()
+        val model = loaded(computer)
+        computer.step = CoreValueResult.Failure("No port is free.", errorCode = "failed_precondition")
+        val step = CompletableDeferred<Unit>()
+        computer.gate = step
+        model.choose("restart")
+        val list = CompletableDeferred<Unit>()
+        computer.gate = list
+        step.complete(Unit)
+        model.load(full)
+        list.complete(Unit)
+        assertEquals(ProjectServersProblem.Refused("No port is free."), model.state.problem)
+        assertFalse(model.state.isBusy)
+        assertFalse(model.state.isLoading)
+
+        val last = CompletableDeferred<Unit>()
+        computer.gate = last
+        model.choose("restart")
+        assertTrue(model.state.isBusy)
+        model.load(full)
+        assertTrue(model.state.isBusy)
+        last.complete(Unit)
+        assertFalse(model.state.isBusy)
+        model.refresh()
+        assertNull(model.state.problem)
+    }
+
     @Test
     fun theOutputOfAClosedServerIsNotShown() {
         val computer = Computer()
@@ -385,7 +415,7 @@ class ProjectServersTest {
                     GoatNativeTheme(darkTheme = isDark) {
                         Surface(Modifier.fillMaxSize(), color = GoatTheme.colors.screen) {
                             if (id == null) {
-                                Column(Modifier.padding(16.dp)) { ProjectServersSection(model, computer = "Mac Studio", namesComputer = true) }
+                                Column(Modifier.padding(16.dp)) { ProjectServersSection(model, computer = "Mac Studio", place = "Mac Studio", namesPlace = true) }
                             } else {
                                 // The modal sheet has a window of its own, which this picture would not show.
                                 model.open(id)

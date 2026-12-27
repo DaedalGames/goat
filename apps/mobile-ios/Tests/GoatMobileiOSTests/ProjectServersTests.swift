@@ -58,6 +58,8 @@ final class ProjectServersTests: XCTestCase {
         var step: Result<String, ProjectServersFailure> = .success(#"{"servers":[]}"#)
         var sent: [(step: String, params: [String: Any])] = []
         var ids: [String] = []
+        /// Runs once, while the next list is on its way.
+        var duringList: (@Sendable () async -> Void)?
 
         func runsProjectServers(environmentID: String) async -> Bool { true }
 
@@ -65,6 +67,10 @@ final class ProjectServersTests: XCTestCase {
             let name = command.method.replacingOccurrences(of: "project_server_", with: "")
             sent.append((name, LiveGoatCoreClientProjections.parseJSONObject(command.paramsJSON) ?? [:]))
             ids.append(clientRequestID)
+            if name == "list", let run = duringList {
+                duringList = nil
+                await run()
+            }
             return try (name == "list" ? list : name == "logs" ? logs : step).get()
         }
 
@@ -202,6 +208,24 @@ final class ProjectServersTests: XCTestCase {
             XCTAssertEqual(model.page?.servers.isEmpty, true)
             XCTAssertFalse(model.isHidden)
         }
+    }
+
+    /// A changed permission or a reconnect reads the list while a step is under way.
+    func testAnotherReadingNeitherHidesWhatWentWrongNorEndsTheStepEarly() async throws {
+        let computer = Computer(), model = await loaded(computer)
+        computer.sent = []
+        computer.step = .failure(.init(message: "No port is free.", code: "failed_precondition"))
+        computer.duringList = {
+            await model.load()
+            let isBusy = await model.isBusy
+            XCTAssertTrue(isBusy)
+        }
+        try await choose("restart", on: model)
+        XCTAssertEqual(computer.steps, ["action", "list", "list", "list"])
+        XCTAssertEqual(model.problem, "No port is free.")
+        XCTAssertFalse(model.isBusy)
+        await model.refresh()
+        XCTAssertNil(model.problem)
     }
 
     func testAComputerThatDoesNotLetThisPhoneSeeThemShowsNothing() async {
