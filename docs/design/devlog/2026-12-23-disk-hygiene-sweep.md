@@ -36,5 +36,18 @@ Baseline: `origin/goat2` at `b21d0672ec5` (2026-12-23).
   goat2's native build section. Both sweep scripts are unchanged by the merge.
 - `bash scripts/test-sweep-lane.sh` also passes on Linux, with goat2's sweep script failing the new checks.
 
+### Review fixes, 2026-12-27
+
+An independent review of the merge found four gaps in this change. The sweep fixes have checks in
+`scripts/test-sweep-lane.sh` that failed before them.
+
+- `--build-output` refuses a build folder that contains a git repository, such as a dependency checkout with edits.
+- It trusts the `lsof` list only when this script is in it.
+- It repeats the folder and process checks before each of the three folders, so a process that starts during a removal
+  keeps the rest.
+- `scripts/device-real-e2e.sh` shuts a simulator down only when its own `simctl boot` succeeded. Before, a failed
+  device list counted as "not booted".
+
 ## Open Gaps
+- `lsof` without root does not show another user's processes. The two idle hours are the only guard against those.
 - Whole-worktree removal still refuses worktrees of a bare repository. `--build-output` accepts them.

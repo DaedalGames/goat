@@ -248,6 +248,8 @@ refused "a process elsewhere with a build file open" "in use" "$U"
 kill "$HOLDER"; wait "$HOLDER" 2>/dev/null || true
 mkdir -p "$WORK/nolsof"; printf '#!/bin/sh\nexit 1\n' >"$WORK/nolsof/lsof"; chmod +x "$WORK/nolsof/lsof"
 PATH_SAFE="$WORK/nolsof:$PATH_SAFE" refused "open files cannot be listed" "cannot tell" "$U"
+printf '#!/bin/sh\necho p1; echo n/\n' >"$WORK/nolsof/lsof"
+PATH_SAFE="$WORK/nolsof:$PATH_SAFE" refused "an open files list without this process in it" "cannot tell" "$U"
 touch "$U/apps/mobile-ios/App.swift"
 refused "a file changed in the last two hours" "active" "$U"
 age "$U"; touch "$(git -C "$U" rev-parse --absolute-git-dir)/logs/HEAD"
@@ -278,6 +280,25 @@ T="$MANAGED/goat2_tracked-a000000000000006"; built "$T" goat2_tracked; git -C "$
 refused "a tracked file in a build folder" "tracked or not ignored" "$T"
 N="$MANAGED/goat2_noignore-a000000000000007"; built "$N" goat2_noignore; : >"$N/.gitignore"; age "$N"
 refused "files git does not ignore in a build folder" "tracked or not ignored" "$N"
+
+# A repository inside a build folder (a dependency checkout) can hold edits the outer git never lists.
+G="$MANAGED/goat2_nestedrepo-a00000000000000b"; built "$G" goat2_nestedrepo
+git init -q "$G/$IOS/checkouts/dep"; echo w >"$G/$IOS/checkouts/dep/work.txt"; age "$G"
+refused "a git repository inside a build folder" "git repository or worktree inside" "$G"
+
+# A process that arrives while the first folder is being removed keeps the folders after it.
+V="$MANAGED/goat2_late-a00000000000000c"; built "$V" goat2_late
+mkdir -p "$WORK/latelsof"
+cat >"$WORK/latelsof/lsof" <<EOF
+#!/bin/sh
+PATH="\${PATH#*:}" lsof "\$@"
+if [ ! -e "$V/$IOS" ]; then echo "n$V/$APK/outputs/a.apk"; fi
+EOF
+chmod +x "$WORK/latelsof/lsof"
+PATH_SAFE="$WORK/latelsof:$PATH_SAFE" run "$V" --build-output --yes
+expect "a process that starts during the removal: stops" 1 "REFUSED .*in use"
+[ ! -e "$V/$IOS" ] && [ -f "$V/$APK/outputs/a.apk" ] && [ -f "$V/$GRADLE/8.0/g.bin" ] &&
+  ok "a process that starts during the removal: the other folders are kept" || fail "a folder in use was removed"
 
 # Never the main checkout, a protected worktree or another repository.
 mkdir -p "$MAIN/$IOS/debug" "$MAIN/$APK/outputs" "$MAIN/$GRADLE/8.0"

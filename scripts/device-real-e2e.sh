@@ -39,8 +39,8 @@ if [[ -z "$UDID" ]]; then
   echo "Create the shared one once: xcrun simctl create '$SIM_NAME' <device type> <iOS runtime>" >&2
   exit 1
 fi
-# A simulator that is already booted belongs to someone else: leave it running.
-if ! xcrun simctl list devices booted | grep -F "$UDID" >/dev/null; then
+# simctl boot succeeds only for the run that boots the simulator, so one that someone else booted is left running.
+if xcrun simctl boot "$UDID" 2>/dev/null; then
   trap 'xcrun simctl shutdown "$UDID" || true' EXIT
 fi
 echo "device-real-e2e: using '$SIM_NAME'"

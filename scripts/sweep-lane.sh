@@ -149,14 +149,28 @@ origin_is_goat() {
 if [ -n "$build_output" ]; then
   # build_dir_problem <rel>: why this folder must stay; prints nothing when it may go.
   build_dir_problem() {
-    local at="$path" part listed
+    local at="$path" part listed nested
     for part in ${1//\// }; do
       at="$at/$part"
       if [ -L "$at" ]; then echo "$1: ${at#"$path"/} is a symlink"; return; fi
     done
     [ -d "$at" ] || { echo "$1 is not a folder"; return; }
     listed="$(git -C "$path" ls-files --cached --others --exclude-standard -- "$1")" || { echo "git cannot list $1"; return; }
-    if [ -n "$listed" ]; then echo "$1 holds tracked or not ignored files"; fi
+    if [ -n "$listed" ]; then echo "$1 holds tracked or not ignored files"; return; fi
+    # The outer git lists nothing inside a nested repository, so edits in one would go unseen.
+    nested="$(find "$at" -name .git -print -quit)" || { echo "cannot read $1"; return; }
+    if [ -n "$nested" ]; then echo "a git repository or worktree inside $1 (${nested#"$path"/})"; fi
+  }
+  # busy_problem: why the worktree may be in use; prints nothing when no process has its cwd or an open file inside.
+  # lsof shows a normal user only that user's processes; the idle time covers the others.
+  busy_problem() {
+    local open_files
+    open_files="$(lsof -nP -Fn 2>/dev/null || true)"
+    # A complete list has this script in it.
+    grep -qx "p$$" <<<"$open_files" || { echo "cannot tell whether a process uses it (lsof does not list this script)"; return; }
+    if P="$path" awk 'BEGIN { p = "n" ENVIRON["P"] } $0 == p || index($0, p "/") == 1 { hit = 1 } END { exit !hit }' <<<"$open_files"; then
+      echo "in use: a process has its cwd or an open file inside (lsof)"
+    fi
   }
   found=""
   for rel in $build_paths; do
@@ -166,7 +180,7 @@ if [ -n "$build_output" ]; then
     found="$found $rel"
   done
   if [ -z "$found" ]; then echo "sweep-lane: $name has no mobile build output"; exit 0; fi
-  # Idle: no process has its cwd or an open file inside, and no file changed and no commit or checkout happened lately.
+  # Idle: no file changed and no commit or checkout happened lately, and no process uses it (busy_problem).
   recent="$(find "$path" -name node_modules -prune -o -type f -mmin "-$idle_minutes" -print -quit 2>/dev/null)" ||
     refuse "cannot tell whether it is active (find failed)"
   [ -z "$recent" ] || refuse "active: ${recent#"$path"/} changed in the last $idle_minutes minutes"
@@ -174,16 +188,17 @@ if [ -n "$build_output" ]; then
     refuse "active: a commit or checkout in the last $idle_minutes minutes"
   echo "sweep-lane: mobile build output of $name"
   for rel in $found; do printf '  %-32s (%s GB)\n' "$rel" "$(size_gb "$path/$rel")"; done
-  open_files="$(lsof -nP -Fn 2>/dev/null || true)"   # last, right before the removal
-  [ -n "$open_files" ] || refuse "cannot tell whether a process uses it (no lsof output)"
-  if P="$path" awk 'BEGIN { p = "n" ENVIRON["P"] } $0 == p || index($0, p "/") == 1 { hit = 1 } END { exit !hit }' <<<"$open_files"; then
-    refuse "in use: a process has its cwd or an open file inside (lsof)"
-  fi
+  problem="$(busy_problem)"
+  [ -z "$problem" ] || refuse "$problem"
   if [ "$apply" != "--yes" ]; then
     echo "dry run: nothing removed. Re-run with --yes to remove these folders and keep the worktree."
     exit 0
   fi
   for rel in $found; do
+    # Checked again for each folder: removing the one before it can take minutes.
+    problem="$(build_dir_problem "$rel")"
+    [ -n "$problem" ] || problem="$(busy_problem)"
+    [ -z "$problem" ] || refuse "stopped before $rel: $problem"
     # Remove by name from inside the physical parent, so a symlink swapped in since the check cannot lead elsewhere.
     parent="$path/$(dirname "$rel")"
     (cd -P "$parent" && [ "$(pwd -P)" = "$parent" ] && rm -rf -- "./$(basename "$rel")") ||
