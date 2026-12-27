@@ -390,6 +390,26 @@ async fn a_daemon_of_a_server_ends_with_it() {
     assert!(!daemon.is_running());
 }
 
+/// It ends before anybody looked at it, so only what the daemon inherited tells whose it is.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_daemon_of_a_server_that_crashed_at_once_ends_too() {
+    let mut fixture = Fixture::new().await;
+    fixture.tuning.first_look = Duration::from_millis(500);
+    let servers = fixture.host();
+    let mut request = fixture.request("prj_1", "fail");
+    let file = fixture.dir.path().join("pid");
+    request.command = format!(
+        "setsid sleep 600 & echo $! > '{}'; exit 3",
+        file.display()
+    );
+    let server = servers.start(request).await.unwrap().server;
+    assert_eq!(server.server.status, Status::Crashed);
+    let pid = std::fs::read_to_string(file).unwrap();
+    let left = SeenProcess::now(pid.trim().parse().unwrap());
+    assert!(!left.is_some_and(|process| process.is_running()));
+}
+
 /// V5
 #[tokio::test]
 async fn starts_at_the_same_time_make_one_server() {
