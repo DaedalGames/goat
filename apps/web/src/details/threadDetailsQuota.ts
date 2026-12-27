@@ -2,7 +2,8 @@
 // to that thread's exact (machine, providerInstanceId) account — never falling back to a primary/default
 // instance or to the local host when viewing a remote Pen 2 peer thread.
 import { ProviderInstanceId, type ServerProviderUsageWindow, type UsageLimitSourceSnapshots } from "@goat2/contracts";
-import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import type { ServerProviderEntry } from "../providers/wire.ts";
 import type { FleetUsageFeed } from "@goat2/client";
 import { shownQuotaWindows, summaryQuotaWindows } from "@goat2/client/antigravity-quota";
 import { mapUsageWindowsToV1, providerUsageToV1Limits } from "@goat2/usage-model";
@@ -125,9 +126,9 @@ export function resolveThreadDetailsQuota(input: {
 
   const sameDriverCount = entries.filter((item) => item.driver === entry.driver).length;
   const showAccount = sameDriverCount > 1 || entry.instanceId !== entry.driver;
-  // Privacy-safe account label: displayName -> host-masked usage.accountLabel -> instanceId (never raw email).
+  // Privacy-safe account label: the chosen name, host-masked account name, usage label, then instance id.
   const accountLabel = showAccount
-    ? (nonBlank(entry.displayName) ?? nonBlank(entry.usage.accountLabel) ?? entry.instanceId)
+    ? (nonBlank(entry.displayName) ?? nonBlank(entry.accountName) ?? nonBlank(entry.usage.accountLabel) ?? entry.instanceId)
     : null;
   const shown = resolved.kind === "pool" ? resolved.windows : resolved.limits.windows;
   return { windows, summary: summaryOf(entry.driver, shown, windows), accountLabel };

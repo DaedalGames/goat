@@ -108,7 +108,7 @@ export function getProviderStatusMessage(status: ServerProvider): string {
     return status.compatibilityAdvisory.message;
   }
   if (status.message) return status.message;
-  const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const providerName = status.displayName?.trim() || status.accountName?.trim() || formatProviderDriverKindLabel(status.driver);
   if (!status.installed && hasProviderSetup(status)) {
     return webT("threadView.providerInstall", { name: formatProviderDriverKindLabel(status.driver) });
   }
@@ -170,7 +170,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     return null;
   }
 
-  const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const providerName = status.displayName?.trim() || status.accountName?.trim() || formatProviderDriverKindLabel(status.driver);
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated

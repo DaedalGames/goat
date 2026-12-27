@@ -20,8 +20,8 @@ import {
   type ModelDockCause,
   type ModelSelection,
   type PolicyModelUnavailable,
-  type ServerProviderEntry,
 } from "@goat2/contracts-rs";
+import type { ServerProviderEntry } from "../providers/wire.ts";
 import { useClient, useHostSelector, useMachineOpenState } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
@@ -52,8 +52,10 @@ function formatChecked(iso: string | null | undefined, locale: WebLocale, timest
   return uiDateTimeFormat({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }, locale, timestampFormat).format(at);
 }
 
-const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instanceId: string): string =>
-  entries?.find((e) => e.instanceId === instanceId)?.displayName?.trim() || instanceId;
+const providerName = (entries: ReadonlyArray<ServerProviderEntry> | null, instanceId: string): string => {
+  const entry = entries?.find((e) => e.instanceId === instanceId);
+  return entry?.displayName?.trim() || entry?.accountName?.trim() || instanceId;
+};
 
 const modelName = (entries: ReadonlyArray<ServerProviderEntry> | null, s: ModelSelection): string =>
   entries?.find((e) => e.instanceId === s.instanceId)?.probe.models.find((m) => m.slug === s.model)?.name?.trim() || s.model;
