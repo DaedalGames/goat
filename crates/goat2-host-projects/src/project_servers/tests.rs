@@ -399,10 +399,7 @@ async fn a_daemon_of_a_server_that_crashed_at_once_ends_too() {
     let servers = fixture.host();
     let mut request = fixture.request("prj_1", "fail");
     let file = fixture.dir.path().join("pid");
-    request.command = format!(
-        "setsid sleep 600 & echo $! > '{}'; exit 3",
-        file.display()
-    );
+    request.command = format!("setsid sleep 600 & echo $! > '{}'; exit 3", file.display());
     let server = servers.start(request).await.unwrap().server;
     assert_eq!(server.server.status, Status::Crashed);
     let pid = std::fs::read_to_string(file).unwrap();

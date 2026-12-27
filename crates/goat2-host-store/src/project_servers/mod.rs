@@ -15,6 +15,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 pub const PROJECT_SERVERS_FILE: &str = "project-servers.sqlite";
 /// How much of the end of a server's output is kept.
 pub const LOG_TAIL_BYTES: usize = 64 * 1024;
+/// The write-ahead log is cut back to this after a checkpoint.
+const WAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 const SCHEMA_VERSION: i64 = 1;
 const SCHEMA: &str = "
 CREATE TABLE project_servers (
@@ -335,7 +337,12 @@ fn open(path: &Path) -> Result<Connection, ProjectServerStoreError> {
     if version > SCHEMA_VERSION {
         return Err(ProjectServerStoreError::Newer);
     }
+    if version == 0 {
+        // Only before the first page. Outputs come and go, and the file gives their space back.
+        connection.pragma_update(None, "auto_vacuum", "FULL")?;
+    }
     journal.apply(&connection, "NORMAL")?;
+    connection.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
     // A removed command or output does not stay in the file.
     connection.pragma_update(None, "secure_delete", "ON")?;
     if version == 0 {

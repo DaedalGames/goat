@@ -94,6 +94,10 @@ fn the_database_uses_wal_and_a_newer_one_is_left_alone() {
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
+    let vacuum: i64 = other
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .unwrap();
+    assert_eq!(vacuum, 1, "full");
     other.pragma_update(None, "user_version", 2).unwrap();
     let refused = ProjectServerStore::new(dir.path()).list(None);
     assert!(matches!(refused, Err(ProjectServerStoreError::Newer)));
