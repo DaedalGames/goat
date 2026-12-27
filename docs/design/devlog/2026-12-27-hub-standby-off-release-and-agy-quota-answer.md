@@ -56,3 +56,17 @@ the newer one. The other three P2 findings are known limits.
 - Copies turned on after a roster edit began and before it sealed: the edit ends with an unknown outcome, as before this change.
 - An edit cancelled half-way with copies on, then copies off: a new edit within the next coordinator pass can still try one copy.
 - The raw agy answer of #7517 was not captured. The test uses the text in the issue.
+
+## Verification proofs
+
+On bc6eaf3105 unless noted, macOS arm64:
+
+- Before the fixes, the new CreateBot test failed with `brain_fenced` ("The Hub or its bot roster changed or is unavailable.") and
+  the new agy test ended the turn as done. The controls (copies on, quoted notice) passed.
+- `cargo test -p goat2-engine-acp`: all passed.
+- On 48c2fad681, whose Hub code is the same: `cargo test -p goat2-control -p goat2-host-mesh -p goat2-host-bot`, the host-core
+  roster and account tests, and `goat2-host` `account_moves` and `account_health`: all passed.
+- Clippy with warnings as errors on the four changed crates, `cargo fmt`, `check-discipline`, `check:ratchets` (no baseline raised),
+  `check-layers` and `git diff --check`: passed.
+
+NOT RUN: a real agy account at its quota, a real Hub fleet over a slow link, a mixed-version fleet, the full workspace suite.
