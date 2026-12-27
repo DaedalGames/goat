@@ -60,7 +60,20 @@ The macOS release job took 43 of its 90 minutes for `20261226.4`. Expect about 9
 kept artifact grows from about 25 MB to 256 MB per release for 90 days. Users download none of it.
 
 - `line-directives-only` debug info halves the .dSYM of the small program but loses the line of our function.
-- `dsymutil --linker=parallel` works on the small program. rustc cannot be told to use it, so it needs a change of its own. Its
-  speed on `goat2-host` is not measured.
+
+The coordinator accepted this cost as a working assumption on 2026-12-27. The owner has not confirmed the artifact size and the
+90 days yet.
+
+## Follow-up
+
+- **Parallel dsymutil.** `dsymutil --linker=parallel` might cut the 9 minutes, which run on one core today. On the small
+  program it gave nearly the same line rows as the default (79,053 against 79,074), and that program is too small to compare
+  times. rustc starts `dsymutil` itself and has no option for it, so the build would have to put its own `dsymutil` first on
+  `PATH` or run it after the link. Before using it, compare time, memory and resolved lines on a real `goat2-host`.
+
+## Fat LTO host without the fix
+
+A fat LTO `goat2-host` of `b647ab1ddfa`, built in another lane without this fix, has the same defect: 0 line rows and 0 compile
+units. Its DWARF file is 40 MB because it holds the symbol table (39,976,960 bytes). The debug segment is 4,096 bytes.
 
 NOT RUN: `build-dev-app.sh` from start to finish, the release workflow, and a real host with fat LTO.
