@@ -83,6 +83,8 @@ impl LoginRun<'_> {
         if !confirm(self.out, self.input, self.yes, &q) {
             return Err("nothing changed".into());
         }
+        // asked again after the sign-in, which can take minutes, and before a member admits this machine
+        (self.setup.may_start)(&self.home, self.start.no_service)?;
         let s = self.join_loop(&offer).await?;
         let me = self.id.sign_pub_b64();
         let s = Mutex::new(s);

@@ -858,3 +858,29 @@ async fn a_login_whose_daemon_may_not_start_changes_nothing() {
         assert!(!home.path(name).exists(), "{name} was written");
     }
 }
+
+/// The start is asked for again after the sign-in: one that stopped being allowed meanwhile ends the login before the join
+/// asks a member for anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refused_after_the_sign_in_dials_no_member() {
+    let svc = LoginTest::start();
+    register_other(&svc, 5, "mesh-on").await;
+    let dialer = Arc::new(Offline::default());
+    let mut s = setup(Arc::clone(&dialer) as Arc<dyn AccountDialer>);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    s.may_start = Box::new(move |_, _| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(()),
+        _ => Err("another service runs this node".into()),
+    });
+    let (_d, home) = scratch();
+    let args = ["--login-url", &svc.url, "--name", "node-t", "--yes"];
+    let r = login(&s, &home, &args, "").await;
+    assert_eq!(
+        (r.code, r.err.as_str()),
+        (1, "pen: another service runs this node\n"),
+        "{}",
+        r.out
+    );
+    assert_eq!(dialer.dials.load(Ordering::SeqCst), 0);
+    assert!(!home.path("mesh.json").exists());
+}

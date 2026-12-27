@@ -18,8 +18,8 @@ Class C4: it changes when a machine's OS service is installed or replaced, and w
    the copies `login` kept of it are gone. `join` without a daemon joins by itself (`goat2_pen_node::wiring::join_by_token`).
 3. **A service needs no `GOAT_PEN_IMPL=rust`.** `up_guard` refuses only a start without a service beside another program's service, which would
    start that program on the node again. A running Go daemon is still never driven or replaced from the command line.
-4. **Windows: a Go daemon that no service runs is replaced.** The host ends the process the node names, after checking on the same handle that
-   it runs this channel's `goat2-pen.exe`. This closes open gap 1 of the Phase 4b entry.
+4. **Windows: a Go daemon that no service runs is replaced.** The host ends the process the node names, if it runs this channel's
+   `goat2-pen.exe`. This closes open gap 1 of the Phase 4b entry.
 5. **Assets.** The dashboard's files are in `crates/goat2-pen-node/src/dashboard/assets/` and the relay lists in
    `crates/goat2-pen-proto/src/pen/relays/`. `goat2-host-mesh` reads them through `compiled_relays` instead of a parser of its own.
 6. **Tests.** The template comparison with `pen/install/` and the `pathrace.go` text check are gone. The host's service names are checked against
@@ -28,10 +28,12 @@ Class C4: it changes when a machine's OS service is installed or replaced, and w
 ## Decisions
 
 - **A start that would be refused is refused before the join.** Go joins first and finds out when it starts the daemon. An invite admits one machine
-  once, so `join` asks first and writes nothing, and `login` asks before a member admits the machine.
+  once, so `join` and `login` ask first, before the sign-in and before anything of the node is written.
+  `login` asks again after the sign-in, right before the join.
 - **Terminating on Windows.** Go's `stop` request would end the daemon more gently, but it writes the `down` marker, and a host that stops between the
   request and removing the marker would leave the node down for good. Task Scheduler's `/End`, which the host already uses, ends a daemon in the
-  same way.
+  same way. Windows reuses process ids soon, so the host notes the process's program and creation time, asks the node again which process it is,
+  and ends only that same process.
 - **The room isolation test moved to `crates/goat2-pen-cli/tests/relay_entitlement_room.rs`.** It has nothing of the host in it, and a dependency of
   `goat2-host` on the relay crate would make every relay change build and test the host crates, which
   `scripts/ci-select-rust-crates.test.py` guards against.
