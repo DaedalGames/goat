@@ -49,6 +49,10 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.launched.JobListRow
+import si.goat.mobile.features.threads.launched.LaunchedGroupLine
+import si.goat.mobile.features.threads.launched.LaunchedSheetsHost
+import si.goat.mobile.features.threads.launched.PastJobsLine
 import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.navigation.GoatRoute
@@ -67,44 +71,7 @@ import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
 import si.goat.mobile.designsystem.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.designsystem.theme.GoatTheme
-
-/**
- * Explicit Compose `LazyColumn` slot content types so `CARD` and `SLIM` thread rows never thrash
- * subcomposition slots across shelf boundaries and `items(...)` never touches Kotlin reflection.
- */
-internal enum class ThreadsListItemContentType {
-    FEEDBACK,
-    PENDING_DRAFTS,
-    DECISIONS,
-    THREAD_GROUPS,
-    BOTS_FOLD_HEADER,
-    BOTS_FOLD_ROW,
-    PRIORITY_HEADER,
-    THREADS_DIVIDER,
-    PENDING_ROW,
-    THREAD_ROW_CARD,
-    THREAD_ROW_SLIM,
-    LAUNCH_GROUP_ROW,
-    LAUNCH_MORE_ROW,
-    SHELF_HEADER,
-    PAGING_FOOTER,
-    EMPTY_MESSAGE,
-}
-
-internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
-    is ThreadListV2Entry.BotsFoldHeader -> ThreadsListItemContentType.BOTS_FOLD_HEADER
-    is ThreadListV2Entry.BotsFoldRow -> ThreadsListItemContentType.BOTS_FOLD_ROW
-    is ThreadListV2Entry.PriorityHeader -> ThreadsListItemContentType.PRIORITY_HEADER
-    is ThreadListV2Entry.ThreadsDivider -> ThreadsListItemContentType.THREADS_DIVIDER
-    is ThreadListV2Entry.PendingRow -> ThreadsListItemContentType.PENDING_ROW
-    is ThreadListV2Entry.ThreadRow -> when (entry.variant) {
-        ThreadListV2RowVariant.CARD -> ThreadsListItemContentType.THREAD_ROW_CARD
-        ThreadListV2RowVariant.SLIM -> ThreadsListItemContentType.THREAD_ROW_SLIM
-    }
-    is ThreadListV2Entry.LaunchGroupRow -> ThreadsListItemContentType.LAUNCH_GROUP_ROW
-    is ThreadListV2Entry.LaunchMoreRow -> ThreadsListItemContentType.LAUNCH_MORE_ROW
-    is ThreadListV2Entry.ShelfHeader -> ThreadsListItemContentType.SHELF_HEADER
-}
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Defers background list mutations while `LazyListState.isScrollInProgress` is true, coalescing
@@ -214,6 +181,7 @@ fun ThreadsScreen(
     immediateHubBanner: Boolean = false,
     scrollToTopNonce: Int = 0,
 ) {
+    val tr = appCopy()
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     LifecycleStartEffect(activeViewModel) {
@@ -481,7 +449,9 @@ fun ThreadsScreen(
                     onRefresh = onPullRefresh,
                     scrollToTopNonce = scrollToTopNonce,
                     modifier = Modifier.weight(1f),
+                    close = rememberTerminalCloseActions(coreClient, activeViewModel.terminalCloser, state.terminalRoster),
                 )
+                TerminalCloseQuestions(activeViewModel.terminalCloser, state.connectedTerminalMachines)
             } else if (state.isProjectingInitial && state.listItems.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -492,8 +462,11 @@ fun ThreadsScreen(
             } else if (state.listItems.isEmpty()) {
                 ThreadsEmptyWithGroups(shownGroups, onOpenThreadByRef, Modifier.weight(1f)) { messageModifier ->
                     if (state.allThreads.isEmpty()) {
+                        val shown = state.withHostProtocol(hostAccess)
                         ThreadsCatalogEmptyBody(
-                            catalogInput = state.toCatalogEmptyInput(),
+                            catalogInput = shown.toCatalogEmptyInput(),
+                            isHostOutdated = shown.isHostOutdated,
+                            hostName = (shown.connectionState as? CoreConnectionState.Connected)?.environmentName,
                             projectCount = state.availableProjects.size,
                             selectedMachineId = state.selectedMachineId,
                             feedbackMessage = state.feedbackMessage,
@@ -510,7 +483,10 @@ fun ThreadsScreen(
                 // The image cache knows a face by its loader, so one loader per bot outlives the rows.
                 val avatarLoaders = remember(coreClient) { HashMap<Pair<String, String?>, suspend (String) -> ByteArray?>() }
                 LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
-                val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
+                // Pinned rows stand above the bots fold, so the fold header is not always the first entry.
+                val botsFoldExpanded = remember(state.listItems) {
+                    state.listItems.firstNotNullOfOrNull { it as? ThreadListV2Entry.BotsFoldHeader }?.expanded == true
+                }
                 val listScopeKey = remember(
                     state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
                     state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
@@ -557,6 +533,7 @@ fun ThreadsScreen(
                         onMenuExpandedByKey = onMenuExpandedByKey,
                         onRowActionForEntry = onRowActionForEntry,
                     )
+                    LaunchedSheetsHost(activeViewModel.sheets, coreClient, rowScope)
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -571,7 +548,7 @@ fun ThreadsScreen(
                         if (state.feedbackMessage != null) {
                             item(key = "threads-feedback", contentType = ThreadsListItemContentType.FEEDBACK) {
                                 GoatFeedbackBanner(
-                                    message = state.feedbackMessage.orEmpty(),
+                                    message = tr.message(state.feedbackMessage.orEmpty()),
                                     isWarning = true,
                                     onDismiss = activeViewModel::dismissFeedback,
                                 )
@@ -614,6 +591,10 @@ fun ThreadsScreen(
                                     },
                                 )
 
+                                is ThreadListV2Entry.PinnedHeader -> GoatListSectionHeader(
+                                    label = stringResource(R.string.threads_pinned),
+                                )
+
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
                                     entry = entry,
                                     onMarkAllRead = {
@@ -653,15 +634,11 @@ fun ThreadsScreen(
                                     liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
                                 )
 
-                                is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
-                                    entry = entry,
-                                    onToggle = activeViewModel::toggleLaunchGroup,
-                                )
+                                is ThreadListV2Entry.LaunchGroupRow -> LaunchedGroupLine(entry.parts, { activeViewModel.sheets.openThreads(entry.coordinatorId) })
 
-                                is ThreadListV2Entry.LaunchMoreRow -> ThreadListV2LaunchMoreRow(
-                                    entry = entry,
-                                    onShowMore = activeViewModel::showMoreLaunchChildren,
-                                )
+                                is ThreadListV2Entry.JobRow -> JobListRow(entry.item.job, entry.parts, { activeViewModel.sheets.openJob(entry.item) })
+
+                                is ThreadListV2Entry.PastJobsRow -> PastJobsLine(entry.count, { activeViewModel.sheets.openPast(entry.computers) })
 
                                 is ThreadListV2Entry.ShelfHeader -> {
                                     val onToggleThisShelf = remember(entry.kind, onToggleShelfByKind) {
@@ -675,13 +652,15 @@ fun ThreadsScreen(
                             }
                         }
 
-                        val groupsAt = if (shownGroups == null) displayedListItems.size else threadGroupsIndex(displayedListItems)
+                        // The line of the ended jobs stands below everything else, also below Show more.
+                        val end = displayedListItems.size - if (displayedListItems.lastOrNull() is ThreadListV2Entry.PastJobsRow) 1 else 0
+                        val groupsAt = if (shownGroups == null) end else threadGroupsIndex(displayedListItems)
                         entryItems(displayedListItems.subList(0, groupsAt))
                         shownGroups?.run { sections(onOpenThreadByRef) }
-                        entryItems(displayedListItems.subList(groupsAt, displayedListItems.size))
+                        entryItems(displayedListItems.subList(groupsAt, end))
 
                         // The bots' work is not a thread of the list: without one the list still says so (RN HomeScreen.tsx:992-1016).
-                        val onlyBots = displayedListItems.all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
+                        val onlyBots = displayedListItems.subList(0, end).all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
                         if (onlyBots && savedDrafts.isEmpty() && !state.paging.isVisible) {
                             item(key = "threads-empty-message", contentType = ThreadsListItemContentType.EMPTY_MESSAGE) {
                                 Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { ThreadsFilteredEmptyBody(state = state) }
@@ -697,6 +676,7 @@ fun ThreadsScreen(
                                 )
                             }
                         }
+                        entryItems(displayedListItems.subList(end, displayedListItems.size))
                     }
                 }
             }
@@ -705,7 +685,7 @@ fun ThreadsScreen(
         // RN features/home/ThreadUndoNotice.tsx:73-99 — floating bottom undo toast clearing the FAB.
         state.rowActions.undoNotice?.let { notice ->
             GoatUndoToast(
-                message = notice.message,
+                message = tr.message(notice.message),
                 onAction = activeViewModel::undoLastAction,
                 onDismiss = activeViewModel::dismissUndoNotice,
                 modifier = Modifier
@@ -744,8 +724,8 @@ fun ThreadsScreen(
 
         state.rowActions.alert?.let { alert ->
             ThreadsActionAlertDialog(
-                title = alert.title,
-                message = alert.message,
+                title = tr(alert.title),
+                message = tr.message(alert.message),
                 onDismiss = activeViewModel::dismissActionAlert,
             )
         }

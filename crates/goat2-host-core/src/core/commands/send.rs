@@ -215,7 +215,9 @@ pub(super) async fn send_input(
         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
     let trace = crate::send_trace::current();
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match (ui, trace) {
+    let InputAck {
+        input_id, run_id, ..
+    } = ask(host, thread_id, |tx| match (ui, trace) {
         (Some(ui), trace) => Msg::UiInput(input, tx, ui, trace),
         (None, Some(trace)) => Msg::TracedInput(input, tx, trace),
         (None, None) => Msg::Input(input, tx),
@@ -324,6 +326,7 @@ pub(super) async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
     ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
     prevalidate_user_send(
@@ -387,6 +390,7 @@ pub(super) async fn send_with_attachments(
             mode: Some(mode),
             client_request_id: client_request_id.clone(),
             model_override,
+            quoted_message,
         },
         ui,
     )
@@ -398,7 +402,7 @@ pub(super) async fn send_with_attachments(
         &marked,
         &client_request_id,
         reply.is_ok(),
-        reply.as_ref().err().is_some_and(|r| r.passing),
+        reply.as_ref().err().is_some_and(|r| r.nothing_written()),
     );
     reply
 }
@@ -442,7 +446,7 @@ where
     let reply = send(attachments).await;
     settle_binding(host, thread_id, &bound, key, reply.is_ok());
     if let Err(refusal) = &reply
-        && refusal.passing
+        && refusal.nothing_written()
         && !marked.0.is_empty()
     {
         host.inner
@@ -470,6 +474,7 @@ pub(super) async fn execute_send_for(
         workspace_strategy,
         context_records,
         model_override,
+        quoted_message,
         ..
     } = frame
     else {
@@ -479,6 +484,13 @@ pub(super) async fn execute_send_for(
         return Err(command_error(
             Reason::NotAvailable,
             "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
+    if quoted_message.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot quote a message yet",
         )
         .into());
     }
@@ -498,6 +510,7 @@ pub(super) async fn execute_send_for(
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
         None,
         None,
     )

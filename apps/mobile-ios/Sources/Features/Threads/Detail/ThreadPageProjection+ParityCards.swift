@@ -43,7 +43,7 @@ extension LiveGoatCoreClientProjections {
             ?? (entry["label"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["summary"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["title"] as? String)?.parityTrimmedNonEmpty
-            ?? "Secret"
+            ?? GoatL10n.sourceText("Secret")
         let reason = (secretObj?["reason"] as? String)?.parityTrimmedNonEmpty
             ?? (itemObj?["reason"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["context"] as? String)?.parityTrimmedNonEmpty
@@ -58,6 +58,7 @@ extension LiveGoatCoreClientProjections {
         let siteOrigin = (secretObj?["siteOrigin"] as? String)?.parityTrimmedNonEmpty
             ?? (itemObj?["siteOrigin"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["siteOrigin"] as? String)?.parityTrimmedNonEmpty
+            ?? (secretObj?["origin"] as? String)?.parityTrimmedNonEmpty
         let status = ((itemObj?["secretStatus"] as? String)
             ?? (itemObj?["status"] as? String)
             ?? (entry["status"] as? String)
@@ -78,7 +79,8 @@ extension LiveGoatCoreClientProjections {
             delivery: delivery,
             siteOrigin: siteOrigin,
             canRespond: (entry["canRespond"] as? Bool) ?? true,
-            resolutionLabel: resolutionLabel
+            resolutionLabel: resolutionLabel,
+            vault: SecretVaultDetails.parse(secretObj ?? itemObj)
         )
     }
 
@@ -107,7 +109,7 @@ extension LiveGoatCoreClientProjections {
         let title = (handoffObj?["title"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["title"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["summary"] as? String)?.parityTrimmedNonEmpty
-            ?? "Finish a step"
+            ?? GoatL10n.sourceText("Finish a step")
         let location = (handoffObj?["location"] as? String)?.parityTrimmedNonEmpty
         let reason = (entry["context"] as? String)?.parityTrimmedNonEmpty
             ?? (handoffObj?["reason"] as? String)?.parityTrimmedNonEmpty
@@ -192,7 +194,7 @@ extension LiveGoatCoreClientProjections {
                 ?? ((req["usageLimit"] as? [String: Any])?["resetAt"] as? String)?.parityTrimmedNonEmpty
             let context = (req["context"] as? String)?.parityTrimmedNonEmpty
             let summary = (req["summary"] as? String)?.parityTrimmedNonEmpty
-                ?? "The provider reached a usage limit."
+                ?? GoatL10n.sourceText("The provider reached a usage limit.")
             let parsedRun = parseUsageLimitRequestID(reqID)?.runID
                 ?? (req["runId"] as? String)?.parityTrimmedNonEmpty
             let errorCode = (req["errorCode"] as? String)?.parityTrimmedNonEmpty
@@ -645,11 +647,12 @@ extension LiveGoatCoreClientProjections {
                 label: card.label.count >= (existing?.label.count ?? 0) ? card.label : (existing?.label ?? card.label),
                 reason: card.reason.isEmpty ? (existing?.reason ?? "") : card.reason,
                 placeholder: card.placeholder ?? existing?.placeholder,
-                requestKind: card.requestKind,
+                requestKind: card.requestKind == .value ? existing?.requestKind ?? .value : card.requestKind,
                 delivery: card.delivery ?? existing?.delivery,
                 siteOrigin: card.siteOrigin ?? existing?.siteOrigin,
                 canRespond: card.canRespond,
-                resolutionLabel: card.resolutionLabel ?? existing?.resolutionLabel
+                resolutionLabel: card.resolutionLabel ?? existing?.resolutionLabel,
+                vault: card.vault?.merged(over: existing?.vault) ?? existing?.vault
             )
             messages[idx] = messages[idx].replacing(secretRequest: merged)
             return

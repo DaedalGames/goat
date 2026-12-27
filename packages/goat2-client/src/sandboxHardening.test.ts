@@ -1,30 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
-  SANDBOX_BLOCKED_EGRESS_SCHEMES,
-  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
-  injectSandboxEgressLockdown,
-  isBlockedSandboxEgressUrl,
   scheduleDoubleRafReveal,
   type AnimationFrameCallback,
 } from "./sandboxHardening.ts";
+import {
+  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
+  injectSandboxEgressLockdown,
+  neutralizeDeclarativeShadow,
+} from "./sandboxLockdown.ts";
 
 describe("sandboxHardening (@goat2/client)", () => {
-  it("blocks http(s) and ws(s) egress URLs while permitting safe inline data/blob URLs", () => {
-    expect(SANDBOX_BLOCKED_EGRESS_SCHEMES).toEqual(["http:", "https:", "ws:", "wss:"]);
-    expect(isBlockedSandboxEgressUrl("https://exfil.example/steal")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("http://127.0.0.1:8080/leak")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("wss://socket.example/c2")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("ws://127.0.0.1:9000")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("//protocol-relative.example/leak")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("  HTTPS://UPPER.EXAMPLE/x  ")).toBe(true);
-
-    expect(isBlockedSandboxEgressUrl("data:image/png;base64,AA==")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("blob:null/1234-5678")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("#section-1")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("")).toBe(false);
-  });
-
   it("denies powerful hardware/network/clipboard features in ARTIFACT_IFRAME_PERMISSIONS_POLICY", () => {
     for (const feature of [
       "camera 'none'",
@@ -130,7 +116,7 @@ describe("sandboxHardening (@goat2/client)", () => {
     const withDoctype = injectSandboxEgressLockdown("\n<!DOCTYPE html><html><body>hi</body></html>");
     expect(withDoctype.startsWith("\n<!DOCTYPE html><script>")).toBe(true);
     expect(withDoctype).toContain("__goatSandboxEgressLocked");
-    expect(withDoctype.endsWith("<html><body>hi</body></html>")).toBe(true);
+    expect(withDoctype.endsWith("<html><body>hi</body></html><!--'\">-->")).toBe(true);
     // An adversarial HTML comment mentioning the runtime marker MUST NOT bypass injection.
     const adversarial = "<!doctype html><!-- __goatSandboxEgressLocked --><script>evil()</script>";
     const hardened = injectSandboxEgressLockdown(adversarial);
@@ -138,7 +124,22 @@ describe("sandboxHardening (@goat2/client)", () => {
 
     const fragment = injectSandboxEgressLockdown("<p>hi</p>");
     expect(fragment.startsWith("<script>")).toBe(true);
-    expect(fragment.endsWith("<p>hi</p>")).toBe(true);
+    expect(fragment.endsWith("<p>hi</p><!--'\">-->")).toBe(true);
+  });
+
+  it("renames declarative shadow roots in the page text without changing its length or breaking scripts", () => {
+    const page = "<div><template ShadowRootMode='open'>a</template></div><script>const shadowRootMode='open';</script>";
+    const renamed = neutralizeDeclarativeShadow(page);
+    expect(renamed).toBe("<div><template ShadowRootModx='open'>a</template></div><script>const shadowRootModx='open';</script>");
+    expect(renamed.length).toBe(page.length);
+    expect(neutralizeDeclarativeShadow(renamed)).toBe(renamed);
+    expect(neutralizeDeclarativeShadow("<p>shadowroot</p>")).toBe("<p>shadowroot</p>");
+    expect(injectSandboxEgressLockdown(page).endsWith(renamed + "<!--'\">-->")).toBe(true);
+  });
+
+  it("carries the frame guard and can sit inside a script element", () => {
+    expect(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).toContain("__goatSandboxFrameGuard");
+    expect(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).not.toMatch(/<\/script|<!--/i);
   });
 
   it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {

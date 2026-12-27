@@ -306,6 +306,14 @@ fn tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries() {
         if with_output.len() > 7_500 {
             over_cap.push((format!("{path} +outputSchema"), with_output.len()));
         }
+        if path == "thread.launch" {
+            // Room for the next argument: at 7,494 B one more word broke the cap.
+            assert!(
+                wire.len() <= 7_350,
+                "thread.launch detail:full left under 150 B below the cap: {} B",
+                wire.len()
+            );
+        }
         if path == "screen.run" {
             assert!(
                 wire.len() <= 5_500,
@@ -426,6 +434,7 @@ fn tier1_circuit_key_remote_host_paths_advertise_host_in_schema() {
         "provider.set_enabled",
         "provider.update",
         "provider.set_default",
+        "provider.use",
     ]
     .into_iter()
     .filter(|path| {
@@ -476,6 +485,7 @@ fn tier1_describe_output_schema_opt_in_and_screen_topics_work() {
         ("core", "interface TargetBase"),
         ("tab", "Tab.fillSecret"),
         ("app", "App.selectText"),
+        ("phone", "phone.batch("),
         ("errors", "Done.verdict"),
         ("all", "contract screen-target/36"),
     ] {
@@ -690,4 +700,75 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
         video_missing["value"]["missing"].as_array().unwrap().len(),
         1
     );
+}
+
+#[test]
+fn media_gate_fingerprint_tracks_prefs_secrets_auth_and_ignores_vault_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let fp0 = media_gate_fingerprint(dir.path());
+
+    // vault.lock writes during vault reads must NOT churn the fingerprint.
+    std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
+    std::fs::write(dir.path().join("secrets").join("vault.lock"), "lock").unwrap();
+    assert_eq!(
+        media_gate_fingerprint(dir.path()),
+        fp0,
+        "vault.lock must be excluded from media gate fingerprint"
+    );
+
+    // Changing provider-prefs.json must invalidate.
+    std::fs::create_dir_all(dir.path().join("media-gen")).unwrap();
+    std::fs::write(
+        dir.path().join("media-gen").join("provider-prefs.json"),
+        r#"{"disabled":["openai"]}"#,
+    )
+    .unwrap();
+    let fp1 = media_gate_fingerprint(dir.path());
+    assert_ne!(fp1, fp0, "provider-prefs.json change must invalidate");
+
+    // Adding a vault file must invalidate.
+    std::fs::write(dir.path().join("secrets").join("index.json"), "{}").unwrap();
+    let fp2 = media_gate_fingerprint(dir.path());
+    assert_ne!(fp2, fp1, "secrets index change must invalidate");
+
+    // Adding Grok auth slot file under <data_dir>/auth must invalidate.
+    std::fs::create_dir_all(dir.path().join("auth").join("slot-1")).unwrap();
+    std::fs::write(
+        dir.path().join("auth").join("slot-1").join("auth.json"),
+        "{}",
+    )
+    .unwrap();
+    let fp3 = media_gate_fingerprint(dir.path());
+    assert_ne!(fp3, fp2, "auth slot change must invalidate");
+
+    // Pre-populated cache slot is reused while fingerprint matches and invalidated on change.
+    let key = std::fs::canonicalize(dir.path()).unwrap();
+    let slot = media_gate_slot(&key);
+    *slot.cached.lock().unwrap() = Some(CachedMediaGate {
+        fingerprint: fp3.clone(),
+        fetched_at: Instant::now(),
+        gate: crate::mcp::media_gen::MediaToolGate::all_for_tests(),
+    });
+    assert!(
+        slot.cached
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.fingerprint == media_gate_fingerprint(&key)
+                && c.fetched_at.elapsed() < MEDIA_GATE_CACHE_TTL)
+    );
+    std::fs::write(
+        dir.path().join("media-gen").join("provider-prefs.json"),
+        r#"{"disabled":["openai","google"]}"#,
+    )
+    .unwrap();
+    assert!(
+        !slot
+            .cached
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.fingerprint == media_gate_fingerprint(&key))
+    );
+    clear_media_gate_cache_for_dir(dir.path());
 }

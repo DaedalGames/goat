@@ -34,11 +34,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
@@ -62,10 +64,22 @@ internal enum class InitialLoadStatus {
 fun ArtifactViewerScreen(
     route: GoatRoute.ArtifactViewer,
     host: GoatRichContentHost,
+    workspace: StateFlow<WorkspaceSnapshot>? = null,
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val args = remember(route) { parseArtifactViewerRoute(route) }
+    val parsed = remember(route) { parseArtifactViewerRoute(route) }
+    val knownHosts = workspace?.let { flow -> flow.collectAsStateWithLifecycle().value.hosts }.orEmpty()
+    val machineFallback = stringResource(R.string.artifacts_machine_fallback)
+    val args = parsed?.let { routeArgs ->
+        val name = resolveArtifactMachineName(
+            routeLabel = routeArgs.machineLabel,
+            environmentId = routeArgs.environmentId,
+            knownName = knownHosts.firstOrNull { it.id == routeArgs.environmentId }?.name,
+        )
+        // Sentences such as "Connect to %s" still need words when nothing names the machine.
+        routeArgs.copy(machineLabel = name ?: machineFallback, machineName = name)
+    }
 
     if (args == null) {
         ArtifactViewerPlaceholder(
@@ -83,11 +97,24 @@ fun ArtifactViewerScreen(
         return
     }
 
+    ArtifactDrafts.goneText(args.environmentId, args.artifactId)?.let { text ->
+        val leave: () -> Unit = {
+            ArtifactDrafts.forget(args.environmentId, args.artifactId)
+            navigator.goBack()
+        }
+        ArtifactViewerPlaceholder(
+            title = stringResource(R.string.artifacts_default_title),
+            subtitle = args.machineName,
+            onBack = { navigator.goBack() },
+        ) { GoneArtifactText(text, onDiscard = leave) }
+        return
+    }
+
     when (val cacheState = rememberArtifactCache(host, args.environmentId)) {
         ArtifactCacheState.Denied -> {
             ArtifactViewerPlaceholder(
                 title = stringResource(R.string.artifacts_default_title),
-                subtitle = args.machineLabel,
+                subtitle = args.machineName,
                 onBack = { navigator.goBack() },
             ) {
                 Text(
@@ -101,7 +128,7 @@ fun ArtifactViewerScreen(
         ArtifactCacheState.Loading -> {
             ArtifactViewerPlaceholder(
                 title = stringResource(R.string.artifacts_default_title),
-                subtitle = args.machineLabel,
+                subtitle = args.machineName,
                 onBack = { navigator.goBack() },
             ) {
                 Box(
@@ -159,6 +186,7 @@ internal suspend fun loadInitialArtifact(
     when (result) {
         is HostCallResult.Success -> onArtifact(result.value.artifact)
         is HostCallResult.Failure -> {
+            if (result.error.isDenied || result.error.isNotFound) ArtifactDrafts.markGone(args.environmentId, args.artifactId)
             if (result.error.isDenied) withContext(Dispatchers.IO) { cache.clear() }
             onStatus(InitialLoadStatus.FAILED)
         }
@@ -210,7 +238,7 @@ private fun ArtifactViewerLoaded(
     if (currentArtifact == null) {
         ArtifactViewerPlaceholder(
             title = liveTitle ?: stringResource(R.string.artifacts_default_title),
-            subtitle = args.machineLabel,
+            subtitle = args.machineName,
             onBack = onBack,
         ) {
             Column(
@@ -304,7 +332,7 @@ private fun ScopedArtifactViewer(
             hasInitialArtifact = true,
             initialActions = args.showActions,
             onArtifactChange = { onTitleChange(it.title) },
-        )
+        ).apply { resumeDraft(initialArtifact.artifactId) }
     }
 
     DisposableEffect(controller) {
@@ -333,7 +361,8 @@ private fun ScopedArtifactViewer(
 
             controller.applyLiveInvalidation(event)
 
-            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId) {
+            val unsaved = ArtifactDrafts.goneText(args.environmentId, initialArtifact.artifactId) != null
+            if (event.deleted && event.artifact.artifactId == initialArtifact.artifactId && !unsaved) {
                 ArtifactNoticeStore.setNotice(strings.deletedNotice())
                 onBack()
             } else if (
@@ -366,7 +395,8 @@ private fun ScopedArtifactViewer(
     val viewer = state.viewer
 
     BackHandler(enabled = true) {
-        if (state.sheet != null) controller.closeSheet()
+        if (state.draft != null) controller.leaveEdit()
+        else if (state.sheet != null) controller.closeSheet()
         else controller.closeViewer(onBack)
     }
 
@@ -393,10 +423,12 @@ private fun ScopedArtifactViewer(
                 .background(colors.screen)
                 .navigationBarsPadding(),
         ) {
+            val versionCount = viewer?.artifact?.versionCount ?: versions.size
+            val fullBody = rememberArtifactFullBody(viewer?.takeIf { state.draft == null }, mode, state.showSource)
             ArtifactViewerTopBar(
                 title = headerTitle,
-                subtitle = args.machineLabel,
-                onBack = { controller.closeViewer(onBack) },
+                subtitle = if (viewer != null && fullBody != null) artifactFullBodySubtitle(viewer, versionCount, args.machineName.orEmpty(), strings) else args.machineName,
+                onBack = { if (state.draft != null) controller.leaveEdit() else controller.closeViewer(onBack) },
             )
 
             if (viewer == null) {
@@ -417,53 +449,67 @@ private fun ScopedArtifactViewer(
                         color = colors.foregroundMuted,
                     )
                 }
+            } else if (state.draft != null) {
+                state.draft?.let { ArtifactEditor(it, controller, connected, Modifier.weight(1f)) }
             } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (state.actionError != null && state.sheet == null) {
-                        GoatFeedbackBanner(
-                            message = state.actionError.orEmpty(),
-                            isDanger = true,
-                            onDismiss = controller::clearActionError,
-                        )
-                    }
-                    ArtifactViewerMetaRow(
-                        viewer = viewer,
-                        versionCount = viewer.artifact.versionCount ?: versions.size,
-                        machineLabel = args.machineLabel,
+                if (state.actionError != null && state.sheet == null) {
+                    GoatFeedbackBanner(
+                        message = state.actionError.orEmpty(),
+                        isDanger = true,
+                        onDismiss = controller::clearActionError,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
                     )
-                    if (versions.isNotEmpty()) {
-                        ArtifactVersionStrip(
-                            versions = versions,
-                            selectedVersion = viewer.version,
-                            onSelectVersion = { controller.selectVersion(it, connected = connected) },
-                        )
-                    }
-                    if (currentVersion != null && toggle != null) {
-                        ArtifactPinSection(
-                            currentVersion = currentVersion,
-                            toggle = toggle,
-                            pinBusy = viewer.pinBusy,
-                            pinMessage = viewer.pinMessage,
-                            machineLabel = args.machineLabel,
-                            onTogglePin = { v, pin -> controller.togglePin(v, pin) },
-                        )
-                    }
-                    ArtifactViewerBody(
-                        viewer = viewer,
-                        mode = mode,
-                        showSource = state.showSource,
+                }
+                if (fullBody != null) {
+                    ArtifactFullBodyView(
+                        body = fullBody,
                         versionId = currentVersion?.versionId ?: viewer.artifact.artifactId,
-                        connected = connected,
-                        connecting = connecting,
-                        machineLabel = args.machineLabel,
+                        title = viewer.artifact.title,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ArtifactViewerMetaRow(
+                            viewer = viewer,
+                            versionCount = versionCount,
+                            // The header above names the machine already.
+                            machineLabel = "",
+                        )
+                        if (versions.isNotEmpty()) {
+                            ArtifactVersionStrip(
+                                versions = versions,
+                                selectedVersion = viewer.version,
+                                onSelectVersion = { controller.selectVersion(it, connected = connected) },
+                            )
+                        }
+                        if (currentVersion != null && toggle != null) {
+                            ArtifactPinSection(
+                                currentVersion = currentVersion,
+                                toggle = toggle,
+                                pinBusy = viewer.pinBusy,
+                                pinMessage = viewer.pinMessage,
+                                machineLabel = args.machineLabel,
+                                onTogglePin = { v, pin -> controller.togglePin(v, pin) },
+                            )
+                        }
+                        ArtifactViewerBody(
+                            viewer = viewer,
+                            mode = mode,
+                            showSource = state.showSource,
+                            versionId = currentVersion?.versionId ?: viewer.artifact.artifactId,
+                            connected = connected,
+                            connecting = connecting,
+                            machineLabel = args.machineLabel,
+                            onShowSource = { controller.setShowSource(true) },
+                        )
+                    }
                 }
 
                 GoatHairline()
@@ -494,6 +540,8 @@ private fun ScopedArtifactViewer(
                             viewer = viewer,
                             state = state,
                             writable = writable,
+                            canEdit = controller.canEditText(state),
+                            onEditText = controller::startEdit,
                             onOpenRename = controller::openRename,
                             onRenameValueChange = controller::setRenameValue,
                             onSaveRename = controller::performRename,
@@ -511,6 +559,7 @@ private fun ScopedArtifactViewer(
                             state = state,
                             writable = writable,
                             connected = connected,
+                            machineLabel = args.machineLabel,
                             onSelectVersion = { controller.selectVersion(it, connected = connected) },
                             onTogglePin = { v, pin -> controller.togglePin(v, pin) },
                             onRestoreVersion = { controller.performRestore(it, connected = connected) },

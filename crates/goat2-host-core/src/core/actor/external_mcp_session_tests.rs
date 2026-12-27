@@ -690,6 +690,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -780,6 +781,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -884,6 +886,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -965,10 +968,12 @@ async fn perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_defau
         std::path::Path::new(&args[8]),
         dir.path().join("cache/mcp-lazy/mcp-events.jsonl")
     );
-    assert_eq!(&args[9..], ["--", "private-server"]);
+    // This engine loads every tool list at once, so the proxy shortens large ones (lazy.rs defers_mcp_tools).
+    assert_eq!(&args[9..], ["--short-lists", "--", "private-server"]);
     assert_eq!(
         env["API_KEY"], "VAULT_REVOCATION_SENTINEL",
         "secret still reaches the server by env only"
     );
-    assert!(dir.path().join("cache/mcp-lazy/key").exists());
+    assert!(!dir.path().join("cache/mcp-lazy/key").exists());
+    assert!(dir.path().join("keys/mcp-lazy.key").exists());
 }

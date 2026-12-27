@@ -15,6 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody};
+use goat2_host_ports::artifact_host::open_shares;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -45,6 +46,12 @@ pub fn production(
     let key =
         share_links::GuestShareSigningKey::from_secret_store(&secrets, "gateway-share-signing")
             .map_err(|_| "gateway signing key unavailable".to_owned())?;
+    if let Some(artifacts) = host.artifact_store()
+        && let Some(shares) = open_shares(data, &secrets, artifacts, host.approval_values())
+    {
+        shares.start(|task| host.track(&task));
+        host.inner.files.set_artifact_shares(shares);
+    }
     let db = Arc::new(
         store::GatewayStore::open_with_secrets(data.join("gateway.sqlite"), secrets)
             .map_err(|e| e.kind().to_owned())?,
@@ -80,6 +87,9 @@ pub fn production(
         .route("/s/{token}", get(read_share))
         .layer(axum::extract::DefaultBodyLimit::max(
             webhooks::MAX_PAYLOAD_BYTES_CAP as usize,
+        ))
+        .layer(axum::middleware::map_response(
+            goat2_host_gateway::gateway::isolated_webhook_listener::no_store,
         ))
         .with_state(state);
     Ok((router, db))
@@ -166,7 +176,6 @@ async fn revoke_share(
 fn attach_share_security_headers(mut response: Response) -> Response {
     use axum::http::{HeaderValue, header};
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(
         header::REFERRER_POLICY,

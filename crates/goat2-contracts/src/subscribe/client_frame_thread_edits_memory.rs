@@ -59,6 +59,33 @@ macro_rules! client_frame_thread_edits_memory {
                 thread_id: ThreadId,
                 #[schemars(with = "crate::serde_util::Nullable<crate::ProjectText>")]
                 parent_thread_id: Option<ThreadId>,
+                /// True, with a null parentThreadId, also cuts the thread off its parent or
+                /// launcher: it reports there no more and no longer keeps it from being deleted.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                detach: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Move a thread and its side chats to a project of its machine, or to none with an
+            /// explicit null (#7315). The working folder follows. Refused while a run is active and
+            /// for a worktree thread.
+            #[serde(deserialize_with = "closed_set_thread_project")]
+            #[schemars(extend("additionalProperties" = false))]
+            SetThreadProject {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(with = "crate::ProjectText")]
+                thread_id: ThreadId,
+                #[schemars(with = "crate::serde_util::Nullable<crate::ProjectText>")]
+                project_id: Option<crate::ProjectId>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
@@ -174,6 +201,99 @@ macro_rules! client_frame_thread_edits_memory {
                 #[ts(optional)]
                 #[schemars(with = "Option<crate::GitRefName>")]
                 expected_branch: Option<Option<crate::GitRefName>>,
+            },
+            /// Continue a thread on a healthier machine; result is threadOffload. The thread's machine plans
+            /// again before it changes anything. Sending it again reads how far the move is.
+            #[serde(deserialize_with = "closed_offload_thread")]
+            #[schemars(extend("additionalProperties" = false))]
+            OffloadThread {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The thread's machine when it runs on another one.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// The machine the person saw the thread on; another one refuses the frame.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                source_node_id: String,
+                /// The machine the person was offered; refused when it no longer qualifies.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                target_node_id: Option<String>,
+                /// Give up an unfinished move. The target may already run the continuation.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                abandon: Option<bool>,
+            },
+            /// Lists what is below a thread, or deletes the finished threads named in `threads`; result is
+            /// threadCleanup. `threadId` itself is never deleted. Without `threads` nothing changes.
+            #[serde(deserialize_with = "closed_delete_finished_threads")]
+            #[schemars(extend("additionalProperties" = false))]
+            DeleteFinishedThreads {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The threads' machine when they run on another one.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// The last answer's nextCursor. Only without `threads`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                cursor: Option<ThreadId>,
+                /// Delete exactly these, 1 to 50, each only while it is as the preview showed it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_cleanup::read_targets"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::ThreadCleanupTarget>", length(min = 1, max = 50))]
+                threads: Option<Vec<crate::ThreadCleanupTarget>>,
+                /// The person chose to delete threads whose folder holds unsaved work too.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                include_unsaved: Option<bool>,
             },
             /// Move a thread into a worktree; result is worktreeHandoff.
             #[serde(deserialize_with = "closed_handoff_worktree")]

@@ -39,6 +39,8 @@ data class ThreadActionsMenuItem(
     val selected: Boolean = false,
     val disabled: Boolean = false,
     val destructive: Boolean = false,
+    /** The icon of a direct action that moved into the menu. */
+    val icon: ThreadHeaderIcon? = null,
 )
 
 /** Width budget inputs ported from RN `components/ui/headerMenu.android.ts:15-28`. */
@@ -68,6 +70,7 @@ data class MergedAndroidOverflowMenu(
 const val ANDROID_HEADER_MIN_TITLE_WIDTH_DP: Float = 92f
 const val THREAD_ACTIONS_MENU_TITLE: String = "Thread actions"
 const val MORE_ACTIONS_LABEL: String = "More actions"
+internal const val OPEN_BROWSER_ITEM_ID: String = "open-browser"
 
 /** Header title per RN `ThreadRouteScreen.tsx:1229` and `useSideChatHeader.ts:100`. */
 fun threadHeaderTitle(threadTitle: String, chrome: ThreadChromeSnapshot?): String = when {
@@ -219,6 +222,11 @@ fun threadActionsMenuItems(
         }
     }
     if (chrome == null) return@buildList
+    if (!isDraft && chrome.isComputerOnline) {
+        destinations.openBrowser?.let { open ->
+            add(ThreadActionsMenuItem(id = OPEN_BROWSER_ITEM_ID, title = "Open browser", onClick = open))
+        }
+    }
     if (chrome.hasOneTapTerminal && chrome.canOperateTerminal && destinations.runProjectScript != null) {
         for (script in chrome.projectScripts) {
             add(
@@ -413,6 +421,7 @@ fun mergeAndroidHeaderOverflowMenu(
     overflowActions: List<ThreadHeaderAction>,
     menuTitle: String? = THREAD_ACTIONS_MENU_TITLE,
     menuItems: List<ThreadActionsMenuItem> = emptyList(),
+    moreLabel: String = MORE_ACTIONS_LABEL,
 ): MergedAndroidOverflowMenu? {
     if (overflowActions.isEmpty() && menuItems.isEmpty()) return null
     val overflowRows = overflowActions.mapIndexed { index, action ->
@@ -423,6 +432,7 @@ fun mergeAndroidHeaderOverflowMenu(
             selected = action.selected,
             disabled = action.disabled || action.loading,
             destructive = action.destructive,
+            icon = action.icon,
             onClick = action.onClick,
         )
     }
@@ -430,7 +440,7 @@ fun mergeAndroidHeaderOverflowMenu(
     val hasCallerMenu = menuItems.isNotEmpty()
     return MergedAndroidOverflowMenu(
         title = if (hasCallerMenu) menuTitle else null,
-        accessibilityLabel = if (hasCallerMenu) menuTitle ?: MORE_ACTIONS_LABEL else MORE_ACTIONS_LABEL,
+        accessibilityLabel = if (hasCallerMenu) menuTitle ?: moreLabel else moreLabel,
         items = overflowRows + menuRows,
     )
 }

@@ -14,9 +14,15 @@ extension GoatBotFullViewModel {
         let serviceBotID = canonicalServiceBotID(for: bot)
         let startedModelSwitchSeq = currentModelSwitchSeq
         recovery.cancelWait()
+        followConnection()
+        await showSavedMessages(serviceBotID: serviceBotID, chatID: chatID, generation: captured)
+        guard captured == generation, !Task.isCancelled else { return }
+        let connection = currentConnection()
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
+            claimSurface(isLoaded: true)
+            isShowingSavedMessages = false
             apply(snapshot: snapshot, startedModelSwitchSeq: startedModelSwitchSeq)
             restoreOutboxRows()
             loadPhase = .loaded
@@ -36,8 +42,20 @@ extension GoatBotFullViewModel {
             } else {
                 showRecoveryBanner(error)
             }
-            recoverChat(after: error, generation: captured)
+            recoverChat(after: error, generation: captured, startedOn: connection)
         }
+    }
+
+    /// Something to read at once. The computer's page replaces it, and a failed load leaves it on screen.
+    private func showSavedMessages(serviceBotID: String, chatID: String, generation captured: Int) async {
+        guard rows.isEmpty, loadPhase != .loaded, let saved = await service.savedChat(botID: serviceBotID, chatID: chatID),
+              captured == generation, !Task.isCancelled, rows.isEmpty, loadPhase != .loaded else { return }
+        isShowingSavedMessages = true
+        // The way up from the saved messages. The computer's page can start later than they do.
+        take(window: saved, rows: saved.rows)
+        activityPlacement = saved.activityPlacement
+        restoreOutboxRows()
+        loadPhase = .loaded
     }
 
     // MARK: - Sending
@@ -56,7 +74,8 @@ extension GoatBotFullViewModel {
     /// could not be kept; the alert says so and the draft stays.
     @discardableResult
     func enqueueMessage(
-        _ text: String, attachments sent: [ComposerAttachmentItem], followUp: ComposerFollowUpBehavior? = nil, to target: GoatBotComposerTarget? = nil
+        _ text: String, attachments sent: [ComposerAttachmentItem], quote: GoatQuotedMessage? = nil, followUp: ComposerFollowUpBehavior? = nil,
+        to target: GoatBotComposerTarget? = nil
     ) -> Bool {
         guard chatCanCompose, let bot, let chatID else { return false }
         let key = (target == nil ? "local-" : "local-bot-") + UUID().uuidString
@@ -64,7 +83,7 @@ extension GoatBotFullViewModel {
         let record = GoatBotOutboxRecord(
             clientKey: key, text: text, createdAt: createdAt.ISO8601Format(),
             bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(followUp),
-            addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+            addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }, quotedMessage: GoatQuoteCore.isCommand(text) ? nil : quote
         )
         do {
             try outbox.submit(record, attachments: sent)
@@ -128,14 +147,17 @@ extension GoatBotFullViewModel {
 
     private func show(_ entry: GoatBotOutboxEntry, attachments: [ComposerAttachmentItem], createdAt: Date?) {
         let key = entry.record.clientKey
-        let row = GoatBotChatRow(
+        var row = GoatBotChatRow(
             id: key, kind: .user, text: entry.record.text, createdAt: createdAt ?? now(),
             delivery: GoatBotDelivery(entry, isOnline: isBotOnline), attachments: attachments.map(ThreadMessageAttachment.init(onPhone:))
         )
+        row.quote = entry.record.quotedMessage
         let match = Self.matchKey(row)
-        optimisticBaselineUserCountByKey[key] = rows.filter {
-            $0.kind == .user && !$0.id.hasPrefix("local-") && Self.matchKey($0) == match
-        }.count
+        let newest = rows.compactMap(\.origin.seq).max()
+        optimisticNewestSeqByKey[key] = newest
+        optimisticBaselineUserCountByKey[key] = rows.count {
+            $0.kind == .user && !$0.id.hasPrefix("local-") && (newest == nil || $0.origin.seq == nil) && Self.matchKey($0) == match
+        }
         sentAttachmentsByKey[key] = attachments
         replaceRows(rows + [row])
     }
@@ -147,6 +169,7 @@ extension GoatBotFullViewModel {
         case .failed(rejection: nil, _), .waitingForConnection: break
         default: return
         }
+        guard allowsAIData(to: GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID), resume: { $0.retry(rowID: rowID) }) else { return }
         let row = rows[index]
         do {
             if try !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {
@@ -154,7 +177,7 @@ extension GoatBotFullViewModel {
                 let record = GoatBotOutboxRecord(
                     clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
                     bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
-                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }, quotedMessage: row.quote
                 )
                 try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? [])
             }
@@ -168,15 +191,19 @@ extension GoatBotFullViewModel {
 
     /// RN Edit (offered with text and no attachments): the words go back to the box and the failed copy leaves the chat.
     public func edit(rowID: String) {
-        guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
-              (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
+        guard canEdit(rowID: rowID), let row = rows.first(where: { $0.id == rowID }) else { return }
         composerText = row.draftText
+        composerQuote = row.quotedText.composerQuote
         discard(rowID: rowID)
     }
 
+    /// Not while a queued message is being changed: the box holds one message at a time.
     public func canEdit(rowID: String) -> Bool {
-        guard let row = rows.first(where: { $0.id == rowID }) else { return false }
-        return !row.text.isEmpty && (sentAttachmentsByKey[rowID] ?? []).isEmpty
+        rows.first { $0.id == rowID }.map(canEdit) ?? false
+    }
+
+    func canEdit(_ row: GoatBotChatRow) -> Bool {
+        queuedEdit == nil && !row.text.isEmpty && (sentAttachmentsByKey[row.id] ?? []).isEmpty
     }
 
     public func discard(rowID: String) {
@@ -188,6 +215,7 @@ extension GoatBotFullViewModel {
     private func dropLocalRow(_ rowID: String) {
         sentAttachmentsByKey[rowID] = nil
         optimisticBaselineUserCountByKey[rowID] = nil
+        optimisticNewestSeqByKey[rowID] = nil
         replaceRows(rows.filter { $0.id != rowID })
     }
 
@@ -197,7 +225,7 @@ extension GoatBotFullViewModel {
     var followUp: ComposerFollowUpBehavior? {
         guard turnRunning, isBotOnline, !parity.live.collectsFollowUps else { return nil }
         let preference = ComposerFollowUpBehavior(rawValue: followUpPreference().rawValue) ?? .default
-        return .resolve(preference: preference, approvalOpen: !approvals.isEmpty, userInputRequestOpen: !questions.isEmpty)
+        return .resolve(preference: preference, approvalOpen: !approvals.isEmpty, userInputRequestOpen: !questions.isEmpty || !personRequests.isEmpty)
     }
 
     /// The wire word for a send (followUpModeOf, packages/goat2-client/src/followUpMode.ts).

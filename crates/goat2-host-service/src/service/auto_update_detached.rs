@@ -76,7 +76,7 @@ pub(super) fn placement_here(
 /// None when it cannot be read (a user unit without a reachable user manager included).
 fn unit_main_pid(unit: &str, user_env: Option<&super::super::systemd::ManagerEnv>) -> Option<u32> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("systemctl");
+    let mut cmd = Command::new(super::systemctl());
     {
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
@@ -119,7 +119,7 @@ pub(super) fn user_bus_env() -> Option<super::super::systemd::ManagerEnv> {
     let bus = std::path::Path::new(&runtime).join("bus").exists();
     user_manager_answers(bus, || {
         use std::process::{Command, Stdio};
-        let mut cmd = Command::new("systemctl");
+        let mut cmd = Command::new(super::systemctl());
         {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             cmd.no_console_window();
@@ -167,8 +167,13 @@ pub fn start_detached_server_update(
     version: &str,
     log: &std::path::Path,
     not_after_ms: u64,
+    interrupt_running: bool,
 ) -> Result<UpdaterWatch, String> {
-    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None)
+    let release = interrupt_running.then_some(DialogRelease {
+        go_file: None,
+        interrupt_running,
+    });
+    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, release)
 }
 
 /// Whether a server updater this host started may still be running ([super::super::updater_fence::running]).
@@ -224,14 +229,15 @@ fn claim_server_updater_until(now: u64, not_after_ms: u64) -> Result<UpdaterClai
 #[cfg(test)]
 pub(crate) static CLAIM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// How the Update dialog's own server update is let go ([start_detached_server_update_from]).
+/// How a server update is let go ([start_detached_server_update_from]): the Update dialog's own, or an
+/// automatic one inside the update window.
 #[derive(Debug, Clone, Copy)]
 pub struct DialogRelease<'a> {
     /// `--go-file`: the updater switches, stops or restarts nothing until this file exists; the
-    /// dialog's host writes it once the apply answered.
-    pub go_file: &'a std::path::Path,
-    /// `--interrupt-running`: a person's "Force update now" (#4750); the restart does not wait for
-    /// working threads.
+    /// dialog's host writes it once the apply answered. None: it goes on at once.
+    pub go_file: Option<&'a std::path::Path>,
+    /// `--interrupt-running`: a person's "Force update now" (#4750), or the update window they opted
+    /// into (#7237). The restart does not wait for working threads.
     pub interrupt_running: bool,
 }
 
@@ -305,10 +311,12 @@ pub fn start_detached_server_update_with(
         None => {}
     }
     if let Some(dialog) = dialog {
-        argv.extend([
-            "--go-file".to_owned(),
-            dialog.go_file.to_string_lossy().into_owned(),
-        ]);
+        if let Some(go_file) = dialog.go_file {
+            argv.extend([
+                "--go-file".to_owned(),
+                go_file.to_string_lossy().into_owned(),
+            ]);
+        }
         if dialog.interrupt_running {
             argv.push("--interrupt-running".to_owned());
         }
@@ -345,7 +353,13 @@ pub fn start_detached_server_update_with(
     let bus_env = bus_env.unwrap_or_default();
     // A new name per start: a unit from an earlier attempt is never mistaken for this one.
     let unit = format!("goat2-auto-update-{}-{}", std::process::id(), unix_ms_now());
-    let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
+    let started = if in_unit {
+        goat2_engine_api::vault_fence::program::unchangeable("systemd-run")
+            .map_err(|e| format!("could not start systemd-run: {e}"))?
+    } else {
+        argv[0].as_str().into()
+    };
+    let mut cmd = Command::new(started);
     if in_unit {
         with_manager_env(&mut cmd, &bus_env);
         cmd.args(super::super::updater_fence::systemd_run_args(
@@ -384,7 +398,7 @@ pub fn start_detached_server_update_with(
         let stop_env = bus_env.clone();
         let stop_unit = unit.clone();
         confirmed = confirm_unit_started(&mut child, Duration::from_secs(15), move || {
-            let mut stop = Command::new("systemctl");
+            let mut stop = Command::new(super::systemctl());
             {
                 use goat2_engine_api::spawn_guard::NoConsoleWindow;
                 stop.no_console_window();

@@ -1003,6 +1003,37 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
     host.shutdown().await;
 }
 
+/// Another machine's window never changes whether this machine's agents run behind the Vault fence, and nothing else
+/// of such a frame is applied. Its other settings changes run as before.
+#[tokio::test]
+async fn a_linked_machine_cannot_change_the_vault_fence() {
+    let (host, _codex, _dir) = open_test_host().await;
+    let update = |key: &str, fields: Value| {
+        let mut frame = json!({"type": "update_settings", "reqId": key, "clientRequestId": key});
+        for (name, value) in fields.as_object().unwrap() {
+            frame[name] = value.clone();
+        }
+        Box::new(serde_json::from_value::<ClientFrame>(frame).unwrap())
+    };
+    for on in [true, false] {
+        let fields = json!({"vaultFenceEnabled": on, "promptSuggestions": false});
+        let refused = execute_peer_settings_frame(&host, update("f1", fields), "node-a")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "not_allowed", "{refused:?}");
+    }
+    assert!(host.settings_store().get().prompt_suggestions);
+    execute_peer_settings_frame(
+        &host,
+        update("p1", json!({"promptSuggestions": false})),
+        "node-a",
+    )
+    .await
+    .unwrap();
+    assert!(!host.settings_store().get().prompt_suggestions);
+    host.shutdown().await;
+}
+
 /// A peer's settings command (a provider change: peer RPC entry, settings match, serialized command
 /// path, its execute part) runs on a 1.25 MiB thread stack. A debug build keeps every temporary of
 /// an async fn in its stack frame, and this chain once took over 1.9 MB of a 2 MB test thread
@@ -1070,7 +1101,8 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
             );
             let size = std::mem::size_of_val(&settings);
             eprintln!("peer settings future: {size} bytes");
-            assert!(size <= 16 * 1024, "peer settings future is {size} bytes");
+            // The command runs on the heap, so a new settings field does not grow this future.
+            assert!(size <= 4 * 1024, "peer settings future is {size} bytes");
             settings.await.unwrap();
             host.shutdown().await;
         });
@@ -1211,5 +1243,36 @@ async fn peer_bot_channel_rejects_when_disabled() {
     .await
     .unwrap_err();
     assert_eq!(remote_err.reason, "bot_channels_disabled");
+    host.shutdown().await;
+}
+
+/// The name of the entry a refused sign-in conflicts with goes to the asking machine without this host's secrets.
+#[tokio::test]
+async fn a_refused_sign_in_names_the_other_entry_without_a_secret_of_this_host() {
+    const SECRET: &str = "ownerOnlySecret-554433221100";
+    let (host, _codex, _dir) = open_test_host().await;
+    let frame = json!({
+        "type": "set_provider_instance", "reqId": "s", "clientRequestId": "s", "instanceId": "codex_env",
+        "driver": "codex", "enabled": true, "environment": [{"name": "OWNER_KEY", "value": SECRET}],
+    });
+    WsHost::command(&host, serde_json::from_value(frame).unwrap())
+        .await
+        .unwrap();
+    let mut state = serde_json::from_value(json!({
+        "instanceId": "codex_new", "phase": "failed", "flowId": "f", "authorizationUrl": null, "expiresAt": null,
+        "message": format!("This account is already signed in as Main {SECRET}."),
+        "failure": {"reason": "duplicate_account", "instanceId": "codex_main", "alias": format!("Main {SECRET}")},
+    }))
+    .unwrap();
+    PeerSecretFilter::new(&host).sanitize_auth_state(&mut state);
+    let sent = serde_json::to_value(&state).unwrap();
+    assert!(!sent.to_string().contains(SECRET), "{sent}");
+    assert_eq!(sent["failure"]["instanceId"], "codex_main");
+    assert!(
+        sent["failure"]["alias"]
+            .as_str()
+            .unwrap()
+            .starts_with("Main ")
+    );
     host.shutdown().await;
 }

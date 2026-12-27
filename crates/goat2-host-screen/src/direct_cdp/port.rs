@@ -7,7 +7,9 @@
 
 use super::browser::{Browser, BrowserOptions, PolicyFn};
 use super::outcome::{self, refused};
-use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind};
+use super::presence_lease::{
+    BrowserPresenceLeaseRegistry, DEFAULT_PRESENCE_LEASE_TTL, LeaseOwnerKind,
+};
 use super::process::{self, LaunchError};
 use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
@@ -71,6 +73,7 @@ impl DirectCdpTabPort {
                     generation: 0,
                     agent_access: true,
                     blocked_browser_hosts: Vec::new(),
+                    capture_redaction: None,
                 })),
                 browser: tokio::sync::Mutex::new(None),
                 closed: AtomicBool::new(false),
@@ -163,6 +166,11 @@ impl DirectCdpTabPort {
         if let Some(browser) = browser {
             browser.shutdown().await;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn running_browser(&self) -> Option<Arc<Browser>> {
+        self.inner.browser.lock().await.clone()
     }
 
     /// The running browser's process id, for the Linux zero-orphan tests.
@@ -551,6 +559,22 @@ impl DirectCdpTabPort {
                 return refused("stale_generation");
             }
         }
+        let leases = &self.inner.presence_leases;
+        if let Err(conflict) = super::ops_live::hold_presence(leases, thread, tab_id, op, held) {
+            return refused(conflict.wire_code());
+        }
+        // The agent holds the tab while its op runs and for the default lease time after it.
+        let agent_lease = if effecting && op != "keep" && !clears_routes {
+            let ttl = deadline
+                .saturating_duration_since(Instant::now())
+                .max(DEFAULT_PRESENCE_LEASE_TTL);
+            match leases.acquire_shared_tab(thread, tab_id, Some(ttl)) {
+                Ok(lease) => Some(lease.lease_id),
+                Err(conflict) => return refused(conflict.wire_code()),
+            }
+        } else {
+            None
+        };
         // What the agent does next may start requests and downloads: networkIdle and download waits look
         // from here on.
         if effecting && !matches!(op, "claim" | "keep" | "route" | "unroute" | "emulate") {
@@ -569,11 +593,18 @@ impl DirectCdpTabPort {
             external_tab_id,
             request_id: request_id.to_owned(),
             deadline,
+            frame: None,
         };
         if effecting && !matches!(op, "claim" | "keep") {
             super::ops_routes::prepare_attached(&handle, op).await;
         }
-        let result = super::ops::dispatch(&handle, op, request, upload_roots).await;
+        // Box the dispatch future off the caller's stack: `ops::dispatch` spans all CDP ops and
+        // its unoptimized debug state machine otherwise overflows the 2 MiB Linux test stack.
+        let result = Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await;
+        super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
+        if let Some(lease_id) = agent_lease {
+            let _ = leases.renew(thread, tab_id, lease_id, thread, None);
+        }
         if matches!(op, "observe" | "screenshot")
             && result.get("kind").and_then(Value::as_str) == Some("ok")
         {

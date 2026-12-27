@@ -54,6 +54,9 @@ impl CuaAppEngine {
             Some((index, size))
         });
         let grouped = batch_info.is_some_and(|(_, size)| size > 1);
+        let batch_step = batch_info
+            .filter(|_| crate::screen::app_port::is_step_batch(&args))
+            .map(|(index, _)| index);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
@@ -179,7 +182,9 @@ impl CuaAppEngine {
             ));
         };
         let inner = &mut *inner_guard;
+        self.retire_moved_windows(inner);
         inner.last_driver_resolve_ms = None;
+        inner.batch_step = batch_step;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
         // or pressing Esc mid-flight still fails closed immediately.
         if self.desk.plan_mode(&ctx.thread).await {
@@ -264,6 +269,10 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
+        let args = match self.resolve_anchored_target(inner, &ctx, &args)? {
+            Some(anchored) => anchored,
+            None => args,
+        };
         if grouped {
             let group_tool = match method {
                 AppMethod::InvokeMenu => Some("invoke_menu"),
@@ -332,12 +341,21 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            if inner.foreground_ended.len() >= 4096 {
-                inner.foreground_ended.clear();
+            // A run that has the foreground from full access alone gives up no approval: it may still
+            // get one, for a saved secret.
+            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                || !self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await
+            {
+                if inner.foreground_ended.len() >= 4096 {
+                    inner.foreground_ended.clear();
+                }
+                inner
+                    .foreground_ended
+                    .insert((ctx.thread.clone(), ctx.run_id.clone()));
             }
-            inner
-                .foreground_ended
-                .insert((ctx.thread.clone(), ctx.run_id.clone()));
             if let Some(target) = cursor_target.as_ref() {
                 self.hide_cursor_target(target, CursorHideReason::Ended);
             }
@@ -451,8 +469,29 @@ impl CuaAppEngine {
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
-                let reply = self.observe(inner, &ctx, &args, false).await?;
-                self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                let window_id = ctx.binding.map(|binding| binding.window_id);
+                let person_inputs = self.window_yield.person_inputs();
+                let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
+                // A person who used the window meanwhile may have changed it without a notification.
+                if answered_from_notifications(&reply.value)
+                    && (self.refuse_window_yield(window_id).is_err()
+                        || self.window_yield.person_inputs() != person_inputs)
+                {
+                    reply = self.observe(inner, &ctx, &args, false).await?;
+                }
+                // Only a read of the window counts as having looked at it.
+                if !answered_from_notifications(&reply.value) {
+                    self.mark_window_observed(window_id);
+                    let read = if crate::screen::app_port::fresh_window_read(method, &args) {
+                        foreign_input::SeenRead::Tree
+                    } else {
+                        foreign_input::SeenRead::PartOfTree
+                    };
+                    inner.note_seen(&ctx, read);
+                }
                 Ok(reply)
             }
             AppMethod::Screenshot => {
@@ -460,6 +499,9 @@ impl CuaAppEngine {
                     .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
                     .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
                 // A picture lets input go on after a person used the window, but places nothing anew.
                 if used_by_person
                     && let Some(bound) =
@@ -468,6 +510,17 @@ impl CuaAppEngine {
                     bound.frames_outdated = true;
                 }
                 self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                if args.get("cached_zoom") != Some(&Value::Bool(true)) {
+                    let ephemeral =
+                        crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
+                            args.as_object().unwrap_or(&Map::new()),
+                        );
+                    let region = Self::bound_key(&ctx)
+                        .filter(|_| !ephemeral)
+                        .and_then(|key| inner.bound.get(&key)?.latest_screenshot.as_ref())
+                        .map(|shot| shot.region_id.clone());
+                    inner.note_seen(&ctx, foreign_input::SeenRead::Picture(region));
+                }
                 Ok(reply)
             }
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
@@ -485,6 +538,14 @@ impl CuaAppEngine {
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
+            AppMethod::FindText => {
+                let reply = self.find_text(inner, &ctx, &args).await?;
+                let points = foreign_input::found_points(&reply.value);
+                if !points.is_empty() {
+                    inner.note_seen(&ctx, foreign_input::SeenRead::Found(points));
+                }
+                Ok(reply)
+            }
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {

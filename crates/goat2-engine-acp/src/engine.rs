@@ -40,7 +40,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use goat2_contracts::{
     ChatAttachment, ChatAttachmentType, EngineRef, InputId, ItemId, ModelSelection,
-    ProviderCapabilities, ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId,
+    ProviderCapabilities, RequestId, RequestKind, RequestOutcome, ThreadId,
     ThreadTokenUsageSnapshot, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
@@ -198,12 +198,18 @@ const MAX_READABLE_ATTACHMENTS: usize = 1024;
 pub struct AcpEngineFactory {
     flavor: Arc<dyn AcpFlavor>,
     resolver: Option<AttachmentResolver>,
+    tool_output_sink: Option<goat2_engine_api::output_cap::ToolOutputSink>,
+    /// The host's thread folders, for a session's client file reader to serve its thread's saved tool
+    /// output.
+    threads_dir: Option<PathBuf>,
     timeouts: AcpTimeouts,
     client_version: String,
     /// GOAT's stdio MCP bridge for agents that do not take HTTP MCP (see [crate::mcp]).
     mcp_bridge: Option<McpBridgeCommand>,
     /// A provider probe: never sign in when the agent asks (v1 probe.ts `authenticateOnAuthRequired: false`).
     probe: bool,
+    /// The session is made for one answer, and this proves it ([crate::disposable]).
+    disposable: Option<crate::disposable::DisposableOwner>,
     /// Suppress per-session/per-config-option instance notifications (used by `catalog_check`,
     /// which runs eager sign-in without `for_probe()` and notifies once on completion).
     suppress_instance_notifications: bool,
@@ -277,8 +283,11 @@ enum Pending {
         /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
         /// against the driver's record before an accept is sent.
         identity: Option<PermissionIdentity>,
+        /// The command this approval showed, re-checked against `CallRecords` on accept (TOCTOU).
+        shown_command: Option<PendingCommand>,
         /// Suppress `allow_always` / session-wide approval caching for GOAT screen tools,
-        /// Code Mode runners, and generic GOAT dispatchers (`goat_call`).
+        /// Code Mode runners, generic GOAT dispatchers (`goat_call`), and unavailable or
+        /// truncated commands (Design P2-3).
         suppress_session: bool,
         /// The turn of an `execute` approval: accepting it opens client terminals (v1
         /// adapter.ts:5261-5269).
@@ -313,6 +322,20 @@ struct PermissionIdentity {
     identity: crate::approval_identity::ToolIdentity,
     /// The driver's record held the call when the approval was raised.
     recorded: bool,
+}
+
+pub(super) struct PendingCommand {
+    /// The session the call belongs to (a subagent's for its own calls).
+    session: String,
+    call_id: String,
+    /// Constant-size digest of the command shown (or recorded) at approval open time.
+    expected_digest: Option<approval_prompt::CommandDigest>,
+    /// The driver's record held the call when the approval was raised.
+    recorded: bool,
+    /// The record had already evicted `rawInput` for size when the approval was raised.
+    was_dropped_for_size: bool,
+    /// `CallRecords` command mutation sequence observed when the approval opened.
+    opened_mutation_seq: u64,
 }
 
 /// A question form: the generic mapping, or the flavor's own (v1 `extractElicitationForm`).
@@ -492,6 +515,9 @@ struct State {
     /// `"stopped due to server restart"` wire notices are suppressed (automatically inactive for
     /// every subsequent turn without needing cleanup in settlement paths).
     suppress_false_restart_notice_turn_id: Option<String>,
+    /// The agent opened its session without GOAT's tools (src/engine/mcp_ready.rs); the first turn it
+    /// reports on says so once.
+    goat_tools_missing: bool,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
@@ -542,6 +568,14 @@ struct HeldWake {
     generic_replacements: u8,
 }
 
+impl Shared {
+    /// The session state. A poisoned lock panics at the calling line.
+    #[track_caller]
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("state")
+    }
+}
+
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
     provider_instance_key: String,
@@ -587,7 +621,8 @@ struct Shared {
     attachment_files: Mutex<Vec<PathBuf>>,
     /// Host-resolved read-only skill root directories (e.g. `<dataDir>/builtin-skills`,
     /// `<dataDir>/skills`, user skill roots) served through `fs/read_text_file` without relaxing
-    /// `RuntimePolicy.extra_roots` write confinement.
+    /// `RuntimePolicy.extra_roots` write confinement. The thread's saved tool output is served the
+    /// same way.
     skill_read_roots: Vec<PathBuf>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// Bumped when the agent advertises commands or config options (probes wait on it).
@@ -675,6 +710,7 @@ struct HandshakeFailure {
     retryable: bool,
 }
 
+pub(crate) mod approval_prompt;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;
@@ -701,6 +737,7 @@ mod fork;
 mod idle;
 mod idle_resume;
 mod launch;
+mod mcp_ready;
 mod outliving;
 mod prompt_usage;
 mod session;

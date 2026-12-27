@@ -8,9 +8,13 @@ import type { AppEventAttemptView } from "./AppEventAttemptView.ts";
 import type { AppEventCatalogItem } from "./AppEventCatalogItem.ts";
 import type { ArtifactDeletedValue } from "./ArtifactDeletedValue.ts";
 import type { ArtifactDetailValue } from "./ArtifactDetailValue.ts";
+import type { ArtifactFacetsValue } from "./ArtifactFacetsValue.ts";
 import type { ArtifactListValue } from "./ArtifactListValue.ts";
+import type { ArtifactPreviewsValue } from "./ArtifactPreviewsValue.ts";
+import type { ArtifactQueryValue } from "./ArtifactQueryValue.ts";
 import type { ArtifactRender } from "./ArtifactRender.ts";
 import type { ArtifactSavedValue } from "./ArtifactSavedValue.ts";
+import type { ArtifactSharesValue } from "./ArtifactSharesValue.ts";
 import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
@@ -31,10 +35,13 @@ import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRestoreAnswer } from "./CheckpointRestoreAnswer.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
+import type { CloudAgentResult } from "./CloudAgentResult.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
+import type { CodexCatalog } from "./CodexCatalog.ts";
 import type { CodexHooksResult } from "./CodexHooksResult.ts";
+import type { CodexImportReport } from "./CodexImportReport.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
@@ -43,10 +50,14 @@ import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { DirectoryBrowseEntry } from "./DirectoryBrowseEntry.ts";
+import type { ExternalJobActionResult } from "./ExternalJobActionResult.ts";
+import type { ExternalJobDetail } from "./ExternalJobDetail.ts";
+import type { ExternalJobListPage } from "./ExternalJobListPage.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
+import type { GateScriptTest } from "./GateScriptTest.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitApplyPatchResult } from "./GitApplyPatchResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -59,6 +70,7 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
+import type { GroupReadResult } from "./GroupReadResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -70,11 +82,13 @@ import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
 import type { LiveViewRemoteState } from "./LiveViewRemoteState.ts";
+import type { MachineCheckReply } from "./MachineCheckReply.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
+import type { MarkReadManyResult } from "./MarkReadManyResult.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
@@ -109,6 +123,7 @@ import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
+import type { ProviderAccounts } from "./ProviderAccounts.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
@@ -130,12 +145,16 @@ import type { PullRequestSearchResult } from "./PullRequestSearchResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { PullRequestViewedFiles } from "./PullRequestViewedFiles.ts";
 import type { PullRequestWorkflowRuns } from "./PullRequestWorkflowRuns.ts";
+import type { RemoteVaultReply } from "./RemoteVaultReply.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RotateWebhookTokenResult } from "./RotateWebhookTokenResult.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { ScheduledTaskWebhookDelivery } from "./ScheduledTaskWebhookDelivery.ts";
+import type { SecretIntakeReply } from "./SecretIntakeReply.ts";
+import type { SecretProvidersReply } from "./SecretProvidersReply.ts";
+import type { SecretReceipt } from "./SecretReceipt.ts";
 import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
@@ -152,12 +171,14 @@ import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TeamRoutinesListResult } from "./TeamRoutinesListResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
+import type { ThreadCleanupResult } from "./ThreadCleanupResult.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadForceStopResult } from "./ThreadForceStopResult.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadGroupDeleteResult } from "./ThreadGroupDeleteResult.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadLocation } from "./ThreadLocation.ts";
+import type { ThreadOffloadResult } from "./ThreadOffloadResult.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
 import type { ThreadQueueSnapshot } from "./ThreadQueueSnapshot.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
@@ -179,7 +200,11 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
+export type CommandValue = { artifactList?: ArtifactListValue, artifactQuery?: ArtifactQueryValue, artifactFacets?: ArtifactFacetsValue, artifactPreviews?: ArtifactPreviewsValue,
+/**
+ * `artifact_share`.
+ */
+artifactShares?: ArtifactSharesValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
 /**
  * `artifact_delete`: the record as it was.
  */
@@ -447,6 +472,26 @@ stopHeldTurnOutcome?: StopHeldTurnOutcome,
  */
 goalControl?: GoalControlResult,
 /**
+ * Result of `open_secret_intake`.
+ */
+secretIntake?: SecretIntakeReply,
+/**
+ * Result of `answer_secret_envelope`.
+ */
+secretReceipt?: SecretReceipt,
+/**
+ * Result of `remote_vault` with the action locate.
+ */
+remoteVault?: RemoteVaultReply,
+/**
+ * Result of `machine_check`.
+ */
+machineCheck?: MachineCheckReply,
+/**
+ * Result of `secret_providers`.
+ */
+secretProviders?: SecretProvidersReply,
+/**
  * Result of `memory_list_files`.
  */
 memoryFiles?: Array<MemoryFileEntry>,
@@ -600,6 +645,14 @@ webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
  */
 webhookDeliveryId?: string,
 /**
+ * Result of `test_gate_script`.
+ */
+gateScriptTest?: GateScriptTest,
+/**
+ * Result of `pause_thread_automations`: the routines it paused.
+ */
+pausedScheduledTaskIds?: Array<string>,
+/**
  * Result of `list_app_event_catalog`.
  */
 appEventCatalog?: Array<AppEventCatalogItem>,
@@ -736,7 +789,15 @@ devImport?: DevImportReport,
 /**
  * Result of `import_goat1_threads` (local UI only). Absent-only.
  */
-goat1Import?: Goat1ImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+goat1Import?: Goat1ImportReport,
+/**
+ * Result of `list_codex_threads`. Absent-only.
+ */
+codexCatalog?: CodexCatalog,
+/**
+ * Result of `import_codex_threads`. Absent-only.
+ */
+codexImport?: CodexImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */
@@ -776,6 +837,18 @@ sideChat?: ThreadSideChatCreateResult,
  */
 preCompactFork?: PreCompactForkResult,
 /**
+ * Result of `external_job_list`.
+ */
+externalJobList?: ExternalJobListPage,
+/**
+ * Result of `external_job_detail`.
+ */
+externalJobDetail?: ExternalJobDetail,
+/**
+ * Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`.
+ */
+externalJobAction?: ExternalJobActionResult,
+/**
  * Result of `codex_hooks` (`list` or `update`).
  */
 codexHooks?: CodexHooksResult,
@@ -786,4 +859,33 @@ boardSubscription?: BoardSubscription,
 /**
  * Result of `board_action`.
  */
-boardAction?: BoardWsActionResult, };
+boardAction?: BoardWsActionResult,
+/**
+ * Result of patch_provider_accounts: the driver's account settings right after the edit.
+ */
+providerAccounts?: ProviderAccounts,
+/**
+ * set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+ * fence is on. A sentence for the person. Absent when everything counts.
+ */
+providerNotice?: string,
+/**
+ * Result of `delete_finished_threads`.
+ */
+threadCleanup?: ThreadCleanupResult,
+/**
+ * Result of `offload_thread`.
+ */
+threadOffload?: ThreadOffloadResult,
+/**
+ * Result of `cloud_agent`.
+ */
+cloudAgent?: CloudAgentResult,
+/**
+ * Result of `mark_group_read`.
+ */
+groupRead?: GroupReadResult,
+/**
+ * Result of mark_read_many.
+ */
+markReadMany?: MarkReadManyResult, };

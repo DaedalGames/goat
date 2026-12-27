@@ -6,6 +6,7 @@ import type {
   ClientAppearanceSettings,
   CommandError,
   DecisionItem,
+  AppearanceLayoutSlots,
   AppearanceThemeAction,
   EnvironmentThemeRecord,
   FleetSnapshot,
@@ -105,6 +106,8 @@ export type AppearanceSettingsPatch = {
   readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
   /** Keep, undo, restore or reset (host_status.appearanceReview hosts only). */
   readonly themeAction?: AppearanceThemeAction;
+  /** The person's own layout slots (host_status.themeStudio hosts only). Slots left out stay as they are. */
+  readonly layout?: AppearanceLayoutSlots;
 };
 export type AppearanceReadAnswer =
   | { readonly ok: true; readonly value: ClientAppearanceSettings }
@@ -134,6 +137,11 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
 export interface CacheStorage {
   load(): CacheSnapshot | null;
   save(snapshot: CacheSnapshot): void;
+  /** A save that can wait: the last build asked for runs once per window, or on flush. It answers null while there is
+   * nothing whole to keep: the stored copy stays, and the catch-up that makes the state whole asks again. */
+  saveLazily?(build: () => CacheSnapshot | null): void;
+  /** Writes what is waiting now. */
+  flush?(): void;
   /** Drops what is cached (a host that refused this device, P1-01.5). */
   clear?(): void;
   /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
@@ -154,8 +162,8 @@ export interface CardChanges {
 /** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
  * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_WATCH_INTERVAL_MS = 250;
-/** Card frames are published together at most this often while no animation frame runs. */
-export const CARD_PUBLISH_MS = 16;
+/** Card frames are published together at most this often while visible (coalesces bursts to avoid 60Hz full-map clones). */
+export const CARD_PUBLISH_MS = 150;
 /** ... and at most this often while the document is hidden (owner 2026-11-30, P5-N: the same 250 ms as the card
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;

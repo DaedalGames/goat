@@ -10,6 +10,7 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
 import si.goat.mobile.features.liveview.remotebrowser.ComputerUseStopClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.threads.board.BoardRescueClient
 import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
@@ -17,7 +18,11 @@ import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.preview.liveview.previewWave11FServices
 
 /** A browser tab a thread's agent has open (RN `useThreadServerBrowserTabs`, `ThreadBrowserFloat.tsx:68-73`). */
-data class Wave11FBrowserTab(val tabId: String, val machine: String? = null)
+data class Wave11FBrowserTab(
+    val tabId: String,
+    val machine: String? = null,
+    val owner: RemoteBrowserTabOwner = RemoteBrowserTabOwner.AGENT,
+)
 
 /** The Thread actions menu's Board subtitle counts (RN `lib/threadBoardEntry.ts:54-64`). */
 data class Wave11FBoardSummary(val needsYou: Int = 0, val active: Int = 0)
@@ -36,9 +41,9 @@ interface Wave11FBoardBinding {
 
 /** Per-thread host data the thread screen's Wave 11F surfaces read. Each surface hides while its part is empty. */
 interface Wave11FThreadServices {
-    /** Browser tabs open for the thread; the floating browser cards and the browser chip show while non-empty. */
+    /** Browser tabs open for the thread; the floating browser card shows and the status pill counts them while non-empty. */
     fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>>
-    /** The thread's automation feed (computer use); the strip shows while it has an active entry. */
+    /** The thread's automation feed (computer use); the status pill offers the emergency stop while it has an active entry. */
     fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>>
     /** Stops computer use; null when the host does not offer Stop (RN `hostSupportsComputerUseStop`). */
     val computerUseStop: ComputerUseStopClient?

@@ -210,6 +210,7 @@ pub fn completed_handoff_item(
             },
         },
         blob: None,
+        full_item: None,
         engine_locator: None,
     };
 
@@ -507,7 +508,12 @@ fn extract_entries(
     values: &ApprovalValues,
     prompt_budget: usize,
 ) -> Result<(u32, Vec<HistoricalEntry>), String> {
-    let mut accepted_inputs: HashMap<InputId, (InputSource, String)> = HashMap::new();
+    type Accepted<'a> = (
+        InputSource,
+        String,
+        Option<&'a goat2_contracts::QuotedMessage>,
+    );
+    let mut accepted_inputs: HashMap<InputId, Accepted<'_>> = HashMap::new();
     let mut prior_runs: u32 = 0;
     let mut run_outcomes: HashMap<RunId, String> = HashMap::new();
 
@@ -516,7 +522,11 @@ fn extract_entries(
             LogEvent::InputAccepted(input) => {
                 accepted_inputs.insert(
                     input.input_id.clone(),
-                    (input.from.clone(), input.text.clone()),
+                    (
+                        input.from.clone(),
+                        input.text.clone(),
+                        input.quoted_message.as_deref(),
+                    ),
                 );
             }
             LogEvent::InputChanged(change) => {
@@ -549,8 +559,9 @@ fn extract_entries(
                     && &delivered.run_id != current_run_id
                     && !current_inputs.contains(&delivered.input_id) =>
             {
-                if let Some((source, raw_text)) = accepted_inputs.get(&delivered.input_id) {
-                    let text = format_user_input(source, raw_text);
+                if let Some((source, raw_text, quote)) = accepted_inputs.get(&delivered.input_id) {
+                    let said = goat2_contracts::transcript_text(*quote, raw_text);
+                    let text = format_user_input(source, &said);
                     delivered_user_texts.insert((delivered.run_id.clone(), raw_text.clone()));
                     let redacted = redact_handoff_text(values, &text);
                     entries.push(HistoricalEntry {
@@ -1054,6 +1065,7 @@ mod tests {
             creation_source: None,
             sender_thread_id: None,
             model_override: None,
+            quoted_message: None,
         })
     }
 
@@ -1089,6 +1101,7 @@ mod tests {
                     },
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap()
@@ -1166,6 +1179,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
@@ -1208,6 +1222,7 @@ mod tests {
             creation_source: None,
             sender_thread_id: None,
             model_override: None,
+            quoted_message: None,
         };
         assert!(is_deferred_slash_command(&[mk("/compact", false)]));
         assert!(is_deferred_slash_command(&[mk("/COMPACT focus", false)]));
@@ -1292,6 +1307,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::ItemCompleted(Box::new(ItemCompleted {
@@ -1323,6 +1339,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
@@ -1518,6 +1535,7 @@ mod tests {
                         },
                     },
                     blob: None,
+                    full_item: None,
                     engine_locator: None,
                 }))],
             )

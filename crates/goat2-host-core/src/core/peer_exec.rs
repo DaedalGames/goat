@@ -3,6 +3,7 @@
 //! run waits, the screen surface policy and the thread.send refusal mapping. They live here so the MCP
 //! effects (core::mcp_ops) can move up into goat2-host-mcp-dispatch.
 
+use goat2_host_ports::core::run_follow::RunFollow;
 use std::time::Duration;
 
 use goat2_contracts::{LogEvent, ThreadCard, ThreadId, text::clamp_chars};
@@ -195,6 +196,16 @@ impl Host {
             .await
     }
 
+    /// Follows the work of target across a move to another account.
+    pub(crate) fn follow<'a>(&'a self, thread: &'a ThreadId) -> RunFollow<'a> {
+        let (providers, store) = (&self.inner.providers, &self.inner.store);
+        RunFollow {
+            providers,
+            store,
+            thread,
+        }
+    }
+
     /// [Self::wait_reply]; with `settle_only` it ends only on the run end or dropped input (or the
     /// thread's deletion) and the timeout, never on an open request or an idle thread: the reply
     /// inbox's watch (S3) waits through a question someone answers later.
@@ -217,10 +228,11 @@ impl Host {
             let mut check_log = true;
             let mut closed = false;
             loop {
+                let went_idle = self.idle_signal(target);
                 let quiet = closed || (!busy() && live.is_empty());
                 if std::mem::take(&mut check_log) || quiet {
                     for line in self.log_after(target, watch.last_seq()).await? {
-                        if let Some(end) = watch.feed(&line) {
+                        if let Some(end) = self.follow(target).reply(&mut watch, &line).await {
                             return Ok(ReplyWaitState::End(end));
                         }
                     }
@@ -244,13 +256,18 @@ impl Host {
                         }
                     }
                 }
-                match live.recv().await {
+                let update = tokio::select! {
+                    biased;
+                    update = live.recv() => update,
+                    () = went_idle => continue,
+                };
+                match update {
                     // A gap (a line published before this one was missed): read the log instead.
                     Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
                         check_log = true
                     }
                     Ok(ThreadLive::Line(line)) => {
-                        if let Some(end) = watch.feed(&line) {
+                        if let Some(end) = self.follow(target).reply(&mut watch, &line).await {
                             return Ok(ReplyWaitState::End(end));
                         }
                         if !settle_only && watch.needs_human().is_some() {
@@ -396,7 +413,10 @@ impl Host {
                     .runtime_of(&watch_target)
                     .is_some_and(|rt| rt.busy)
             };
+            let follow = watch_host.follow(&watch_target);
             loop {
+                follow.providers.failover_decided(&watch_target).await;
+                let went_idle = watch_host.idle_signal(&watch_target);
                 let idle = !busy() && live.is_empty();
                 if std::mem::take(&mut check_log) || idle {
                     let lines = watch_host.whole_log(&watch_target).await.ok();
@@ -405,11 +425,18 @@ impl Host {
                         return logged;
                     }
                 }
-                match live.recv().await {
-                    Ok(crate::api::ThreadLive::Line(line)) => match watch.line(&line.event) {
-                        Some(finished) => return Some(finished),
-                        None => continue,
-                    },
+                let update = tokio::select! {
+                    biased;
+                    update = live.recv() => update,
+                    () = went_idle => continue,
+                };
+                match update {
+                    Ok(crate::api::ThreadLive::Line(line)) => {
+                        match follow.run(&mut watch, &line.event).await {
+                            Some(finished) => return Some(finished),
+                            None => continue,
+                        }
+                    }
                     Ok(_) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => check_log = true,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
@@ -750,6 +777,7 @@ impl Host {
             log_category,
             rescan_strays,
             rescan_storage,
+            probe_wsl: false,
         })
     }
 

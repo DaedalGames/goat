@@ -4,7 +4,8 @@
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { refreshCloudAccountStatus, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { askAccountAgain } from "../auth/askAccountAgain.ts";
+import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
@@ -12,13 +13,19 @@ import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
-import { hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { hostAccountSuspected, hostOwnerScopes, hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { tokenMayBeOutdated } from "./hostRefusal.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
+import { createOwnerHandover } from "./ownerHandover.ts";
+import { AskForAccount, OwnerPending } from "./OwnerPending.tsx";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import { createHostedSessionController, type HostedSessionController } from "../hosted/hostedSessionClient.ts";
+import { loadHostedSessionClient } from "../hosted/hostedChunks.ts";
+import type { HostedSessionController } from "../hosted/hostedSessionClient.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { threadPopoutOutboxKey } from "../desktop/threadPopoutOutbox.ts";
 import { parseThreadPopoutLocation } from "../popout/threadPopoutLocation.ts";
@@ -36,7 +43,7 @@ export interface Goat2HostConfig {
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 /** `transport` is the woken one (desktop sleep/wake); `rawTransport` is what HostClient talks to. */
-export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController; localSession?: LocalSession }
+export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController; localSession?: LocalSession; ownerPending?: boolean }
 const Ctx = createContext<HostContextValue | null>(null);
 
 let activeHostClient: HostClient | null = null;
@@ -63,9 +70,15 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   const listeners = new Set<() => void>();
   let current: HostContextValue;
   let bound: DesktopHostEndpoint | null = null;
-  const replace = (endpoint: DesktopHostEndpoint, pending?: Transport | null) => {
+  const outboxKey = (scope: string) => popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`;
+  const handover = desktop ? createOwnerHandover(outboxKey) : null;
+  /** `restarted`: only the endpoint changed, and nobody has said yet whose account it is. Else the account answered. */
+  const replace = (endpoint: DesktopHostEndpoint, pending: Transport | null, restarted: boolean) => {
+    handover?.leave(current.client, restarted);
     current.client.retire();
     current = make(endpoint, pending);
+    handover?.settle(current.client, restarted);
+    if (handover?.waiting()) current = { ...current, ownerPending: true };
     for (const notify of [...listeners]) notify();
   };
   const make = (endpoint: DesktopHostEndpoint, pending?: Transport | null): HostContextValue => {
@@ -76,25 +89,30 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       waiting: endpoint.status === "down" || !injected?.onHostEndpointChanged ? "down" : "pending",
       subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint((next) => {
         if (next.wsUrl && bound && (next.wsUrl !== bound.wsUrl || next.token !== bound.token)) {
-          replace(next);
+          replace(next, null, true);
           return;
         }
         if (next.wsUrl) bound = next;
         listener(next);
       }, injected),
+      ...(desktop ? { mayBeOutdated: tokenMayBeOutdated } : {}),
     });
     if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
     const storage = scope && endpoint.token ? snapshotStorage(scope, endpoint.token) : null;
     const transport = new SwitchableTransport(socket);
     const client = new HostClient(transport, {
-      outbox: storage ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`, () => storage) : memoryStorage(),
+      outbox: scope && storage ? localStorageOutbox(outboxKey(scope), () => storage) : memoryStorage(),
       cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
       storageScope: scope ?? `volatile:${newId()}`,
       demo: null,
+      cardsWaitForStatus: true,
     });
     if (storage) ownerStores.set(client, storage);
     const uiScope = scope ? hostUiScope(desktop, endpoint.wsUrl, endpoint.token) : null;
-    if (uiScope) hostUiScopes.set(client, uiScope);
+    if (uiScope) {
+      hostUiScopes.set(client, uiScope);
+      if (desktop) hostOwnerScopes.set(client, uiScope);
+    }
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop, build: injected?.build ?? null };
   };
   const endpoint = () => desktopHostEndpoint(injected) ?? { wsUrl: url, token };
@@ -111,7 +129,8 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
         const initial = scope && previous?.startsWith("volatile:") && !current.client.getSnapshot().everConnected &&
           next.wsUrl === bound?.wsUrl && next.token === bound.token;
         const pending = initial && current.transport instanceof SwitchableTransport ? current.transport.takePendingSocket() : null;
-        replace(next, pending);
+        // A refused token that may only be old says nothing about the account: what waits keeps waiting.
+        replace(next, pending, hostAccountSuspected());
       };
       const stop = onAccountBoundary(sync);
       // The account can settle before React commits the route.
@@ -122,8 +141,9 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   } };
 }
 
-/** The host this location names (desktop preload, `?host=`, the hosted origin, or none: offline), or null when it asks
- * for the fake host (`?fake=<scene>`, or the browser prototype's demo), which loadHostFromLocation loads on demand. */
+/** The host this location names (desktop preload, `?host=`, or none: offline), or null when it is one whose code
+ * loadHostFromLocation loads on demand: the hosted origin's session, or the fake host (`?fake=<scene>`, or the browser
+ * prototype's demo). */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
   const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
@@ -132,16 +152,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (injected || hostParam) {
     return createLocalSession(injected, hostParam, urlToken, loc);
   }
-  const hostedOrigin = isHostedBrowserOrigin(loc);
-  if (hostedOrigin && !injected && !hostParam) {
-    // Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=`
-    // immediately and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage.
-    // A per-host controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
-    void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
-    const hostedSession = createHostedSessionController();
-    const initial = hostedSession.getSnapshot();
-    return { ...initial, hostedSession };
-  }
+  if (isHostedBrowserOrigin(loc)) return null;
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
     // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
@@ -157,23 +168,40 @@ function fakeSceneFromLocation(loc: Location): string | null {
   return new URLSearchParams(loc.search).get("fake");
 }
 
-/** createHostFromLocation, else the fake host from ./demoHost.ts, imported only now. */
+/**
+ * Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=` immediately (before the
+ * first await) and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage. A per-host
+ * controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
+ */
+async function loadHostedHost(loc: Location): Promise<HostContextValue> {
+  // Hosted from the first task on, with no connection yet: whatever asks meanwhile gets nothing, never this origin.
+  setHostedHttpSource(() => null);
+  void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
+  const { createHostedSessionController } = await loadHostedSessionClient();
+  const hostedSession = createHostedSessionController();
+  return { ...hostedSession.getSnapshot(), hostedSession };
+}
+
+/** createHostFromLocation, else the hosted session, else the fake host from ./demoHost.ts, each imported only now. */
 export async function loadHostFromLocation(loc: Location = window.location): Promise<HostContextValue> {
   const configured = createHostFromLocation(loc);
   if (configured) return configured;
+  if (isHostedBrowserOrigin(loc)) return loadHostedHost(loc);
   const { createDemoHost } = await import("./demoHost.ts");
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
 /**
- * How a boot screen tries again: undefined (reload) on the desktop, whose preload hands the token back; elsewhere a reload
- * would drop the token hostHttpBase.ts scrubbed from the address, so it reconnects the socket and reads the account again.
+ * How a boot screen tries again: in place, by reconnecting the socket and reading the account at once. The read keeps its
+ * place in Pen's retries (silent), so a retry never makes the wait longer. A ?host= page must not reload, which would drop
+ * the token hostHttpBase.ts scrubbed from the address. The desktop's preload tells of a host started again with another
+ * port or token (onHostEndpointChanged) and both follow it; only an older preload without that needs the reload (undefined).
  */
 export function bootRetry(client: HostClient): (() => void) | undefined {
-  if (typeof window !== "undefined" && window.goat2Host) return undefined;
+  if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
     client.reconnectNow();
-    void refreshCloudAccountStatus();
+    void askAccountAgain();
   };
 }
 
@@ -184,7 +212,6 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  // A desktop page reloads to retry (its preload hands the token back); a ?host= page reconnects in place.
   return closed && offline ? offline : <BootScreen phase="starting" retry={bootRetry(client)} />;
 }
 
@@ -225,7 +252,10 @@ export function HostProvider({ value, children, offline }: { value: HostContextV
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount offline={offline}>{children}</InitialAccount> : children}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{!local ? children : <>
+    <AskForAccount ownerPending={resolvedValue.ownerPending === true} />
+    {resolvedValue.ownerPending ? <OwnerPending offline={offline}>{children}</OwnerPending> : <InitialAccount offline={offline}>{children}</InitialAccount>}
+  </>}</Ctx.Provider>;
 }
 
 /**
@@ -379,11 +409,8 @@ function threadSubscriberFor(client: HostClient, threadId: string | null): (cb: 
   return entry.subscribe;
 }
 
-function cardsSubscriberFor(client: HostClient): (cb: () => void) => () => void {
-  return typeof client.subscribeCards === "function" ? client.subscribeCards : client.subscribe;
-}
-
-function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
+/** useHostSelector for a slice of the cards, bots or connection: streamed text never runs it (lib/cardsSubscribe.ts). */
+export function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
   const { client } = useHostContext();
   const last = useRef<{ value: T } | null>(null);
   const read = () => {
@@ -393,7 +420,7 @@ function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T)
     last.current = { value };
     return value;
   };
-  return useSyncExternalStore(cardsSubscriberFor(client), read);
+  return useSyncExternalStore(cardsSubscribeOf(client), read);
 }
 
 const subscribeWithoutHost = () => () => {};
@@ -408,6 +435,26 @@ export function useOptionalHostSelector<T>(
   fallback: T,
   equal: (a: T, b: T) => boolean = shallowEqual,
 ): T {
+  return useOptionalSelector(client, client === null ? subscribeWithoutHost : client.subscribe, select, fallback, equal);
+}
+
+/** useCardsSelector for components that also render without a HostProvider. */
+export function useOptionalCardsSelector<T>(
+  client: HostClient | null,
+  select: (s: HostSnapshot) => T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean = shallowEqual,
+): T {
+  return useOptionalSelector(client, client === null ? subscribeWithoutHost : cardsSubscribeOf(client), select, fallback, equal);
+}
+
+function useOptionalSelector<T>(
+  client: HostClient | null,
+  subscribe: (cb: () => void) => () => void,
+  select: (s: HostSnapshot) => T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean,
+): T {
   const last = useRef<{ value: T } | null>(null);
   const read = () => {
     if (client === null) return fallback;
@@ -417,7 +464,7 @@ export function useOptionalHostSelector<T>(
     last.current = { value };
     return value;
   };
-  return useSyncExternalStore(client === null ? subscribeWithoutHost : client.subscribe, read, () => fallback);
+  return useSyncExternalStore(subscribe, read, () => fallback);
 }
 
 /** The same host context with another client for one subtree (a page scoped to another machine), without the
@@ -480,10 +527,37 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
   return hit;
 }
 
+const watchedSubscribersByClient = new WeakMap<HostClient, Map<string, (listener: () => void) => () => void>>();
+/** threadSubscriberFor that also watches the thread on its host for as long as it is subscribed. */
+function watchedThreadSubscriberFor(client: HostClient, threadId: string | null, owner: MachineRef | undefined): (listener: () => void) => () => void {
+  if (!threadId) return NOOP_SUBSCRIBE;
+  const byThread = watchedSubscribersByClient.get(client) ?? new Map<string, (listener: () => void) => () => void>();
+  watchedSubscribersByClient.set(client, byThread);
+  const key = threadId + "\0" + (owner?.nodeId ?? "");
+  const existing = byThread.get(key);
+  if (existing) return existing;
+  let active = 0;
+  const subscribe = (listener: () => void) => {
+    active += 1;
+    byThread.set(key, subscribe);
+    // The listener first, so it hears what the watch brings at once.
+    const unsubscribe = threadSubscriberFor(client, threadId)(listener);
+    const unwatch = client.watchThread(threadId, owner);
+    return () => {
+      unwatch();
+      unsubscribe();
+      active -= 1;
+      if (active === 0 && byThread.get(key) === subscribe) byThread.delete(key);
+    };
+  };
+  byThread.set(key, subscribe);
+  return subscribe;
+}
+
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null, owner?: MachineRef): ThreadResult {
   const { client } = useHostContext();
-  useEffect(() => (threadId ? client.watchThread(threadId, owner) : undefined), [client, threadId, owner]);
+  const view = useThreadViewFrom(client, threadId, watchedThreadSubscriberFor(client, threadId, owner));
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useCardsSelector(
@@ -491,7 +565,6 @@ export function useThread(threadId: string | null, owner?: MachineRef): ThreadRe
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
-  const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
   const fencedAt = useCardsSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
@@ -518,8 +591,12 @@ function displayView(view: ThreadView | undefined, open: boolean) {
 export function useThreadView(threadId: string | null): ThreadView | undefined {
   // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
   const { client } = useHostContext();
+  return useThreadViewFrom(client, threadId, threadSubscriberFor(client, threadId));
+}
+
+function useThreadViewFrom(client: HostClient, threadId: string | null, subscribe: (listener: () => void) => () => void): ThreadView | undefined {
   return useSyncExternalStore(
-    threadSubscriberFor(client, threadId),
+    subscribe,
     () => {
       const snapshot = client.getSnapshot();
       return threadId ? displayView(snapshot.state.threads[threadId], snapshot.connection === "open") : undefined;

@@ -30,8 +30,11 @@ goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true
+goat2-host-screen.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-service.workspace = true
+# The skills a session lists (goat2 doctor prompt-audit).
+goat2-host-skills.workspace = true
 goat2-host-store.workspace = true
 goat2-thread-store.workspace = true
 async-trait.workspace = true
@@ -40,16 +43,27 @@ futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+# Codex's config.toml (goat2 doctor hook-footprint).
+toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# The contract schemas packed by build.rs (goat2 schema). goat2 already had the inflate half this links.
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 axum.workspace = true
-sha2.workspace = true
+ring.workspace = true
 tempfile.workspace = true

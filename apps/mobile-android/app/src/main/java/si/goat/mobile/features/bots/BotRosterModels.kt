@@ -3,8 +3,10 @@ package si.goat.mobile.features.bots
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
+import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** RN features/workspace/BotsTabScreen.tsx:480-510 and BotsTabScreen.rosterStatus.ts:105-133. */
 data class BotRosterEntry(
@@ -26,9 +28,23 @@ data class BotRosterEntry(
     val ownedAsks: Int = 0,
     val hidden: Boolean = false,
     val unread: Boolean = false,
+    /** What the bot's face reads. Null when only [waiting] and [working] are known. */
+    val face: BotFaceInput? = null,
+    /** When its session or an open chat last had a message or a run. Bots are listed by it, newest first. */
+    val lastActivityAtMs: Long? = null,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
+
+/** Why a connected computer takes no new bot now. NOT_KNOWN: it has not said yet what it allows and which models it has. */
+enum class BotCreateBlock { NOT_KNOWN, NO_PERMISSION, NO_MODEL }
+
+internal val BotCreateBlock.refusal: String
+    get() = when (this) {
+        BotCreateBlock.NOT_KNOWN -> "Syncing your bots and recent activity."
+        BotCreateBlock.NO_PERMISSION -> "You don't have permission to add bots on this computer."
+        BotCreateBlock.NO_MODEL -> "No bot model is available."
+    }
 
 data class BotRosterSnapshot(
     val entries: List<BotRosterEntry> = emptyList(),
@@ -37,6 +53,7 @@ data class BotRosterSnapshot(
     val computerLabel: String? = null,
     val connected: Boolean = false,
     val canCreate: Boolean = false,
+    val createBlock: BotCreateBlock? = null,
     val supportsMembers: Boolean = false,
     val membersUnknown: Boolean = false,
     val catalogLoading: Boolean = false,
@@ -57,6 +74,7 @@ data class BotCreationAvailability(
     val targetEnvironmentId: String? = null,
     val selectableDirectEnvironmentIds: Set<String>? = null,
     val poolTarget: PoolBotCreationTarget = PoolBotCreationTarget.Standalone,
+    val block: BotCreateBlock? = null,
 )
 
 data class BotCreationResult(val id: String, val sessionThreadId: String)
@@ -102,19 +120,13 @@ data class RosterSections(
     val canPinMore: Boolean,
     val collapsible: Boolean,
     val hidden: List<BotRosterEntry> = emptyList(),
-)
-
-/** RN modules/goat-bot-roster/src/layout.ts:32-58 and MobileBotRosterView.tsx:270-296. */
-fun rosterSections(entries: List<BotRosterEntry>, customPinnedIds: List<String>?, showAll: Boolean): RosterSections {
-    val hidden = entries.filter { it.hidden && !it.isMain }
-    val activeEntries = entries.filterNot { it.hidden && !it.isMain }
-    val defaults = activeEntries.take(3).map { it.id }
-    val active = (customPinnedIds ?: defaults).toSet()
-    val pinned = activeEntries.filter { it.isMain || it.id in active }.take(6)
-    val ids = pinned.map { it.id }.toSet()
-    val unpinned = activeEntries.filterNot { it.id in ids }
-    val visible = if (showAll) unpinned else unpinned.take(6)
-    return RosterSections(defaults, pinned, unpinned, visible, unpinned.size - visible.size, pinned.size < 6, unpinned.size > 6, hidden)
+) {
+    /** The same places with what [entries] say now. */
+    fun showing(entries: List<BotRosterEntry>): RosterSections {
+        val byId = entries.associateBy { it.id }
+        fun List<BotRosterEntry>.now() = mapNotNull { byId[it.id] }
+        return copy(pinned = pinned.now(), unpinned = unpinned.now(), visibleUnpinned = visibleUnpinned.now(), hidden = hidden.now())
+    }
 }
 
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)
@@ -188,15 +200,20 @@ fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): B
 fun newBotUnavailable(roster: BotRosterSnapshot): String? {
     val computer = roster.computerLabel ?: "its computer"
     return when {
-        roster.phase == BotRosterPhase.PENDING || roster.displayOnlyRefresh || (roster.reading && !roster.canCreate) ->
-            "Syncing your bots and recent activity."
+        roster.awaitsNewBotAnswer -> "Syncing your bots and recent activity."
         roster.environmentId == null -> "Unavailable until a computer with GOAT Bot connects"
         !roster.connected -> "Unavailable while $computer is offline"
         !roster.supportsMembers && !roster.membersUnknown -> "Update GOAT on $computer to add bots"
-        !roster.canCreate -> "You don't have permission to add bots on $computer"
-        else -> null
+        roster.canCreate -> null
+        roster.createBlock == BotCreateBlock.NO_MODEL -> "$computer has no model for a new bot"
+        else -> "You don't have permission to add bots on $computer"
     }
 }
+
+/** True while the computer has not answered whether a bot can be added there. That is neither a yes nor a no. */
+val BotRosterSnapshot.awaitsNewBotAnswer: Boolean
+    get() = phase == BotRosterPhase.PENDING || displayOnlyRefresh ||
+        (!canCreate && (reading || (connecting && !connected) || (connected && createBlock == BotCreateBlock.NOT_KNOWN)))
 
 private const val SILENT_MARKER = "[SILENT]"
 private const val SILENT_WRAPPING = "`\"'()*[]<>_.-—–!…。"
@@ -206,13 +223,13 @@ private val SILENT_WORDS = setOf("NO_REPLY", "NOTHING_TO_DO", "SILENT")
 fun botRosterExcerpt(answer: String?): String? {
     val text = answer?.trim().orEmpty()
     if (isSilentAnswer(text)) return null
-    return botPlainLine(GoatBotReplySanitizer.sanitizeBotAssistantText(text)).takeUnless(::isSilentAnswer)
+    return GoatBotReplyText.shown(text)?.let(::botPlainLine)?.takeUnless(::isSilentAnswer)
 }
 
 private fun isSilentAnswer(text: String): Boolean {
     val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
     return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
-        GoatBotReplySanitizer.isSuppressedBotReply(text) || GoatBotReplySanitizer.isSuppressedBotReply(words)
+        GoatBotReplyText.shown(text) == null || GoatBotReplyText.shown(words) == null
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")
@@ -225,7 +242,7 @@ private val BOT_PLAIN_INLINE_RULE_REGEX = Regex("(?:^|\\s):?-{3,}:?(?:\\s+:?-{3,
 private val BOT_PLAIN_WHITESPACE_REGEX = Regex("\\s+")
 
 /** RN features/goat-bot/goatBotPlainLine.ts:5-13 + markdown table separator / pipe cleanup. */
-fun botPlainLine(markdown: String): String = markdown
+fun botPlainLine(markdown: String): String = InlineMarkScanner.strip(markdown)
     .replace(BOT_PLAIN_FENCE_REGEX, " ")
     .replace(BOT_PLAIN_TABLE_SEP_LINE_REGEX, " ")
     .replace(BOT_PLAIN_HR_LINE_REGEX, " ")
@@ -238,11 +255,11 @@ fun botPlainLine(markdown: String): String = markdown
     .trim()
 
 /** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */
-fun generatedBotName(names: List<String>): String {
+fun generatedBotName(names: List<String>, base: String = "New bot"): String {
     val used = names.toSet()
     var index = 1
     while (true) {
-        val candidate = if (index == 1) "New bot" else "New bot $index"
+        val candidate = if (index == 1) base else "$base $index"
         if (candidate !in used) return candidate
         index++
     }

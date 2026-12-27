@@ -51,7 +51,11 @@ async fn opt_in_params_cached_zoom_and_stale_generation_coordinate_guard() {
             handled = True
 "#
     );
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra)
+        .replace(
+            r#""since": {"type": "string"},"#,
+            r#""since": {"type": "string"}, "diff_from_snapshot_id": {"type": "string"},"#,
+        );
     let exe = write_fake_mcp_executable(dir.path(), "optin-driver", &script);
     let launch = DriverLaunch {
         executable: exe,
@@ -756,6 +760,13 @@ async fn desktop_live_control_during_secure_input_blocks_agents_and_yields_to_lo
     )
     .await
     .expect("press_key");
+    {
+        let inner = engine.inner.lock().await;
+        let bound = &inner.bound[&(tid.clone(), "win-a".to_owned())];
+        let key = Map::from_iter([("key".to_owned(), json!("a"))]);
+        let stale = inner.foreign.check(&tid, bound, "press_key", &key);
+        assert!(stale.is_err(), "the person changed what the agent had seen");
+    }
     assert!(
         !engine.pause().is_paused(),
         "phone live-view input must not self-pause ScreenPause"

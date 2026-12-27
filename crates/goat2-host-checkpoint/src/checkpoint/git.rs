@@ -15,6 +15,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_command, find_for_work, log_refusal, never_ran,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
@@ -112,6 +116,8 @@ pub struct Git {
     timeout: Duration,
     /// Asks the folder's own git, never a private checkpoint git folder (shadow.rs).
     real_only: bool,
+    /// Folders of the data folder that git behind the Vault fence sees besides that private one.
+    private_folders: Vec<PathBuf>,
 }
 
 /// A finished git call.
@@ -185,7 +191,14 @@ impl Git {
             allow_nonzero: false,
             timeout: DEFAULT_TIMEOUT,
             real_only: false,
+            private_folders: Vec::new(),
         }
+    }
+
+    /// Let git see `folder`, which the Vault fence hides from everything else. Without a fence this changes nothing.
+    pub fn private_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.private_folders.push(folder.into());
+        self
     }
 
     /// Runs against the folder's own repository even when a private checkpoint git folder is attached to it.
@@ -246,39 +259,14 @@ impl Git {
         "git".to_owned()
     }
 
-    pub async fn run(self) -> Result<GitOutput, GitError> {
-        self.run_with(None).await
-    }
-
-    /// Stream stdout to `on_chunk` instead of keeping it (v1 `onStdoutChunk`); `on_chunk` returns
-    /// false to stop git early (the result is then marked truncated).
-    pub async fn scan(self, on_chunk: &mut ChunkFn<'_>) -> Result<GitOutput, GitError> {
-        self.run_with(Some(on_chunk)).await
-    }
-
-    async fn run_with(self, mut on_chunk: Option<&mut ChunkFn<'_>>) -> Result<GitOutput, GitError> {
-        let command = self.command_name();
-        #[cfg(test)]
-        super::git_probe::starting(&self.cwd, &self.args).await;
-        let _permit = permits().acquire().await.ok();
-        let mut cmd = Command::new("git");
-        cmd.args(&self.args)
-            .current_dir(&self.cwd)
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+    /// What a plain start and one behind the Vault fence have in common. `private` is the work folder with a private git folder.
+    fn configure(&self, cmd: &mut std::process::Command, private: Option<&(PathBuf, PathBuf)>) {
+        cmd.args(&self.args).current_dir(&self.cwd);
         for key in REPOSITORY_SELECTORS {
             cmd.env_remove(key);
         }
         // #5909: a folder that is no repository is checkpointed through its private git folder.
-        if !self.real_only
-            && let Some((root, git_dir)) = super::shadow::lookup(&self.cwd)
-        {
+        if let Some((root, git_dir)) = private {
             cmd.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", root);
         }
         // Without optional locks a read never rewrites the person's index just to refresh it. The
@@ -302,18 +290,73 @@ impl Git {
             "GIT_CONFIG_COUNT",
             (inherited + SERVER_GIT_CONFIG.len()).to_string(),
         );
-        #[cfg(unix)]
-        {
-            // Own process group so timeout/truncation/cancellation reaps helper descendants too.
-            cmd.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            // CREATE_NO_WINDOW: no console window per git call.
-            cmd.creation_flags(0x0800_0000);
-        }
-        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd, true);
+    }
+
+    pub async fn run(self) -> Result<GitOutput, GitError> {
+        self.run_with(None).await
+    }
+
+    /// Stream stdout to `on_chunk` instead of keeping it (v1 `onStdoutChunk`); `on_chunk` returns
+    /// false to stop git early (the result is then marked truncated).
+    pub async fn scan(self, on_chunk: &mut ChunkFn<'_>) -> Result<GitOutput, GitError> {
+        self.run_with(Some(on_chunk)).await
+    }
+
+    async fn run_with(self, mut on_chunk: Option<&mut ChunkFn<'_>>) -> Result<GitOutput, GitError> {
+        let command = self.command_name();
+        #[cfg(test)]
+        super::git_probe::starting(&self.cwd, &self.args).await;
+        let private = if self.real_only {
+            None
+        } else {
+            super::shadow::lookup(&self.cwd)
+        };
+        let configure = |cmd: &mut std::process::Command| self.configure(cmd, private.as_ref());
+        // Filters of a repository run with git, so with a Vault fence git always starts behind it.
+        let own: Vec<&Path> = (self.private_folders.iter())
+            .chain(private.iter().map(|(_, git_dir)| git_dir))
+            .map(PathBuf::as_path)
+            .collect();
+        let refused = |error: std::io::Error| {
+            log_refusal("git", &error);
+            GitError::Spawn(error)
+        };
+        let found = find_for_work(Path::new("git"), &self.cwd, &own)
+            .await
+            .map_err(refused)?;
+        let is_fenced = found.fence.is_some();
+        // Only now, because the search can wait for an install.
+        let _permit = permits().acquire().await.ok();
+        // Windows: git and all it starts share a job, which ends with this call unless git exits
+        // by itself (git on PATH there is a wrapper around the real one).
+        let (mut child, tree) = match found.fence {
+            Some(request) => {
+                let fenced = fenced_command(request, &found.path, self.stdin.is_some(), configure);
+                let child = fenced.spawn().map_err(refused)?.confirm().await;
+                (child.map_err(refused)?, ProcessTree::default())
+            }
+            None => {
+                let mut cmd = std::process::Command::new(&found.path);
+                goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
+                configure(&mut cmd);
+                let mut cmd = Command::from(cmd);
+                cmd.stdin(if self.stdin.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+                #[cfg(unix)]
+                {
+                    // Own process group so timeout/truncation/cancellation reaps helper descendants too.
+                    cmd.process_group(0);
+                }
+                ProcessTree::spawn(&mut cmd, |cmd| cmd.spawn()).map_err(GitError::Spawn)?
+            }
+        };
         let mut group = goat2_engine_api::GroupGuard::new(child.id());
         let stdin = child.stdin.take();
         let not_piped =
@@ -381,12 +424,14 @@ impl Git {
             Ok(result) => result?,
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
         };
         if truncated {
             group.kill_now();
+            tree.close();
             let _ = child.kill().await;
             if self.overflow == Overflow::Error {
                 return Err(GitError::OutputTooLarge {
@@ -399,10 +444,12 @@ impl Git {
             Ok(status) => {
                 let status = status?;
                 group.disarm();
+                tree.release();
                 status
             }
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
@@ -421,6 +468,9 @@ impl Git {
             std::mem::take(&mut *collected)
         };
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
+        if !truncated && never_ran(is_fenced, status.code()) {
+            return Err(GitError::Spawn(std::io::Error::other(NEVER_RAN)));
+        }
         // A truncated read killed git: its exit status says nothing about the command.
         let code = if truncated {
             0
@@ -472,6 +522,28 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dropping a call ends the git the wrapper on PATH started, and everything below it.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_call_leaves_no_git_running() {
+        let held = goat2_host_testkit::held_git::HeldGit::waiting();
+        let call = tokio::spawn(Git::new(held.dir(), held.args()).run());
+        let pid = held.started();
+        call.abort();
+        let _ = call.await;
+        assert!(held.ends(pid), "git's process outlived the dropped call");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_git_leaves_running_goes_on_after_a_normal_exit() {
+        let held = goat2_host_testkit::held_git::HeldGit::leaving(false);
+        let out = Git::new(held.dir(), held.args()).run().await.unwrap();
+        assert_eq!(out.code, 0);
+        let pid = held.started();
+        assert!(!held.ends(pid), "a normal exit ended what git left running");
+    }
 
     #[test]
     fn server_git_config_contains_hook_and_fsmonitor_hardening() {

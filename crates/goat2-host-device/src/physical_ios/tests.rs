@@ -37,6 +37,8 @@ fn unreachable_usbmuxd_names_the_linux_step_and_keeps_the_503_contract() {
     }
 }
 
+#[path = "agent_apps_tests.rs"]
+mod agent_apps_tests;
 #[path = "contention_tests.rs"]
 mod contention_tests;
 
@@ -88,6 +90,8 @@ struct FakeState {
     input_orientations: Vec<Orientation>,
     stop_media_delay: Duration,
     stop_media_error: Option<PhysicalIosError>,
+    revoke_error: Option<PhysicalIosError>,
+    close_tunnel_error: Option<PhysicalIosError>,
     next_obs_counter: u32,
     apps: Vec<InstalledAppInfo>,
     stream_ws_url: String,
@@ -155,6 +159,7 @@ impl Default for FakeState {
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             calls: Vec::new(),
             keep_awake_calls: Vec::new(),
@@ -162,6 +167,8 @@ impl Default for FakeState {
             input_orientations: Vec::new(),
             stop_media_delay: Duration::ZERO,
             stop_media_error: None,
+            revoke_error: None,
+            close_tunnel_error: None,
             next_obs_counter: 0,
             apps: vec![
                 InstalledAppInfo {
@@ -202,12 +209,12 @@ impl Default for FakeState {
     }
 }
 
-struct FakePhysicalIosBackend {
+pub(super) struct FakePhysicalIosBackend {
     state: StdMutex<FakeState>,
 }
 
 impl FakePhysicalIosBackend {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: StdMutex::new(FakeState::default()),
         })
@@ -483,15 +490,12 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::RevokeControl {
-                udid: udid.into(),
-                epoch,
-            });
-        Ok(())
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::RevokeControl {
+            udid: udid.into(),
+            epoch,
+        });
+        s.revoke_error.clone().map_or(Ok(()), Err)
     }
 
     async fn ax_elements(&self, _udid: &str) -> Result<Value, PhysicalIosError> {
@@ -529,12 +533,9 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
     }
 
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(BackendCall::CloseTunnel(udid.into()));
-        Ok(())
+        let mut s = self.state.lock().unwrap();
+        s.calls.push(BackendCall::CloseTunnel(udid.into()));
+        s.close_tunnel_error.clone().map_or(Ok(()), Err)
     }
 
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
@@ -592,6 +593,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url,
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 
@@ -600,15 +602,16 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url: format!("ws://127.0.0.1:1/devices/{udid}/input"),
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 }
 
-const UDID: &str = "00008140-001A2B3C4D5E6F7A";
-const OP_TOKEN: &str = "operator-ui-bearer-token-32bytes";
-const AGENT_TOKEN: &str = "agent-mcp-bearer-token-distinct0";
+pub(super) const UDID: &str = "00008140-001A2B3C4D5E6F7A";
+pub(super) const OP_TOKEN: &str = "operator-ui-bearer-token-32bytes";
+pub(super) const AGENT_TOKEN: &str = "agent-mcp-bearer-token-distinct0";
 
-async fn spawn_test_app(
+pub(super) async fn spawn_test_app(
     backend: Arc<dyn PhysicalIosBackend>,
 ) -> (
     String,
@@ -643,7 +646,7 @@ async fn spawn_test_app(
     )
 }
 
-fn test_http() -> reqwest::Client {
+pub(super) fn test_http() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
@@ -670,13 +673,22 @@ fn device_class_scale_ios_version_and_lan_wifi_host_rules() {
         (2.0, false)
     );
 
-    // R5 iOS >= 27.0 live video gate
-    assert!(ensure_live_video_ios_version("27.0").is_ok());
-    assert!(ensure_live_video_ios_version("27.2.1").is_ok());
-    assert_eq!(
-        ensure_live_video_ios_version("26.4"),
-        Err(PhysicalIosError::UnsupportedIosVersion)
-    );
+    // Discovery reports the version with or without the OS name.
+    for (raw, major) in [
+        ("18.6.2", Some(18)),
+        ("iOS 18.6.2", Some(18)),
+        ("iPadOS 18.6.2", Some(18)),
+        (" ios 26.1 ", Some(26)),
+        ("iOS 27.0", Some(27)),
+        ("27", Some(27)),
+        ("", None),
+        ("iOS", None),
+        ("iOS x.1", None),
+        ("18..6", None),
+        ("Android 15", None),
+    ] {
+        assert_eq!(parse_ios_major_version(raw), major, "{raw:?}");
+    }
 
     // LAN Ethernet wifi_host allowed; Tailscale CGNAT & public VPN/remote blocked
     assert!(validate_lan_wifi_host("192.168.1.42").is_ok());
@@ -818,6 +830,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service
@@ -834,6 +847,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert!(
         service
@@ -849,6 +863,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: true,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service
@@ -880,6 +895,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert!(
         service
@@ -919,6 +935,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     for blocked in [
         "com.apple.Passbook",
@@ -983,6 +1000,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: true,
+        observed_bundle_ids: vec![],
     });
     let act_res = service
         .execute_action(
@@ -1147,7 +1165,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         PhysicalIosError::ControlLockHeld
     );
     // Disabling control mode revokes control lock + signals revocations + releases HID
-    let rev_rx = service.subscribe_revocations();
+    let rev_rx = service.subscribe_device_revocations(UDID);
     service.set_control_mode(UDID, false).await.unwrap();
     assert!(rev_rx.has_changed().unwrap());
     assert!(
@@ -1625,6 +1643,23 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
         .unwrap_err();
     assert_eq!(toss_err, PhysicalIosError::BlockedBundle);
 
+    // The person's own list reaches the bridge: an allowed app passes this gate, an added one does not.
+    backend.set_protected_apps(goat2_contracts::PhoneProtectedApps {
+        added: ["com.example.diary".to_owned()].into(),
+        excluded: ["com.vivarepublica.cash".to_owned()].into(),
+    });
+    let excluded_err = backend
+        .launch_app(UDID, "com.vivarepublica.cash", 0)
+        .await
+        .unwrap_err();
+    assert_ne!(excluded_err, PhysicalIosError::BlockedBundle);
+    backend.set_block_sensitive_apps(false);
+    let added_err = backend
+        .launch_app(UDID, "com.example.Diary", 0)
+        .await
+        .unwrap_err();
+    assert_eq!(added_err, PhysicalIosError::BlockedBundle);
+
     // Revoke epoch 5 on the running sidecar -> older epoch 2 input is rejected immediately!
     backend.revoke_control(UDID, 5).await.unwrap();
     let revoked_err = backend
@@ -1642,7 +1677,7 @@ async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
     backend.stop_sidecar().await.unwrap();
 }
 
-async fn find_python310_for_test() -> Option<&'static str> {
+pub(super) async fn find_python310_for_test() -> Option<&'static str> {
     for candidate in ["python3", "python"] {
         let mut cmd = tokio::process::Command::new(candidate);
         cmd.args([
@@ -1686,8 +1721,11 @@ import ast
 import asyncio
 import contextlib
 import importlib.util
+import pathlib
+import plistlib
 import struct
 import sys
+import tempfile
 import types
 
 script_path = sys.argv[1]
@@ -1711,7 +1749,8 @@ def install_fake_pmd3(async_mode: bool):
         del sys.modules[key]
 
     events = []
-    state = {"lockstate": {"deviceLocked": False}, "pb_fail": False, "stream_9022": False}
+    record_dir = tempfile.TemporaryDirectory()
+    state = {"lockstate": {"deviceLocked": False}, "pb_fail": False, "stream_9022": False, "records": record_dir}
     udid = "00008140-001A2B3C4D5E6F7A"
 
     class FakeMux:
@@ -1835,6 +1874,18 @@ def install_fake_pmd3(async_mode: bool):
     class FakeRemotePairingLockdownService:
         def __init__(self, ld):
             self.ld = ld
+            self.ed25519_private_key = b"0" * 32
+
+        pair_record_path = pathlib.Path(record_dir.name) / f"remote_{udid}.plist"
+
+        def save_pair_record(self):
+            self.pair_record_path.write_bytes(plistlib.dumps({"private_key": self.ed25519_private_key}))
+
+        async def _send_receive_pairing_data(self, data):
+            raise AssertionError("not reached")
+
+        async def _save_pair_record_on_peer(self):
+            self.ed25519_private_key = b"n" * 32
 
         @classmethod
         async def create(cls, ld):
@@ -1847,7 +1898,12 @@ def install_fake_pmd3(async_mode: bool):
                 class UserDeniedPairingError(Exception):
                     pass
                 raise UserDeniedPairingError()
-            raise FakeRemotePairingCompletedError("already paired")
+            if self.pair_record_path.exists():
+                self.client_cip = object()
+                return
+            assert autopair
+            await self._save_pair_record_on_peer()
+            raise FakeRemotePairingCompletedError("paired")
 
         async def close(self):
             events.append(("rp_lockdown_close", self.ld.serial))
@@ -2288,7 +2344,8 @@ async def exercise(async_mode: bool):
     assert all(not e[2] for e in events if e[0] == "create_using_usbmux")
     paired = await adapter.pair_wifi(udid, wifi_host="192.168.1.42")
     assert paired["paired"] is True, paired
-    assert ("create_using_usbmux", udid, True) in events
+    # The phone trusts this computer already: nothing asks for it again.
+    assert all(not e[2] for e in events if e[0] == "create_using_usbmux"), events
     state["deny_pairing"] = True
     try:
         await adapter.pair_wifi(udid, wifi_host="192.168.1.43")
@@ -2622,20 +2679,30 @@ print("OK")
 
 #[tokio::test]
 async fn bridge_script_stream_disconnect_multi_viewer_and_rtcp_unittest() {
+    python_unittest("test_bridge_script_stream.py").await;
+}
+
+#[tokio::test]
+async fn bridge_script_pairing_records_and_tailnet_unittest() {
+    python_unittest("test_bridge_script_pairing.py").await;
+}
+
+async fn python_unittest(name: &str) {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
     let test_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/physical_ios/test_bridge_script_stream.py");
+        .join("src/physical_ios")
+        .join(name);
     let mut cmd = tokio::process::Command::new(python);
     cmd.args(["-B", test_path.to_str().unwrap(), "-v"])
         .stdin(std::process::Stdio::null());
     let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
         .await
-        .expect("run python stream hardening unittest");
+        .expect("run python unittest");
     assert!(
         output.status.success(),
-        "test_bridge_script_stream.py failed:\nstdout:\n{}\nstderr:\n{}",
+        "{name} failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
@@ -2878,7 +2945,7 @@ fn sidecar_normalizes_dom_special_keys_modifiers_buttons_and_stream_formats() {
 }
 
 #[tokio::test]
-async fn untrusted_device_stream_reports_pairing_before_version_check() {
+async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused_by_version() {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
@@ -2915,7 +2982,10 @@ async fn untrusted_device_stream_reports_pairing_before_version_check() {
     backend.stop_sidecar().await.unwrap();
     assert_eq!(devices.len(), 2);
     assert_eq!(untrusted, Some(PhysicalIosError::PairingRequired));
-    assert_eq!(older, Some(PhysicalIosError::UnsupportedIosVersion));
+    assert_eq!(
+        older, None,
+        "the iOS version alone never refuses live video"
+    );
 }
 
 #[tokio::test]
@@ -3501,6 +3571,7 @@ async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let locked_err = service
         .send_live_touch_at_epoch(
@@ -3791,6 +3862,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_locked = service
         .send_live_touch_at_epoch(
@@ -3817,6 +3889,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: false,
         incoming_call_detected: true,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_call = service
         .send_live_touch_at_epoch(
@@ -3843,6 +3916,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_blocked = service
         .send_live_touch_at_epoch(
@@ -4261,6 +4335,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: true,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::DeviceLocked,
         ),
@@ -4271,6 +4346,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: false,
                 incoming_call_detected: true,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::IncomingCallActive,
         ),
@@ -4281,6 +4357,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::BlockedBundle,
         ),
@@ -4325,6 +4402,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service
@@ -4433,3 +4511,6 @@ fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
         None
     );
 }
+
+#[path = "device_presence_tests.rs"]
+mod device_presence_tests;

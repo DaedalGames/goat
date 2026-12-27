@@ -20,6 +20,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { useAssetUrlState } from "../assets/assetUrls.ts";
 import { buildNativeAppIconRef } from "../assets/NativeAppLogo.tsx";
+import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -28,6 +29,7 @@ import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, Sc
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
+import { shownCardTarget } from "./shownCardTarget.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
@@ -71,6 +73,8 @@ export interface PreviewCard {
   readonly deviceHostId?: string;
   readonly devicePlatform?: "ios" | "android";
   readonly devicePhysical?: boolean;
+  /** Device cards: the device is gone from its host, so a stopped card fades. */
+  readonly ended?: true;
   /** The run whose screen_run call shows this target; an app card draws only that run's cursor. */
   readonly runId?: string;
   /** What the agent said it needs from a person while waiting on a handoff request. */
@@ -259,8 +263,18 @@ interface CardsProps {
  * :550-563 @916b5ccc1b2); when a hosted browser tab cannot be shown, its fallback is a globe, not an unverified screenshot. A card
  * remains visible regardless of who controls the page; private capture events still mask pixels.
  */
-/** Grace period before an unpinned stopped desktop card whose app/window closed auto-dismisses (UI-P2). */
+/** Grace period before an unpinned stopped card whose window, tab or device is gone auto-dismisses (UI-P2). */
 export const WINDOW_GONE_AUTO_DISMISS_MS = 1_500;
+
+/**
+ * Whether a stopped card's surface is gone. A browser card is also "stopped" between two steps of a run while its tab
+ * stays open, so it needs the host's word (windowGone, or the live view stopped) as an app card does.
+ */
+function hasEnded(card: PreviewCard, reason: PreviewFrameNoPicture | undefined, desktopStopped: boolean): boolean {
+  if (card.status !== "stopped") return false;
+  if (card.kind === "device") return card.ended === true;
+  return (card.kind === "desktop" || card.kind === "browser") && !desktopStopped && (reason === "windowGone" || reason === "stopped");
+}
 
 function CardPicture({ card, stopped, hidden = false, large, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly hidden?: boolean | undefined; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
@@ -303,7 +317,7 @@ const FROSTED_BASE =
   "pointer-events-auto absolute flex items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 const FROSTED_HOVER = "hover:bg-accent hover:text-foreground";
 const FROSTED_CIRCLE = `${FROSTED_BASE} ${FROSTED_HOVER} size-6`;
-const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-destructive hover:text-primary-foreground`;
+const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-(--danger-fill) hover:text-(--fg-on-danger)`;
 const FROSTED_PILL = `${FROSTED_BASE} ${FROSTED_HOVER} h-6 gap-1 px-2 text-[length:max(12px,0.75rem)] leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
@@ -317,6 +331,9 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
   const [closedAppCards, setClosedAppCards] = useState<Readonly<Record<string, true>>>({});
   const dismissTimersRef = useRef<Map<string, number>>(new Map());
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
+  const faded = usePreviewSessionStack((state) => threadId ? state.faded[threadId] ?? EMPTY : EMPTY);
+  const fade = usePreviewSessionStack((state) => state.fade);
+  const revive = usePreviewSessionStack((state) => state.revive);
   const dismissCard = (cardId: string) => {
     if (threadId) {
       dismiss(threadId, cardId);
@@ -403,15 +420,13 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   const autoDismissIds = visible
-    .filter((card) => {
-      if (card.kind !== "desktop" || isCardPinned(card.id) || stopped || card.status !== "stopped") return false;
-      const reason = unavailableReasons[card.id];
-      return reason === "windowGone" || reason === "stopped";
-    })
+    .filter((card) => !isCardPinned(card.id) && hasEnded(card, unavailableReasons[card.id], stopped))
     .map((card) => card.id);
   const autoDismissKey = autoDismissIds.join("\0");
-  // oxlint-disable-next-line goat/react-effect-budget -- schedules 1.5s fade auto-dismiss timers for unpinned stopped desktop cards after windowGone (UI-P2)
+  const revivedKey = cards.filter((card) => card.status !== "stopped" && faded.includes(card.id)).map((card) => card.id).join("\0");
+  // oxlint-disable-next-line goat/react-effect-budget -- schedules 1.5s fade auto-dismiss timers for unpinned ended cards (UI-P2) and brings a faded card back once its surface is live again
   useEffect(() => {
+    if (threadId && revivedKey) revive(threadId, revivedKey.split("\0"));
     const active = new Set(autoDismissKey ? autoDismissKey.split("\0") : []);
     const timers = dismissTimersRef.current;
     for (const [id, handle] of timers) {
@@ -425,14 +440,14 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       const handle = window.setTimeout(() => {
         timers.delete(id);
         if (threadId) {
-          dismiss(threadId, id);
+          fade(threadId, id);
         } else {
           setLocalHidden((prev) => (prev.includes(id) ? prev : [...prev, id]));
         }
       }, WINDOW_GONE_AUTO_DISMISS_MS);
       timers.set(id, handle);
     }
-  }, [autoDismissKey, dismiss, threadId]);
+  }, [autoDismissKey, fade, revive, revivedKey, threadId]);
   // oxlint-disable-next-line goat/react-effect-budget -- clears pending auto-dismiss timers on unmount
   useEffect(() => () => {
     for (const handle of dismissTimersRef.current.values()) {
@@ -448,7 +463,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto"
     >
       {visible.map((card) => {
-        const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
+        const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : shownCardTarget(card, t);
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
@@ -641,7 +656,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               <CardTooltip label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")}>
                 <button
                   type="button"
-                  className={`flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 ${isPinned ? "bg-accent text-foreground" : ""}`}
+                  className={`flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 ${isPinned ? "bg-accent text-foreground" : ""}`}
                   aria-label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")}
                   aria-pressed={isPinned}
                   onClick={() => onTogglePin(card)}
@@ -653,7 +668,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                 <CardTooltip label={t("previewSessions.close")}>
                   <button
                     type="button"
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"
+                    className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"
                     aria-label={t("previewSessions.close")}
                     onClick={() => dismissCard(card.id)}
                   >
@@ -719,5 +734,5 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
   const desktopActive = hostDesktopActive ?? (!stopped && combinedCards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? combinedCards.filter((card) => card.threadId === threadId) : combinedCards;
   const dockedHidden = panelOpen || !shown;
-  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} /></PreviewSessionStackSurface>;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} />{threadId ? <FinalScreenshotCard client={client} threadId={threadId} /> : null}</PreviewSessionStackSurface>;
 }

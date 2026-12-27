@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -68,6 +71,7 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.CoveringWindows
+import si.goat.mobile.features.voice.KeepScreenAwake
 import si.goat.mobile.features.voice.VoicePillWindow
 import si.goat.mobile.features.voice.callPillAboveSheet
 import si.goat.mobile.features.voice.rememberCoveringWindows
@@ -88,6 +92,8 @@ fun LiveVoiceCallHost(
     val windows = rememberCoveringWindows(active = current != null || ended != null || notice != null)
     val call = current
     val summary = ended
+    LiveVoiceMediaStage()
+    KeepScreenAwake(rememberLiveVoiceActive(call?.controller))
     if (windows != null && call != null) {
         if (call.expanded) {
             ExpandedCall(call, store, windows, onOpenThread, modifier)
@@ -294,6 +300,11 @@ private fun BackFirst(onBack: () -> Unit) {
 private val PillHeaderClearance = 52.dp
 private val PillComposerClearance = 76.dp
 
+/** Between Mute and End call on the minimized pill, so a tap meant for Mute never hangs up. */
+private val PillMuteEndGap = 12.dp
+internal const val LIVE_CALL_PILL_MUTE_TAG = "live-call-pill-mute"
+internal const val LIVE_CALL_PILL_END_TAG = "live-call-pill-end"
+
 private fun pillSnapshot(snapshot: LiveVoiceV2UiSnapshot): LiveVoiceV2UiSnapshot =
     snapshot.copy(inputLevel = 0f, captions = emptyList())
 
@@ -377,7 +388,7 @@ fun LiveCallPill(
                 }
             }
             if (snapshot.isActive) {
-                IconButton(onClick = onToggleMute, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(GoatTokens.MinTouchTarget).testTag(LIVE_CALL_PILL_MUTE_TAG)) {
                     Icon(
                         if (snapshot.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         if (snapshot.isMuted) strings.unmute else strings.mute,
@@ -385,8 +396,9 @@ fun LiveCallPill(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                Spacer(Modifier.width(PillMuteEndGap))
             }
-            IconButton(onClick = onEnd, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+            IconButton(onClick = onEnd, modifier = Modifier.size(GoatTokens.MinTouchTarget).testTag(LIVE_CALL_PILL_END_TAG)) {
                 Box(Modifier.size(36.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.CallEnd, strings.endCall, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                 }

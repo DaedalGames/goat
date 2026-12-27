@@ -1,24 +1,31 @@
 import SwiftUI
 
-/// Direct `ForEach` feed rows inside `GoatBotChatView.liveScrollFeed`'s `LazyVStack`.
-/// Every row is emitted directly as an independent sibling inside `LazyVStack` (never grouped into
-/// a monolithic nested `VStack`, which iOS 18/26 `LazyVStack` can cull as one giant blank block when
-/// an inner disclosure collapses and shrinks height sharply).
+/// All rows of a chat, for a picture of it.
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
+    let items: ArraySlice<GoatBotChatListItem>
     let width: CGFloat
-    var isFollowingBottom: Bool = true
-    var scrollViewportSpace: String = "goat-bot-scroll-viewport"
+
+    var body: some View {
+        ForEach(items) { GoatBotChatFeedItem(viewModel: viewModel, item: $0, width: width) }
+    }
+}
+
+/// One row of a chat.
+struct GoatBotChatFeedItem: View {
+    let viewModel: GoatBotFullViewModel
+    let item: GoatBotChatListItem
+    let width: CGFloat
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
     var onDisclosureToggle: (() -> Void)? = nil
     /// Show more (true) or Show less on a long reply.
     var onReplyToggle: ((Bool) -> Void)? = nil
 
     var body: some View {
-        ForEach(viewModel.chatListItems) { item in
-            feedItemView(item)
-        }
-        .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+        feedItemView(item)
+            .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+            .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
+            .goatBotChatLinks(viewModel)
     }
 
     @ViewBuilder
@@ -31,34 +38,38 @@ struct GoatBotChatFeedRows: View {
             GoatBotUnreadDividerView(count: count)
                 .id(item.id)
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(scrollViewportSpace))
+                    proxy.frame(in: .named(GoatBotChatView.scrollViewportSpace))
                 } action: { frame in
                     onDividerFrameChange?(frame)
                 }
                 .onDisappear {
                     onDividerFrameChange?(nil)
                 }
-        case .row(let row, let position):
-            let gap = row.kind == .bot && (position == .middle || position == .last)
-                ? max(position.rowGap, 8)
-                : position.rowGap
+        case .workResults(let rows, let position):
             VStack(alignment: .leading, spacing: 4) {
-                if row.kind == .bot, let mark = viewModel.visibleActivityMarkBeforeRow(row.id) {
-                    let key: String = {
-                        if case .steps(let line) = mark { return line.key }
-                        return ""
-                    }()
-                    GoatBotStepsMarkView(
-                        mark: mark,
-                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                        onToggle: { viewModel.toggleActivityLine($0) },
-                        onWillToggleDisclosure: onDisclosureToggle
-                    )
-                }
-                rowView(row, position)
+                ForEach(rows) { stepsMark(before: $0.id) }
+                GoatBotWorkResultsView(rows: rows, viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
             }
-            .padding(.top, gap)
+            .padding(.top, position.rowGap)
             .id(item.id)
+        case .row(let row, let position):
+            VStack(alignment: .leading, spacing: 4) {
+                if row.kind == .bot { stepsMark(before: row.id) }
+                rowView(row, position).modifier(GoatQuoteTintModifier(reveal: viewModel.quoteReveal, rowID: row.id))
+            }
+            .padding(.top, row.gap(at: position))
+            .id(item.id)
+        }
+    }
+
+    @ViewBuilder
+    private func stepsMark(before rowID: String) -> some View {
+        if let mark = viewModel.visibleActivityMarkBeforeRow(rowID) {
+            let key = if case .steps(let line) = mark { line.key } else { "" }
+            GoatBotStepsMarkView(
+                mark: mark, isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                onToggle: { viewModel.toggleActivityLine($0) }, onWillToggleDisclosure: onDisclosureToggle
+            )
         }
     }
 
@@ -67,6 +78,12 @@ struct GoatBotChatFeedRows: View {
         switch row.kind {
         case .sessionCleared:
             SessionClearedDividerView(entryID: row.id)
+        case .historyGap:
+            GoatBotHistoryGapView()
+        case .workResult:
+            GoatBotWorkResultsView(rows: [row], viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
+        case .peer(let update):
+            GoatBotPeerUpdateRowView(row: row, update: update, viewModel: viewModel)
         case .bot:
             GoatBotBotReplyView(
                 row: row,
@@ -75,17 +92,14 @@ struct GoatBotChatFeedRows: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
+                showsMenu: viewModel.replyFooters.bubbles.contains(row.id),
                 onReplyToggle: onReplyToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
         case .artifact(let artifact):
-            VStack(alignment: .leading, spacing: 6) {
-                GoatBotArtifactRowView(artifact: artifact) { viewModel.openArtifact(artifact) }
-                if position.showsTime {
-                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
-                }
-            }
+            GoatBotArtifactCard(artifact: artifact, viewModel: viewModel)
+                .modifier(GoatBotCardFooterModifier(row: row, position: position, viewModel: viewModel))
         case .htmlRender(let page):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotHtmlRenderRowView(viewModel: viewModel, rowID: row.id, page: page)
@@ -96,6 +110,7 @@ struct GoatBotChatFeedRows: View {
         case .proposal(let proposal):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotProposalCardView(
+                    instructionsExpanded: viewModel.isDetailOpen(proposal.proposalID),
                     proposal: proposal,
                     effectiveStatus: viewModel.effectiveProposalStatus(proposal),
                     isExpired: viewModel.isProposalExpired(proposal),
@@ -114,28 +129,6 @@ struct GoatBotChatFeedRows: View {
                 }
             }
         }
-    }
-}
-
-/// Feed body wrapper used by eager `staticLayout` headless `ImageRenderer` snapshots.
-struct GoatBotChatFeedContent: View {
-    let viewModel: GoatBotFullViewModel
-    let width: CGFloat
-    var isLazy: Bool = true
-
-    var body: some View {
-        Group {
-            if isLazy {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
-                }
-            }
-        }
-        .padding(.horizontal, GoatBotFullMetrics.feedGutter)
     }
 }
 
@@ -159,6 +152,7 @@ struct GoatBotAssistantBubbleCard<Content: View>: View {
         content()
             .padding(GoatBotFullMetrics.botBubblePadding)
             .frame(maxWidth: isWide ? .infinity : maxCardWidth, alignment: .leading)
+            .background { GoatBotBubbleMenuArea() }
             .background(colors.fill, in: shape)
             .overlay(shape.strokeBorder(colors.border, lineWidth: GoatTokens.Layout.hairlineWidth))
     }
@@ -173,6 +167,8 @@ struct GoatBotBotReplyView: View {
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
+    /// Only the last bubble of a group has the ellipsis under it.
+    var showsMenu = true
     var onReplyToggle: ((Bool) -> Void)? = nil
 
     private var prefersFullWidth: Bool {
@@ -186,6 +182,7 @@ struct GoatBotBotReplyView: View {
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         VStack(alignment: .leading, spacing: 5) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
@@ -205,53 +202,54 @@ struct GoatBotBotReplyView: View {
                 .padding(.leading, 8)
             }
             content
-            if position.showsTime {
-                GoatBotTimeCaption(date: row.createdAt, clock: clock)
-                    .padding(.leading, 8)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    @ViewBuilder
+    private var time: some View {
+        if position.showsTime {
+            GoatBotTimeCaption(date: row.createdAt, clock: clock)
+                .padding(.leading, 8)
+        }
+    }
+
+    private var ink: GoatHexColor? { row.isFailure ? palette.danger : nil }
 
     static func visualReplyActionText(rowText: String) -> String {
         rowText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The words the actions of a reply work on.
+    static func actionText(of row: GoatBotChatRow, in viewModel: GoatBotFullViewModel) -> String {
+        viewModel.cardReplies[row.id] == nil ? row.text : visualReplyActionText(rowText: row.text)
+    }
+
     @ViewBuilder
     private var content: some View {
-        let ink = row.isFailure ? palette.danger.color : palette.foreground.color
         if let parts = viewModel.cardReplies[row.id] {
-            // Keep inner card controls independently tappable while long-press exposes Copy / Select text / Share.
             let actionText = Self.visualReplyActionText(rowText: row.text)
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
                 text: actionText,
                 isStreaming: row.isStreaming,
-                canQuote: viewModel.chatCanSend
+                canQuote: viewModel.canQuoteReply
             )
-            GoatBotAssistantBubbleCard(
-                position: position,
-                isFailure: row.isFailure,
-                isWide: true,
-                containerWidth: maxWidth
-            ) {
+            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
-                    ink: ink,
                     host: viewModel.genUiActions,
-                    isFailure: row.isFailure,
+                    ink: ink,
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
                 .id(viewModel.generation)
             }
-            .goatBotMessageActions(actionText, actions: botActions) { action in
-                if action == .quoteReply { viewModel.quoteReply(text: actionText) }
-            }
+            .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
                 text: row.text,
                 isStreaming: row.isStreaming,
-                canQuote: viewModel.chatCanSend
+                canQuote: viewModel.canQuoteReply
             )
             GoatBotAssistantBubbleCard(
                 position: position,
@@ -261,18 +259,23 @@ struct GoatBotBotReplyView: View {
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     GoatBotCollapsibleBubbleContainer(
-                        rowID: row.id,
+                        isExpanded: viewModel.isDetailOpen(row.id),
                         text: row.text,
                         isStreaming: row.isStreaming,
                         surfaceFill: colors.fill,
                         onWillToggleDisclosure: onReplyToggle
                     ) {
                         // The words carry the label, so the buttons under them keep their own.
-                        prose(ink: ink)
+                        prose
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(
-                                row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
+                                row.isFailure
+                                    ? BotL10n.failedReply(InlineMarkScanner.strip(row.text), GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                                    : InlineMarkScanner.strip(row.text)
                             )
+                    }
+                    if let detail = row.failureDetail {
+                        GoatBotFailureDetailView(rowID: row.id, detail: detail, viewModel: viewModel, onWillToggleDisclosure: { onReplyToggle?(true) })
                     }
                     if !row.options.isEmpty {
                         GoatBotInlineQuestionOptionsView(
@@ -284,126 +287,29 @@ struct GoatBotBotReplyView: View {
                     }
                 }
             }
-            .goatBotMessageActions(row.text, actions: botActions) { action in
-                if action == .quoteReply { viewModel.quoteReply(text: row.text) }
-            }
+            .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         }
     }
 
     @ViewBuilder
-    private func prose(ink: Color) -> some View {
-        if row.isFailure {
-            let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
-            if !blocks.isEmpty {
-                GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
-            } else {
-                Text(ThreadInlineMarkdownRenderer.attributedString(
-                    for: row.text,
-                    palette: palette,
-                    baseFont: .callout,
-                    baseColor: ink
-                ))
-                .lineSpacing(7)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        } else if case let document = GoatBotReplyDocument.document(row.text, isStreaming: row.isStreaming), !document.blocks.isEmpty {
+    private var prose: some View {
+        if case let document = GoatBotReplyDocument.document(row.text, isStreaming: row.isStreaming), !document.blocks.isEmpty {
             ThreadMarkdownRendererView(
                 parsedDocument: document,
                 insideBorderedSurface: true,
                 onOpenThreadReference: { viewModel.navigation.openThread($0) }
             )
+            .environment(\.threadProseInk, ink)
         } else {
             Text(ThreadInlineMarkdownRenderer.attributedString(
                 for: row.text,
                 palette: palette,
                 baseFont: .callout,
-                baseColor: ink
+                baseColor: (ink ?? palette.foreground).color
             ))
             .lineSpacing(7)
             .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-/// Block markdown of a finished reply (heading, paragraph, code with Copy, bullets, quote), parsed once per row.
-struct GoatBotMarkdownBlocksView: View {
-    @Environment(\.goatPalette) private var palette
-    let blocks: [MarkdownBlock]
-    let ink: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    let headingFont: Font = level == 1 ? .title3.weight(.semibold) : .headline
-                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: headingFont, baseColor: ink))
-                        .font(headingFont)
-                        .foregroundStyle(ink)
-                case .paragraph(_, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
-                        .font(.callout)
-                        .lineSpacing(7)
-                        .foregroundStyle(ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                case .codeBlock(_, _, let code):
-                    GoatBotCodeBlockView(code: code)
-                case .bulletList(_, let items):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("•").foregroundStyle(palette.foregroundMuted.color)
-                                Text(goatBotInlineMarkdown(item, palette: palette, baseFont: .callout, baseColor: ink))
-                                    .foregroundStyle(ink)
-                            }
-                            .font(.callout)
-                        }
-                    }
-                case .blockquote(_, let text):
-                    Text(goatBotInlineMarkdown(
-                        text,
-                        palette: palette,
-                        baseFont: .callout.italic(),
-                        baseColor: palette.foregroundMuted.color
-                    ))
-                        .font(.callout)
-                        .italic()
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(.leading, 12)
-                case .orderedList(_, let startIndex, let items):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
-                            listRow(marker: "\(startIndex + offset).", text: item, indentLevel: 0)
-                        }
-                    }
-                case .nestedBulletList(_, let items):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            listRow(marker: item.indentLevel % 2 == 0 ? "•" : "◦", text: item.text, indentLevel: item.indentLevel)
-                        }
-                    }
-                case .nestedOrderedList(_, let items):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            listRow(marker: "\(item.number).", text: item.text, indentLevel: item.indentLevel)
-                        }
-                    }
-                case .table, .details, .mathBlock, .horizontalRule:
-                    // Same bounded table, details, math, and rule as the thread feed; the bot reply uses the one markdown parser.
-                    ThreadMarkdownRendererView(blocks: [block])
-                }
-            }
-        }
-    }
-
-    private func listRow(marker: String, text: String, indentLevel: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(marker).foregroundStyle(palette.foregroundMuted.color)
-            Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
-                .foregroundStyle(ink)
-        }
-        .font(.callout)
-        .padding(.leading, CGFloat(min(indentLevel, 4)) * 14)
     }
 }
 
@@ -468,24 +374,26 @@ struct GoatBotUserBubbleView: View {
         GoatBotMessageActionsResolver.actionsForUserMessage(
             row: row,
             canRetry: viewModel.chatCanSend,
-            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
-            canQuote: viewModel.chatCanSend,
+            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(row),
+            canQuote: viewModel.canQuoteReply,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
         )
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         let colors = GoatBotPersonMessageColors(palette: palette)
         let userActions = Self.actions(for: row, viewModel: viewModel)
         VStack(alignment: .trailing, spacing: 4) {
+            // The time and how the message was delivered stand in the footer beside the ellipsis menu.
             if row.showsText {
                 if !row.attachments.isEmpty { sentAttachments }
                 withActions(bubble(colors), userActions)
             } else {
+                if row.quotedText.quote != nil { bubble(colors) }
                 withActions(sentAttachments, userActions)
             }
-            caption
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -496,33 +404,37 @@ struct GoatBotUserBubbleView: View {
     }
 
     private func bubble(_ colors: GoatBotPersonMessageColors) -> some View {
-        Text(GoatBotUserText.attributed(row.displayText))
-            .font(.callout)
-            .lineSpacing(5)
-            .foregroundStyle(colors.ink)
+        VStack(alignment: .leading, spacing: 8) {
+            if let quote = row.quotedText.quote {
+                GoatSentQuoteView(quote: quote, ink: colors.inkHex, fill: colors.fillHex) { viewModel.openQuote(quote) }
+                    .tint(colors.ink)
+            }
+            if row.showsText {
+                GoatBotUserWordsView(
+                    text: row.displayText, ink: colors.inkHex,
+                    speaker: BotL10n.youSaid("", at: viewModel.clock.time(row.createdAt), effectiveLocale).trimmingCharacters(in: .whitespaces)
+                )
+            }
+        }
             .padding(GoatBotFullMetrics.userBubblePadding)
             .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
-            .tint(colors.ink)
-            .environment(\.openURL, OpenURLAction { url in
-                let open = ThreadInlineMarkdownRenderer.resolveOpenURL(url) { viewModel.navigation.openThread($0) }
-                if case .handledInternally = open { return .handled }
-                return .discarded
-            })
-            .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 
     private func withActions(_ message: some View, _ userActions: [GoatBotBubbleAction]) -> some View {
-        message.goatBotMessageActions(row.plainText, actions: userActions) { action in
+        message.goatBotMessageActions(
+            row.plainText, of: row.id, actions: userActions, alignment: .trailing, in: viewModel
+        ) { action in
             switch action {
-            case .quoteReply: viewModel.quoteReply(text: row.plainText)
             case .retry: viewModel.retryTriggerAware(rowID: row.id)
             case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
             case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
             case .delete: viewModel.discardTriggerAware(rowID: row.id)
-            case .copy, .selectText, .share: break
+            case .copy, .selectText, .share, .quoteReply, .report: break
             }
+        } caption: {
+            caption
         }
     }
 
@@ -565,7 +477,7 @@ struct GoatBotUserBubbleView: View {
                 if rejection == nil && !waiting {
                     captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
-                if viewModel.canEdit(rowID: row.id) {
+                if viewModel.canEdit(row) {
                     captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
                 captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }

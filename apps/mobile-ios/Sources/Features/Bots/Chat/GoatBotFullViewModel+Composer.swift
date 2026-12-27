@@ -74,8 +74,21 @@ extension GoatBotFullViewModel {
         return label?.isEmpty == false ? label : nil
     }
 
+    /// What the button of the model picker stands for: the account for its mark, and all of it for VoiceOver.
+    var activeModelPhrase: ComposerRailPhrase? {
+        guard let state = activeModelState ?? bot?.modelState else { return nil }
+        let config = state.configuration
+        let model = ComposerModelOption.resolve(
+            in: state.availableModels, modelID: config.modelID, providerInstanceID: config.providerInstanceID, fallbackProviderID: state.providerID
+        )
+        return ComposerRailPhrase(
+            config: config, descriptors: model?.optionDescriptors ?? [], supportsEffort: model?.supportsReasoningEffort ?? true,
+            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? state.providerID, model: model, models: state.availableModels
+        )
+    }
+
     public var canOpenModelPicker: Bool {
-        guard chatCanSend else { return false }
+        guard chatCanSend, !isDemo else { return false }
         if let state = activeModelState ?? bot?.modelState {
             return state.canChange
         }
@@ -166,7 +179,7 @@ extension GoatBotFullViewModel {
     }
 
     public var hasDraft: Bool {
-        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachmentSlotsInUse > 0
     }
 
     /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
@@ -179,8 +192,14 @@ extension GoatBotFullViewModel {
         return true
     }
 
-    /// RN canSubmit: the chat can send and there is a draft (text or attachments).
-    public var canSubmit: Bool { chatCanCompose && hasDraft }
+    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo that is still being copied or made
+    /// smaller belongs to it. A queued message that is being changed keeps its own files, so it needs words and waits for nothing.
+    public var canSubmit: Bool {
+        guard queuedEdit == nil else {
+            return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+    }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -193,7 +212,9 @@ extension GoatBotFullViewModel {
             items += [.photoLibrary, .takePhoto]
             if bot.maxUploadBytes != nil { items.append(.chooseFiles) }
         }
-        if chatCanSend { items += [.newRoutine, .resetSession, .resetBotMemory] }
+        if chatCanSend { items.append(.newRoutine) }
+        // The demo has no session and no memory to reset.
+        if chatCanSend, !isDemo { items += [.resetSession, .resetBotMemory] }
         return items
     }
 
@@ -201,6 +222,8 @@ extension GoatBotFullViewModel {
     public var showsComposerMenuButton: Bool {
         chatCanSend ? !composerMenuItems.isEmpty : bot?.acceptsAttachments == true
     }
+
+    var secretScope: String { "bot-chat:\(chatID ?? "")" }
 
     public func send() { send(followUp: nil) }
 
@@ -211,9 +234,14 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
+        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope),
+              allowsAIData(resume: { $0.send(followUp: followUp) }) else { return }
+        guard enqueueMessage(text, attachments: attachments, quote: composerQuote, followUp: followUp) else { return }
         composerText = ""
+        composerQuote = nil
         attachments = []
+        draftStore?.flush()
+        face.cues.messageSent()
     }
 
     static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
@@ -223,7 +251,7 @@ extension GoatBotFullViewModel {
         default: break
         }
         // The error's own words, before any translation.
-        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.englishDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }
@@ -253,10 +281,13 @@ extension GoatBotFullViewModel {
     /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
     /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
     /// message beyond the baseline count present when the message was enqueued.
+    /// `keepsSent` also holds on to a message the computer has taken, for a page that was put together before that.
     static func reconcileOptimisticRows(
         existing: [GoatBotChatRow],
         incoming: [GoatBotChatRow],
-        baselineCounts: [String: Int] = [:]
+        baselineCounts: [String: Int] = [:],
+        sentAfter: [String: UInt64] = [:],
+        keepsSent: Bool = false
     ) -> [GoatBotChatRow] {
         let localOptimistic = existing.filter { row in
             guard row.kind == .user, row.id.hasPrefix("local-") else { return false }
@@ -264,7 +295,7 @@ extension GoatBotFullViewModel {
             case .sending, .queued, .waitingForConnection, .failed:
                 return true
             case .sent, .delivered, .read:
-                return false
+                return keepsSent
             }
         }
         guard !localOptimistic.isEmpty else { return incoming }
@@ -294,7 +325,10 @@ extension GoatBotFullViewModel {
             }
             let trimmed = matchKey(row)
             let baseline = baselineCounts[row.id] ?? 0
-            let incomingTotal = incomingCountByText[trimmed, default: 0]
+            // An older page can have the same words. Only a line written after the send can be this message.
+            let incomingTotal = sentAfter[row.id].map { sent in
+                incoming.count { $0.kind == .user && ($0.origin.seq ?? .max) > sent && matchKey($0) == trimmed }
+            } ?? incomingCountByText[trimmed, default: 0]
             let alreadyConsumed = consumedNewByText[trimmed, default: 0]
             if !trimmed.isEmpty, incomingTotal > baseline + alreadyConsumed {
                 consumedNewByText[trimmed, default: 0] = alreadyConsumed + 1
@@ -306,64 +340,6 @@ extension GoatBotFullViewModel {
     }
 
     // MARK: - Attachments
-
-    /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
-    public func stageFiles(_ urls: [URL]) {
-        for url in urls {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                stageData(data, fileName: url.lastPathComponent, mimeType: Self.mimeType(for: url), failureTitle: GoatBotChatCopy.attachFailed)
-            } catch {
-                attachmentAlert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: BotL10n.failedToRead(url.lastPathComponent, GoatL10n.activeLocale))
-            }
-        }
-    }
-
-    /// Stages one photo or file the pickers handed over as data. A pick that started before a chat switch
-    /// (expectedGeneration no longer current) is dropped.
-    public func stageData(
-        _ data: Data,
-        fileName: String,
-        mimeType: String,
-        failureTitle: String,
-        expectedGeneration: Int? = nil
-    ) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        guard attachments.count < GoatBotAttachmentLimits.maxCount else {
-            attachmentAlert = GoatBotAlertMessage(
-                title: failureTitle,
-                message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
-            )
-            return
-        }
-        let name = fileName.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : fileName
-        if mimeType.hasPrefix("image/") && data.count > GoatBotAttachmentLimits.maxImageBytes {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: BotL10n.chatImageTooLarge(name, GoatL10n.activeLocale))
-            return
-        }
-        do {
-            let folder = attachmentStagingDirectory
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            // Every bot chat stages into this folder, so a name counted per chat would overwrite another chat's file.
-            let key = UUID().uuidString
-            let safeName = name.replacingOccurrences(of: "/", with: "_")
-            let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
-            try data.write(to: staged, options: .atomic)
-            attachments.append(
-                ComposerAttachmentItem(
-                    id: "att-\(key)",
-                    fileName: safeName,
-                    mimeType: mimeType,
-                    sizeLabel: ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file),
-                    localURI: staged.absoluteString
-                )
-            )
-        } catch {
-            attachmentAlert = GoatBotAlertMessage(title: failureTitle, message: error.localizedDescription)
-        }
-    }
 
     /// RN Remove {name}: the local copy is deleted with the tile.
     public func removeAttachment(id: String) {
@@ -383,8 +359,8 @@ extension GoatBotFullViewModel {
 
     /// A pick that failed before staging (camera unavailable, unreadable photo).
     public func reportAttachmentFailure(title: String, message: String, expectedGeneration: Int? = nil) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        attachmentAlert = GoatBotAlertMessage(title: title, message: message)
+        guard let home = attachmentHome(of: expectedGeneration) else { return }
+        unsentFiles[home.chat].alert = GoatBotAlertMessage(title: title, message: message)
     }
 
     static func mimeType(for url: URL) -> String {
@@ -442,6 +418,12 @@ extension GoatBotFullViewModel {
     // MARK: - Artifacts and chats
 
     public func openArtifact(_ artifact: GoatBotArtifactRef) {
+        // The link's own way finds the computer by the id this phone paired it under.
+        if let host = artifact.host {
+            let query = (artifact.version.map { "version=\($0)&" } ?? "") + "host=" + host
+            if let url = URL(string: "\(GoatArtifactLink.scheme)://v1/\(artifact.artifactID)?\(query)") { openChatLink(url) }
+            return
+        }
         // An artifact without its own machine is the open chat's (RN passes the chat's environmentId,
         // GoatBotNativeFeed.tsx:690-697).
         let owned = artifact.machineID != nil ? artifact : GoatBotArtifactRef(
@@ -466,10 +448,43 @@ extension GoatBotFullViewModel {
             let chat = try await service.openChat(botID: bot.id)
             guard captured == generation else { return }
             chats.append(chat)
-            selectChat(chat.id)
+            pickChat(chat.id)
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
+        }
+    }
+
+    /// Renames the selected chat tab through the host's `rename_thread` operation. The old title remains in the tab list
+    /// until the host accepts the write.
+    @discardableResult
+    public func renameChatTab(_ chatID: String, title: String) async -> Bool {
+        let cleanTitle = GoatBotChatTabRename.normalizedTitle(title)
+        switch GoatBotChatTabRename.validation(for: cleanTitle) {
+        case .empty:
+            banner = GoatBotHomeL10n.chatTabNameEmpty(GoatL10n.activeLocale)
+            return false
+        case .tooLong:
+            banner = GoatBotHomeL10n.chatTabNameTooLong(GoatL10n.activeLocale)
+            return false
+        case .valid:
+            break
+        }
+        guard let bot, let renamer = service as? any GoatBotChatTabRenaming else {
+            banner = GoatBotHomeL10n.chatTabRenameFailed(GoatL10n.sourceText("This computer cannot rename chat tabs."), GoatL10n.activeLocale)
+            return false
+        }
+        let captured = generation
+        do {
+            try await renamer.renameChatTab(botID: bot.id, chatID: chatID, title: cleanTitle)
+            guard captured == generation else { return false }
+            guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return true }
+            chats[index] = GoatBotChat(id: chatID, title: cleanTitle)
+            return true
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return false }
+            banner = GoatBotHomeL10n.chatTabRenameFailed(Self.message(for: error), GoatL10n.activeLocale)
+            return false
         }
     }
 
@@ -492,7 +507,7 @@ extension GoatBotFullViewModel {
             if !chats.contains(where: { $0.id == chat.id }) {
                 chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
             }
-            selectChat(chat.id)
+            pickChat(chat.id)
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
@@ -519,7 +534,10 @@ extension GoatBotFullViewModel {
                 recentlyClosedChats.insert(closed, at: 0)
             }
             chats.removeAll { $0.id == id }
-            if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
+            if chatID == id, let first = chats.first {
+                releaseRequestedChat()
+                switchChat(to: first.id, clearRows: true)
+            }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)

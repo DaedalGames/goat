@@ -58,7 +58,8 @@ pub fn openssh_program(name: &str) -> Result<PathBuf, SshTransportError> {
         windows_openssh_program(windows_system_dir().as_deref(), name)
     }
     #[cfg(not(windows))]
-    Ok(PathBuf::from(name))
+    goat2_engine_api::vault_fence::program::system(name)
+        .map_err(|error| SshTransportError::Io(error.to_string()))
 }
 
 /// The Windows rule: `<system folder>\OpenSSH\<name>.exe` when it is a file, otherwise
@@ -311,6 +312,26 @@ pub(crate) fn apply_auth_env(cmd: &mut Command, auth_mode: &SshAuthMode, args: &
     }
 }
 
+/// Start ssh or scp, already set up. Files that ~/.ssh/config includes can name commands, and agents can write some of them, so
+/// with a Vault fence it runs behind it. It then sees `private_folder`, which other agents do not. GOAT's password prompt does not work there, because it comes from the host.
+pub(crate) async fn start_ssh(
+    cmd: &mut Command,
+    auth_mode: &SshAuthMode,
+    args: &[String],
+    private_folder: Option<&std::path::Path>,
+) -> std::io::Result<tokio::process::Child> {
+    let is_on = goat2_engine_api::vault_fence::installed().is_some();
+    if is_on && should_use_askpass_env(auth_mode, args) {
+        return Err(std::io::Error::other(
+            "GOAT cannot ask for an SSH password while the Vault fence is on. Use a key, or turn the fence off for this step",
+        ));
+    }
+    match private_folder {
+        Some(folder) => goat2_host_kit::fenced_start::spawn_behind_fence_with(cmd, folder).await,
+        None => goat2_host_kit::fenced_start::spawn_behind_fence(cmd).await,
+    }
+}
+
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
 #[async_trait]
 pub trait SshRunner: Send + Sync + 'static {
@@ -359,7 +380,8 @@ impl SshRunner for ProcessSshRunner {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        let child = start_ssh(&mut cmd, &self.auth_mode, &args, None)
+            .await
             .map_err(|e| SshTransportError::Io(format!("failed to start ssh: {e}")))?;
         let out = tokio::time::timeout(timeout, child.wait_with_output())
             .await

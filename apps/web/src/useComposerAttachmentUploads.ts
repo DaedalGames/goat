@@ -20,6 +20,8 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "./desktop/snapShot.ts";
 import { useClient, useHostSelector } from "./host/HostProvider.tsx";
 import { newId } from "./host/client.ts";
+import { hostDraftScope } from "./host/hostIdentity.ts";
+import "./i18n/groups/composerView.ts";
 import { webT } from "./i18n/index.ts";
 import { toastManager } from "./components/ui/toast";
 import {
@@ -172,10 +174,14 @@ export function useComposerAttachmentUploads({
   threadId,
   machine = null,
   draftKey = null,
+  anyThread = false,
 }: {
   threadId: string | null;
   machine?: MachineRef | null | undefined;
   draftKey?: string | null | undefined;
+  /** The message may go to another thread than `threadId` (a bot picked as its recipient): files are minted unbound, as a
+   * new thread's are, and the host binds them to the thread that takes the message. */
+  anyThread?: boolean;
 }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
@@ -190,7 +196,7 @@ export function useComposerAttachmentUploads({
   const available = connected && transport && allowed;
   // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
   // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
-  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null, client.storageScope);
+  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null, hostDraftScope(client));
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
@@ -313,23 +319,23 @@ export function useComposerAttachmentUploads({
             ...(options?.contentHash ? { contentHash: options.contentHash } : {}),
           };
       if (image && !prepare && !imageTypes.has(mimeType)) {
-        entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
+        entry.error = webT("composerView.attachImageType", { name });
       } else if (image && !prepare && file.size > ATTACHMENT_IMAGE_MAX_BYTES) {
-        entry.error = `'${name}' is too large to attach, even after compression.`;
+        entry.error = webT("composerView.attachImageTooLarge", { name });
       } else if (!image && file.size > ATTACHMENT_FILE_MAX_BYTES) {
-        entry.error = `'${name}' exceeds the 50 MB attachment limit.`;
+        entry.error = webT("composerView.attachFileTooLarge", { name });
       } else if (file.size === 0) {
-        entry.error = `'${name}' is empty or could not be read.`;
+        entry.error = webT("composerView.attachEmpty", { name });
       } else if (count >= ATTACHMENTS_PER_INPUT_MAX) {
-        entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
+        entry.error = webT("composerView.attachMaxFiles", { count: ATTACHMENTS_PER_INPUT_MAX });
       } else if (
         imageLike &&
         imageBytes + (prepare ? Math.min(file.size, ATTACHMENT_IMAGE_MAX_BYTES) : file.size) >
           ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX
       ) {
-        entry.error = "Images can total at most 80 MB per message.";
+        entry.error = webT("composerView.attachImagesTotal");
       } else if (!available) {
-        entry.error = "Attachments are unavailable.";
+        entry.error = webT("composerView.attachUnavailable");
       } else {
         count++;
         if (imageLike) {
@@ -348,7 +354,7 @@ export function useComposerAttachmentUploads({
           startAttachmentUpload({
             environmentId: GOAT2_ENVIRONMENT_ID,
             image: entry.attachment,
-            ...uploadTarget(threadId, machine),
+            ...uploadTarget(anyThread ? null : threadId, machine),
           });
         }
       }
@@ -379,8 +385,8 @@ export function useComposerAttachmentUploads({
           preparing: false,
           error:
             result.reason === "unreadable"
-              ? `'${name}' could not be read as an image.`
-              : `'${name}' is too large to attach, even after compression.`,
+              ? webT("composerView.attachUnreadableImage", { name })
+              : webT("composerView.attachImageTooLarge", { name }),
         };
       } else {
         const prepared = result.file;
@@ -402,7 +408,7 @@ export function useComposerAttachmentUploads({
         startAttachmentUpload({
           environmentId: GOAT2_ENVIRONMENT_ID,
           image: attachment,
-          ...uploadTarget(threadId, machine),
+          ...uploadTarget(anyThread ? null : threadId, machine),
         });
       }
       write(latest.map((entry, at) => (at === index ? next : entry)));
@@ -464,7 +470,7 @@ export function useComposerAttachmentUploads({
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
-      ...uploadTarget(threadId, machine),
+      ...uploadTarget(anyThread ? null : threadId, machine),
     });
   };
 

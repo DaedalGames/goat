@@ -105,7 +105,7 @@ async fn clear_storage_in_real_browser() {
     )
     .await;
     assert_eq!(no_dialog["kind"], "refused", "{no_dialog}");
-    assert_eq!(no_dialog["reason"], "unavailable", "{no_dialog}");
+    assert_eq!(no_dialog["reason"], "no_open_dialog", "{no_dialog}");
     let reload = send(&port, &thread, json!({"op":"reload", "tabRef":tab})).await;
     assert_eq!(reload["kind"], "ok", "{reload}");
     let before = send(&port, &thread, json!({"op":"observe", "tabRef":tab})).await;
@@ -327,7 +327,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         thread_key: "thr-dlg".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     {
         let mut st = browser.state.lock().expect("lock");
@@ -389,6 +389,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                 pierced_closed_nodes: HashSet::new(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
+                oopif: Default::default(),
             },
         );
     }
@@ -400,6 +401,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         external_tab_id: Some(77),
         request_id: "req-dlg-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(10),
+        frame: None,
     };
 
     // 1. P0-1 & P1-2: Same-origin dialog with unswept password in path + query/fragment/cookie/seen secrets.
@@ -578,6 +580,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let handle = TabHandle {
         request_id: "req-dlg-2".to_owned(),
         deadline: Instant::now() + Duration::from_secs(30),
+        frame: None,
         ..handle
     };
     let answered_seq = browser

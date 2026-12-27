@@ -129,6 +129,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -229,6 +230,7 @@ fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -330,6 +332,7 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
         });
         let started = goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
             run_id: goat2_contracts::RunId::new("run-1"),
@@ -1025,6 +1028,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
             client_request_id: None,
             request_hash: None,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         let context = "c".repeat(500);
         std::thread::scope(|scope| {

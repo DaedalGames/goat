@@ -2,6 +2,10 @@ import SwiftUI
 
 /// Form sheet (0.75 detent) for editing PR title, description, or comment (`GoatRoute.pullRequestEdit`).
 public struct PullRequestEditView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -15,6 +19,7 @@ public struct PullRequestEditView: View {
     @State private var hasEdited = false
     @State private var isLoading = false
     @State private var isSaving = false
+    @State private var asksToDiscard = false
     @State private var errorMessage: String?
 
     @State private var activeToken: PullRequestMentionDetector.ActiveToken?
@@ -44,9 +49,9 @@ public struct PullRequestEditView: View {
 
     private var headerTitle: String {
         switch params.field {
-        case .title: return "Edit title"
-        case .body: return "Edit description"
-        case .comment: return "Edit comment"
+        case .title: return localized("Edit title")
+        case .body: return localized("Edit description")
+        case .comment: return localized("Edit comment")
         }
     }
 
@@ -59,12 +64,16 @@ public struct PullRequestEditView: View {
 
     private var readOnlyReason: String? {
         guard let detail, !isAllowed else { return nil }
-        if !detail.isConnected { return "Reconnect to save changes." }
+        if !detail.isConnected { return GoatL10n.sourceText("Reconnect to save changes.") }
         if !detail.capabilities.canWrite || !detail.entry.canWrite {
-            return "This device isn't allowed to change source control on this environment."
+            return GoatL10n.sourceText("This device isn't allowed to change source control on this environment.")
         }
-        if params.field == .comment { return "You can't edit this comment." }
-        return "You can't edit this \(detail.entry.changeRequestSingular)."
+        if params.field == .comment { return GoatL10n.sourceText("You can't edit this comment.") }
+        return switch detail.entry.changeRequestSingular {
+        case "pull request": GoatL10n.sourceText("You can't edit this pull request.")
+        case "merge request": GoatL10n.sourceText("You can't edit this merge request.")
+        default: "You can't edit this \(detail.entry.changeRequestSingular)."
+        }
     }
 
     private var isUnchanged: Bool { !hasEdited || draftText == originalText }
@@ -115,13 +124,14 @@ public struct PullRequestEditView: View {
             }
 
             Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
-            GoatPrimaryButton(isSaving ? "Saving…" : "Save", isFullWidth: true, isDisabled: !canSave) {
+            GoatPrimaryButton(isSaving ? localized("Saving…") : localized("Save"), isFullWidth: true, isDisabled: !canSave) {
                 Task { await save() }
             }
             .padding(GoatTokens.Layout.screenHorizontalPadding)
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.fraction(0.75), .large])
+        .goatKeepsUnsavedText(!isUnchanged, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task(id: params.target.storageKey) { await loadDetailIfNeeded() }
         .task(id: completionLookupKey) { await loadCompletionsIfNeeded() }
     }
@@ -138,10 +148,9 @@ public struct PullRequestEditView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("Cancel") { closeSheet() }
+            Button(localized("Cancel")) { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(palette.foreground.color)
-                .disabled(isSaving)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 12)
@@ -152,14 +161,14 @@ public struct PullRequestEditView: View {
         if isLoading && originalText == nil {
             HStack(spacing: 8) {
                 ProgressView().tint(palette.primary.color)
-                Text("Loading…")
+                Text(localized("Loading…"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .padding(.vertical, 20)
         } else if params.field == .title {
             TextField(
-                "Title",
+                localized("Title"),
                 text: Binding(
                     get: { draftText },
                     set: { applyTextChange($0) }
@@ -175,7 +184,7 @@ public struct PullRequestEditView: View {
         } else {
             ZStack(alignment: .topLeading) {
                 if draftText.isEmpty {
-                    Text("Write in Markdown…")
+                    Text(localized("Write in Markdown…"))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 16)
@@ -240,7 +249,7 @@ public struct PullRequestEditView: View {
                 if !hasEdited { draftText = value }
             }
         } catch {
-            errorMessage = Self.formatError(error, fallback: "Couldn't load pull request details.")
+            errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load pull request details."))
         }
     }
 
@@ -266,13 +275,14 @@ public struct PullRequestEditView: View {
         } catch is CancellationError {
             return
         } catch {
-            completionError = Self.formatError(error, fallback: "Couldn't load suggestions.")
+            completionError = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load suggestions."))
         }
         isLoadingCompletions = false
     }
 
     private func save() async {
         guard canSave else { return }
+        let sheet = navigator?.topSheet
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -290,7 +300,7 @@ public struct PullRequestEditView: View {
                 )
             case .comment:
                 guard let commentId = params.commentId else {
-                    errorMessage = "Missing comment identifier."
+                    errorMessage = GoatL10n.sourceText("Missing comment identifier.")
                     return
                 }
                 let kind = params.commentKind.flatMap(PullRequestCommentKind.init(rawValue:)) ?? .issueComment
@@ -302,29 +312,29 @@ public struct PullRequestEditView: View {
                 )
             }
             coordinator.bumpRefresh(for: params.target)
-            closeSheet()
+            close(in: sheet)
         } catch {
-            errorMessage = Self.formatError(error, fallback: "The provider refused the change.")
+            errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("The provider refused the change."))
         }
     }
 
-    private func closeSheet() {
-        if let navigator, !navigator.presentations.isEmpty {
-            navigator.dismissPresentation()
-        } else {
-            dismiss()
-        }
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.pullRequestEdit(params), in: sheet) } else { dismiss() }
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 }
 
 /// Non-ScrollView edit sheet content for `ImageRenderer` headless snapshots.
 public struct PullRequestEditContentView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     public let field: GoatPullRequestEditParams.Field
     public let number: Int
@@ -348,9 +358,9 @@ public struct PullRequestEditContentView: View {
 
     private var headerTitle: String {
         switch field {
-        case .title: return "Edit title"
-        case .body: return "Edit description"
-        case .comment: return "Edit comment"
+        case .title: return localized("Edit title")
+        case .body: return localized("Edit description")
+        case .comment: return localized("Edit comment")
         }
     }
 
@@ -362,16 +372,16 @@ public struct PullRequestEditContentView: View {
                     Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text("Cancel").font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
+                Text(localized("Cancel")).font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
             }
             Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
-            Text(draftText.isEmpty ? (field == .title ? "Title" : "Write in Markdown\u{2026}") : draftText)
+            Text(draftText.isEmpty ? (field == .title ? localized("Title") : localized("Write in Markdown…")) : draftText)
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(draftText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                 .frame(maxWidth: .infinity, minHeight: field == .title ? 44 : 180, alignment: .topLeading)
                 .padding(12)
                 .goatCardStyle(palette)
-            GoatPrimaryButton("Save", isFullWidth: true, isDisabled: !canSave) {}
+            GoatPrimaryButton(localized("Save"), isFullWidth: true, isDisabled: !canSave) {}
         }
         .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
     }

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1044,23 +1045,9 @@ class AndroidTF5AWireAndCoreTest {
         val peerNode = "env-peer-inbox"
         connectHub(bridge, hubEnv)
 
-        // Deliver host settings containing a 1Password secretProvider
-        bridge.emitInboundFrame(
-            hubEnv,
-            "sock-$hubEnv",
-            JSONObject()
-                .put("type", "settings")
-                .put(
-                    "settings",
-                    JSONObject().put(
-                        "secretProviders",
-                        JSONObject().put(
-                            "op-work",
-                            JSONObject().put("kind", "one_password").put("label", "1Password Work"),
-                        ),
-                    ),
-                )
-                .toString(),
+        // The accounts page or an open card read them from the computer before
+        si.goat.mobile.features.settings.secretproviders.OnePasswordAccounts.remember(
+            peerNode, listOf(si.goat.mobile.features.settings.secretproviders.OnePasswordAccount("op-work", "1Password Work", "team.1password.com")),
         )
 
         bridge.emitInboundFrame(
@@ -1125,6 +1112,8 @@ class AndroidTF5AWireAndCoreTest {
         val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, ioDispatcher = dispatcher)
         val envId = "env-bio-1"
         connectHub(bridge, envId)
+        // Every computer says what the phone may do before it sends its Inbox.
+        bridge.emitInboundFrame(envId, "sock-$envId", """{"type":"phone_hello","environmentId":"$envId","scopes":["orchestration:operate"]}""")
 
         bridge.emitInboundFrame(
             envId,
@@ -1168,8 +1157,12 @@ class AndroidTF5AWireAndCoreTest {
             bridge.sentRpcs.any { it.method == "resolve_request" && JSONObject(it.paramsJson).optString("outcome") == "accept" },
         )
 
-        // Decline does NOT require biometric
-        assertTrue(queueVm.approve(item, "decline", grouped = false))
+        // Decline does NOT require biometric. It is for the next request, because the first one is answered.
+        bridge.emitInboundFrame(
+            envId, "sock-$envId",
+            """{"type":"inbox","items":[{"id":"appr-bio-2","status":"open","kind":"approval","title":"Next","pending":{"threadId":"thr-bio-1","requestId":"req-bio-2"}}]}""",
+        )
+        assertTrue(queueVm.approve(client.inboxQueue.value.items.single(), "decline", grouped = false))
         runCurrent()
         assertEquals("Decline must not prompt biometric", 0, promptCount)
         assertTrue(
@@ -1192,7 +1185,6 @@ class AndroidTF5AWireAndCoreTest {
         val poster = PhoneAlertPoster(
             context = ctx,
             foreground = { false },
-            pushRegistered = { false },
         )
         // 1. Standard phone_alert thread notification -> BuildConfig.APP_SCHEME + raw threadId (no double-scoping)
         poster.onFrame(
@@ -1206,7 +1198,7 @@ class AndroidTF5AWireAndCoreTest {
                 .toString(),
             privacy = NotificationPrivacyMode.SAFE_GENERIC,
         )
-        // 2. bot_reply phone_alert -> routes to /bot
+        // 2. bot_reply phone_alert -> routes to the thread that answered
         poster.onFrame(
             environmentId = "env-mac-1",
             raw = JSONObject()
@@ -1232,7 +1224,7 @@ class AndroidTF5AWireAndCoreTest {
             privacy = NotificationPrivacyMode.SAFE_GENERIC,
         )
 
-        val posted = shadowNm.allNotifications
+        val posted = nm.phoneAlerts().map { it.notification }
         assertEquals("Expected all 3 notifications (including GOAT 2 threadId attention) to post", 3, posted.size)
         val intents = posted.map { org.robolectric.Shadows.shadowOf(it.contentIntent).savedIntent }
         val threadUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-1" }.data!!
@@ -1242,15 +1234,13 @@ class AndroidTF5AWireAndCoreTest {
 
         val botThreadUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-2" }.data!!
         assertEquals(BuildConfig.APP_SCHEME, botThreadUri.scheme)
-        assertEquals("bot", botThreadUri.host)
-        assertEquals("goat", botThreadUri.getQueryParameter("botId"))
-        assertEquals("env-mac-1", botThreadUri.getQueryParameter("rosterEnvironmentId"))
+        assertEquals("threads", botThreadUri.host)
+        assertEquals(listOf("env-mac-1", "thr-bot-1"), botThreadUri.pathSegments)
 
         val attnBotUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-attn-3" }.data!!
         assertEquals(BuildConfig.APP_SCHEME, attnBotUri.scheme)
-        assertEquals("bot", attnBotUri.host)
-        assertEquals("goat", attnBotUri.getQueryParameter("botId"))
-        assertEquals("env-mac-1", attnBotUri.getQueryParameter("rosterEnvironmentId"))
+        assertEquals("The thread that needs attention, as for a phone alert", "threads", attnBotUri.host)
+        assertEquals(listOf("env-mac-1", "thr-attn-99"), attnBotUri.pathSegments)
     }
 
     // ---- S1-04: threadRefFor extracts environmentId from composite threadId when not in cached threads ----
@@ -1372,7 +1362,8 @@ class AndroidTF5AWireAndCoreTest {
                 ),
             ),
         )
-        assertEquals(CoreActionResult.Accepted, sendResult)
+        assertFalse("The message is saved: $sendResult", sendResult is CoreActionResult.Rejected)
+        awaitSentInput(bridge)
 
         // Loading the sent photo by remote peer environmentId MUST hit optimistic cache immediately
         val loaded = client.loadThreadAttachment(
@@ -1428,5 +1419,13 @@ class AndroidTF5AWireAndCoreTest {
         assertEquals(1, snap.threads.size)
         assertEquals("Cached Hot Shell Thread", snap.threads.single().title)
         assertEquals("Studio Frame0", snap.threads.single().environmentName)
+    }
+
+    /** The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile. */
+    private fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) {
+        val end = System.nanoTime() + 20_000_000_000L
+        // discipline-allow: test-fixed-sleep polls until the message is sent, 20 s at most
+        while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
+        assertTrue("The message was sent", bridge.sentRpcs.toList().any { it.method == "send_input" })
     }
 }

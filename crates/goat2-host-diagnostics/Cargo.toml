@@ -24,7 +24,10 @@ goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-secret-redaction.workspace = true
+axum.workspace = true
 chrono.workspace = true
+# The OTLP export's requests (otlp).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -42,6 +45,10 @@ zstd = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# Each agent's processes with their CPU time and memory (agent_load).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -91,6 +91,8 @@ pub fn require_local_thread_for_command(
         | Command::CheckpointRedo { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }
         | Command::HandoffWorktree { thread_id, .. }
+        | Command::OffloadThread { thread_id, .. }
+        | Command::DeleteFinishedThreads { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
         | Command::UnlinkThreadPullRequest { thread_id, .. }
@@ -136,6 +138,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
         | Command::DeviceSettings { .. }
+        | Command::CloudAgent { .. }
         | Command::FleetRouting { .. }
         | Command::ListBots { .. }
         | Command::ListDesktopApps { .. }
@@ -169,6 +172,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreDeletedThread { .. }
         | Command::PurgeDeleteReceipt { .. }
         | Command::SetThreadParent { .. }
+        | Command::SetThreadProject { .. }
         | Command::PinThread { .. }
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }
@@ -225,6 +229,13 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAssetUrl { .. }
         | Command::ArtifactList { .. }
         | Command::ArtifactGet { .. }
+        | Command::ArtifactQuery { .. }
+        | Command::ArtifactFacets { .. }
+        | Command::ArtifactPreviews { .. }
+        | Command::ArtifactSetArchived { .. }
+        | Command::ArtifactSetPurpose { .. }
+        | Command::ArtifactMarkOpened { .. }
+        | Command::ArtifactShare { .. }
         | Command::ArtifactReadText { .. }
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }
@@ -244,7 +255,10 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
+        | Command::OffloadThread { .. }
+        | Command::DeleteFinishedThreads { .. }
         | Command::MarkRead { .. }
+        | Command::MarkReadMany { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::ClearSession { .. }
@@ -255,6 +269,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
         | Command::PatchMcpServer { .. }
+        | Command::PatchProviderAccounts { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -305,6 +320,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
         | Command::AnswerSecretRequest { .. }
+        | Command::OpenSecretIntake { .. }
+        | Command::AnswerSecretEnvelope { .. }
+        | Command::RemoteVault { .. }
+        | Command::MachineCheck { .. }
+        | Command::SecretProviders { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }
@@ -315,6 +335,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ProactiveAction { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
+        // answered by the connection (goat2-host-ws project_pages_rollups), never run as a command
+        | Command::MarkGroupRead { .. }
         | Command::SetPush { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
@@ -394,6 +416,12 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabFavicon { .. }
         | Command::SubscribeThreadGroups { .. }
         | Command::OrchestrationChange { .. }
+        | Command::SubscribeExternalJobs { .. }
+        | Command::ExternalJobList { .. }
+        | Command::ExternalJobDetail { .. }
+        | Command::ExternalJobMarkRead { .. }
+        | Command::ExternalJobStopRunning { .. }
+        | Command::ExternalJobArchive { .. }
         | Command::CodexHooks { .. }
         | Command::SubscribeBoard { .. }
         | Command::UnsubscribeBoard { .. }
@@ -431,6 +459,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
+        | Command::TestGateScript { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::RotateWebhookToken { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }
@@ -458,6 +488,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
         | Command::ImportGoat1Threads { .. }
+        | Command::ListCodexThreads { .. }
+        | Command::ImportCodexThreads { .. }
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }

@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.threads.agents.TriggerCandidate
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +30,7 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.detail.ActiveTriggerQuery
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerPopoverIcon
 import si.goat.mobile.features.threads.detail.ComposerPopoverRow
 import si.goat.mobile.features.threads.detail.ComposerPopoverSection
@@ -39,6 +41,7 @@ import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Pure trigger detection, 30s TTL skill/CUA/file/thread fetching, popover ranking, and dictation
@@ -46,6 +49,8 @@ import si.goat.mobile.features.voice.VoiceTranscriber
  */
 object NewTaskTriggerSupport {
     private const val SKILL_CACHE_TTL_MS = 30_000L
+
+    private const val SLASH_SKILL_ID = "slash-skill:"
 
     data class SkillCandidate(
         val name: String,
@@ -80,20 +85,6 @@ object NewTaskTriggerSupport {
 
     fun detectTrigger(text: String, cursor: Int): ComposerTrigger? =
         ComposerTriggerDetector.detect(text, cursor)
-
-    fun caretAfterEdit(previous: String, next: String): Int {
-        var start = 0
-        while (start < previous.length && start < next.length && previous[start] == next[start]) start += 1
-        var fromEnd = 0
-        while (
-            fromEnd < previous.length - start &&
-            fromEnd < next.length - start &&
-            previous[previous.length - 1 - fromEnd] == next[next.length - 1 - fromEnd]
-        ) {
-            fromEnd += 1
-        }
-        return (next.length - fromEnd).coerceIn(0, next.length)
-    }
 
     private fun buildFleetMachineRef(
         coreClient: GoatCoreClient,
@@ -467,9 +458,12 @@ object NewTaskTriggerSupport {
             offersSideChat = false,
             providerCommands = providerCommands,
         )
-        val commandRows = ComposerTriggerMenuLogic.slashCommands(
+        val allRows = ComposerTriggerMenuLogic.slashCommands(
             trigger.query,
             context,
+            skills = skills.map {
+                TriggerCandidate(SLASH_SKILL_ID + it.name, MentionKind.SKILL, it.name, it.description, insertText = "\$${it.name}")
+            },
             hasCompactableConversation = false,
             hasThread = false,
             providerDriver = providerDriver,
@@ -482,28 +476,10 @@ object NewTaskTriggerSupport {
                     title = row.title,
                     description = row.description.orEmpty(),
                     insertText = row.insertText.trimEnd().ifEmpty { row.title },
-                    icon = ComposerPopoverIcon.TERMINAL,
+                    icon = if (row.id.startsWith(SLASH_SKILL_ID)) ComposerPopoverIcon.SKILL else ComposerPopoverIcon.TERMINAL,
                     action = row.action,
                 )
             }
-        val needle = trigger.query.trimStart('/').trim().lowercase(Locale.ROOT)
-        val skillRows = skills
-            .filter {
-                needle.isEmpty() ||
-                    "skill:${it.name}".lowercase(Locale.ROOT).contains(needle) ||
-                    it.name.lowercase(Locale.ROOT).contains(needle)
-            }
-            .take(10)
-            .map { skill ->
-                ComposerPopoverRow(
-                    id = "slash-skill:${skill.name}",
-                    title = "/skill:${skill.name}",
-                    description = skill.description,
-                    insertText = "\$${skill.name}",
-                    icon = ComposerPopoverIcon.SKILL,
-                )
-            }
-        val allRows = commandRows + skillRows
         return ComposerPopoverState(
             trigger = activeQuery,
             sections = if (allRows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Commands", allRows)),
@@ -604,7 +580,8 @@ object NewTaskTriggerSupport {
                         id = "app:${app.bundleId}",
                         title = app.name,
                         description = app.bundleId,
-                        insertText = "@${app.name}",
+                        // The menu adds the space after it.
+                        insertText = ComposerContextWireCodec.formatAppMention(app.name, app.bundleId).trimEnd(),
                         icon = ComposerPopoverIcon.COMPUTER,
                     )
                 }
@@ -638,7 +615,7 @@ object NewTaskTriggerSupport {
                 }
                 if (rows.isNotEmpty()) sections += ComposerPopoverSection("Threads", rows)
             }
-            MentionKind.MODEL, null -> {
+            MentionKind.BOT, MentionKind.MODEL, null -> {
                 val capRows = capabilities.filter { needle.isEmpty() || it.title.lowercase(Locale.ROOT).contains(needle) }
                 if (capRows.isNotEmpty()) sections += ComposerPopoverSection("Capabilities", capRows)
                 val fileRows = files.filter { it.lowercase(Locale.ROOT).contains(needle) }.take(5).map { path ->
@@ -668,26 +645,26 @@ internal class NewTaskVoiceDraftBinding(
     private val ownerKey: String,
 ) : VoiceDraftBinding {
     private var currentText: String = ""
-    private var currentOnChange: (String) -> Unit = {}
+    private var caret: Int = 0
+    private var currentOnChange: (text: String, caret: Int) -> Unit = { _, _ -> }
     private var revision: Long = 0L
 
-    fun sync(text: String, onChange: (String) -> Unit) {
+    fun sync(text: String, caret: Int, onChange: (text: String, caret: Int) -> Unit) {
         if (text != currentText) {
             currentText = text
             revision += 1L
         }
+        this.caret = caret.coerceIn(0, text.length)
         currentOnChange = onChange
     }
 
-    override fun capture(): VoiceDraftSnapshot {
-        val caret = currentText.length
-        return VoiceDraftSnapshot(ownerKey, currentText, caret, caret, revision)
-    }
+    override fun capture(): VoiceDraftSnapshot = VoiceDraftSnapshot(ownerKey, currentText, caret, caret, revision)
 
     override fun commit(text: String, caret: Int) {
         currentText = text
+        this.caret = caret.coerceIn(0, text.length)
         revision += 1L
-        currentOnChange(text)
+        currentOnChange(text, this.caret)
     }
 }
 
@@ -705,20 +682,23 @@ internal fun NewTaskDictationControl(
     transcriber: VoiceTranscriber,
     draftText: String,
     disabled: Boolean,
-    onDraftChange: (String) -> Unit,
+    /** Where the spoken words go in. */
+    caret: Int,
+    onDraftChange: (text: String, caret: Int) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val ownerKey = newTaskDictationOwnerKey(requestId)
     val binding = remember(ownerKey) { NewTaskVoiceDraftBinding(ownerKey) }
-    binding.sync(draftText, onDraftChange)
+    binding.sync(draftText, caret, onDraftChange)
     VoiceInputBar(
         ownerKey = ownerKey,
         draft = binding,
         onSend = onSend,
         showIdleSend = false,
         transcriber = transcriber,
-        label = "New thread",
+        label = tr("New thread"),
         disabled = disabled,
         isFocused = true,
         unregisterDraftOnDispose = true,

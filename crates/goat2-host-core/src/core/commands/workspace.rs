@@ -50,7 +50,7 @@ pub(super) async fn matching_thread_checkout(
 
 /// `std::fs::canonicalize` off the runtime workers and bounded (fs_gate); a folder that does not
 /// answer in time is an `io::ErrorKind::TimedOut` error.
-pub(super) async fn canonical_bounded(
+pub(crate) async fn canonical_bounded(
     path: &std::path::Path,
 ) -> std::io::Result<std::path::PathBuf> {
     let probe_path = path.to_path_buf();
@@ -357,6 +357,7 @@ pub(super) async fn change_thread_workspace(
         workspace.worktree_path = (!local).then(|| target.to_string_lossy().into_owned());
         workspace.branch.clone_from(&record.branch);
         workspace.managed = false;
+        workspace.note = None;
         workspace.preparation = Some(WorktreePreparation::Ready);
         workspace.same_repository = Some(true);
         vec![crate::worktree::wiring::workspace_changed(workspace)]

@@ -1,5 +1,6 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/devices.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 // Settings › Devices screen (lane goat2_device_settings_page). Ported from GOAT 1's Settings › Integrations › Devices
 // section, apps/web/src/components/settings/IntegrationsSettings.tsx:674-948 @ 916b5ccc1b2 (DeviceIntegrationSettings +
@@ -36,7 +37,7 @@ import {
   type DeviceConfigureRequest,
   type PhysicalIosDeviceInfo,
 } from "../state/device";
-import { formatEnvironmentQueryError } from "../state/query";
+import { deviceErrorText, formatDeviceError } from "./deviceErrorText.ts";
 import {
   type PhysicalIosRecovery,
   physicalIosRecoveryFromDetails,
@@ -201,6 +202,7 @@ interface DeviceSettingsSource {
 function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles: Props["projectTitles"] }) {
   const environmentId = GOAT2_ENVIRONMENT_ID;
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const t = useWebT();
   const { state, loaded, error } = useDeviceState(environmentId);
   const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
@@ -209,20 +211,20 @@ function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles
   const androidControlMode = useAtomCommand(deviceEnvironment.androidControlMode, { reportFailure: false });
   type Exit<T> = { readonly _tag: "Success"; readonly value: T } | { readonly _tag: "Failure"; readonly cause: unknown };
   const wrap = <T,>(result: Exit<T>): SourceResult<T> =>
-    result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatEnvironmentQueryError(result.cause as never) };
+    result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatDeviceError(result.cause as never) };
   const source: DeviceSettingsSource = {
     remote: false,
     canConfigure,
     state,
     loaded,
-    loadError: error,
+    loadError: error === null ? null : deviceErrorText(error, t),
     configure: async (input) => wrap(await configure({ environmentId, input }) as Exit<unknown>),
     list: async () => wrap(await list({ environmentId, input: {} }) as Exit<unknown>),
     physicalList: async () => {
       const result = await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>;
       return result._tag === "Success"
         ? { ok: true, value: result.value }
-        : { ok: false, error: formatEnvironmentQueryError(result.cause as never), recovery: physicalIosRecoveryOf(result.cause as never) };
+        : { ok: false, error: formatDeviceError(result.cause as never), recovery: physicalIosRecoveryOf(result.cause as never) };
     },
     physicalControlMode: async (input) => wrap(await physicalControlMode({ environmentId, input }) as Exit<unknown>),
     androidControlMode: async (input) => wrap(await androidControlMode({ environmentId, input }) as Exit<unknown>),
@@ -283,12 +285,10 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
   useEffect(() => {
     mountedRef.current = true;
     void readState();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void readState();
-    }, REMOTE_DEVICE_POLL_MS);
+    const stopPolling = visibleInterval(() => void readState(), REMOTE_DEVICE_POLL_MS);
     return () => {
       mountedRef.current = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [client, machine.nodeId]);
   const source: DeviceSettingsSource = {
@@ -314,7 +314,7 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
       try {
         return { ok: true, value: parsePhysicalIosList(result.value) };
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        return { ok: false, error: deviceErrorText(error instanceof Error ? error.message : String(error)) };
       }
     },
     physicalControlMode: async (input) => send({ kind: "physicalIosControlMode", udid: input.udid, allowControl: input.allowControl }),
@@ -521,11 +521,17 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
   return <>
     <SettingsSection id="devices" title={t("settings.deviceSettings.sectionTitle")}>
       {!canConfigure && <p role="status" className="px-3 pt-3 text-xs text-muted-foreground sm:px-4">{t("settings.deviceSettings.readOnly")}</p>}
+      {/* With support off there is no platform row, so its search result lands on the switch that brings it back. */}
+      <div id={loaded && !enabled ? "device-platform-support" : undefined} tabIndex={loaded && !enabled ? -1 : undefined}>
       <SettingsRow id="device-support" title={t("settings.deviceSettings.supportTitle")} description={t("settings.deviceSettings.supportDescription")}
         status={<div className="space-y-1">{badge(status, enabled && state.hostStatus === "ready", !!loadError || state.hostStatus === "failed")}{loadError && <p role="alert" className="text-destructive"><HostErrorText message={loadError} /></p>}{failedDetail && <p role="alert" className="text-destructive">{failedDetail}</p>}</div>}
         control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled} disabled={!canConfigure || !loaded || busy || pending !== null} aria-label={t("settings.deviceSettings.supportTitle")} onCheckedChange={(checked) => void update("hub", checked ? { enableDeviceSupport: true, onboardingCompleted: true, enableAgentDeviceAccess: true } : { enableDeviceSupport: false })} />} />
+      </div>
       {/* Directly under Device support so the reason agents get device_access_disabled is visible without scrolling. Support ON also turns agent access on (Phone Use ready, owner default); OFF leaves the choice alone (the host refuses agents while support is off). */}
+      {/* No project differs from this row, so a search for the project settings lands on it. */}
+      <div id={loaded && overrides.length === 0 ? "device-project-overrides" : undefined} tabIndex={loaded && overrides.length === 0 ? -1 : undefined}>
       <SettingsRow id="agent-device-access" title={t("settings.deviceSettings.agentToggleTitle")} description={t("settings.deviceSettings.agentDescription")} status={badge(!enabled ? t("settings.deviceSettings.needsSupport") : state.agentAccessEnabled ? t("settings.deviceSettings.ready") : t("settings.deviceSettings.off"), enabled && state.agentAccessEnabled)} control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled && state.agentAccessEnabled} disabled={!canConfigure || !enabled || busy || pending !== null} aria-label={t("settings.deviceSettings.agentToggleTitle")} onCheckedChange={(checked) => void update("agent", { enableAgentDeviceAccess: Boolean(checked) })} />} />
+      </div>
       {enabled && <SettingsRow id="device-platform-support" title={t("settings.deviceSettings.platformTitle")} status={<div className="space-y-2">{platformRow(t("settings.deviceSettings.iosSimulators"), platformSetupStatus(state, "ios").ready, iosCount)}{platformRow(t("settings.deviceSettings.androidDevices"), platformSetupStatus(state, "android").ready, androidCount)}<div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.physicalApple")}</span>{badge(physicalCount ? t("settings.deviceSettings.connected", { count: physicalCount }) : physicalLoadState === "ready" && state.hostStatus === "ready" ? t("settings.deviceSettings.physicalReady") : t("settings.deviceSettings.notDetected"), physicalLoadState === "ready" && state.hostStatus === "ready", physicalLoadState === "error")}</div></div>}
         control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={refreshAll}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={source.remote || !canConfigure || !enabled || busy || pending !== null} onClick={() => openModal("apple")}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
       {enabled && (
@@ -622,14 +628,13 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
           )}
         </div>
       )}
-      {!enabled && <div id="device-platform-support" tabIndex={-1} className="sr-only" />}
       {saveError && <p role="alert" className="px-3 pb-3 text-xs text-destructive sm:px-4">{t("settings.deviceSettings.saveFailed", { error: saveError })}</p>}
     </SettingsSection>
     <SettingsSection title={t("settings.deviceSettings.agentCardTitle")}>
       <SettingsRow id="device-block-sensitive-apps" title={t("settings.deviceSettings.blockSensitiveAppsTitle")} description={t("settings.deviceSettings.blockSensitiveAppsDescription")} status={badge(blockSensitiveApps ? t("settings.deviceSettings.blockSensitiveAppsOn") : t("settings.deviceSettings.blockSensitiveAppsOff"), blockSensitiveApps)} control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={blockSensitiveApps} disabled={!canConfigure || !enabled || busy || pending !== null} aria-label={t("settings.deviceSettings.blockSensitiveAppsTitle")} onCheckedChange={(checked) => void update("sensitive", { blockSensitiveApps: Boolean(checked) })} />} />
       <SettingsRow id="device-phone-secure-screen-curtain" title={t("settings.deviceSettings.phoneSecureScreenCurtainTitle")} description={t("settings.deviceSettings.phoneSecureScreenCurtainDescription")} status={badge(secureScreenCurtain ? t("settings.deviceSettings.phoneSecureScreenCurtainOn") : t("settings.deviceSettings.phoneSecureScreenCurtainOff"), secureScreenCurtain)} control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={secureScreenCurtain} disabled={!canConfigure || !enabled || busy || pending !== null} aria-label={t("settings.deviceSettings.phoneSecureScreenCurtainTitle")} onCheckedChange={(checked) => void update("curtain", { phoneSecureScreenCurtain: Boolean(checked) })} />} />
       <SettingsRow title={t("settings.deviceSettings.autoReclaim")} description={t("settings.deviceSettings.autoReclaimNote")} status={badge(t("settings.deviceSettings.ready"), true)} />
-      {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : <div id="device-project-overrides" tabIndex={-1} className="sr-only" />}
+      {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : null}
     </SettingsSection>
     <SettingsSection hideTitle title={t("settings.deviceSettings.diagnosticsTitle")}><Collapsible defaultOpen={false}><CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left"><span><span className="block text-sm font-medium">{t("settings.deviceSettings.diagnosticsTitle")}</span><span className="text-xs text-muted-foreground">{t("settings.deviceSettings.diagnosticsSummary")}</span></span><ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" /></CollapsibleTrigger><CollapsiblePanel className="space-y-3 px-4 pb-4 text-xs"><h3 className="font-medium">{t("settings.deviceSettings.toolVersions")}</h3>{state.hosts.map((host) => <pre key={host.id} className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{host.label}: {JSON.stringify(formatVisibleHostTools(host.tools), null, 2)}</code></pre>)}<h3 className="font-medium">{t("settings.deviceSettings.hostDiagnostics")}</h3>{Object.keys(state.hostStatuses).length === 0 && <p>{t("settings.deviceSettings.noDiagnostics")}</p>}<DeviceHostDiagnostics hosts={state.hosts} hostStatuses={state.hostStatuses} />{source.remote ? null : <DeviceHostUpdates state={state} environmentId={environmentId} />}<h3 className="font-medium">{t("settings.deviceSettings.errors")}</h3><pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{JSON.stringify(state.hostStatuses, null, 2)}</code></pre></CollapsiblePanel></Collapsible></SettingsSection>
     {source.remote ? null : <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} {...(modal.deviceId !== undefined ? { initialDeviceId: modal.deviceId } : {})} />}

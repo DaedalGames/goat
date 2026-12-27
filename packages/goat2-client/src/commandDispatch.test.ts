@@ -71,6 +71,27 @@ describe("planCommand", () => {
     const caps = { remoteArtifacts: true } as unknown as CommandPlanContext["remoteCaps"];
     expect(planCommand({ type: "artifact_list", threadId: remoteKey }, ctx({ remoteCaps: caps }))).toMatchObject({ ok: true, body: { threadId: "t1", machine: studio } });
     expect(planCommand({ type: "artifact_list", threadId: "local" }, ctx())).toMatchObject({ ok: true, body: { threadId: "local" } });
+    // An older connected host forwards artifact_list only: it would not know the library frames.
+    expect(planCommand({ type: "artifact_query", threadId: remoteKey }, ctx({ remoteCaps: caps }))).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    const library = { remoteArtifacts: true, remoteArtifactLibrary: true } as unknown as CommandPlanContext["remoteCaps"];
+    expect(planCommand({ type: "artifact_facets", threadId: remoteKey }, ctx({ remoteCaps: library }))).toMatchObject({ ok: true, body: { threadId: "t1", machine: studio } });
+  });
+
+  it("sends the thread's raw id when the command names its machine too", () => {
+    const caps = { remoteThreadCommands: true, remoteSecretAnswers: true } as unknown as CommandPlanContext["remoteCaps"];
+    for (const type of ["handoff_take_over", "answer_secret_request", "resolve_request"]) {
+      expect(planCommand({ type, threadId: remoteKey, machine: studio }, ctx({ remoteCaps: caps })), type).toMatchObject({ ok: true, body: { type, threadId: "t1", machine: studio } });
+      // The card may be gone or not loaded yet: the key itself names the thread.
+      expect(planCommand({ type, threadId: remoteKey, machine: studio }, ctx({ cards: {}, remoteCaps: caps })), type).toMatchObject({ ok: true, body: { threadId: "t1", machine: studio } });
+      const raw = { type, threadId: "t1", machine: studio };
+      expect(planCommand(raw, ctx({ remoteCaps: caps })), type).toMatchObject({ ok: true, body: raw });
+    }
+  });
+
+  it("never turns another machine's thread key into an id of the named machine", () => {
+    const caps = { remoteThreadCommands: true } as unknown as CommandPlanContext["remoteCaps"];
+    const other = { nodeId: "n2", name: "Laptop" };
+    expect(planCommand({ type: "resolve_request", threadId: remoteKey, machine: other }, ctx({ remoteCaps: caps }))).toMatchObject({ ok: true, body: { threadId: remoteKey, machine: other } });
   });
 
   it("scopes remote delete/archive only on a host with remoteDeleteArchive", () => {

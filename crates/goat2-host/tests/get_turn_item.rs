@@ -115,6 +115,7 @@ impl Fixture {
                     item,
                     engine_locator: locator,
                     blob: None,
+                    full_item: None,
                 }))],
             )
             .unwrap();
@@ -266,6 +267,7 @@ async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -360,6 +362,7 @@ async fn omitted_output_is_read_from_the_live_session() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -421,6 +424,7 @@ async fn the_engines_full_input_replaces_the_logged_target() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -481,6 +485,7 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -602,6 +607,7 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -695,6 +701,7 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -771,6 +778,7 @@ impl Fixture {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await
             .unwrap();

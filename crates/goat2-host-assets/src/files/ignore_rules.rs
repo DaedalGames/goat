@@ -22,6 +22,12 @@ use goat2_host_kit::coalesce::BlockingCoalescer;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+mod git_read;
+pub(super) use git_read::{
+    GIT_OUTPUT_MAX, ReadFailure, read_command, run_git, run_read, run_read_within,
+    with_git_deadline,
+};
+
 /// Ignore files and indexes kept between listings; each is re-read when its size or mtime moves.
 const CACHE_MAX: usize = 4096;
 
@@ -66,129 +72,6 @@ fn git_dir_of(workdir: &Path) -> Option<PathBuf> {
         workdir.join(path)
     };
     dir.is_dir().then_some(dir)
-}
-
-/// Bytes a git child may print before it is stopped (v1 VcsProcess `maxOutputBytes` 16 MiB).
-pub(super) const GIT_OUTPUT_MAX: usize = 16 * 1024 * 1024;
-/// How long a git child may run (v1 `timeoutMs: 10_000`).
-const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Shared by metadata queries, check-ignore and the isolated status read. Never inherit
-/// another repository, injected command-line config or an external diff from the host.
-pub(super) fn read_command(workdir: &Path) -> std::process::Command {
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let mut command = std::process::Command::new("git");
-    command.no_console_window();
-    goat2_engine_api::process::scrub_host_runtime_env(&mut command);
-    goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_EXTERNAL_DIFF",
-    ] {
-        command.env_remove(name);
-    }
-    let hooks = if cfg!(windows) {
-        "core.hooksPath=NUL"
-    } else {
-        "core.hooksPath=/dev/null"
-    };
-    command
-        .current_dir(workdir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "--no-optional-locks"])
-        .args(["-c", "core.fsmonitor=false", "-c", hooks])
-        // Never a repository laid out in the folder itself, which a sandboxed program can make.
-        .args(["-c", "safe.bareRepository=explicit"])
-        .args(["-c", "core.sshCommand=", "-c", "protocol.ext.allow=never"])
-        .args(["-c", "core.pager=cat", "-c", "diff.external="]);
-    command
-}
-
-pub(super) fn run_git(
-    workdir: &Path,
-    args: &[&str],
-    stdin: Option<Vec<u8>>,
-) -> Option<(i32, Vec<u8>)> {
-    run_read(read_command(workdir).args(args), stdin)
-}
-
-/// Bound all reads to 10 s and 16 MiB. No retry with a less restrictive command.
-pub(super) fn run_read(
-    command: &mut std::process::Command,
-    stdin: Option<Vec<u8>>,
-) -> Option<(i32, Vec<u8>)> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(test)]
-    super::git_probe::starting(command);
-    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
-    // writer and the reads run outside it.
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })),
-        _ => None,
-    };
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf) {
-                Ok(0) | Err(_) => break Some(out),
-                Ok(n) if out.len() + n > GIT_OUTPUT_MAX => break None,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-            }
-        }
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < GIT_TIMEOUT && !reader.is_finished() => {
-                std::thread::sleep(Duration::from_millis(2))
-            }
-            Ok(None) if reader.is_finished() => {
-                // Output closed (or over the cap): give the process a moment to exit, then stop it.
-                std::thread::sleep(Duration::from_millis(2));
-                if started.elapsed() >= GIT_TIMEOUT {
-                    let _ = child.kill();
-                    break None;
-                }
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
-    let out = reader.join().ok().flatten();
-    let status = status?;
-    Some((status.code()?, out?))
 }
 
 /// The repository settings this module needs, asked of git itself so includes, `GIT_CONFIG_GLOBAL`,

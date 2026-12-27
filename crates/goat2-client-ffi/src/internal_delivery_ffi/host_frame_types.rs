@@ -10,6 +10,7 @@ use thiserror::Error;
 pub enum FfiHostFrameDomain {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -51,6 +52,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
         match value {
             HostFrameDomain::Projects => Self::Projects,
             HostFrameDomain::ThreadGroups => Self::ThreadGroups,
+            HostFrameDomain::ExternalJobs => Self::ExternalJobs,
             HostFrameDomain::Providers => Self::Providers,
             HostFrameDomain::Inbox => Self::Inbox,
             HostFrameDomain::Attention => Self::Attention,
@@ -94,6 +96,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
 pub enum FfiHostFrameRouteKind {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -101,6 +104,7 @@ pub enum FfiHostFrameRouteKind {
     CardsReset,
     CardChanged,
     CardPage,
+    GroupRollups,
     CardsChanged,
     CardRemoved,
     CardsCaughtUp,
@@ -136,6 +140,8 @@ pub enum FfiHostFrameRouteKind {
     PhonePairing,
     PhonePairingEnded,
     PhoneInviteEnded,
+    MachineCheckCode,
+    MachineCheckEnded,
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
@@ -186,6 +192,7 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
         match value {
             HostFrameRouteKind::Projects => Self::Projects,
             HostFrameRouteKind::ThreadGroups => Self::ThreadGroups,
+            HostFrameRouteKind::ExternalJobs => Self::ExternalJobs,
             HostFrameRouteKind::Providers => Self::Providers,
             HostFrameRouteKind::Inbox => Self::Inbox,
             HostFrameRouteKind::Attention => Self::Attention,
@@ -193,6 +200,7 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
             HostFrameRouteKind::CardsReset => Self::CardsReset,
             HostFrameRouteKind::CardChanged => Self::CardChanged,
             HostFrameRouteKind::CardPage => Self::CardPage,
+            HostFrameRouteKind::GroupRollups => Self::GroupRollups,
             HostFrameRouteKind::CardsChanged => Self::CardsChanged,
             HostFrameRouteKind::CardRemoved => Self::CardRemoved,
             HostFrameRouteKind::CardsCaughtUp => Self::CardsCaughtUp,
@@ -228,6 +236,8 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
             HostFrameRouteKind::PhonePairing => Self::PhonePairing,
             HostFrameRouteKind::PhonePairingEnded => Self::PhonePairingEnded,
             HostFrameRouteKind::PhoneInviteEnded => Self::PhoneInviteEnded,
+            HostFrameRouteKind::MachineCheckCode => Self::MachineCheckCode,
+            HostFrameRouteKind::MachineCheckEnded => Self::MachineCheckEnded,
             HostFrameRouteKind::NotificationDismissed => Self::NotificationDismissed,
             HostFrameRouteKind::TemporaryWebSessionAlert => Self::TemporaryWebSessionAlert,
             HostFrameRouteKind::PhoneAlert => Self::PhoneAlert,
@@ -300,6 +310,10 @@ pub struct FfiNormalizedHostFrame {
     pub has_replay_gap: bool,
     pub requires_resync: bool,
     pub raw_json: String,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. Nil when the host left it
+    /// out, and for every other frame. Only true allows removing a tab the replay did not name.
+    #[uniffi(default = None)]
+    pub tabs_complete: Option<bool>,
 }
 
 impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
@@ -327,6 +341,7 @@ impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
             has_replay_gap: value.has_replay_gap,
             requires_resync: value.requires_resync,
             raw_json: value.raw_json,
+            tabs_complete: value.tabs_complete,
         }
     }
 }

@@ -28,6 +28,10 @@ pub(super) struct Chat {
     // Missing metadata must fail closed, even for an otherwise valid history.
     queue_held: bool,
     queue_revision: u64,
+    /// The Google Workspace connectors whose data the chat holds. Absent when it holds none, so a
+    /// Hub that cannot keep the mark refuses only a move that needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Vec<String>>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -86,6 +90,8 @@ fn project(event: &mut LogEvent) -> bool {
             i.source = None;
             i.request_hash = None;
             i.model_override = None;
+            // Capture wrote it into the text ([write_quotes]).
+            i.quoted_message = None;
         }
         // Keep the brief boundary without replaying a clear operation or
         // transferring a machine-specific actor identity.
@@ -131,6 +137,7 @@ fn project(event: &mut LogEvent) -> bool {
             i.item.native_item_ref = None;
             i.item.title = None;
             i.blob = None;
+            i.full_item = None;
         }
         LogEvent::RequestOpened(q)
             if matches!(q.kind, RequestKind::Question | RequestKind::Decision) =>
@@ -161,6 +168,44 @@ fn project(event: &mut LogEvent) -> bool {
         _ => return false,
     }
     true
+}
+
+type Quotes = BTreeMap<InputId, Box<goat2_contracts::QuotedMessage>>;
+
+/// Writes the quotes taken from a copy's inputs into their text, also after an edit. An older
+/// receiver refuses a manifest with a field it does not know, and clients draw this text as the
+/// quote. A line that would grow past the log's limit keeps the person's words without it. Returns
+/// the bytes added.
+fn write_quotes(lines: &mut [LogLine], quotes: &Quotes) -> usize {
+    let mut added = 0;
+    for line in lines {
+        let (id, text) = match &mut line.event {
+            LogEvent::InputAccepted(i) => (&i.input_id, &mut i.text),
+            LogEvent::InputChanged(c) => match &mut c.text {
+                Some(text) => (&c.input_id, text),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Some(quote) = quotes.get(id) else {
+            continue;
+        };
+        let quoted = goat2_contracts::fallback_text(quote, text);
+        let before = std::mem::replace(text, quoted);
+        let grown = canonical(&line)
+            .map(|bytes| bytes.len())
+            .unwrap_or(usize::MAX);
+        if grown > goat2_contracts::limits::BLOB_THRESHOLD_BYTES {
+            match &mut line.event {
+                LogEvent::InputAccepted(i) => i.text = before,
+                LogEvent::InputChanged(c) => c.text = Some(before),
+                _ => {}
+            }
+        } else {
+            added += grown;
+        }
+    }
+    added
 }
 
 fn attachments(event: &mut LogEvent) -> &mut [ChatAttachment] {
@@ -214,6 +259,7 @@ pub(super) fn capture(
         .checked_add(1)
         .ok_or("invalid Hub boundary")?;
     let mut lines = Vec::new();
+    let mut quotes = Quotes::new();
     let mut at = None;
     while before > 1 {
         let (page, more) = host
@@ -243,6 +289,11 @@ pub(super) fn capture(
                 *text = String::from_utf8(read_blob(host, id, &reference)?)
                     .map_err(|_| "invalid Hub message body")?;
             }
+            if let LogEvent::InputAccepted(i) = &mut line.event
+                && let Some(quote) = i.quoted_message.take()
+            {
+                quotes.insert(i.input_id.clone(), quote);
+            }
             if !project(&mut line.event) {
                 continue;
             }
@@ -262,6 +313,9 @@ pub(super) fn capture(
         }
     }
     lines.reverse();
+    *remaining = remaining
+        .checked_sub(write_quotes(&mut lines, &quotes))
+        .ok_or("Hub history exceeds budget")?;
     let mut asks = BTreeSet::new();
     lines.retain(|line| match &line.event {
         LogEvent::RequestOpened(q) => {
@@ -281,6 +335,13 @@ pub(super) fn capture(
     {
         return Err("Hub history changed".into());
     }
+    // After the lines were read, so nothing in them can be newer than the mark.
+    let workspace: Vec<String> = host
+        .workspace_data_of(id)
+        .map_err(|_| "cannot check Hub chat for Google Workspace data")?
+        .into_iter()
+        .collect();
+    let workspace = (!workspace.is_empty()).then_some(workspace);
     let chat = Chat {
         id: id.clone(),
         at: at.ok_or("missing Hub creation time")?,
@@ -293,6 +354,7 @@ pub(super) fn capture(
         pending: state,
         queue_held,
         queue_revision,
+        workspace,
     };
     clean(host, &chat)
 }
@@ -356,6 +418,7 @@ fn restore(
             host.options().default_cwd.clone(),
         ),
         follow_up_mode: chat.follow.clone(),
+        google_workspace_connectors: chat.workspace.clone(),
     };
     store
         .create_thread_at(Some(id.clone()), created, &chat.at)
@@ -526,6 +589,63 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A receiver from before quotes re-encodes the manifest and refuses an unknown field.
+    #[test]
+    fn a_copy_carries_quotes_in_the_text_and_never_as_a_field() {
+        let quote: goat2_contracts::QuotedMessage =
+            serde_json::from_value(serde_json::json!({ "excerpt": "one", "messageId": "m" }))
+                .unwrap();
+        let line = |seq: u64, event: serde_json::Value| {
+            LogLine::new(
+                seq,
+                "2026-01-01T00:00:00Z",
+                serde_json::from_value(event).unwrap(),
+            )
+        };
+        let sent = |id: &str, text: &str| {
+            serde_json::json!({ "type": "input.accepted", "inputId": id, "clientRequestId": id,
+                "from": { "kind": "user" }, "mode": "followup", "text": text })
+        };
+        let full = "a".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES - 200);
+        let mut lines = vec![
+            line(2, sent("a", "why?")),
+            line(
+                3,
+                serde_json::json!({ "type": "input.changed", "inputId": "a", "text": "how?" }),
+            ),
+            line(4, sent("b", "no quote")),
+            line(5, sent("c", &full)),
+        ];
+        let long = goat2_contracts::QuotedMessage {
+            excerpt: "b".repeat(600),
+            ..quote.clone()
+        };
+        let quotes = Quotes::from([
+            (InputId::new("a"), Box::new(quote.clone())),
+            (InputId::new("c"), Box::new(long)),
+        ]);
+        assert!(write_quotes(&mut lines, &quotes) > 0);
+        let text = |line: &LogLine| match &line.event {
+            LogEvent::InputAccepted(i) => i.text.clone(),
+            LogEvent::InputChanged(c) => c.text.clone().unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(text(&lines[0]), "> one\n\nwhy?");
+        assert_eq!(text(&lines[1]), "> one\n\nhow?");
+        assert_eq!(text(&lines[2]), "no quote");
+        // No room in the line: the person's words go without it.
+        assert_eq!(text(&lines[3]), full);
+        if let LogEvent::InputAccepted(input) = &mut lines[0].event {
+            input.quoted_message = Some(Box::new(quote));
+        }
+        assert!(project(&mut lines[0].event));
+        assert!(
+            !serde_json::to_string(&lines)
+                .unwrap()
+                .contains("quotedMessage")
+        );
+    }
     use crate::core::{actor::Msg, test_hosts::make_host_with};
     use goat2_host_ports::core::queue_revision::{QueueHoldStore, check_queue_revision_cas};
 

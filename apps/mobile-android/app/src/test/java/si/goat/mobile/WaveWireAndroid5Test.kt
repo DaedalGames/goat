@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.threads.RequestAnswer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -166,7 +168,8 @@ class WaveWireAndroid5Test {
             direct = emptyList(),
             routeKind = ConnectionRouteKind.PEN_RELAY,
         )
-        val runtime = LiveGoatCoreClientRuntime(
+        lateinit var runtime: LiveGoatCoreClientRuntime
+        runtime = LiveGoatCoreClientRuntime(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
             workspaceFlow = MutableStateFlow(testWorkspace()),
@@ -177,6 +180,9 @@ class WaveWireAndroid5Test {
             allHostsProvider = { listOf(host) },
             ioDispatcher = dispatcher,
             clockMs = { 1_766_200_000_000L },
+            // The wait before a dial comes from a seed all tests share and can be 0 ms, and this clock stands still: a dial that opens
+            // nothing would be tried again without end.
+            reconnectHostCallback = { runtime.pendingSockets[it.environmentId] = "sock-2" },
         )
 
         // Initial connect on sock-1.
@@ -337,7 +343,7 @@ class WaveWireAndroid5Test {
         )
         val approval = LiveRequestWire.approval("thr-1", "req-1", ProviderApprovalDecision.ACCEPT_FOR_SESSION)
         assertEquals("acceptForSession", approval.getString("outcome"))
-        val answers = LiveRequestWire.answers("thr-1", "req-2", mapOf("q1" to listOf("yes")))
+        val answers = LiveRequestWire.answer("thr-1", "req-2", RequestAnswer.ByQuestion(mapOf("q1" to InboxQuestionAnswer.Single("yes"))))
         assertEquals("answered", answers.getString("outcome"))
         val dismiss = LiveRequestWire.dismiss("thr-1", "req-3")
         assertEquals("cancel", dismiss.getString("outcome"))

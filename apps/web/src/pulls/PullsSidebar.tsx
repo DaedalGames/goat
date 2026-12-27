@@ -7,6 +7,8 @@ import "./pulls.css";
 
 export type PullsSidebarStatusPreset = "all-open" | "needs-review" | "ready";
 
+export type IssuesSidebarStatusPreset = "open" | "closed" | "assigned";
+
 export interface PullsSidebarProject {
   readonly id: string;
   readonly title: string;
@@ -19,12 +21,19 @@ export interface PullsSidebarProps {
   readonly selectedProjectId: string;
   readonly projects: ReadonlyArray<PullsSidebarProject>;
   readonly projectsUnavailable: string | null;
+  /** False until the host has listed its projects. */
+  readonly projectsLoaded?: boolean | undefined;
   readonly searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onSearchSubmit: () => void;
   readonly onSelectStatus: (status: PullsSidebarStatusPreset) => void;
   readonly onSelectProject: (projectId: string) => void;
   readonly onOpenSourceControl?: (() => void) | undefined;
+  /** Set while the page lists issues: their own statuses, and no "all projects" (issues are read per repository). */
+  readonly issues?: {
+    readonly activeStatus: IssuesSidebarStatusPreset | null;
+    readonly onSelectStatus: (status: IssuesSidebarStatusPreset) => void;
+  } | undefined;
 }
 
 const STATUS_ITEMS: ReadonlyArray<{
@@ -34,6 +43,16 @@ const STATUS_ITEMS: ReadonlyArray<{
   { id: "all-open", labelKey: "pulls.sidebar.status.allOpen" },
   { id: "needs-review", labelKey: "pulls.sidebar.status.needsReview" },
   { id: "ready", labelKey: "pulls.sidebar.status.ready" },
+];
+
+const ISSUE_STATUS_ITEMS: ReadonlyArray<{
+  readonly id: IssuesSidebarStatusPreset;
+  readonly labelKey: WebTranslationKey;
+  readonly icon: PullsSidebarStatusPreset;
+}> = [
+  { id: "open", labelKey: "pullRequestPanel.issuesOpen", icon: "all-open" },
+  { id: "assigned", labelKey: "pullRequestPanel.issuesAssigned", icon: "needs-review" },
+  { id: "closed", labelKey: "pullRequestPanel.issuesClosed", icon: "ready" },
 ];
 
 function normalizeRoot(root: string): string {
@@ -226,20 +245,25 @@ export function PullsSidebar({
   selectedProjectId,
   projects,
   projectsUnavailable,
+  projectsLoaded = true,
   searchInputRef,
   onSearchQueryChange,
   onSearchSubmit,
   onSelectStatus,
   onSelectProject,
   onOpenSourceControl,
+  issues,
 }: PullsSidebarProps) {
   const webT = useWebT();
+  const statusItems = issues
+    ? ISSUE_STATUS_ITEMS.map((item) => ({ ...item, active: issues.activeStatus === item.id, select: () => issues.onSelectStatus(item.id) }))
+    : STATUS_ITEMS.map((item) => ({ ...item, icon: item.id, active: activeStatus === item.id, select: () => onSelectStatus(item.id) }));
 
   return (
     <P.Sidebar>
       <nav
         data-pulls-sidebar=""
-        aria-label={webT("pulls.sidebar.aria")}
+        aria-label={webT(issues ? "pullRequestPanel.issues" : "pulls.sidebar.aria")}
         style={{ display: "contents" }}
       >
         <div className="pl-sb-header-row" data-pulls-sidebar-header="">
@@ -252,7 +276,7 @@ export function PullsSidebar({
               type="search"
               className="pl-sb-search-input"
               data-pulls-sidebar-search=""
-              aria-label={webT("pulls.sidebar.searchAria")}
+              aria-label={webT(issues ? "pullRequestPanel.issuesSearch" : "pulls.sidebar.searchAria")}
               placeholder={webT("pulls.sidebar.searchPlaceholder")}
               value={searchQuery}
               onChange={(event) => onSearchQueryChange(event.target.value)}
@@ -287,12 +311,12 @@ export function PullsSidebar({
         <div className="pl-sb-section-label">{webT("pulls.sidebar.statusHeading")}</div>
         <div
           role="tablist"
-          aria-label={webT("pulls.sidebar.statusGroupAria")}
+          aria-label={webT(issues ? "pulls.sidebar.statusHeading" : "pulls.sidebar.statusGroupAria")}
           data-pulls-sidebar-status=""
           className="pl-sb-group"
         >
-          {STATUS_ITEMS.map((item) => {
-            const active = activeStatus === item.id;
+          {statusItems.map((item) => {
+            const { active } = item;
             return (
               <button
                 key={item.id}
@@ -302,10 +326,10 @@ export function PullsSidebar({
                 data-pulls-sidebar-status-item={item.id}
                 data-selected={active ? "true" : "false"}
                 className="pl-sb-row-btn"
-                onClick={() => onSelectStatus(item.id)}
+                onClick={item.select}
               >
                 <span className="pl-sb-row-icon">
-                  <StatusIcon id={item.id} />
+                  <StatusIcon id={item.icon} />
                 </span>
                 <span className="pl-sb-row-label">{webT(item.labelKey)}</span>
               </button>
@@ -316,11 +340,11 @@ export function PullsSidebar({
         <div className="pl-sb-section-label">{webT("pulls.sidebar.projectsHeading")}</div>
         <div
           role="group"
-          aria-label={webT("pulls.sidebar.projectsGroupAria")}
+          aria-label={webT(issues ? "pulls.sidebar.projectsHeading" : "pulls.sidebar.projectsGroupAria")}
           data-pulls-sidebar-projects=""
           className="pl-sb-projects-scroll"
         >
-          <button
+          {issues ? null : <button
             type="button"
             aria-pressed={selectedProjectId === ""}
             data-pulls-sidebar-project=""
@@ -335,13 +359,13 @@ export function PullsSidebar({
             {projects.length > 0 ? (
               <span className="pl-sb-row-count">{projects.length}</span>
             ) : null}
-          </button>
+          </button>}
 
           {projectsUnavailable !== null ? (
             <div role="status" data-pulls-sidebar-projects-unavailable="" className="pl-sb-empty">
               {webT("pulls.sidebar.projectsUnavailable")}
             </div>
-          ) : projects.length === 0 ? (
+          ) : projects.length === 0 && !projectsLoaded ? null : projects.length === 0 ? (
             <div data-pulls-sidebar-projects-empty="" className="pl-sb-empty">
               {webT("pulls.sidebar.noProjects")}
             </div>

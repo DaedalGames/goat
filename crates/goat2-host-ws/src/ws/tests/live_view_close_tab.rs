@@ -95,7 +95,7 @@ fn attach_desktop(
             };
             let id: ScreenRelayRequestId = id;
             let outcome = match (&request, on_close) {
-                (ScreenTabRequest::Close { tab_ref }, OnClose::Close) => {
+                (ScreenTabRequest::Close { tab_ref, .. }, OnClose::Close) => {
                     open.lock()
                         .unwrap()
                         .retain(|t| t != tab_ref.tab_id.as_str());
@@ -113,6 +113,7 @@ fn attach_desktop(
                     ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::UserInControl,
                         receipt: None,
+                        diagnostic: None,
                     }
                 }
                 (ScreenTabRequest::ListTabs {}, _) => {
@@ -127,6 +128,7 @@ fn attach_desktop(
                 _ => ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::UnsupportedOp,
                     receipt: None,
+                    diagnostic: None,
                 },
             };
             relay.reply(seq, &id, outcome);
@@ -232,7 +234,8 @@ async fn closing_a_browser_tab_closes_it_on_the_desktop_and_tells_every_client()
     assert_eq!(
         closes,
         [ScreenTabRequest::Close {
-            tab_ref: tab_ref("tab-a")
+            tab_ref: tab_ref("tab-a"),
+            by_person: Some(true),
         }]
     );
 

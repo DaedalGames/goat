@@ -153,6 +153,7 @@ mod tests {
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     }
 
@@ -192,6 +193,7 @@ mod tests {
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

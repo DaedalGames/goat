@@ -14,8 +14,8 @@ extension EnvironmentValues {
 
 /// Copy from the web rewind controls (`rollback.branch.*`).
 enum ThreadBranchL10n {
-    private static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     static func edit(_ locale: Locale) -> String { pick("Edit message", "메시지 수정", locale) }
@@ -39,11 +39,11 @@ enum ThreadBranchL10n {
              "턴이 실행 중입니다. 멈추거나 끝난 뒤 다시 보내세요. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func offline(_ locale: Locale) -> String {
-        pick("This machine is not connected. Your edit stays here.", "이 머신에 연결되어 있지 않습니다. 수정한 내용은 그대로 남습니다.", locale)
+        pick("This machine is not connected. Your edit stays here.", "이 컴퓨터에 연결되어 있지 않습니다. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func notServed(_ locale: Locale) -> String {
         pick("This machine does not allow editing here right now. Your edit stays here.",
-             "지금은 이 머신에서 메시지를 수정할 수 없습니다. 수정한 내용은 그대로 남습니다.", locale)
+             "지금은 이 컴퓨터에서 메시지를 수정할 수 없습니다. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func restoreFiles(_ locale: Locale) -> String {
         pick("Also restore changed files to this point", "변경된 파일도 이 시점으로 복원", locale)
@@ -58,7 +58,7 @@ enum ThreadBranchL10n {
         pick("Files cannot be restored in this folder.", "이 폴더에서는 파일을 복원할 수 없습니다.", locale)
     }
     static func planBlockedByHost(_ locale: Locale) -> String {
-        pick("This machine does not restore files right now.", "지금은 이 머신에서 파일을 복원할 수 없습니다.", locale)
+        pick("This machine does not restore files right now.", "지금은 이 컴퓨터에서 파일을 복원할 수 없습니다.", locale)
     }
     static func sendWithoutFiles(_ locale: Locale) -> String {
         pick("Turn this off to resend without files.", "이 옵션을 끄면 파일 복원 없이 다시 보낼 수 있습니다.", locale)
@@ -76,7 +76,7 @@ enum ThreadBranchL10n {
     static func fork(_ locale: Locale) -> String { pick("Fork from this prompt", "이 프롬프트에서 포크", locale) }
     static func forkHint(_ locale: Locale) -> String {
         pick("Opens a new thread with the conversation before this message and this prompt as the draft",
-             "이 메시지 전까지의 대화로 새 스레드를 열고 이 프롬프트를 초안에 넣습니다", locale)
+             "이 메시지 전까지의 내용으로 새 대화를 열고 이 프롬프트를 초안에 넣습니다", locale)
     }
     static func forkFirstMessage(_ locale: Locale) -> String {
         pick("Not available on the first message", "첫 메시지에서는 사용할 수 없습니다", locale)
@@ -93,9 +93,9 @@ enum ThreadBranchL10n {
         pick("The selected branch is further back and is not loaded. These messages are from another branch.",
              "선택한 분기는 더 이전에 있어 불러오지 못했습니다. 지금 보이는 메시지는 다른 분기의 내용입니다.", locale)
     }
-    static func goBack(_ locale: Locale) -> String { pick("Return", "원래 분기로 돌아가기", locale) }
+    static func goBack(_ locale: Locale) -> String { GoatL10n.sourceTextInContext("conversation-branch", "Return", locale: locale) }
     static func rewindFailed(_ locale: Locale) -> String { pick("Could not rewind conversation", "대화를 되돌리지 못했어요", locale) }
-    static func switchFailed(_ locale: Locale) -> String { pick("Could not switch branch", "분기를 전환하지 못했어요", locale) }
+    static func switchFailed(_ locale: Locale) -> String { GoatL10n.sourceTextInContext("conversation-branch", "Could not switch branch", locale: locale) }
 }
 
 /// Edit beside a user message's footer icons (web `EditUserMessageButton`, `TimelineUserMessageRow.tsx:761-763`).
@@ -111,7 +111,7 @@ struct ThreadMessageEditButton: View {
         if let host, let runID = host.branchEditRunID(forMessageID: messageID) {
             Button {
                 haptics?.selectionTick()
-                host.beginRewindEdit(targetRunID: runID, originalText: text)
+                host.beginRewindEdit(targetRunID: runID, messageID: messageID, text: text)
             } label: {
                 Image(systemName: "pencil")
                     .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
@@ -170,7 +170,7 @@ struct ThreadMessageForkButton: View {
 
     private func fork(on host: ThreadDetailViewModel, worktree: ThreadForkWorktreeOptions? = nil) {
         haptics?.selectionTick()
-        Task { await host.forkBeforeMessage(id: message.id, text: message.body, worktree: worktree) }
+        Task { await host.forkBeforeMessage(id: message.id, text: message.quotedText.body, quote: message.quotedText.composerQuote, worktree: worktree) }
     }
 }
 
@@ -243,6 +243,11 @@ struct ThreadBranchEditSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let quote = state.rewindQuoted?.quote {
+                        GoatQuoteBlockView(authorLabel: quote.shownAuthor(locale), excerpt: quote.excerpt, style: .composer)
+                    }
+                    let comments = ComposerReviewComments.chips(in: state.rewindEditedText)
+                    if !comments.isEmpty { ComposerContextChipsStripView(chips: comments) { state.removeComposerChip($0) } }
                     TextEditor(text: $state.composerText)
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foreground.color)
@@ -291,6 +296,11 @@ struct ThreadBranchEditSheetView: View {
         }
         .tint(palette.foreground.color)
         .interactiveDismissDisabled(state.isBranchMutating)
+        .modifier(SecretTextWarning(
+            scope: viewModel.rewindSecretScope, text: { state.rewindEditedText },
+            onHide: { state.rewindEditedText = ComposerSecretScanner.replacingSecrets(in: state.rewindEditedText) { $0.suggestedName } },
+            onSend: { Task { await viewModel.sendRewindEdit() } }
+        ))
         .onAppear { isEditing = true }
         .task(id: "\(state.pendingRewindRunID ?? "")|\(viewModel.canRestoreFilesWithRewind)") { await viewModel.loadRewindCheckpoint() }
     }
@@ -299,6 +309,7 @@ struct ThreadBranchEditSheetView: View {
     private func blockedReason(_ locale: Locale) -> String? {
         if viewModel.isMachineOffline { return ThreadBranchL10n.offline(locale) }
         if !viewModel.canShowBranchControls { return ThreadBranchL10n.notServed(locale) }
+        if viewModel.isRewindTargetReplaced { return ThreadDetailCopy.resendReplaced(locale) }
         return viewModel.isStreamingActive ? ThreadBranchL10n.stopFirst(locale) : nil
     }
 }
@@ -332,6 +343,7 @@ private struct ThreadBranchFileRestoreRow: View {
                     blockedLine(blocked.isEmpty ? ThreadBranchL10n.planBlocked(locale) : blocked, locale)
                 } else {
                     line(ThreadBranchL10n.plan(plan, locale))
+                    if !plan.files.isEmpty { ThreadRestorePreviewView(plan: plan) }
                 }
             }
         }

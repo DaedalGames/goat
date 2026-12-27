@@ -31,6 +31,10 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var lightThemeId: String?
     public var darkThemeId: String?
     public var syncHostTheme: Bool?
+    /// Web clientSettings.appearanceContrast, a percentage. Unset means the default contrast.
+    public var appearanceContrast: Int?
+    /// Web clientSettings.diffColorScheme.
+    public var diffColorScheme: SettingsDiffColorScheme?
     public var baseFontSize: Int?
     /// Legacy alias read by resolveAppearancePreferences when baseFontSize is absent.
     public var markdownFontSize: Int?
@@ -38,6 +42,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var codeFontSize: Int?
     public var codeWordBreak: Bool?
     public var pullRequestHideTestFiles: Bool?
+    /// Web clientSettings.pullRequestLinksOpenInApp.
+    public var pullRequestLinksOpenInApp: Bool?
     public var mathRenderingEnabled: Bool?
     public var microphones: [SettingsMicrophoneEntry]?
     public var toolCallVisibility: SettingsToolCallVisibility?
@@ -68,8 +74,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var resolvedWorkingShelfEnabled: Bool { workingShelfEnabled ?? true }
     /// RN reads goatBotLocalAlerts !== false.
     public var resolvedGoatBotLocalAlerts: Bool { goatBotLocalAlerts ?? true }
-    /// RN lockScreenPreviewOf (state/preferences.ts:168-174): only an explicit "full" shows content.
-    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .safeGeneric }
+    /// Alerts say what the agent said unless the person chose otherwise. A stored value this build does not know hides it.
+    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .full }
     /// RN reads onboardingChecklistDismissed === true.
     public var resolvedOnboardingChecklistDismissed: Bool { onboardingChecklistDismissed ?? false }
     /// RN normalizeMobileThemeMode falls back to system.
@@ -101,6 +107,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var resolvedCodeWordBreak: Bool { codeWordBreak == true }
     /// RN Hide test files preference (`usePullRequestFileFilter.ts:11-12`).
     public var resolvedPullRequestHideTestFiles: Bool { pullRequestHideTestFiles == true }
+    /// Pull request and issue links open in the app unless this is off, as on Web.
+    public var resolvedPullRequestLinksOpenInApp: Bool { pullRequestLinksOpenInApp ?? true }
     /// RN mathRenderingEnabled !== false.
     public var resolvedMathRenderingEnabled: Bool { mathRenderingEnabled != false }
     /// RN tool call visibility defaults to showAll (ToolCallVisibilitySection.tsx).
@@ -130,7 +138,7 @@ extension SettingsPreferenceDocument {
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
         goatBotRef = SettingsGoatBotRef(jsonObject: object["goatBotRef"])
         if let picked = object["goatBotEnvironmentId"] as? String, !picked.isEmpty { goatBotEnvironmentId = picked }
-        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).flatMap(GoatBotLockScreenPreview.init(rawValue:))
+        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).map { GoatBotLockScreenPreview(rawValue: $0) ?? .safeGeneric }
         onboardingChecklistDismissed = object["onboardingChecklistDismissed"] as? Bool
         onboardingCheckpointJson = object["onboardingCheckpointJson"] as? String
         if let voiceEnv = object["voiceTranscriptionEnvironmentId"] as? String, !voiceEnv.isEmpty {
@@ -141,12 +149,15 @@ extension SettingsPreferenceDocument {
         lightThemeId = SettingsThemeID.canonical(object["lightThemeId"] as? String)
         darkThemeId = SettingsThemeID.canonical(object["darkThemeId"] as? String)
         syncHostTheme = object["syncHostTheme"] as? Bool
+        appearanceContrast = Self.wholeNumber(object["appearanceContrast"])
+        diffColorScheme = (object["diffColorScheme"] as? String).flatMap(SettingsDiffColorScheme.init(rawValue:))
         baseFontSize = Self.wholeNumber(object["baseFontSize"])
         markdownFontSize = Self.wholeNumber(object["markdownFontSize"])
         terminalFontSize = Self.finiteNumber(object["terminalFontSize"])
         codeFontSize = Self.wholeNumber(object["codeFontSize"])
         codeWordBreak = object["codeWordBreak"] as? Bool
         pullRequestHideTestFiles = object["pullRequestHideTestFiles"] as? Bool
+        pullRequestLinksOpenInApp = object["pullRequestLinksOpenInApp"] as? Bool
         mathRenderingEnabled = object["mathRenderingEnabled"] as? Bool
         microphones = Self.microphoneEntries(object["microphones"])
         toolCallVisibility = (object["toolCallVisibility"] as? String).flatMap(SettingsToolCallVisibility.init(rawValue:))
@@ -179,12 +190,15 @@ extension SettingsPreferenceDocument {
         put("lightThemeId", lightThemeId)
         put("darkThemeId", darkThemeId)
         put("syncHostTheme", syncHostTheme)
+        put("appearanceContrast", appearanceContrast)
+        put("diffColorScheme", diffColorScheme?.rawValue)
         put("baseFontSize", baseFontSize)
         put("markdownFontSize", markdownFontSize)
         put("terminalFontSize", terminalFontSize)
         put("codeFontSize", codeFontSize)
         put("codeWordBreak", codeWordBreak)
         put("pullRequestHideTestFiles", pullRequestHideTestFiles)
+        put("pullRequestLinksOpenInApp", pullRequestLinksOpenInApp)
         put("mathRenderingEnabled", mathRenderingEnabled)
         put("toolCallVisibility", toolCallVisibility?.rawValue)
         if let microphones {

@@ -1,6 +1,7 @@
 // W3-Chat S2g (Grok Bot hands-on RM-02/05/08): the text side of the bot chat polish. The bot's answers come from the
 // thread log (the same lines the v1 timeline renders), so Copy, Reply and the document viewer use the answer's own
 // Markdown, never text scraped back out of the rendered page.
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
@@ -10,7 +11,7 @@ import {
   userMessageIdForRequest,
   type BotResultWatermarkSeed,
 } from "../host/botNotifyDedup.ts";
-import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
+import { isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -46,7 +47,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
-    if (item.type !== "assistant_message" || item.streaming) continue;
+    if (item.type !== "assistant_message" || item.streaming || isBotWorkingNote(item)) continue;
     if (isSuppressedBotAssistantReply(item.text)) continue;
     const sanitizedText = sanitizeBotAssistantText(item.text);
     if (!sanitizedText.trim()) continue;
@@ -67,36 +68,6 @@ export function answerFor(answers: readonly BotAnswer[], rowMessageId: string | 
 
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : previewPrefix(text, max).trimEnd() + "…";
-}
-
-/** The one-line name of a quoted answer for the "Replying to" chip. */
-export function replyExcerpt(text: string, max = 80): string {
-  return truncate(goatBotPreviewText(text), max);
-}
-
-const QUOTE_MAX = 400;
-
-/** The opening of an answer that a reply quotes: the whole answer when short, else cut at a paragraph or a word. */
-function quoteSource(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= QUOTE_MAX) return trimmed;
-  const head = trimmed.slice(0, QUOTE_MAX);
-  const paragraph = head.lastIndexOf("\n\n");
-  if (paragraph >= QUOTE_MAX / 2) return head.slice(0, paragraph).trimEnd() + "\n…";
-  const space = head.search(/\s\S*$/);
-  if (space >= QUOTE_MAX / 2) return head.slice(0, space).trimEnd() + "…";
-  return head + "…";
-}
-
-/** The message as sent with a reply: the quoted opening as a Markdown blockquote, a blank line, then the message (the
- * shape v1's Reply puts in the composer, composerHandleContext.ts formatQuotedMarkdownBlock). */
-export function withReplyQuote(answerText: string, message: string): string {
-  const quoted = quoteSource(answerText)
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
-    .join("\n");
-  return `${quoted}\n\n${message}`;
 }
 
 /** Long bubbles (plain, lists, code or headings) fold in-place with "Show more". */
@@ -299,3 +270,5 @@ export function tableToTsv(table: HTMLTableElement): string {
   }
   return lines.join("\n");
 }
+
+export { localizeAskAnswer } from "../i18n/askAnswerText.ts";

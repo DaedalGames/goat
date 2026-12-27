@@ -44,6 +44,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
             cwd: cwd.into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 
@@ -79,6 +80,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         request_hash: None,
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     })
 }
 

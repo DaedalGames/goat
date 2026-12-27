@@ -36,6 +36,8 @@ internal data class ThreadChromeUiState(
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
+    /** The last message that told of a success, so [feedbackMessage] is only shown as a warning when it is one. */
+    val goodNews: String? = null,
     val isRetryingLoad: Boolean = false,
     val loadErrorMessage: String? = null,
     val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
@@ -119,7 +121,9 @@ internal fun mergeLiveComposerSuggestions(
             }
         }
     }
-    for (m in availableModels.take(10)) {
+    // The list is cut to size after the typed words filtered it.
+    for (m in availableModels) {
+        if (m.isLegacy || m.isHidden || m.isUnavailable) continue
         val instanceId = m.providerInstanceId?.ifBlank { null } ?: continue
         out.putIfAbsent(
             "model:${m.selectionKey}",
@@ -182,11 +186,16 @@ internal fun resolveLatestSubagentRevealTarget(
     return SubagentRevealTarget(groupId = groupId, foldToExpand = foldToExpand)
 }
 
+/** A draft has one quote, so a message with another one, or with none, cannot join it. */
+internal fun ThreadDraftEntry.holdsAnotherQuote(item: OutboxMessageItem): Boolean = quote != null && quote != item.quote
+
+/** Null when the message cannot join the draft without losing a file or a quote. */
 internal fun mergePendingEditDraft(
     current: ThreadDraftEntry,
     item: OutboxMessageItem,
     maxAttachments: Int,
 ): ThreadDraftEntry? {
+    if (current.holdsAnotherQuote(item)) return null
     val text = when {
         item.text.isEmpty() -> current.draftText
         current.draftText.isEmpty() -> item.text
@@ -195,7 +204,7 @@ internal fun mergePendingEditDraft(
     }
     val attachments = item.attachments.filterNot { it in current.attachments }
     if (current.attachments.size + attachments.size > maxAttachments) return null
-    return current.appendDraftFiles(attachments).copy(draftText = text)
+    return current.appendDraftFiles(attachments).copy(draftText = text, quote = item.quote)
 }
 
 internal fun actionResultFeedback(result: CoreActionResult): String? = when (result) {

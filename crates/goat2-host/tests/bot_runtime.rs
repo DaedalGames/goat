@@ -201,6 +201,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -227,6 +228,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     });
     t.host.command(frame).await.unwrap();
 }
@@ -2351,14 +2353,9 @@ async fn child_report_fallback_waits_for_streaming_grace() {
         goat2_contracts::ContentStreamKind::AssistantText,
         "Working"
     ));
-    eventually("answer streaming", || {
-        t.host
-            .watch_thread(&id)
-            .1
-            .iter()
-            .any(|s| s.item_id.as_str() == "child-stream")
-    })
-    .await;
+    // A worker's report woke the bot: its live text is held back, but it is still writing.
+    eventually("answer streaming", || t.host.is_streaming(&id)).await;
+    assert!(t.host.watch_thread(&id).1.is_empty());
     tokio::time::sleep(Duration::from_millis(2_200)).await;
     assert!(
         !notified(&t, &id)
@@ -2898,22 +2895,24 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
 }
 
 #[tokio::test]
-async fn each_message_keeps_its_own_receipt_timer() {
+async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
     let t = setup().await;
     let (_, id) = bot(&t);
     say(&t, &id, "tm-1", "think about it").await;
     eventually("running", || running(&t, &id)).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     say_default(&t, &id, "tm-2", "and this too").await;
-    // No steps, no reply: each message gets its own 55 s line at its own time.
-    eventually("two fixed lines", || {
+    // No steps, no reply: the first 55 s line tells the person about both messages.
+    let working = || {
         notified(&t, &id)
             .iter()
             .filter(|n| n.text == SESSION_WORKING)
             .count()
-            == 2
-    })
-    .await;
+    };
+    eventually("the fixed line", || working() == 1).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(working(), 1, "{:?}", notified(&t, &id));
 }
 
 #[tokio::test]
@@ -3200,6 +3199,452 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
     })
     .await;
     assert!(t.host.store().card(&id).unwrap().needs_you.is_none());
+}
+
+/// An agent's question that is only its summary has no question id. Released phones answer it under
+/// the request's id and send no text (GoatBotQuestionModels.swift, ThreadPendingRequestModels.kt).
+/// The asking thread, the thread log and the decision history all get the person's words.
+#[tokio::test]
+async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "so-1", "name the build").await;
+    let own_id = "<request id>";
+    let cases = [
+        // (key, answers, text, what everybody reads)
+        ("one", serde_json::json!({own_id: "Canary"}), None, "Canary"),
+        (
+            "several",
+            serde_json::json!({own_id: ["Canary", "Nightly"]}),
+            None,
+            "Canary, Nightly",
+        ),
+        (
+            "nested",
+            serde_json::json!({own_id: {"answers": ["Edge"]}}),
+            None,
+            "Edge",
+        ),
+        (
+            "two-ids",
+            serde_json::json!({"a": "Canary", "b": " ", "c": "Edge"}),
+            None,
+            "a: Canary, c: Edge",
+        ),
+        // One key is the request's own: it is no name.
+        (
+            "one-with-words",
+            serde_json::json!({own_id: "Canary", "b": null}),
+            None,
+            "Canary",
+        ),
+        (
+            "blank-text",
+            serde_json::json!({own_id: "Canary"}),
+            Some("  "),
+            "Canary",
+        ),
+        // Phones that send both send the same words: they are read once.
+        (
+            "both",
+            serde_json::json!({own_id: "Canary"}),
+            Some("Canary"),
+            "Canary",
+        ),
+        // Text stays first.
+        (
+            "text",
+            serde_json::json!({own_id: "Canary"}),
+            Some("Canary, please"),
+            "Canary, please",
+        ),
+    ];
+    for (key, answers, text, words) in cases {
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id).await;
+        let summary = format!("What should it be called ({key})?");
+        let mut ask = ask_args(&summary, None);
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        let request_id = match t.host.mcp().request_ask(&me, ask).await {
+            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+            other => panic!("{other:?}"),
+        };
+        let answers = answers
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.replace(own_id, &request_id), v.clone()))
+            .collect();
+        t.host
+            .command(ClientFrame::ResolveRequest {
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: format!("so-answer-{key}"),
+                thread_id: id.clone(),
+                request_id: goat2_contracts::RequestId::new(request_id.clone()),
+                outcome: goat2_contracts::RequestOutcome::Answered,
+                text: text.map(Into::into),
+                answers: Some(answers),
+                option_id: None,
+            })
+            .await
+            .unwrap();
+        t.fake.finish_turn(&id, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: pending:{id}:{request_id}\nAnswer: {words}\nAnswered by: the person"
+        );
+        eventually(&format!("the bot is told {told:?}"), || {
+            t.fake.turn_texts(&id).iter().any(|x| x.contains(&told))
+        })
+        .await;
+        let logged = t
+            .host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .expect("resolved");
+        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+        let card = t.host.store().card(&id).unwrap();
+        let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
+        let item = history.iter().find(|i| i.title == summary).unwrap();
+        // No released client sends different words in the two. The history then keeps both.
+        let shown = if key == "text" {
+            "Canary\n- note: Canary, please"
+        } else {
+            words
+        };
+        assert_eq!(item.answer.as_deref(), Some(shown), "{key}: the history");
+    }
+}
+
+/// A parent agent answers its worker's question that is only its summary with decision.answer. The
+/// worker, the thread log and the decision history get the answer, and the reason as a note.
+#[tokio::test]
+async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_the_reason() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pa-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Name the build").await;
+    let cases = [
+        // (key, answer, reason, what everybody reads)
+        (
+            "reason",
+            serde_json::json!({"name": "Canary"}),
+            "It is the first one",
+            "Canary\n- note: It is the first one",
+        ),
+        (
+            "several",
+            serde_json::json!({"name": ["Canary", "Nightly"]}),
+            "Both are free",
+            "Canary, Nightly\n- note: Both are free",
+        ),
+        // An agent is given no question id and no type of value here.
+        (
+            "number",
+            serde_json::json!({"retries": 7}),
+            "The link is slow",
+            "7\n- note: The link is slow",
+        ),
+        (
+            "names",
+            serde_json::json!({"channel": "beta", "signed": true, "version": 2, "other": null}),
+            "As last time",
+            "channel: beta, signed: true, version: 2\n- note: As last time",
+        ),
+        (
+            "object",
+            serde_json::json!({"size": {"height": 2, "width": 1}}),
+            "It fits",
+            "{\"height\":2,\"width\":1}\n- note: It fits",
+        ),
+        // The tool refuses a blank reason. A caller inside the host may have none.
+        (
+            "no-reason",
+            serde_json::json!({"name": "Canary"}),
+            "",
+            "Canary",
+        ),
+        // Without words the reason is all there is.
+        (
+            "no-words",
+            serde_json::json!({"name": " "}),
+            "Ask the person",
+            "Ask the person",
+        ),
+    ];
+    for (key, answers, reason, words) in cases {
+        eventually("worker running", || running(&t, &worker)).await;
+        let wme = caller(&t, &worker).await;
+        let summary = format!("What should it be called ({key})?");
+        let mut ask = ask_args(&summary, None);
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        let request_id = match t.host.mcp().request_ask(&wme, ask).await {
+            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+            other => panic!("{other:?}"),
+        };
+        let item_id = format!("pending:{worker}:{request_id}");
+        let done = t
+            .host
+            .mcp()
+            .decision_answer(
+                &me,
+                goat2_contracts::DecisionAnswerInput {
+                    id: item_id.clone(),
+                    host: None,
+                    option_id: None,
+                    text: None,
+                    answers: Some(answers.as_object().unwrap().clone()),
+                    decision: None,
+                    reason: reason.into(),
+                },
+            )
+            .await;
+        assert!(done.is_ok(), "{key}: {done:?}");
+        t.fake.finish_turn(&worker, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: {item_id}\nAnswer: {words}\nAnswered by: GOAT"
+        );
+        eventually(&format!("the worker is told {told:?}"), || {
+            t.fake.turn_texts(&worker).iter().any(|x| x.contains(&told))
+        })
+        .await;
+        let card = t.host.store().card(&worker).unwrap();
+        let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
+        let item = history.iter().find(|i| i.id == item_id).unwrap();
+        assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
+        let logged = t
+            .host
+            .store()
+            .read_after(&worker, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .expect("resolved");
+        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+    }
+}
+
+/// The same answer to a question that let the agent work on is steered into the running turn.
+#[tokio::test]
+async fn an_answer_to_an_async_question_without_questions_is_steered_as_words() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "sa-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let mut ask = ask_args("What should it be called?", None);
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    ask.non_blocking = Some(true);
+    let asked = t.host.mcp().request_ask(&me, ask).await;
+    assert!(matches!(asked, SurfaceResult::Ok { .. }), "{asked:?}");
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "sa-answer",
+            "threadId": id, "requestId": request_id, "outcome": "answered",
+            "answers": {request_id.as_str(): "Canary"},
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("the running turn is told the words", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(c, FakeCall::Steer { thread_id, texts, .. }
+                if thread_id == &id
+                    && texts.iter().any(|x| x.contains("Answer: Canary\nAnswered by: the person")))
+        })
+    })
+    .await;
+    assert!(running(&t, &id));
+}
+
+async fn ask_question(t: &T, who: &Caller, summary: &str, with_questions: bool) -> String {
+    let mut ask = ask_args(summary, None);
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    if with_questions {
+        ask.questions = vec![question("scope", &["Unit tests", "E2E tests"])];
+    }
+    match t.host.mcp().request_ask(who, ask).await {
+        SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An answer as a released phone sends it: answers alone, no text.
+async fn answer_as_a_phone(
+    t: &T,
+    id: &ThreadId,
+    request: &str,
+    key: &str,
+    answers: serde_json::Value,
+) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+    command(
+        t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": key, "threadId": id,
+            "requestId": request, "outcome": "answered", "answers": answers,
+        }),
+    )
+    .await
+}
+
+async fn answer_as_a_parent(
+    t: &T,
+    me: &Caller,
+    id: String,
+    answers: serde_json::Value,
+    reason: &str,
+) {
+    let done = t
+        .host
+        .mcp()
+        .decision_answer(
+            me,
+            goat2_contracts::DecisionAnswerInput {
+                id,
+                host: None,
+                option_id: None,
+                text: None,
+                answers: Some(answers.as_object().unwrap().clone()),
+                decision: None,
+                reason: reason.into(),
+            },
+        )
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+}
+
+fn logged_answer_text(t: &T, id: &ThreadId, request: &str) -> Option<String> {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id.as_str() == request => Some(r),
+            _ => None,
+        })
+        .expect("resolved")
+        .text
+}
+
+/// A question with questions keeps its own form: its answer is not repeated as a note.
+#[tokio::test]
+async fn an_answer_to_named_questions_is_not_repeated_as_a_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pq-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "How should I fix them?", true).await;
+    let answers = serde_json::json!({"scope": "Unit tests"});
+    answer_as_a_phone(&t, &id, &request, "pq-answer", answers)
+        .await
+        .unwrap();
+    t.fake.finish_turn(&id, "asked");
+    let told = "Answer:\n- Which scope?: Unit tests\nAnswered by: the person";
+    eventually("the bot is told exactly this", || {
+        t.fake.turn_texts(&id).iter().any(|x| x.contains(told))
+    })
+    .await;
+    assert_eq!(logged_answer_text(&t, &id, &request), None);
+}
+
+/// A parent's answer to a question with questions: its reason stays the only note.
+#[tokio::test]
+async fn a_parents_answer_to_named_questions_keeps_one_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pn-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the tests").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let request = ask_question(&t, &wme, "How should I fix them?", true).await;
+    let answers = serde_json::json!({"scope": "Unit tests"});
+    let item = format!("pending:{worker}:{request}");
+    answer_as_a_parent(&t, &me, item, answers, "Faster").await;
+    t.fake.finish_turn(&worker, "asked");
+    let told = "Answer:\n- Which scope?: Unit tests\n- note: Faster\nAnswered by: GOAT";
+    eventually("the worker is told exactly this", || {
+        t.fake.turn_texts(&worker).iter().any(|x| x.contains(told))
+    })
+    .await;
+    assert_eq!(
+        logged_answer_text(&t, &worker, &request).as_deref(),
+        Some("Faster")
+    );
+}
+
+/// After a restart the asking thread gets the words once, and a second answer is refused.
+#[tokio::test]
+async fn after_a_restart_an_answer_without_questions_arrives_once() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rs-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "What should it be called?", false).await;
+    let t = reopen(t).await;
+    let first = serde_json::json!({request.as_str(): "Canary"});
+    answer_as_a_phone(&t, &id, &request, "rs-first", first)
+        .await
+        .unwrap();
+    let second = serde_json::json!({request.as_str(): "Nightly"});
+    let refused = answer_as_a_phone(&t, &id, &request, "rs-second", second).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let told = "Answer: Canary\nAnswered by: the person";
+    eventually("the bot is told the words", || {
+        t.fake.turn_texts(&id).iter().any(|x| x.contains(told))
+    })
+    .await;
+    let texts = t.fake.turn_texts(&id);
+    assert_eq!(texts.iter().filter(|x| x.contains(told)).count(), 1);
+    assert!(!texts.iter().any(|x| x.contains("Nightly")));
+}
+
+/// Words now stand in the log line twice (text and answers), so about 32 KB fit. More is refused before anything is
+/// recorded, and the question stays open for a shorter answer.
+#[tokio::test]
+async fn too_long_an_answer_is_refused_and_the_question_stays_open() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "tl-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "What should it be called?", false).await;
+    let long = serde_json::json!({request.as_str(): "x".repeat(40 * 1024)});
+    let refused = answer_as_a_phone(&t, &id, &request, "tl-long", long).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let open = t.host.store().fold(&id).unwrap().open_requests;
+    assert!(open.iter().any(|r| r.request_id.as_str() == request));
+    let short = serde_json::json!({request.as_str(): "Canary"});
+    answer_as_a_phone(&t, &id, &request, "tl-short", short)
+        .await
+        .unwrap();
+    assert_eq!(
+        logged_answer_text(&t, &id, &request).as_deref(),
+        Some("Canary")
+    );
 }
 
 #[tokio::test]
@@ -7035,4 +7480,427 @@ async fn scheduled_bot_quiet_endings_stay_silent() {
     for marker in ["NO_REPLY", "nothing_to_do", "[SILENT] unchanged"] {
         assert!(scheduled_bot_result(Some(marker), None).await.is_empty());
     }
+}
+
+// ---- Production run run_56738d69 (2026-12-25): one burst, one receipt, one answer ----
+
+/// Steers `text` into the running turn. Returns its input id once the engine took it.
+async fn steer_in(t: &T, id: &ThreadId, key: &str, text: &str) -> goat2_contracts::InputId {
+    say_default(t, id, key, text).await;
+    let accepted = || {
+        let lines = t.host.store().read_after(id, 0).unwrap();
+        let input = lines.iter().find_map(|l| match &l.event {
+            LogEvent::InputAccepted(i) if i.text == text => Some(i.input_id.clone()),
+            _ => None,
+        })?;
+        lines
+            .iter()
+            .any(|l| {
+                matches!(&l.event, LogEvent::InputDelivered(d)
+                    if d.input_id == input
+                        && d.outcome == goat2_contracts::DeliveryOutcome::Accepted)
+            })
+            .then_some(input)
+    };
+    eventually("steer accepted", || accepted().is_some()).await;
+    accepted().unwrap()
+}
+
+/// The engine reports that it read these steers into the turn.
+async fn steers_read(t: &T, id: &ThreadId, inputs: &[goat2_contracts::InputId]) {
+    t.fake.emit(
+        id,
+        EngineEvent::SteerUpdated {
+            turn_id: t.fake.active_turn(id).unwrap(),
+            input_ids: inputs.to_vec(),
+            status: goat2_host::engine::SteerStatus::Completed,
+        },
+    );
+    eventually("steers read", || {
+        let lines = t.host.store().read_after(id, 0).unwrap();
+        inputs.iter().all(|input| {
+            lines
+                .iter()
+                .any(|l| matches!(&l.event, LogEvent::InputSteerRead(r) if &r.input_id == input))
+        })
+    })
+    .await;
+}
+
+fn session_line(kind: NotifyKind, text: &str) -> SentLine {
+    (
+        kind,
+        text.to_owned(),
+        Some(goat2_contracts::NotificationSource::Session),
+    )
+}
+
+/// Three messages the bot read, answered together, then a silent end: no "I finished without
+/// writing a reply" under the answer.
+#[tokio::test]
+async fn a_combined_result_answers_every_message_the_bot_had_read() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cb-1", "find a cafe for Saturday").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let car = steer_in(&t, &id, "cb-2", "we are going by car").await;
+    let ok = steer_in(&t, &id, "cb-3", "ok").await;
+    steers_read(&t, &id, &[car, ok]).await;
+    let answer = "By car, then: three cafes with parking.";
+    let sent = send_to_user(&t, &me, NotifyKind::Result, answer).await;
+    assert!(sent.is_ok(), "{sent:?}");
+    t.fake.finish_turn(&id, "NO_REPLY");
+    settled(&t, &id).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![session_line(NotifyKind::Result, answer)]
+    );
+}
+
+/// An engine may report a steer read only when the turn ends. The result still keeps the fixed
+/// line away, and a real final answer after it still reaches the person.
+#[tokio::test]
+async fn a_result_before_the_read_report_neither_complains_nor_drops_the_final_answer() {
+    for (n, (last, expected)) in [("NO_REPLY", None), ("It is noon.", Some("It is noon."))]
+        .into_iter()
+        .enumerate()
+    {
+        let t = setup_quiet().await;
+        let (_, id) = bot(&t);
+        say(&t, &id, &format!("ur-{n}"), "start the long thing").await;
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id).await;
+        let steer = steer_in(&t, &id, &format!("us-{n}"), "also, what time is it?").await;
+        let sent = send_to_user(&t, &me, NotifyKind::Result, "The long thing is done.").await;
+        assert!(sent.is_ok(), "{sent:?}");
+        steers_read(&t, &id, &[steer]).await;
+        t.fake.finish_turn(&id, last);
+        settled(&t, &id).await;
+        let mut lines = vec![session_line(NotifyKind::Result, "The long thing is done.")];
+        lines.extend(expected.map(|text| session_line(NotifyKind::Result, text)));
+        assert_eq!(sent_lines(&t, &id), lines, "{last}");
+    }
+}
+
+/// A message steered in after the last result is still owed its own answer.
+#[tokio::test]
+async fn a_steer_after_the_last_result_is_still_owed_an_answer() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ls-1", "check the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let sent = send_to_user(&t, &me, NotifyKind::Result, "The build passes.").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let late = steer_in(&t, &id, "ls-2", "and the lint?").await;
+    steers_read(&t, &id, &[late]).await;
+    t.fake.finish_turn(&id, "NO_REPLY");
+    settled(&t, &id).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![
+            session_line(NotifyKind::Result, "The build passes."),
+            (
+                NotifyKind::Result,
+                goat2_host::bot::guards::SESSION_NO_REPLY.to_owned(),
+                Some(goat2_contracts::NotificationSource::Fixed)
+            ),
+        ]
+    );
+}
+
+fn fixed_soon(o: &mut HostOptions) {
+    o.bot_guards.ack_after = Duration::from_millis(1_500);
+    o.bot_guards.fixed_after = Duration::from_millis(1_500);
+    o.bot_guards.check_every = Duration::from_millis(50);
+}
+
+/// Two quick steers whose timers end together get one "working on it" line, not one each.
+#[tokio::test]
+async fn a_burst_of_steers_gets_one_fixed_receipt() {
+    let t = setup_opts(fixed_soon).await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "bu-1", "find a cafe for Saturday").await;
+    eventually("running", || running(&t, &id)).await;
+    steer_in(&t, &id, "bu-2", "we are going by car").await;
+    steer_in(&t, &id, "bu-3", "ok").await;
+    eventually("the fixed line", || !notified(&t, &id).is_empty()).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let sent = sent_lines(&t, &id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, NotifyKind::Ack);
+    assert_eq!(sent[0].2, Some(goat2_contracts::NotificationSource::Fixed));
+}
+
+/// A line the session sent to the whole burst leaves no host receipt to write.
+#[tokio::test]
+async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
+    for kind in [NotifyKind::Ack, NotifyKind::Result] {
+        let t = setup_opts(fixed_soon).await;
+        let (_, id) = bot(&t);
+        say(&t, &id, "sr-1", "find a cafe for Saturday").await;
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id).await;
+        steer_in(&t, &id, "sr-2", "we are going by car").await;
+        steer_in(&t, &id, "sr-3", "ok").await;
+        let sent = send_to_user(&t, &me, kind.clone(), "By car, got it.").await;
+        assert!(sent.is_ok(), "{sent:?}");
+        // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
+        assert_eq!(
+            sent_lines(&t, &id),
+            vec![session_line(kind, "By car, got it.")]
+        );
+    }
+}
+
+/// Engine directives are never the bot speaking: not as its first line, not as its answer.
+#[tokio::test]
+async fn a_leaked_directive_is_neither_an_ack_nor_an_answer() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ld-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let leak = "::browser-complete{title=\"Checked browser availability only\"}";
+    let item = assistant_item(&id, &ItemId::new("ld-c"), &turn_id, leak);
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item: Box::new(item),
+            locator: None,
+        },
+    );
+    t.fake.emit(&id, command_item(&t, &id, "true"));
+    t.fake.finish_turn(&id, &format!("It is free.\n{leak}"));
+    settled(&t, &id).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![session_line(NotifyKind::Result, "It is free.")]
+    );
+}
+
+/// A result that answered the steer does not speak for the older work when that work fails.
+#[tokio::test]
+async fn a_run_that_fails_after_a_result_for_a_steer_still_says_so() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "fs-1", "write the long report").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let steer = steer_in(&t, &id, "fs-2", "what time is it?").await;
+    steers_read(&t, &id, &[steer]).await;
+    let sent = send_to_user(&t, &me, NotifyKind::Result, "It is noon.").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    t.fake.crash(&id, "engine died");
+    eventually("failure line", || notified(&t, &id).len() == 2).await;
+    assert_eq!(
+        sent_lines(&t, &id)[1],
+        (
+            NotifyKind::Result,
+            goat2_host::bot::guards::SESSION_FAILED.to_owned(),
+            Some(goat2_contracts::NotificationSource::Fixed)
+        )
+    );
+}
+
+/// The burst already has its one receipt when the run ends with a worker still at work.
+#[tokio::test]
+async fn a_burst_with_a_receipt_gets_no_second_one_when_work_is_handed_on() {
+    let t = setup_opts(fixed_soon).await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "bw-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let lint = steer_in(&t, &id, "bw-2", "and the lint").await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    eventually("the host's receipt", || !notified(&t, &id).is_empty()).await;
+    steers_read(&t, &id, &[lint]).await;
+    t.fake.finish_turn(&id, "NO_REPLY");
+    settled(&t, &id).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    let sent = sent_lines(&t, &id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+/// An assistant message with the phase the engine gave it.
+fn phased(
+    id: &ThreadId,
+    item: &str,
+    turn: &str,
+    text: &str,
+    said_as: goat2_contracts::AssistantMessagePhase,
+) -> Box<goat2_contracts::TurnItem> {
+    let mut item = assistant_item(id, &ItemId::new(item), turn, text);
+    if let TurnItemBody::AssistantMessage { phase, .. } = &mut item.body {
+        *phase = Some(said_as);
+    }
+    Box::new(item)
+}
+
+/// A provider retry cuts a note and goes on with another message: the note is not kept as an answer.
+#[tokio::test]
+async fn commentary_cut_by_a_provider_retry_never_becomes_an_answer() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cr-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: phased(&id, "cr-note", &turn_id, "", commentary),
+        },
+    );
+    let text = goat2_contracts::ContentStreamKind::AssistantText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("cr-note"), text, "Looking at the browser")
+    );
+    t.fake.emit(
+        &id,
+        EngineEvent::ProviderRetry {
+            turn_id,
+            failure: goat2_contracts::ProviderFailure {
+                class: goat2_contracts::ProviderFailureClass::TransportError,
+                message: "stream disconnected before completion".into(),
+                code: None,
+                retryable: Some(true),
+                reset_at: None,
+                log: None,
+            },
+            retry: goat2_contracts::ProviderRetry {
+                attempt: 1,
+                max_attempts: Some(5),
+                retry_delay_ms: None,
+            },
+        },
+    );
+    t.fake.finish_turn(&id, "It is free.");
+    settled(&t, &id).await;
+    let said: Vec<String> = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                TurnItemBody::AssistantMessage { text, .. } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["It is free."]);
+}
+
+/// A run that dies after a partial answer says that it failed; the part is not sent as the reply.
+#[tokio::test]
+async fn a_partial_answer_is_not_the_reply_of_a_failed_run() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pa-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let partial = goat2_contracts::AssistantMessagePhase::PartialAnswer;
+    let item = phased(&id, "pa-part", &turn_id, "It is", partial);
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item,
+            locator: None,
+        },
+    );
+    t.fake.crash(&id, "engine died");
+    eventually("failure line", || !notified(&t, &id).is_empty()).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![(
+            NotifyKind::Result,
+            goat2_host::bot::guards::SESSION_FAILED.to_owned(),
+            Some(goat2_contracts::NotificationSource::Fixed)
+        )]
+    );
+}
+
+/// A resumed goal runs without a message, also right after a run that had one.
+#[tokio::test]
+async fn a_resumed_goal_does_not_stream_into_a_bot_chat() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "gr-1", "keep the build green").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "It is green.");
+    settled(&t, &id).await;
+    t.host
+        .command(ClientFrame::GoalControl {
+            req_id: "gr-req".into(),
+            client_request_id: "gr-resume".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Resume,
+            machine: None,
+        })
+        .await
+        .expect("resume goal");
+    eventually("resumed", || running(&t, &id)).await;
+    let text = goat2_contracts::ContentStreamKind::AssistantText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("gr-text"), text, "Checking")
+    );
+    // Events are handled in order, so the text was handled when this one shows.
+    let thinking = goat2_contracts::ContentStreamKind::ReasoningText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("gr-think"), thinking, "Hm")
+    );
+    let live = || {
+        let streams = t.host.watch_thread(&id).1;
+        streams.into_iter().map(|s| s.text).collect::<Vec<_>>()
+    };
+    eventually("the reasoning streams", || !live().is_empty()).await;
+    assert_eq!(live(), ["Hm"]);
+}
+
+/// Commentary the engine names as such never streams into a bot chat; an answer does.
+#[tokio::test]
+async fn named_commentary_never_streams_into_a_bot_chat() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cs-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
+    let note = phased(&id, "cs-note", &turn_id, "", commentary);
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id,
+            item: note,
+        },
+    );
+    let text = goat2_contracts::ContentStreamKind::AssistantText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("cs-note"), text, "::browser-comp")
+    );
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("cs-answer"), text, "It is")
+    );
+    let live = || {
+        let streams = t.host.watch_thread(&id).1;
+        streams.into_iter().map(|s| s.text).collect::<Vec<_>>()
+    };
+    eventually("the answer streams", || !live().is_empty()).await;
+    assert_eq!(live(), ["It is"]);
 }

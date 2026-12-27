@@ -35,6 +35,7 @@ pub mod scheduled_tasks {
 pub mod core;
 pub mod live_actions;
 pub mod mcp;
+pub mod overload_alerts;
 mod surface;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -72,7 +73,7 @@ pub(crate) mod control {
     pub use goat2_host_control_runtime::control::*;
 
     #[cfg(test)]
-    mod tests;
+    pub(crate) mod tests;
 }
 
 pub(crate) mod cua {
@@ -104,3 +105,4 @@ pub(crate) mod worktree {
     mod host_mcp_tests;
 }
 mod chrome_authorizer;
+mod mcp_thread_prompts;

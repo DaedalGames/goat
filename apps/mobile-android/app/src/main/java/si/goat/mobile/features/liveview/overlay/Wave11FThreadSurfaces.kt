@@ -3,40 +3,26 @@ package si.goat.mobile.features.liveview.overlay
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,32 +37,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -88,16 +58,9 @@ import si.goat.mobile.features.adaptive.threadChipClipHtml
 import si.goat.mobile.features.adaptive.threadChipReference
 import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
-import si.goat.mobile.features.liveview.remotebrowser.AutomationStripViewModel
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserAutomationStrip
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserUiState
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.board.ThreadBoardSheet
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
-import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.find.ConversationFindBar
 import si.goat.mobile.features.threads.find.ConversationFindSurface
 import si.goat.mobile.features.threads.find.FIND_THREAD_PLACEHOLDER
@@ -116,8 +79,8 @@ private val EMPTY_BOARD: StateFlow<Wave11FBoardBinding?> = MutableStateFlow(null
 private val EMPTY_DEVICES: StateFlow<List<DevicePreview>?> = MutableStateFlow(null)
 
 /**
- * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (automation
- * strip, floating browser cards, preview chips, Conversation Find, dictation, and Board sheet).
+ * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (the automation feed and
+ * browser tabs the status pill reads, the floating browser card, Conversation Find, dictation, and Board sheet).
  */
 @Stable
 class Wave11FThreadSurfaces(
@@ -149,7 +112,7 @@ class Wave11FThreadSurfaces(
         services.thread?.board(environmentId, threadId) ?: EMPTY_BOARD
 
     val devicePreviewDevices: StateFlow<List<DevicePreview>?> =
-        services.devicePreviewSource?.devices ?: EMPTY_DEVICES
+        services.devicePreviewSource?.devicesOf(scopedThreadKey) ?: EMPTY_DEVICES
 
     var isFindOpen by mutableStateOf(false)
         private set
@@ -313,7 +276,7 @@ fun Wave11FComputerUseHistoryDialog(
         text = {
             if (entries.isEmpty()) {
                 Text(
-                    text = "No computer use actions recorded in this thread yet.",
+                    text = stringResource(R.string.b26_live_no_history),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -343,32 +306,9 @@ fun Wave11FComputerUseHistoryDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Close", color = colors.foreground)
+                Text(stringResource(R.string.action_close), color = colors.foreground)
             }
         },
-    )
-}
-
-/**
- * Persistent top automation strip below the header (RN ThreadDetailScreen.tsx:1456-1467,
- * MobileAutomationStrip.tsx); emits nothing when computer use stop is unsupported or no automation
- * is active.
- */
-@Composable
-fun Wave11FAutomationStripSlot(surfaces: Wave11FThreadSurfaces) {
-    val stopClient = surfaces.services.thread?.computerUseStop ?: return
-    val feed by surfaces.automationFeed.collectAsStateWithLifecycle()
-    val stripViewModel: AutomationStripViewModel = viewModel(
-        key = "automation-strip:${surfaces.environmentId}:${surfaces.threadId}:${System.identityHashCode(stopClient)}",
-    ) {
-        AutomationStripViewModel(stopClient)
-    }
-    RemoteBrowserAutomationStrip(
-        environmentId = surfaces.environmentId,
-        feed = feed,
-        supportsStop = true,
-        viewModel = stripViewModel,
-        threadId = surfaces.threadId,
     )
 }
 
@@ -377,16 +317,14 @@ fun Wave11FAutomationStripSlot(surfaces: Wave11FThreadSurfaces) {
  * `ConversationFindBar` at TopCenter when Find is open, searching chronological USER/ASSISTANT
  * items and scrolling the `reverseLayout` LazyListState to revealed matches.
  *
- * Active browser live-view and device/browser preview actions render in normal flow via
- * [Wave11FPreviewDockStrip] below the feed so they never overlay feed text or clip into
- * phantom empty pills.
+ * The active browser's live picture renders in normal flow via [Wave11FPreviewDockStrip] below the feed, so it never
+ * overlays feed text.
  */
 @Composable
 fun BoxScope.Wave11FFeedOverlays(
     surfaces: Wave11FThreadSurfaces,
     items: List<ThreadFeedItem>,
     listState: LazyListState,
-    chips: List<Wave11FPreviewChipModel> = visiblePreviewChips(surfaces),
     hasOlderHistory: Boolean? = null,
     isLoadingOlder: Boolean = false,
     onLoadOlder: (() -> Unit)? = null,
@@ -460,7 +398,7 @@ fun BoxScope.Wave11FFeedOverlays(
                         if (index >= 0) scrollScope.launch { listState.animateScrollToItem(index) }
                     }
                     is Wave11FHistoryHitAction.OpenThread -> {
-                        navigator.selectDetail(action.route)
+                        navigator.openLinkedThread(action.route)
                     }
                     Wave11FHistoryHitAction.None -> Unit
                 }
@@ -470,202 +408,41 @@ fun BoxScope.Wave11FFeedOverlays(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-
-    // Preview chips and active browser live-view strip render in ThreadDetailScreen's normal-flow
-    // Wave11FPreviewDockStrip below the feed Box so they never cover feed text.
-    @Suppress("UNUSED_EXPRESSION")
-    chips
 }
 
 /**
- * Normal-flow docked preview strip below the thread feed: renders a single browser card with its
- * live picture (when active browser tabs exist, never stacking duplicate cards or clipping into
- * phantom pills) and the device/browser preview pills without overlaying feed content.
+ * Normal-flow docked browser card below the thread feed: one card with the live picture of the first open tab, never
+ * stacked and never over feed text. The tab count, the other tabs and the preview devices are in the thread's status pill
+ * above the composer.
  */
 @Composable
 fun Wave11FPreviewDockStrip(
     surfaces: Wave11FThreadSurfaces,
-    chips: List<Wave11FPreviewChipModel>,
     modifier: Modifier = Modifier,
 ) {
     val navigator = LocalGoatNavigator.current
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
+    val hiddenCards by BrowserFloatHiddenCards.keys.collectAsStateWithLifecycle()
     val primaryBrowserCard = wave11fBrowserFloatCards(
         environmentId = surfaces.environmentId,
         threadId = surfaces.threadId,
         tabs = browserTabs,
         canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
-    ).firstOrNull { navigator.canDraw(it.route) }
+    ).firstOrNull { navigator.canDraw(it.route) && !BrowserFloatHiddenCards.isHidden(hiddenCards, surfaces.scopedThreadKey, it.tabId) }
 
-    if (primaryBrowserCard == null && chips.isEmpty()) return
+    if (primaryBrowserCard == null) return
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (primaryBrowserCard != null) {
-            Wave11FBrowserFloatCard(
-                card = primaryBrowserCard,
-                live = watchBrowserTab(surfaces, primaryBrowserCard.tabId),
-                onOpen = { navigator.navigate(primaryBrowserCard.route) },
-                modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp, vertical = 2.dp),
-            )
-        }
-        Wave11FPreviewChipsBar(
-            chips = chips,
-            modifier = Modifier.fillMaxWidth(),
+        Wave11FBrowserFloatCard(
+            card = primaryBrowserCard,
+            live = watchBrowserTab(surfaces, primaryBrowserCard.tabId),
+            onOpen = { navigator.navigate(primaryBrowserCard.route) },
+            onHide = { BrowserFloatHiddenCards.hide(surfaces.scopedThreadKey, primaryBrowserCard.tabId) },
+            modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp, vertical = 2.dp),
         )
-    }
-}
-
-/** Holds the card's own view model, so its picture feed ends with the card and never outlives a closed tab. */
-private class BrowserCardOwner : ViewModelStoreOwner {
-    override val viewModelStore = ViewModelStore()
-}
-
-/**
- * Watches [tabId] for its card while the thread is on top and the app is open (RN ThreadBrowserFloat.tsx:60-66,94). Null when
- * nothing streams: no live source, or a thread on another machine, as on RN.
- */
-@Composable
-private fun watchBrowserTab(surfaces: Wave11FThreadSurfaces, tabId: String): RemoteBrowserUiState? {
-    val source = surfaces.services.remoteBrowserSource ?: return null
-    if (decodeRemoteMachineThreadId(surfaces.threadId) != null) return null
-    val watchedThread = surfaces.scopedThreadKey
-    val owner = remember(source, watchedThread, tabId) { BrowserCardOwner() }
-    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
-    val watcher: RemoteBrowserViewModel = viewModel(viewModelStoreOwner = owner, key = "browser-card") {
-        RemoteBrowserViewModel(
-            client = source.client,
-            initialControl = RemoteBrowserControlState(watchedThread, RemoteBrowserSurface.BROWSER, tabId),
-            viewOnly = true,
-        )
-    }
-    val focused = wave11fNavigationFocused(LocalGoatNavigator.current.stack, si.goat.mobile.navigation.LocalGoatEntryKey.current)
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(watcher, focused, lifecycle) {
-        if (!focused) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val feed = source.connect(watchedThread, watcher)
-            try {
-                awaitCancellation()
-            } finally {
-                feed.close()
-            }
-        }
-    }
-    return watcher.uiState.collectAsStateWithLifecycle().value
-}
-
-/**
- * The thread's browser card (RN Goat2FloatCard, ThreadBrowserFloat.tsx:102-140): the tab's live picture over a label with the
- * machine; a tap opens the full view. The host never sends page titles or addresses (preview_frames.rs:10), so none show.
- */
-@Composable
-private fun Wave11FBrowserFloatCard(
-    card: Wave11FBrowserFloatCardModel,
-    live: RemoteBrowserUiState?,
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val openLabel = stringResource(R.string.w11f_mount_open_live_view)
-    val subtitle = formatBrowserFloatSubtitle(stringResource(R.string.w11f_mount_in_goat_browser), card.machine)
-    val status = listOfNotNull(subtitle, live?.unavailableMessage?.resolve()).joinToString(". ")
-    val icon = if (isBrowserFloatMasked(live?.unavailableReason)) Icons.Rounded.Lock else Icons.Rounded.Public
-    // The card sits in the thread's own flow, so an open keyboard leaves it only its label row.
-    val showsPicture = WindowInsets.ime.getBottom(LocalDensity.current) == 0
-    Surface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = modifier
-            .width(BROWSER_FLOAT_WIDTH_DP.dp)
-            .semantics {
-                contentDescription = openLabel
-                stateDescription = status
-            },
-    ) {
-        Column {
-            if (showsPicture) {
-                BrowserFloatPicture(live, icon)
-                HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = GoatTokens.MinTouchTarget)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // The picture well already shows the lock; the label shows it only when the well is gone.
-                Icon(
-                    imageVector = if (showsPicture) Icons.Rounded.Public else icon,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(16.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.w11f_remote_browser),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.foregroundMuted,
-                        // RN wraps the machine name (flex-wrap) instead of cutting it.
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** The top of the page at full card width, with the agent's cursor; a muted icon while there is no picture to show. */
-@Composable
-private fun BrowserFloatPicture(live: RemoteBrowserUiState?, emptyIcon: ImageVector) {
-    val colors = GoatTheme.colors
-    val frame = live?.frame?.takeIf { live.unavailableReason == null }
-    val targetWidthPx = with(LocalDensity.current) { BROWSER_FLOAT_WIDTH_DP.dp.roundToPx() }
-    var picture by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(frame) {
-        picture = if (frame == null) null else withContext(Dispatchers.Default) { decodeBrowserFloatPicture(frame, targetWidthPx) } ?: picture
-    }
-    Box(
-        modifier = Modifier.fillMaxWidth().height(BROWSER_FLOAT_PICTURE_HEIGHT_DP.dp).background(colors.groupedCard),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shown = picture
-        if (frame == null || shown == null) {
-            Icon(emptyIcon, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp))
-            return@Box
-        }
-        Image(
-            bitmap = shown,
-            contentDescription = null,
-            contentScale = ContentScale.FillWidth,
-            alignment = Alignment.TopCenter,
-            modifier = Modifier.fillMaxSize().testTag("browser-float-picture"),
-        )
-        val point = browserFloatCursorOffset(frame.cursor.takeIf { live.showsCursor }, frame.width, frame.height)
-        if (point != null) {
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .offset(point.first.dp, point.second.dp)
-                    .size(8.dp)
-                    .background(colors.primary, CircleShape)
-                    .border(1.dp, colors.onPrimary, CircleShape),
-            )
-        }
     }
 }
 

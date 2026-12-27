@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -36,6 +38,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderApprovalDecision
@@ -75,14 +79,14 @@ internal fun ThreadPendingRequestPager(index: Int, count: Int, label: String, on
     ) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = PendingBadgeStyle, color = colors.foregroundMuted, modifier = Modifier.weight(1f))
-        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Previous request", enabled = position > 1, onClick = onPrev)
+        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, stringResource(R.string.b33_request_previous), enabled = position > 1, onClick = onPrev)
         Text(
             "$position / $count",
             style = PendingBadgeStyle.copy(fontWeight = FontWeight.SemiBold),
             color = colors.foreground,
             modifier = Modifier.sizeIn(minWidth = 44.dp).padding(horizontal = 4.dp),
         )
-        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Next request", enabled = position < count, onClick = onNext)
+        PagerArrow(Icons.AutoMirrored.Rounded.KeyboardArrowRight, stringResource(R.string.b33_request_next), enabled = position < count, onClick = onNext)
       }
     }
 }
@@ -128,14 +132,16 @@ internal fun ThreadPendingApprovalCard(
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
     val disabled = !canRespond || responding || closed || !canOperateThread || isChecking
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
+    val tr = appCopy()
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.Shield, null, tint = colors.warning, modifier = Modifier.size(13.dp))
-                    Text(presentation.badge, style = PendingBadgeStyle, color = colors.warning, modifier = Modifier.semantics { heading() })
+                    Text(approvalBadge(presentation.badge), style = PendingBadgeStyle, color = colors.warning, modifier = Modifier.semantics { heading() })
                 }
-                Text(presentation.title, style = PendingTitleStyle, color = colors.foreground)
+                // The name of an app stays as it is, whatever word it is.
+                Text(if (approval.computerUseApp != null) presentation.title else approvalTitle(presentation.title), style = PendingTitleStyle, color = colors.foreground)
             }
             Column(
                 modifier = Modifier.heightIn(max = if (compact) 100.dp else 200.dp).verticalScroll(rememberScrollState()),
@@ -144,10 +150,11 @@ internal fun ThreadPendingApprovalCard(
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                     SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
                 }
+                remember(approval.requestId) { CodeCellApprovals.of(approval.requestId) }?.let { ThreadCodeCellApprovalDetails(it) }
                 approval.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
                 if (!canRespond) {
                     Text(
-                        "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
+                        stringResource(R.string.b23t_input_process_gone),
                         style = PendingBodyStyle,
                         color = colors.foregroundMuted,
                     )
@@ -159,9 +166,9 @@ internal fun ThreadPendingApprovalCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
-                    Text("This request is no longer open", style = PendingBodyStyle.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
+                    Text(stringResource(R.string.b33_request_closed), style = PendingBodyStyle.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
                     Text(
-                        "Another device may have answered it, or the agent closed it. Nothing more to do here.",
+                        stringResource(R.string.b33_request_closed_detail),
                         style = PendingNoteStyle,
                         color = colors.foregroundMuted,
                     )
@@ -170,7 +177,7 @@ internal fun ThreadPendingApprovalCard(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     presentation.options.forEach { option ->
                         PendingActionButton(
-                            label = option.label,
+                            label = tr.phrase(option.label),
                             primary = option.decision == ProviderApprovalDecision.ACCEPT,
                             enabled = !disabled,
                             onClick = { onRespond(option.decision) },
@@ -179,14 +186,14 @@ internal fun ThreadPendingApprovalCard(
                 }
                 if (responding) {
                     Text(
-                        "Waiting for thread update…",
+                        stringResource(R.string.inbox_queue_waiting_update),
                         style = PendingNoteStyle,
                         color = colors.foregroundMuted,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
                 if (!canOperateThread) {
-                    Text("This connection cannot respond to approvals.", style = PendingNoteStyle, color = colors.foregroundMuted)
+                    Text(stringResource(R.string.inbox_queue_cannot_approve), style = PendingNoteStyle, color = colors.foregroundMuted)
                 }
             }
         }
@@ -202,10 +209,20 @@ internal fun PendingActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fullWidth: Boolean = false,
+    maxLines: Int = 1,
 ) {
     if (primary) {
-        GoatPrimaryButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
+        GoatPrimaryButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth, maxLines = maxLines)
     } else {
-        GoatPillButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
+        GoatPillButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth, maxLines = maxLines)
     }
 }
+
+/** The words of ThreadApprovalPresentation.kt in the phone's language. */
+@Composable
+private fun approvalBadge(badge: String): String =
+    if (badge == "Sign-in required") stringResource(R.string.b33_sign_in_required) else appCopy().phrase(badge)
+
+@Composable
+private fun approvalTitle(title: String): String =
+    if (title == "Permission required") stringResource(R.string.b23_bot_permission_required) else appCopy().phrase(title)

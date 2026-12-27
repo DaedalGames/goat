@@ -491,10 +491,10 @@ impl Host {
                 // stopped and an unread finished one as unread. Both are read before the counter's
                 // lock, never under it.
                 let served = match &msg {
-                    Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
-                        Some(serve_counted(inner.clone(), (**card).clone()).await)
+                    Ok(update) if !update.cards().is_empty() => {
+                        serve_counted(inner.clone(), update.cards().to_vec()).await
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 };
                 let reread = if matches!(
                     msg,
@@ -508,8 +508,8 @@ impl Host {
                 inner.mesh.with_live_heads(|guard| {
                     if let Some(heads) = guard.as_mut() {
                         match &msg {
-                            Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
-                                if let Some(card) = served.as_ref() {
+                            Ok(update) if !update.cards().is_empty() => {
+                                for card in &served {
                                     if card.archived_at.is_some() {
                                         heads.card_removed(&card.id);
                                     } else {
@@ -531,8 +531,13 @@ impl Host {
                 let Some(changed) = inner.mesh.with_fleet_work(|guard| {
                     let counter = guard.as_mut()?;
                     Some(match msg {
-                        Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
-                            served.as_ref().is_some_and(|card| counter.update(card))
+                        Ok(update) if !update.cards().is_empty() => {
+                            // Every card is counted, so this does not stop at the first change.
+                            let mut any = false;
+                            for card in &served {
+                                any |= counter.update(card);
+                            }
+                            any
                         }
                         Ok(CardUpdate::Removed {
                             thread_id,
@@ -567,15 +572,7 @@ impl Host {
     /// This machine's live heads announcement (Plane ①) under its machine id; None until the heads are seeded and
     /// the machine id is known.
     pub fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
-        let node_id = self
-            .inner
-            .mesh
-            .machine()
-            .get()?
-            .as_ref()
-            .ok()?
-            .node_id
-            .clone();
+        let node_id = self.inner.mesh.machine()?.ok()?.node_id;
         let mut poke = self
             .inner
             .mesh
@@ -586,15 +583,7 @@ impl Host {
 
     /// This machine's whole live heads digest under its machine id (see [Self::live_heads_poke]).
     pub fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
-        let node_id = self
-            .inner
-            .mesh
-            .machine()
-            .get()?
-            .as_ref()
-            .ok()?
-            .node_id
-            .clone();
+        let node_id = self.inner.mesh.machine()?.ok()?.node_id;
         let mut digest = self
             .inner
             .mesh
@@ -610,15 +599,7 @@ impl Host {
         store_epoch: u64,
         digest_seq: u64,
     ) -> Option<Vec<goat2_mesh::live_heads::LiveHeadDelta>> {
-        let node_id = self
-            .inner
-            .mesh
-            .machine()
-            .get()?
-            .as_ref()
-            .ok()?
-            .node_id
-            .clone();
+        let node_id = self.inner.mesh.machine()?.ok()?.node_id;
         let mut deltas = self.inner.mesh.with_live_heads(|heads| {
             heads
                 .as_ref()
@@ -631,31 +612,27 @@ impl Host {
     }
 
     pub(super) fn spawn_pressure_monitor(&self) {
-        // This machine's id and name for the fleet feed, read once beside the first pressure
-        // reading: the persisted device id (v1 environment-id, made once into the data dir) and
-        // v1's environment label (the probe runs scutil or hostnamectl, up to 5 s). Fleet
-        // subscribers wake when it lands; without an id the fleet feed stays off.
+        // `mesh.machine` is already seeded synchronously in `Host::open` from `environment-id` +
+        // fast OS hostname so phone/peer streams never 503 during startup. Enrich with the OS
+        // friendly label (`scutil --get ComputerName` / `hostnamectl --pretty`, up to 5 s) and
+        // Pen's confirmed machine name in the background; without a valid device id the fleet feed
+        // stays off and the subprocess probe is skipped.
         let named = self.clone();
-        let data_dir = self.inner.opts.data_dir.clone();
+        let pen_dir = self.inner.opts.data_dir.clone();
         let label = tokio::spawn(async move {
-            let pen_dir = data_dir.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                let id = goat2_fleet::identity::device_id(&data_dir, || {
-                    uuid::Uuid::new_v4().to_string()
-                });
-                id.map(|id| goat2_fleet::machine_ref(&id, &goat2_fleet::label::machine_label()))
-            });
-            let machine = match read.await {
-                Ok(Ok(Some(machine))) => Ok(machine),
-                Ok(Ok(None)) => Err("this machine's device id (environment-id in the data folder) is not a valid machine id".to_owned()),
-                Ok(Err(error)) => Err(format!("this machine's device id cannot be read: {error}")),
-                Err(error) => Err(format!("this machine's device id was not read: {error}")),
-            };
-            if let Err(reason) = &machine {
-                tracing::warn!(target: "goat2_host_core::core", %reason, "fleet feed off");
+            match named.inner.mesh.machine() {
+                Some(Err(reason)) => {
+                    tracing::warn!(target: "goat2_host_core::core", %reason, "fleet feed off");
+                }
+                Some(Ok(_)) | None => {
+                    if let Ok(friendly) =
+                        tokio::task::spawn_blocking(goat2_fleet::label::machine_label).await
+                        && named.inner.mesh.enrich_machine_label(&friendly)
+                    {
+                        named.inner.sched.touch();
+                    }
+                }
             }
-            let _ = named.inner.mesh.machine().set(machine);
-            named.inner.sched.touch();
             // The machine name chosen in Pen names the fleet row from the start (#5795).
             let ticket = named.inner.mesh.machine_name().ticket();
             let chosen = crate::identity::confirmed_machine_name_once_up(
@@ -782,13 +759,14 @@ fn serve_counted_blocking(
 
 async fn serve_counted(
     inner: Arc<Inner>,
-    card: goat2_contracts::ThreadCard,
-) -> goat2_contracts::ThreadCard {
-    let id = card.id.clone();
-    match tokio::task::spawn_blocking(move || serve_counted_blocking(&Host { inner }, card)).await {
-        Ok(card) => card,
+    cards: Vec<Arc<goat2_contracts::ThreadCard>>,
+) -> Vec<goat2_contracts::ThreadCard> {
+    let host = Host { inner };
+    let serve = move |card: Arc<_>| serve_counted_blocking(&host, Arc::unwrap_or_clone(card));
+    match tokio::task::spawn_blocking(move || cards.into_iter().map(serve).collect()).await {
+        Ok(cards) => cards,
         Err(err) => {
-            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "serving a card for the fleet counters failed");
+            tracing::warn!(target: "goat2_host_core::core", %err, "serving cards for the fleet counters failed");
             std::panic::resume_unwind(err.into_panic())
         }
     }

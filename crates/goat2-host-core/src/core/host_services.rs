@@ -135,6 +135,16 @@ impl Host {
         let _ = self.inner.mcp.mcp_url().set(url);
     }
 
+    /// Whether `token` belongs to a program outside GOAT that signed in to the MCP endpoint.
+    pub fn is_outside_program(&self, token: &str) -> bool {
+        self.secrets_state().client_tokens().verify(token).is_some()
+    }
+
+    /// Set once, before any session starts.
+    pub fn set_agent_mcp_url(&self, url: String) {
+        self.inner.mcp.set_agent_mcp_url(url);
+    }
+
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
         self.inner.forge.host().clone()
     }
@@ -236,6 +246,8 @@ impl Host {
         if self.inner.acp_registry.set(registry.clone()).is_err() {
             return;
         }
+        // Before the providers see the registry: it caches the factories it builds.
+        registry.set_tool_output_sink(self.tool_output_sink());
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));
@@ -311,6 +323,10 @@ impl Host {
             .secret_requests()
             .get_or_init(|| {
                 let secrets_dir = self.inner.opts.data_dir.join("secrets");
+                let clock = self.inner.secrets.secret_clock();
+                let allowed = crate::bot::capabilities::saved_items_policy(self);
+                let items =
+                    crate::secrets::SavedItems::new(secrets_dir.clone(), clock.clone(), allowed);
                 let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
                     Arc::downgrade(&self.inner),
                     self.inner.secrets.secret_clock().clone(),
@@ -324,7 +340,7 @@ impl Host {
                             self.inner.secrets.secret_clock().clone(),
                         )
                     })
-                    .map(Arc::new)
+                    .map(|requests| Arc::new(requests.with_saved_items(items)))
                     .map_err(|e| {
                         tracing::warn!(kind = e.kind(), "secret requests store is not available");
                         e.to_string()
@@ -460,6 +476,63 @@ impl Host {
                     blocked: hold == crate::store::ColdHold::Always,
                     disk_low: hold == crate::store::ColdHold::Urgent,
                 })
+            }));
+        }
+        // Periodic bounded FTS5 optimize/vacuum for `search.sqlite` (daily, rate-limited, idle-
+        // and pressure-gated). Started only on real hosts (never fake-engine `start_paused` tests),
+        // and reads `host.search_index()` lazily because `set_search` runs right after this call.
+        {
+            const SEARCH_COMPACT_INITIAL_DELAY: std::time::Duration =
+                std::time::Duration::from_secs(10 * 60);
+            const SEARCH_COMPACT_CHECK_EVERY: std::time::Duration =
+                std::time::Duration::from_secs(60 * 60);
+            let weak = self.downgrade();
+            self.track(&tokio::spawn(async move {
+                let mut tick = tokio::time::interval_at(
+                    tokio::time::Instant::now() + SEARCH_COMPACT_INITIAL_DELAY,
+                    SEARCH_COMPACT_CHECK_EVERY,
+                );
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let Some(host) = weak.upgrade() else {
+                        return;
+                    };
+                    if host.is_shutting_down() {
+                        return;
+                    }
+                    let hold = crate::store::cold_tick_held_by(&host.pressure().reasons);
+                    if !matches!(
+                        hold,
+                        crate::store::ColdHold::Clear | crate::store::ColdHold::Urgent
+                    ) {
+                        continue;
+                    }
+                    let Some(index) = host.search_index().cloned() else {
+                        continue;
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        match index.maybe_compact_periodically(
+                            crate::search::PERIODIC_COMPACT_INTERVAL,
+                            crate::search::PERIODIC_COMPACT_IDLE_QUIET,
+                            crate::search::PERIODIC_COMPACT_BUDGET,
+                        ) {
+                            Ok(Some(report)) => tracing::info!(
+                                bytes_before = report.bytes_before,
+                                bytes_after = report.bytes_after,
+                                finished = report.finished,
+                                budget_exhausted = report.budget_exhausted,
+                                "periodic search index compaction"
+                            ),
+                            Ok(None) => {}
+                            Err(why) => tracing::debug!(
+                                %why,
+                                "periodic search index compaction deferred"
+                            ),
+                        }
+                    })
+                    .await;
+                }
             }));
         }
         Ok(())

@@ -206,6 +206,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             }
             | ClientFrame::RemoveGlobalSkill { .. }
             | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::PatchProviderAccounts { .. }
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
             | ClientFrame::ForgeProviders {
@@ -218,6 +219,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::ComputerUseInstallDriver { .. }
             | ClientFrame::DeviceSettings { .. }
+            | ClientFrame::CloudAgent { .. }
             | ClientFrame::FleetRouting { .. }
             | ClientFrame::SubscribeMemory { .. }
             | ClientFrame::MemoryListFiles { .. }
@@ -245,6 +247,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
             | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }
             | ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
@@ -255,6 +258,8 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
             | ClientFrame::BotChannel { .. }
+            | ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ImportCodexThreads { .. }
             | ClientFrame::CodexHooks {
                 request: goat2_contracts::CodexHooksRequest::List {
                     thread_id: None,
@@ -266,6 +271,51 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
                 ..
             }
     ) || is_provider_flow_frame(frame)
+}
+
+/// The answer to a frame that may not turn the Vault fence on or off from this connection. The fence protects the
+/// person's secrets from agents, so only a sender that is certainly the person's may change it: the window of this
+/// computer or a paired phone. A browser behind a proxy may be anyone who holds the token. A change for another machine
+/// is refused before it is sent, because an older build there would ignore the field and answer ok.
+pub(in crate::ws) fn vault_fence_refusal(
+    frame: &ClientFrame,
+    host: &dyn WsHost,
+    own_device: bool,
+) -> Option<HostFrame> {
+    let ClientFrame::UpdateSettings {
+        req_id,
+        machine,
+        vault_fence_enabled: Some(turns_on),
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let message = if crate::ws::remote_thread::is_remote(host, machine.as_ref()) {
+        "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it"
+    } else if !own_device {
+        "the Vault fence can only be turned on or off in GOAT on this computer or on your own phone"
+    } else if *turns_on && !goat2_host_projects::vault_fence::is_offered() {
+        // Saved now, it would come on with an update that nobody connects with it.
+        "this version of GOAT cannot put agents behind the Vault fence on this computer"
+    } else {
+        return None;
+    };
+    let error = command_error(Reason::NotAllowed, message);
+    Some(HostFrame::command_err(req_id.clone(), error))
+}
+
+/// Whether a command from the person's own device carries the mark that says so. Only those do whose answer depends on it.
+/// Others can run code that an agent wrote in the same task, such as the tool call of an app view, which must not have it.
+pub(in crate::ws) fn needs_own_device(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SetProviderInstance { .. }
+            | ClientFrame::DeleteProviderInstance { .. }
+            | ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::UpdateProvider { .. }
+            | ClientFrame::ImportFromDev { .. }
+    )
 }
 
 /// Ready remote Fleet Hub owner for auto-forwarding an unaddressed local UI `CreateBot` (#6827).
@@ -586,6 +636,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RescanGlobalSkills { req_id, .. }
                 | ClientFrame::RemoveGlobalSkill { req_id, .. }
                 | ClientFrame::PatchMcpServer { req_id, .. }
+                // One account edit: its own peer message, sent only to a machine that takes it.
+                | ClientFrame::PatchProviderAccounts { req_id, .. }
                 | ClientFrame::UpsertMcpServer { req_id, .. }
                 | ClientFrame::ForgeProviders { req_id, .. }
                 | ClientFrame::ForgeGithubApp { req_id, .. }
@@ -594,6 +646,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RevokeComputerUseApp { req_id, .. }
                 | ClientFrame::ComputerUseInstallDriver { req_id, .. }
                 | ClientFrame::DeviceSettings { req_id, .. }
+                | ClientFrame::CloudAgent { req_id, .. }
                 | ClientFrame::FleetRouting { req_id, .. }
                 | ClientFrame::MemoryListFiles { req_id, .. }
                 | ClientFrame::MemoryReadFile { req_id, .. }
@@ -628,7 +681,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::CreateSecret { req_id, .. }
                 | ClientFrame::RotateSecret { req_id, .. }
                 | ClientFrame::RevokeSecret { req_id, .. }
+                | ClientFrame::SecretProviders { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. }
+                | ClientFrame::ListCodexThreads { req_id, .. }
+                | ClientFrame::ImportCodexThreads { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

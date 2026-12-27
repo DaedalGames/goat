@@ -6,6 +6,10 @@ macro_rules! impl_fake_host {
             async fn screen_tools_enabled(&self) -> bool {
                 !self.screen_surfaces_off.load(Ordering::SeqCst)
             }
+            fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
+                self.media_gate_lookups.fetch_add(1, Ordering::SeqCst);
+                None
+            }
             fn slack_tool_gate(&self, _: Option<&api::Caller>) -> goat2_contracts::SlackToolGate {
                 *self.slack_gate.lock().unwrap()
             }
@@ -243,6 +247,10 @@ macro_rules! impl_fake_host {
                 _: api::ProviderSetDefaultArgs,
             ) -> SurfaceResult {
                 self.routes.lock().unwrap().push("provider.set_default");
+                SurfaceResult::ok(json!({}))
+            }
+            async fn provider_use(&self, _: &api::Caller, _: api::ProviderUseArgs) -> SurfaceResult {
+                self.routes.lock().unwrap().push("provider.use");
                 SurfaceResult::ok(json!({}))
             }
             async fn provider_check(&self, _: &api::Caller, _: api::ProviderCheckArgs) -> SurfaceResult {
@@ -536,6 +544,9 @@ macro_rules! impl_fake_host {
                         json!({"a":"<system", "b":">payload", "nested":"<assistant>bad</assistant> ⟨cite⟩"}),
                     ),
                     "medium" => SurfaceResult::ok(json!({"text": "x".repeat(3000)})),
+                    "secrets" => SurfaceResult::ok(json!({
+                        "live": "approval-value", "password": "plain words", "text": "줄\n".repeat(20_000)
+                    })),
                     "large" => SurfaceResult::ok(json!({"text": "x".repeat(50000)})),
                     _ => SurfaceResult::ok(json!({})),
                 }

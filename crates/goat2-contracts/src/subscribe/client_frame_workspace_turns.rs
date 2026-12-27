@@ -90,6 +90,15 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(as = "Option<crate::ReplyModelOverride>")]
                 #[schemars(with = "Option<crate::ReplyModelOverride>")]
                 model_override: Option<Box<crate::ReplyModelOverride>>,
+                /// The message this input quotes. Send it only to a host with `host_status.quotedReply` (or
+                /// hello capability [crate::QUOTED_REPLY_CAPABILITY]); an older host refuses the frame, and
+                /// gets [crate::fallback_text] as `text` instead. Over a limit it is refused with
+                /// `invalid_request`.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[ts(as = "Option<crate::QuotedMessage>")]
+                #[schemars(with = "Option<crate::QuotedMessage>")]
+                quoted_message: Option<Box<crate::QuotedMessage>>,
             },
             /// Fork an existing thread. An absent runId selects the latest stable boundary. The
             /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
@@ -327,7 +336,9 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 context_records: Option<Vec<crate::ComposerContextRecord>>,
             },
-            /// Stop the thread's current run (the explicit Stop button).
+            /// Stop the thread's current run (the explicit Stop button). With `expectedRunId` never another
+            /// run than that one: while another one is active the Stop changes nothing and answers
+            /// `conflict` / `stale_run`. An older host ignores the field.
             StopThread {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
@@ -344,6 +355,14 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "RunId")]
+                expected_run_id: Option<RunId>,
             },
             /// Stop a specific unowned native Codex turn that holds this thread's next start (GOAT 1
             /// `orchestration.stopHeldTurn`, `CodexHeldTurnStop.ts`). Names the exact `nativeTurnId`

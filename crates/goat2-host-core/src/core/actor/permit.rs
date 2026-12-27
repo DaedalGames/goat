@@ -70,7 +70,9 @@ impl Actor {
             && ((self.held && self.start_only.is_none())
                 || self.resend_blocked()
                 || self.batch_from(&self.pending()).is_empty()))
+            || (for_goal && self.archived())
             || self.is_fenced()
+            || self.host.purge_fences(&self.id)
         {
             // A queued start's pick that cannot start now (its input left the queue while it
             // waited, the fence, a resend hold) does not happen: the thread is stopped again.
@@ -333,8 +335,19 @@ impl Actor {
                 }
             }
         }
+        let runtime = self.host.runtime_of(&self.id).unwrap_or_default();
+        let fence_changed = self.session.is_some()
+            && self
+                .host
+                .is_fence_outdated(
+                    &self.id,
+                    runtime.vault_fence.as_deref(),
+                    &engine.runtime_mode,
+                )
+                .await;
         if (rotate.is_some()
             || pending_handoff_fresh
+            || fence_changed
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
@@ -351,6 +364,7 @@ impl Actor {
                     MEMORY_WITHDRAWN_RESTART.to_owned()
                 }
                 None if mcp_servers_changed => "MCP server settings changed".to_owned(),
+                None if fence_changed => "the Vault fence changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
@@ -432,14 +446,7 @@ impl Actor {
                 card.engine_ref.clone()
             },
             mcp: McpEndpoint {
-                url: self
-                    .host
-                    .inner
-                    .mcp
-                    .mcp_url()
-                    .get()
-                    .cloned()
-                    .unwrap_or_default(),
+                url: self.host.inner.mcp.agent_mcp_url().to_owned(),
                 bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,
@@ -454,6 +461,7 @@ impl Actor {
                 self.host.inner.opts.max_children,
             )),
             prompt_suggestions: self.host.inner.settings.get().prompt_suggestions,
+            vault_fence: None,
             skills: crate::engine::SessionSkills::default(),
         };
         self.phase = Phase::Starting(permit);
@@ -538,6 +546,7 @@ impl Actor {
                 .ok()
                 .map(|store| store.mutation_epoch());
             let mut started_caps = StartedSessionCapabilities {
+                transfer_fingerprint: host.transfer_fingerprint(&instance),
                 provider_instance_id: instance.clone(),
                 mcp_servers_epoch,
                 ..Default::default()
@@ -559,6 +568,20 @@ impl Actor {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
+                    // Runs beside the skill and memory work below. A session started in Plan mode is
+                    // told too: its instructions stay when it leaves Plan, and a call before that
+                    // is refused with the reason.
+                    let image_tools = host
+                        .inner
+                        .opts
+                        .image_tools
+                        .clone()
+                        .filter(|_| has_goat_tools)
+                        .map(|ready| {
+                            let assets = host.inner.files.assets().clone();
+                            let data_dir = host.inner.opts.data_dir.clone();
+                            tokio::spawn(async move { ready(assets, data_dir).await })
+                        });
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     let card_workspace = host
@@ -576,6 +599,13 @@ impl Actor {
                         &host.inner.opts.data_dir,
                     );
                     spec.instance = Some(target);
+                    let fence_refusal = match host.fence_session(&mut spec, &factory).await {
+                        Ok(fence) => {
+                            started_caps.vault_fence = fence;
+                            None
+                        }
+                        Err(reason) => Some(reason),
+                    };
                     let settings = host.inner.settings.get();
                     started_caps.mcp_servers_fingerprint =
                         Some(mcp_server_settings_fingerprint(&settings));
@@ -615,6 +645,7 @@ impl Actor {
                     let home_dir = host.inner.opts.skills_home_dir.clone();
                     let cwd_path = (!spec.engine.cwd.is_empty())
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
+                    let folder = cwd_path.clone().unwrap_or_default();
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
                     let capability_fence = host.inner.secrets.memory().send_fence_read().await;
@@ -805,10 +836,18 @@ impl Actor {
                         ),
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
+                        images: match image_tools {
+                            Some(ready) => ready.await.unwrap_or_else(|error| {
+                                tracing::warn!(thread = %spec.thread_id, %error, "image readiness check failed; the session gets no image rule");
+                                None
+                            }),
+                            None => None,
+                        },
                         memory_block,
                         worktree_block:
-                            goat2_host_worktree::agent_rules::pinned_worktree_instructions(
-                                card_workspace.as_ref(),
+                            goat2_host_worktree::agent_rules::session_workspace_instructions(
+                                host.inner.store.card(&spec.thread_id).as_ref(),
+                                |id| host.inner.store.card(id),
                             )
                             .await,
                         final_confirm,
@@ -904,14 +943,19 @@ impl Actor {
                         has_goat_tools,
                         &spec.external_mcp_servers,
                     ));
+                    let servers =
+                        crate::projects::vault_fence::fence_servers(&mut spec, &folder).await;
+                    let fence_refusal = fence_refusal.or_else(|| servers.as_ref().err().cloned());
+                    let fence = started_caps.vault_fence.take();
+                    started_caps.vault_fence =
+                        fence.map(|fence| fence.with_servers(servers.ok().flatten()));
                     // PERF-P0-09: after telemetry took the real launches, opted-in stdio servers go
                     // through the lazy proxy (started on the first call, stopped when idle).
                     crate::core::mcp_lazy::apply(
                         &host.inner.opts.data_dir,
                         &settings,
                         &driver,
-                        &spec.engine,
-                        &mut spec.external_mcp_servers,
+                        &mut spec,
                     );
                     let current = host.inner.store.card(&spec.thread_id);
                     let refusal = if let Some(card) = current.as_ref() {
@@ -926,7 +970,7 @@ impl Actor {
                     if host.is_shutting_down() {
                         approval_guards.clear();
                         Err("the host is shutting down".to_owned())
-                    } else if let Some(reason) = refusal {
+                    } else if let Some(reason) = fence_refusal.or(refusal) {
                         approval_guards.clear();
                         Err(reason)
                     } else if current.is_none() {
@@ -1002,6 +1046,8 @@ impl Actor {
                                     vec![]
                                 },
                                 capability_policy: started_caps.policy,
+                                // Thread content goes with a turn, which has its own check.
+                                transfer_to: None,
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -1023,6 +1069,8 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
+                                    // The first process used up its fence.
+                                    let fenced = host.fence_session(&mut spec, &factory).await;
                                     // Rebuild the external-server selection under the current
                                     // capability policy; never retry with the refused spec.
                                     spec.external_mcp_servers.clear();
@@ -1045,6 +1093,7 @@ impl Actor {
                                             ..Default::default()
                                         };
                                     }
+                                    let mut servers = Ok(None);
                                     if caps.personal_vaults
                                         && let Ok(store) = host.inner.mcp.mcp_servers()
                                     {
@@ -1056,15 +1105,29 @@ impl Actor {
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
+                                        servers = crate::projects::vault_fence::fence_servers(
+                                            &mut spec, &folder,
+                                        )
+                                        .await;
                                         crate::core::mcp_lazy::apply(
                                             &host.inner.opts.data_dir,
                                             &host.inner.settings.get(),
                                             &driver,
-                                            &spec.engine,
-                                            &mut spec.external_mcp_servers,
+                                            &mut spec,
                                         );
                                     }
-                                    if host.new_run_pressure_held() {
+                                    let fenced = fenced.and_then(|fence| Ok((fence, servers?)));
+                                    let fence_refusal = match fenced {
+                                        Ok((fence, servers)) => {
+                                            started_caps.vault_fence =
+                                                fence.map(|fence| fence.with_servers(servers));
+                                            None
+                                        }
+                                        Err(reason) => Some(reason),
+                                    };
+                                    if let Some(reason) = fence_refusal {
+                                        Err(crate::engine::EngineError::StartFailed(reason))
+                                    } else if host.new_run_pressure_held() {
                                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
                                         Err(crate::engine::EngineError::StartFailed(
                                             "resource pressure held this start".to_owned(),
@@ -1076,6 +1139,8 @@ impl Actor {
                                                 thread: spec.thread_id.clone(),
                                                 policies: vec![],
                                                 capability_policy: started_caps.policy,
+                                                // Thread content goes with a turn, which has its own check.
+                                                transfer_to: None,
                                             });
                                         factory.start_gated(spec, Some(retry_gate)).await
                                     }

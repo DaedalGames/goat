@@ -292,11 +292,22 @@ struct ComposerTextEditor: UIViewRepresentable {
     var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
     /// Called with pasted text; anything but `.insert` keeps it out of the field.
     var onPasteText: (_ text: String, _ selectionLength: Int) -> ComposerPasteHandling = { _, _ in .insert }
+    /// Where the picked references stand in this text, to tint each as one token.
+    var mentionRanges: (String) -> [NSRange] = { _ in [] }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
     static let maxLines: CGFloat = 6
     static let verticalInset: CGFloat = 8
+    /// One line, in whole points. A line with Hangul in it is a fraction higher than one without.
+    static let lineStep = font.lineHeight.rounded(.up)
+    static let maxHeight = lineStep * maxLines + verticalInset * 2
+
+    /// The height of the lines that a text of this height has. The same number of lines always gives the same height.
+    static func height(fitting textHeight: CGFloat) -> CGFloat {
+        let lines = ((textHeight - verticalInset * 2) / font.lineHeight).rounded()
+        return min(max(lines, 1), maxLines) * lineStep + verticalInset * 2
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -305,7 +316,9 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = Self.font
         view.backgroundColor = .clear
-        view.isScrollEnabled = false
+        // For good: turning it on and off while the height is measured lays the text out again under the caret.
+        view.isScrollEnabled = true
+        view.showsVerticalScrollIndicator = false
         view.textContainerInset = UIEdgeInsets(top: Self.verticalInset, left: 0, bottom: Self.verticalInset, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
@@ -341,7 +354,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             to: view,
             baseFont: Self.font,
             baseTextColor: textColor,
-            isDark: isDark
+            isDark: isDark,
+            mentions: mentionRanges(text)
         ) {
             context.coordinator.lastHighlightedText = text
             context.coordinator.lastHighlightedIsDark = isDark
@@ -352,6 +366,9 @@ struct ComposerTextEditor: UIViewRepresentable {
     func updateUIView(_ view: ComposerKeyTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.noteUpdate()
+        coordinator.isUpdatingView = true
+        defer { coordinator.isUpdatingView = false }
         if view.acceptsInput != acceptsInput {
             view.acceptsInput = acceptsInput
         }
@@ -449,6 +466,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
         view.onPasteImages = onPasteImages
         view.onPasteText = onPasteText
+        view.mentionRanges = mentionRanges
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {
@@ -490,13 +508,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let lineHeight = Self.font.lineHeight
-        let maxHeight = lineHeight * Self.maxLines + Self.verticalInset * 2
-        let shouldScroll = fitting.height > maxHeight
+        // It never changes with the measured height, or a probe would lay the text out again.
+        let shouldScroll = true
         if uiView.isScrollEnabled != shouldScroll {
             uiView.isScrollEnabled = shouldScroll
         }
-        return CGSize(width: width, height: min(max(fitting.height, lineHeight + Self.verticalInset * 2), maxHeight))
+        return CGSize(width: width, height: Self.height(fitting: fitting.height))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -515,7 +532,13 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastHighlightedText: String?
         var lastHighlightedIsDark: Bool?
         private var isApplyingHighlights = false
+        /// SwiftUI is making or updating the text view, and drops a state change made meanwhile.
+        var isUpdatingView = true
+        /// How often SwiftUI asked for an update.
+        private(set) var updates = 0
         init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        func noteUpdate() { updates += 1 }
 
         func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
             guard !isApplyingHighlights else { return }
@@ -539,7 +562,8 @@ struct ComposerTextEditor: UIViewRepresentable {
                 to: textView,
                 baseFont: ComposerTextEditor.font,
                 baseTextColor: parent.textColor,
-                isDark: isDark
+                isDark: isDark,
+                mentions: parent.mentionRanges(currentText)
             ) {
                 lastHighlightedText = currentText
                 lastHighlightedIsDark = isDark
@@ -565,6 +589,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.markedTextRange == nil else { return }
             refreshInlineTokenHighlightsIfSafe(in: textView)
+            // The caret moved with a text or a caret set from outside. Nobody heard of it, so the next move counts wherever it
+            // goes, or the '/' and '@' menus would miss a tap right there.
+            guard !isUpdatingView else {
+                lastReportedSelectionUTF16 = nil
+                return
+            }
             let range = textView.selectedRange
             let offset = range.location + range.length
             guard offset != lastReportedSelectionUTF16 else { return }

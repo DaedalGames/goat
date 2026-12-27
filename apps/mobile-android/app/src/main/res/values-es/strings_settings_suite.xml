@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">App</string>
     <string name="settings_suite_route_account">Cuenta</string>
     <string name="settings_suite_route_account_delete">Eliminar cuenta</string>
-    <string name="settings_suite_route_hub_devices">Dispositivos del hub</string>
+    <string name="settings_suite_route_hub_devices">Ordenadores vinculados</string>
     <string name="settings_suite_route_paired_hosts">Hosts emparejados</string>
     <string name="settings_suite_route_machines">Equipos</string>
     <string name="settings_suite_route_notifications">Notificaciones</string>
@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Control de versiones</string>
     <string name="settings_suite_route_agent_behavior">Comportamiento del agente</string>
     <string name="settings_suite_route_maintenance">Mantenimiento</string>
-    <string name="settings_suite_route_about">Acerca de GOAT 2</string>
+    <string name="settings_suite_route_about">Acerca de GOAT2</string>
     <string name="settings_suite_route_client_storage">Almacenamiento en este dispositivo</string>
     <string name="settings_suite_route_open_source_licenses">Licencias de código abierto</string>
     <string name="settings_suite_route_legal">Legal</string>
@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Desvinculando malla…</string>
     <string name="settings_suite_account_delete_subtitle">Elimina permanentemente tu cuenta de GOAT Cloud, el acceso al relay y los vínculos.</string>
     <string name="settings_suite_account_no_machine_title">Ningún equipo emparejado conectado</string>
-    <string name="settings_suite_account_no_machine_detail">Empareja primero un equipo GOAT 2 para ver tu cuenta, gestionar la malla o eliminar tu cuenta.</string>
+    <string name="settings_suite_account_no_machine_detail">Empareja primero un equipo GOAT2 para ver tu cuenta o gestionar la malla. Puedes eliminar tu cuenta sin un equipo.</string>
     <string name="settings_suite_account_pair_machine">Emparejar un equipo</string>
     <string name="settings_suite_account_checking">Comprobando estado de la cuenta…</string>
     <string name="settings_suite_account_load_error">No se pudo cargar el estado de la cuenta.</string>
@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Ajuste de línea</string>
     <string name="settings_suite_quiet_hours">Horas de silencio</string>
     <string name="settings_suite_needs_you_bypasses">Lo urgente omite el silencio</string>
-    <string name="settings_suite_only_when_away">Notificar al móvil solo al ausentarse</string>
+    <string name="settings_suite_only_when_away">Avisar al móvil solo cuando no esté</string>
     <string name="settings_suite_delivery_quiet_hours">Entrega y horas de silencio</string>
     <string name="settings_suite_finished_turns">Turnos completados</string>
-    <string name="settings_suite_desktop_grace">Espera en escritorio antes de avisar al móvil</string>
+    <string name="settings_suite_desktop_grace">Espera antes de enviar solicitudes</string>
     <string name="settings_suite_allow_notifications">Permitir notificaciones</string>
     <string name="settings_suite_send_test_notification">Enviar notificación de prueba</string>
     <string name="settings_suite_open_system_notifications">Abrir ajustes de notificaciones del sistema</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Versión</string>
     <string name="settings_suite_connection">Conexión</string>
     <string name="settings_suite_reconnect">Reconectar</string>
-    <string name="settings_suite_hub_role">Rol de Hub</string>
-    <string name="settings_suite_set_as_hub">Establecer como Hub</string>
-    <string name="settings_suite_current_hub">Hub actual</string>
+    <string name="settings_suite_hub_role">Función de ordenador principal</string>
+    <string name="settings_suite_set_as_hub">Establecer como ordenador principal</string>
+    <string name="settings_suite_current_hub">Ordenador principal actual</string>
     <string name="settings_suite_worktree_cleanup">Limpieza de worktrees</string>
     <string name="settings_suite_check_for_updates">Buscar actualizaciones</string>
     <string name="settings_suite_providers">Proveedores</string>

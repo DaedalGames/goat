@@ -18,21 +18,24 @@ public final class ThreadReviewViewModel {
 
     public private(set) var storedSectionID: String?
     public internal(set) var sections: [ThreadReviewSectionPayload] = []
-    public private(set) var gitStatus: ThreadGitStatusSnapshot?
+    public internal(set) var gitStatus: ThreadGitStatusSnapshot?
     public private(set) var mergeBackAvailable: Bool = false
     public private(set) var mergeBackTarget: ThreadMergeBackTarget?
     public internal(set) var pendingReviewCommentCount: Int = 0
     public private(set) var isEnvironmentConnected: Bool = true
-    public private(set) var environmentLabel: String = "Environment"
+    public private(set) var environmentLabel: String = GoatL10n.sourceText("Environment")
     public private(set) var isLoading: Bool = false
     public private(set) var isRefreshing: Bool = false
-    public private(set) var isRunningGitAction: Bool = false
+    public internal(set) var isRunningGitAction: Bool = false
     public private(set) var hasLoadedOnce: Bool = false
     public private(set) var errorMessage: String?
     /// Why the staged changes are missing from the section menu, when reading them failed.
     public private(set) var stagedErrorMessage: String?
     /// Why the branch changes are missing from the section menu, when reading them failed.
     public internal(set) var branchErrorMessage: String?
+    /// The branch's commits for the section menu, and why they are missing when reading them failed.
+    public internal(set) var commits: [LocalGitCommitRecord] = []
+    public internal(set) var commitsErrorMessage: String?
     public internal(set) var loadingSectionIDs: Set<String> = []
     public internal(set) var sectionErrors: [String: String] = [:]
     /// Files whose patch is being read, and why the last try failed, by section and path.
@@ -157,7 +160,7 @@ public final class ThreadReviewViewModel {
     }
 
     public var headerTitle: String {
-        selectedSection?.title ?? "Review changes"
+        selectedSection?.title ?? GoatL10n.sourceText("Review changes")
     }
 
     public var headerSubtitle: String {
@@ -178,8 +181,8 @@ public final class ThreadReviewViewModel {
             parts.append("-0")
         }
         if pendingReviewCommentCount > 0 {
-            let suffix = pendingReviewCommentCount == 1 ? "" : "s"
-            parts.append("\(pendingReviewCommentCount) comment\(suffix)")
+            parts.append(pendingReviewCommentCount == 1
+                ? GoatL10n.sourceText("1 comment") : GoatL10n.sourceText("\(pendingReviewCommentCount) comments"))
         }
         return parts.joined(separator: " · ")
     }
@@ -208,10 +211,10 @@ public final class ThreadReviewViewModel {
 
     public var selectionActionTitle: String? {
         if let target = activeCommentTarget, target.isRange {
-            return "Comment on \(ReviewCommentFormatter.formatSelectedRangeLabel(target))"
+            return GoatL10n.sourceText("Comment on \(ReviewRangeText.shown(ReviewCommentFormatter.formatSelectedRangeLabel(target)))")
         }
         if pendingCommentRange != nil {
-            return "Select range end"
+            return GoatL10n.sourceText("Select range end")
         }
         return nil
     }
@@ -264,10 +267,10 @@ public final class ThreadReviewViewModel {
     public var quickGitAction: GitSheetQuickAction {
         guard isGitRepo else {
             return GitSheetQuickAction(
-                label: "Git unavailable",
+                label: GoatL10n.sourceText("Git unavailable"),
                 disabled: true,
                 kind: .showHint,
-                hint: "This workspace is not a git repository."
+                hint: GoatL10n.sourceText("This workspace is not a git repository.")
             )
         }
         var action = ThreadGitActionsLogic.resolveQuickAction(
@@ -341,20 +344,20 @@ public final class ThreadReviewViewModel {
     }
 
     public var gitBranchLabel: String {
-        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? "Detached HEAD")
+        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? GitL10n.detachedHead())
     }
 
     public var gitStatusSummary: String {
-        guard let status = gitStatus else { return "Checking status" }
-        guard status.isRepo else { return "Not a repo" }
+        guard let status = gitStatus else { return GoatL10n.sourceText("Checking status") }
+        guard status.isRepo else { return GoatL10n.sourceText("Not a repo") }
         var parts: [String] = []
         if status.hasWorkingTreeChanges {
-            parts.append("\(status.workingTreeFiles.count) changed")
+            parts.append(GoatL10n.sourceText("\(status.workingTreeFiles.count) changed"))
         } else if status.aheadCount == 0 && status.behindCount == 0 {
-            parts.append("Clean")
+            parts.append(GoatL10n.sourceText("Clean"))
         }
-        if status.aheadCount > 0 { parts.append("\(status.aheadCount) ahead") }
-        if status.behindCount > 0 { parts.append("\(status.behindCount) behind") }
+        if status.aheadCount > 0 { parts.append(GoatL10n.sourceText("\(status.aheadCount) ahead")) }
+        if status.behindCount > 0 { parts.append(GoatL10n.sourceText("\(status.behindCount) behind")) }
         if status.pr?.state == "open", let number = status.pr?.number {
             let term = ThreadGitActionsLogic.changeRequestTerminology(for: status)
             parts.append("\(term.shortLabel) #\(number)")
@@ -364,7 +367,7 @@ public final class ThreadReviewViewModel {
 
     // MARK: - Loading & Refreshing
 
-    private var scopedThreadID: String {
+    var scopedThreadID: String {
         HostScopedThreadID.parse(thread.threadId) != nil
             ? thread.threadId
             : HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
@@ -390,7 +393,7 @@ public final class ThreadReviewViewModel {
 
     /// Reads overlap (opening, pull to refresh, after a hunk action). One that started earlier never replaces
     /// what a later one already showed.
-    private func fetchSnapshot() async {
+    func fetchSnapshot() async {
         startedReads += 1
         let read = startedReads
         runningReads += 1
@@ -411,6 +414,7 @@ public final class ThreadReviewViewModel {
             errorMessage = nil
             // The section on screen is read first.
             await loadSelectedTurn(again: true)
+            await loadSelectedCommit(again: true)
             guard !Task.isCancelled, read >= shownRead else { return }
             let readsBranchFirst = selectedSectionID == ThreadReviewSectionPayload.changesID
             if readsBranchFirst {
@@ -427,6 +431,7 @@ public final class ThreadReviewViewModel {
                 guard await showBranch(snapshot, isCurrent: { read >= self.shownRead }) else { return }
             }
             await loadSelectedTurn()
+            await loadCommits(isCurrent: { read >= self.shownRead })
             guard !Task.isCancelled, read >= shownRead else { return }
             if let chrome = try? await client.loadThreadChrome(threadID: scopedThreadID) {
                 guard !Task.isCancelled, read >= shownRead else { return }
@@ -523,7 +528,10 @@ public final class ThreadReviewViewModel {
         selectionStore.selectSection(thread: thread, sectionId: id)
         selectedFileID = nil
         commentStore.clear()
-        Task { await loadSelectedTurn() }
+        Task {
+            await loadSelectedTurn()
+            await loadSelectedCommit()
+        }
     }
 
     public func toggleHideTestFiles() {
@@ -656,113 +664,7 @@ public final class ThreadReviewViewModel {
         commentStore.clear()
     }
 
-    // MARK: - Git Quick Action
-
     func reportSectionError(_ message: String?) {
         errorMessage = message
-    }
-
-    /// Reports an OS `openURL` refusal or unopenable PR URL using RN's exact alert copy
-    /// (`GitOverviewSheet.tsx:179-181`, `P17B-09`).
-    public func reportOpenPRFailed() {
-        let terminology = ThreadGitActionsLogic.changeRequestTerminology(for: gitStatus)
-        alertTitle = "Unable to open \(terminology.shortLabel)"
-        alertMessage = "The \(terminology.singular) could not be opened."
-        isAlertPresented = true
-    }
-
-    public func runMergeBack() async {
-        guard canMergeBack,
-              let target = mergeBackTarget,
-              let opsClient = client as? any GoatThreadOpsControlClientProtocol else { return }
-        isRunningGitAction = true
-        let token = feedbackStore.beginRunning(label: "Merging back changes", for: thread)
-        defer { isRunningGitAction = false }
-        do {
-            let result = try await opsClient.mergeBackThread(
-                threadID: scopedThreadID,
-                targetThreadID: target.targetThreadID,
-                runID: target.runID
-            )
-            feedbackStore.recordSuccess(
-                title: result.accepted ? "Merged back to origin thread" : "Merge back queued",
-                description: nil,
-                prUrl: nil,
-                for: thread,
-                actionToken: token
-            )
-            await fetchSnapshot()
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-        }
-    }
-
-    public func runQuickGitAction(
-        navigator: GoatNavigator?,
-        openExternalURL: (@MainActor (URL) -> Void)? = nil
-    ) async {
-        let quick = quickGitAction
-        guard !quick.disabled else { return }
-
-        switch quick.kind {
-        case .showHint:
-            return
-        case .openPR:
-            let canOpenInApp = ThreadGitPullRequestRouting.canOpen(route: openPullRequestRoute, navigator: navigator)
-            switch openPullRequestDestination(canOpenInApp: canOpenInApp) {
-            case .inApp(let route):
-                navigator?.navigate(route)
-            case .externalBrowser(let url):
-                if let openExternalURL { openExternalURL(url) } else { reportOpenPRFailed() }
-            case nil:
-                reportOpenPRFailed()
-            }
-        case .runPull:
-            guard gitStatus?.capabilities.canWriteSourceControl == true else {
-                feedbackStore.recordFailure(
-                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: ThreadGitActionsLogic.readOnlySourceControlReason, for: thread
-                )
-                return
-            }
-            guard gitStatus?.capabilities.gitPullSupported == true else {
-                feedbackStore.recordFailure(
-                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: ThreadGitActionsLogic.pullUnavailableHint, for: thread
-                )
-                return
-            }
-            isRunningGitAction = true
-            defer { isRunningGitAction = false }
-            if let outcome = await feedbackStore.runTrackedPull(client: client, thread: thread) {
-                gitStatus = outcome.updatedStatus
-            }
-        case .runAction:
-            guard let action = quick.action else { return }
-            let isDefault = gitStatus?.isDefaultRef ?? false
-            if ThreadGitActionsLogic.requiresDefaultBranchConfirmation(action: action, isDefaultBranch: isDefault),
-               let confirmAction = action.confirmAction {
-                if let navigator, navigator.canOpen(.gitConfirm) {
-                    navigator.navigate(.gitConfirm(thread, confirmAction: confirmAction))
-                }
-                return
-            }
-            isRunningGitAction = true
-            defer { isRunningGitAction = false }
-            if let outcome = await feedbackStore.runTrackedAction(
-                client: client,
-                thread: thread,
-                input: ThreadGitActionRequest(action: action)
-            ) {
-                gitStatus = outcome.updatedStatus
-            }
-        }
     }
 }

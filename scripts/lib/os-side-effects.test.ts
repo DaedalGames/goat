@@ -9,13 +9,14 @@ test("prompting and surprising OS APIs count in production TS, Rust, Swift and G
   assert.deepEqual(rules("apps/desktop/src/a.ts", 'app.focus({ steal: true });\nshell.openExternal(url);\nawait systemPreferences.askForMediaAccess("microphone");\n'), ["1 OS-FOCUS", "2 OS-LAUNCH", "3 OS-TCC"]);
   assert.deepEqual(rules("crates/a/src/lib.rs", 'let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 5353))?;\nCommand::new("xdg-open");\n'), ["1 OS-LISTEN", "2 OS-LAUNCH"]);
   assert.deepEqual(rules("apps/desktop/native/x/main.swift", "NSApp.activate(ignoringOtherApps: true)\nCGRequestScreenCaptureAccess()\n"), ["1 OS-FOCUS", "2 OS-TCC"]);
+  assert.deepEqual(rules("apps/desktop/native/x/x.m", "// UNUserNotificationCenter\n[[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:0];\n"), ["2 OS-NOTIFY"]);
   assert.deepEqual(rules("pen/internal/x/x.go", 'ln, err := net.Listen("tcp", ":47021")\nexec.Command("open", p)\n'), ["1 OS-LISTEN", "2 OS-LAUNCH"]);
 });
 
 test("comments, Rust test modules, tests, mobile and Go test harnesses do not count", () => {
   assert.deepEqual(rules("apps/desktop/src/a.ts", "// shell.openExternal(url)\n/* app.focus({ steal: true }) */\nconst s = 'x';\n"), []);
   assert.deepEqual(rules("crates/a/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() { let _ = Ipv4Addr::UNSPECIFIED; } }\n"), []);
-  for (const file of ["apps/desktop/src/a.test.ts", "apps/mobile/src/a.ts", "pen/internal/x/x_test.go", "pen/internal/logintest/cmd/main.go", "crates/a/tests/a.rs"]) {
+  for (const file of ["apps/desktop/src/a.test.ts", "pen/internal/x/x_test.go", "pen/internal/logintest/cmd/main.go", "crates/a/tests/a.rs"]) {
     assert.equal(isOsSideEffectSource(file), false, file);
   }
 });

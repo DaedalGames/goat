@@ -4,17 +4,17 @@
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client/runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, readNewThreadDraft, subscribeNewThreadDraft, useListedProjects } from "../newThreadDraft";
 import { InNewThreadHero } from "../inNewThreadHero";
-import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
-import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
+import { getActiveHostClient, useCardsSelector, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { cardProjectLabel, type ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardEnvironmentId, cardShell, projectFolderOf } from "../sidebar/cardShell";
@@ -23,6 +23,7 @@ import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
 import { useForgeCapability } from "../forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
+import { useWebT } from "../i18n/index.ts";
 export { useTurnThreadCardPlace } from "./turnThreadCardPlace.ts";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -37,7 +38,7 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
 
 /** The card a scoped ref names: a remote environment's card sits under its machine-scoped key (L1 S2); this
  * environment's ref may name a local card or (through its bare id) a remote one. */
-function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
+export function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
   if (ref.environmentId === GOAT2_ENVIRONMENT_ID) return findThreadCard(cards, ref.threadId) ?? undefined;
   return cards[threadKey(ref.threadId, { nodeId: ref.environmentId })] ?? undefined;
 }
@@ -49,7 +50,7 @@ function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean 
 /** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning
  * all 500-1,000 cards on every card_changed). Returns a stable empty array when no candidates exist. */
 export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>): ReadonlyArray<string> {
-  return useHostSelector((snapshot) => {
+  return useCardsSelector((snapshot) => {
     if (candidateKeys.length === 0) return EMPTY_KEYS;
     const cards = snapshot.state.cards;
     const existing: string[] = [];
@@ -90,6 +91,7 @@ const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
  * Inside CommandPalette, also synthesizes archived project entries for remote thread cards so ThreadCommandSubtitle
  * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  const t = useWebT();
   const localProjects = useListedProjects();
   const inNewThreadHero = useContext(InNewThreadHero);
   const activeDraftProjects = useSyncExternalStore(
@@ -121,7 +123,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
     extra.push({
       ...decodePaletteProject({
         id,
-        title: cardProjectLabel(card) || "Thread",
+        title: cardProjectLabel(card) || t("composer.thread"),
         workspaceRoot: card.workspace?.root || effectiveThreadCwd(card) || "/",
         defaultModelSelection: null,
         scripts: [],
@@ -172,14 +174,6 @@ function threadShellsOf(cards: Readonly<Record<string, ThreadCard>>, opensVersio
   return out;
 }
 
-export async function waitForProject(
-  ref: ScopedProjectRef,
-  _timeoutMs?: number,
-): Promise<EnvironmentProject | null> {
-  if (ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-  return listedProjects().find((project) => project.id === ref.projectId) ?? null;
-}
-
 export interface Goat2EnvironmentServerConfig {
   readonly environment: {
     readonly capabilities: {
@@ -193,16 +187,6 @@ export interface Goat2EnvironmentServerConfig {
   // card offers no git rows and no usage limits.
   readonly scratchWorkspaceRoot?: string;
   readonly usageLimitSources?: ServerConfig["usageLimitSources"];
-}
-
-/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
- * no pull request capabilities (only commandOutputStreaming, P3-R), so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
-export function useServerConfigs(): ReadonlyMap<EnvironmentId, Goat2EnvironmentServerConfig> {
-  // The host links and unlinks a thread's pull requests (link_thread_pull_request) when it has a forge, so the lifted
-  // CommandPalette offers "Link pull request to thread" (v1 CommandPalette.tsx:1367-1381 reads threadPullRequestLinking).
-  // Subscribe only to the boolean forge capability so PR updates and git actions never re-render config readers.
-  const forgeEnabled = useForgeCapability(useOptionalHostClient());
-  return forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS;
 }
 
 /** Scoped single-environment server config selector: skips subscribing to forge capability for non-local environments or when linking capability is not needed. */
@@ -437,7 +421,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
   const localNodeId = useLocalNodeId(activeRef !== null);
   // Only this thread's card, its parent chain, and its launcher card (for root / launcher env + title):
   // other cards' frames do not re-render the caller.
-  const lookup = useHostSelector((snapshot) => {
+  const lookup = useCardsSelector((snapshot) => {
     if (activeRef === null) return null;
     const card = cardForRef(snapshot.state.cards, activeRef);
     if (!card || !matchesRefEnvironment(activeRef, card)) return null;
@@ -465,7 +449,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     readonly shell: EnvironmentThreadShell | null;
   } | null>(null);
 
-  const subscribe = client !== null && activeRef !== null ? client.subscribe : NO_SUBSCRIBE;
+  const subscribe = client !== null && activeRef !== null ? cardsSubscribeOf(client) : NO_SUBSCRIBE;
 
   const getSnapshot = (): EnvironmentThreadShell | null => {
     if (client === null || activeRef === null) {
@@ -582,6 +566,6 @@ export function useAssistantMessageText(
 // tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
 export function useQuietThreadVisibleTurnItems(
   _ref: ScopedThreadRef | null,
-): ReadonlyArray<import("@goat2/client-runtime/state/models").ThreadStructureVisibleTurnItem> {
+): ReadonlyArray<import("@goat2/client/runtime/state/models").ThreadStructureVisibleTurnItem> {
   return [];
 }

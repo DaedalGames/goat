@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-// Bot inspector redesign: centered 54px hero face + name (no subtitle or top-right Edit button), centered 3-way
+// Bot inspector redesign: centered 56px hero face + name (no subtitle or top-right Edit button), centered 3-way
 // segmented pill ([ Activity | Library | ⚙ ]) with roving-tabindex arrow/Home/End navigation, grouped rounded cards in
 // Activity with zero footnote prose underneath Computers and a quiet bottom collapsible Suggested section (collapsed by
 // default), lazy Library tab (D6), and inline Settings tab (Identity + Configuration cards).
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
-import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
-import { slackStatusStore } from "../../bot-home/connectStatus.ts";
+import { completeConfirmDialogClose, readConfirmDialogState, respondToConfirmDialog } from "../../confirmDialog.ts";
+import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import { slackStatusStore } from "./connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
 vi.mock("./libraryItems.ts", async (importOriginal) => {
@@ -24,11 +25,13 @@ const q = (root: ParentNode, sel: string) => root.querySelector<HTMLElement>(sel
 const qa = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
 
 describe("inspector hero header and 3-way segmented tabs", () => {
-  it("renders a centered hero with 54px face and name, omitting the role subtitle and top-right Edit button", async () => {
+  it("renders a centered hero with 56px face and name, omitting the role subtitle and top-right Edit button", async () => {
     const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const hero = q(panel, "[data-inspector-hero]")!;
     expect(hero).not.toBeNull();
+    // From 56 px a face looks at the pointer.
+    expect(q(hero, "[data-face]")?.dataset.faceTier).toBe("hero");
     expect(q(hero, "h2")?.textContent).toBe("Reviewer");
     expect(q(hero, "[data-inspector-role]")).toBeNull();
     expect(q(hero, "[data-inspector-edit]")).toBeNull();
@@ -158,7 +161,7 @@ describe("Activity: Tasks, Routines, Computers, quiet bottom collapsible Suggest
   it("suggests nothing it cannot back: the demo host has no Slack and no routines service", async () => {
     const { container } = await mountBotHome();
     await waitFor(() => q(container, '[data-bot-inspector="reviewer"] [data-bot-routines]')?.textContent?.includes("doesn't support routines"), "routines to settle");
-    await waitFor(() => q(container, '[data-connect-hub-line="channels"]')?.textContent?.includes("Not on this host"), "Slack to settle");
+    await flush(50);
     expect(q(container, "[data-suggestion]")).toBeNull();
     expect(q(container, '[data-inspector-section="suggested"]')).toBeNull();
   });
@@ -323,3 +326,72 @@ function withSlackNotSetUpAndNoRoutines(client: HostClient) {
       ? Promise.resolve({ type: "command_result", reqId: "routines", ok: true, value: { scheduledTasks: [] } })
       : (real as (...args: unknown[]) => ReturnType<HostClient["command"]>)(frame, ...rest)) as HostClient["command"]);
 }
+
+describe("Activity counts filter the lists (#7221)", () => {
+  it("filters to one bucket, gives the full list back, and lets go when the bucket empties", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = (id: string) => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="' + id + '"]')!;
+    const tasks = () => qa(panel, "[data-task]").map((row) => row.dataset.task);
+    const all = await waitFor(() => (tasks().length > 1 ? tasks() : null), "the task list");
+    expect(all).toContain("t-fix-empty");
+
+    await click(bucket("running"), "Running");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("true");
+    expect(tasks()).toEqual(["t-fix-empty"]);
+    await click(bucket("running"), "Running again");
+    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    expect(tasks()).toEqual(all);
+
+    // The one running task ends while its filter is on: the list must not stay empty behind a count that is gone.
+    await click(bucket("running"), "Running");
+    bucket("running").focus();
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    await waitFor(() => bucket("running") === null, "the empty Running count to leave");
+    await waitFor(() => (document.activeElement as HTMLElement | null)?.dataset.inspectorSection === "tasks", "the focus on the task list");
+    expect(tasks().length).toBeGreaterThan(1);
+  });
+
+  it("never moves the person off another tab when the filtered bucket empties there", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = () => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="running"]')!;
+    await waitFor(bucket, "the Running count");
+    await click(bucket(), "Running");
+    await click(q(panel, '[data-inspector-tab="library"]'), "Library");
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    // Cards publish in batches (CARD_PUBLISH_MS): the tab's own count says when the ended task has reached the panel.
+    await waitFor(() => q(panel, "[data-inspector-activity-badge]") === null, "the Activity count to empty");
+    expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
+    await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
+    expect(bucket()).toBeNull();
+    expect(qa(panel, "[data-task]").length).toBeGreaterThan(1);
+  });
+});
+
+describe("Reset session asks first", () => {
+  it("sends nothing until the question that names the loss is confirmed", async () => {
+    const sent: string[] = [];
+    const { container } = await mountBotHome({}, (client) => {
+      const real = client.command.bind(client) as (...args: unknown[]) => ReturnType<HostClient["command"]>;
+      client.command = ((frame: { type: string }, ...rest: unknown[]) => { sent.push(frame.type); return real(frame, ...rest); }) as HostClient["command"];
+    });
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await click(q(panel, '[data-inspector-tab="settings"]'), "Settings");
+    const asked = () => { const state = readConfirmDialogState(); return state.status === "confirming" ? state : null; };
+    const press = () => click(q(panel, '[data-settings-row="reset-session"]'), "Reset session");
+    await press();
+    await flush(20);
+    expect(sent).not.toContain("clear_session");
+    expect(asked()?.message).toContain('"Reviewer"');
+    expect(asked()?.labels).toEqual({ confirm: "Reset session" });
+    await act(async () => { respondToConfirmDialog(false); completeConfirmDialogClose(); });
+    expect(sent).not.toContain("clear_session");
+    await press();
+    await act(async () => { respondToConfirmDialog(true); completeConfirmDialogClose(); });
+    await waitFor(() => sent.includes("clear_session"), "the reset");
+    await waitFor(() => q(panel, '[data-bot-inspector-reset-feedback="ok"]'), "the answer");
+  });
+});

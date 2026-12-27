@@ -521,6 +521,14 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             provider_order: None,
             set_model_favorites: None,
             allowed_model_providers: None,
+            driver_default_accounts: None,
+            provider_account_order: None,
+            paused_accounts: None,
+            automatic_account_switching: None,
+            exclude_api_keys_from_auto_switch: None,
+            codex_allow_extra_credits: None,
+            running_session_switch_policy: None,
+            claude_oauth_usage_checks: None,
             remote_live_access: None,
             notifications: None,
             machine: None,
@@ -535,6 +543,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
+            artifact_storage_limit_gib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,
@@ -543,14 +552,17 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             pen_impl: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
+            automatic_update_window: None,
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            vault_fence_enabled: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -1364,6 +1376,14 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             provider_order: None,
             set_model_favorites: None,
             allowed_model_providers: None,
+            driver_default_accounts: None,
+            provider_account_order: None,
+            paused_accounts: None,
+            automatic_account_switching: None,
+            exclude_api_keys_from_auto_switch: None,
+            codex_allow_extra_credits: None,
+            running_session_switch_policy: None,
+            claude_oauth_usage_checks: None,
             remote_live_access: None,
             notifications: None,
             machine: None,
@@ -1378,6 +1398,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
+            artifact_storage_limit_gib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,
@@ -1386,14 +1407,17 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             pen_impl: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
+            automatic_update_window: None,
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            vault_fence_enabled: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -2110,5 +2134,47 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
         "codex-2 must be deleted on Mac B"
     );
 
+    mesh.close().await;
+}
+
+/// Only a person turns the Vault fence on or off: a full-access agent is refused, here and on another machine.
+#[tokio::test]
+async fn an_agent_never_changes_the_vault_fence() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+    let schema = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "keys": ["vaultFenceEnabled"] }),
+    )
+    .await;
+    assert_eq!(schema["status"], "ok", "{schema}");
+    assert_eq!(schema["value"]["settings"][0]["writableBy"], "person_only");
+
+    for (n, host) in [None, Some("device-b")].into_iter().enumerate() {
+        for on in [true, false] {
+            let mut args = json!({
+                "clientRequestId": format!("fence-{n}-{on}"),
+                "patch": { "vaultFenceEnabled": on, "promptSuggestions": false }
+            });
+            if let Some(host) = host {
+                args["host"] = json!(host);
+            }
+            let refused =
+                goat_call(&mesh.mcp_url, &token, "environment.settings_update", args).await;
+            assert_eq!(refused["status"], "error", "{refused}");
+            assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+            assert_eq!(
+                refused["error"]["reason"], "setting_not_allowed",
+                "{refused}"
+            );
+        }
+    }
+    for machine in [&mesh.a, &mesh.b] {
+        let settings = machine.host.settings_store().get();
+        assert!(!settings.vault_fence_enabled);
+        assert!(settings.prompt_suggestions, "the whole patch is refused");
+    }
     mesh.close().await;
 }

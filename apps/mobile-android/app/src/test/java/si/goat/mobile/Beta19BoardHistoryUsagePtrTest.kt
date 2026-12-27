@@ -557,7 +557,7 @@ class Beta19BoardHistoryUsagePtrTest {
         assertTrue("Expected Korean Fleet tab: $allText", allText.contains("플릿"))
         assertTrue("Expected Korean Remaining tab: $allText", allText.contains("남은 한도"))
         assertTrue("Expected Korean Tokens & cost tab: $allText", allText.contains("토큰 및 비용"))
-        assertTrue("Expected Korean 20-peer collapsed summary: $allText", allText.contains("한도 정보 없는 머신 20대"))
+        assertTrue("Expected Korean 20-peer collapsed summary: $allText", allText.contains("한도 정보 없는 기기 20대"))
         assertFalse(allText.contains("65% left"))
         assertFalse(allText.contains("OpenCodex reports"))
         assertFalse(allText.contains("Also via"))
@@ -689,8 +689,8 @@ class Beta19BoardHistoryUsagePtrTest {
     fun s2P1_14_threadsEmptyStateCatalogAndFilteredLocalizeKoAndPreserveEn() {
         val koCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.KOREAN)
         val enCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.US)
-        assertEquals("허브 연결", koCatalog.title)
-        assertEquals("Connect your hub", enCatalog.title)
+        assertEquals("컴퓨터를 연결하세요", koCatalog.title)
+        assertEquals("Connect your computer", enCatalog.title)
 
         val koSearching = deriveThreadsFilteredEmptyState("deploy", true, false, null, null, Locale.KOREAN)
         val koNoResults = deriveThreadsFilteredEmptyState("deploy", false, false, null, null, Locale.KOREAN)

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
 import androidx.compose.foundation.layout.Box
@@ -19,6 +23,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.secrets.ComposerPasteRoute
+import si.goat.mobile.features.secrets.LocalComposerSecretPaste
+import si.goat.mobile.features.secrets.SecretVaultStrings
+import si.goat.mobile.features.secrets.ThreadComposerSecretsSlot
+import si.goat.mobile.features.secrets.rememberSecretProviders
+import si.goat.mobile.features.secrets.rememberThreadComposerSecrets
+import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.composer.ThreadDraftAttachmentStrip
 import si.goat.mobile.features.threads.composer.rememberComposerSendChoice
@@ -53,10 +64,42 @@ private fun ThreadFeedUiState.composerSlice() = ThreadComposerFeedSlice(
     canOperateThread = canOperateThread,
     heldTurnId = heldTurnId,
     hasUsageLimitCard = usageLimitRecovery != null,
-    link = presentation.link,
+    // The time is shown only next to a problem, and it moves with every answer of the computer.
+    link = presentation.link.let { if (it.state in LINKS_WITHOUT_A_TIME) it.copy(savedAtMs = null) else it },
     hasMessages = presentation is ThreadContentPresentation.Ready,
     canReceive = (presentation as? ThreadContentPresentation.Unavailable)?.problem.let { it != ThreadLoadProblem.DELETED && it != ThreadLoadProblem.SIGN_IN },
 )
+
+private val LINKS_WITHOUT_A_TIME = setOf(ThreadLinkState.QUIET, ThreadLinkState.LOADING, ThreadLinkState.SYNCING, ThreadLinkState.FAILED)
+
+/**
+ * What the composer needs of the thread. [ui] is without the messages and what is made from them: those change with every tool call and
+ * every word of an answer, and typing must not wait for that.
+ */
+internal data class ThreadComposerUiState(val ui: ThreadUiState, val hasMessages: Boolean, val declinedCompaction: Boolean)
+
+internal fun ThreadUiState.forComposer() = ThreadComposerUiState(
+    ui = copy(
+        items = emptyList(), runBoundaries = emptyList(), presentationRows = emptyList(), subagentPill = null, unreadBelowCount = 0,
+        expandedToolCallIds = emptySet(), expandedRunFoldIds = emptySet(), expandedWorkGroupIds = emptySet(), expandedSubagentGroupIds = emptySet(),
+        showStatusSheet = false, statusSnapshot = null, isSyncing = false,
+        hasPendingApproval = hasPendingApproval || items.any { it.approval?.decisionState == InlineDecisionState.PENDING },
+        // While the computer is connected this is the time of the newest change, and nothing shows it.
+        snapshotCapturedAtMs = snapshotCapturedAtMs.takeIf { connectionPhase != ComposerConnectionPhase.CONNECTED },
+    ),
+    hasMessages = items.isNotEmpty(),
+    declinedCompaction = declinedCompaction(items),
+)
+
+/** For the bars that do read the messages. They follow every change without the composer. */
+@Composable
+private fun WithWholeState(viewModel: ThreadViewModel, content: @Composable (ThreadUiState) -> Unit) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    content(state)
+}
+
+/** Counts compositions of [ThreadComposerSection] in tests. Always null in production. */
+internal var onThreadComposerSectionComposeForTests: (() -> Unit)? = null
 
 @Composable
 internal fun ThreadComposerSection(
@@ -73,8 +116,13 @@ internal fun ThreadComposerSection(
     ref: GoatThreadRef,
     /** Outlives the composition, so a send in progress is not cut off by leaving the thread. */
     scope: CoroutineScope,
+    /** The cards of open requests. They share the height of the other bars. */
+    requests: @Composable () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    onThreadComposerSectionComposeForTests?.invoke()
+    val composerFlow = remember(viewModel) { viewModel.uiState.map { it.forComposer() }.distinctUntilChanged() }
+    val composer by composerFlow.collectAsStateWithLifecycle(initialValue = remember(viewModel) { viewModel.uiState.value.forComposer() })
+    val state = composer.ui
     val feedSliceFlow = remember(feedController) {
         feedController.uiState
             .map { it.composerSlice() }
@@ -88,6 +136,7 @@ internal fun ThreadComposerSection(
         if (state.hasSnapshot) providerSubagentThread(coreClient, threadKey, feedSlice.canOperateThread) else null
     }
     if (providerSubagent != null) {
+        requests()
         ThreadProviderSubagentBar(
             modelLabel = state.composerSelection.modelLabel.ifBlank { state.title },
             status = stringResource(if (state.isStreaming) R.string.bots_status_running else R.string.bots_status_idle),
@@ -96,18 +145,21 @@ internal fun ThreadComposerSection(
         return
     }
     val compactFirst = rememberCompactBeforeSend(
-        coreClient, threadKey, scope, state,
+        coreClient, threadKey, scope, state.composerSelection, composer.declinedCompaction,
         isIdle = state.hasSnapshot && !state.isOffline && !state.isStreaming && !state.isSending && state.outbox.isEmpty() &&
-            !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && state.items.isNotEmpty(),
+            !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && composer.hasMessages,
     )
 
+    val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
     if (popover != null && popover.isVisible) {
         ThreadComposerPopover(
             state = popover,
             onSelect = { row ->
+                val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
+                if (addsSecret) secrets.open()
                 viewModel.selectPopoverRow(
-                    row = row,
+                    row = if (addsSecret) row.copy(insertText = "") else row,
                     onOpenBoard = { wave11f.openBoard() },
                     onOpenThread = onOpenThread,
                 )
@@ -121,7 +173,7 @@ internal fun ThreadComposerSection(
         Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             GoatFeedbackBanner(
                 message = state.feedbackMessage ?: ThreadNoticeText.clean(feedSlice.errorMessage.orEmpty()) { generic },
-                isWarning = true,
+                isWarning = !state.feedbackIsGoodNews,
                 onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
             )
         }
@@ -139,9 +191,12 @@ internal fun ThreadComposerSection(
             model != null
         }
     }
-    val send: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, compactFirst, refusesModel) {
+    val opensSecretSheet: () -> Boolean = remember(viewModel, secrets) {
+        { secrets.opensFor(viewModel.uiState.value.draftText) { viewModel.updateDraftText("") } }
+    }
+    val send: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, compactFirst, refusesModel, opensSecretSheet) {
         {
-            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+            if (!opensSecretSheet() && !declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
                 val compacts = compactFirst.compactThenSend(viewModel) {
                     viewModel.sendMessage(ComposerDispatchMode.QUEUE, onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
                 }
@@ -149,9 +204,9 @@ internal fun ThreadComposerSection(
             }
         }
     }
-    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel) {
+    val sendAlternate: () -> Unit = remember(viewModel, feedController, wave11f, onOpenThread, declineAttachmentNotice, refusesModel, opensSecretSheet) {
         {
-            if (!declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
+            if (!opensSecretSheet() && !declineApprovalWithDraft(viewModel, feedController, declineAttachmentNotice) && !refusesModel()) {
                 viewModel.sendAlternateMessage(onOpenBoard = wave11f::openBoard, onOpenThread = onOpenThread)
             }
         }
@@ -168,58 +223,87 @@ internal fun ThreadComposerSection(
     val pasteController = remember(context, coreClient, viewModel) {
         ThreadComposerPasteController(context, coreClient, viewModel, pasteScope)
     }
-
-    ThreadWorkspaceBannerSlot(
-        coreClient = coreClient,
-        threadKey = threadKey,
-        isOnline = !state.isOffline,
-        canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull(),
-    )
-
-    ThreadComputerUseGrantSlot(
-        coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
-        turnEpoch = state.runBoundaries.lastOrNull()?.runId, onProblem = viewModel::showFeedback,
-    )
-
-    ThreadOperationalBannersSlot {
-        ThreadOperationalBanners(
-            operations = operations,
-            coreClient = coreClient,
-            ref = ref,
-            state = state,
-            canOperateThread = feedSlice.canOperateThread,
-            hasOpenRequest = feedSlice.hasOpenRequest,
-            showsUsageLimitCard = feedSlice.hasUsageLimitCard,
-            navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
-            onChangeModel = viewModel::openModelPicker,
-            onStop = viewModel::stopRun,
-        )
+    ThreadComposerDropEffect(isReady = state.hasSnapshot && !state.isSending, scope = pasteScope, paste = pasteController) {
+        val answer = (coreClient as? ComposerAttachHostCalls)?.getComposerFileAttachmentCapability(environmentId)
+        (answer as? CoreValueResult.Success<ComposerFileAttachmentCapability>)?.value?.takeIf { it.supported }?.maxUploadBytes
+    }
+    val takeKeysOut: (String) -> ComposerPasteRoute = remember(pasteController, secrets) {
+        { text ->
+            pasteController.pasteText(secrets.threadKey, text).also {
+                if (it is ComposerPasteRoute.FilledRequest) viewModel.showFeedback(SecretVaultStrings.of().filledRequest)
+            }
+        }
     }
 
-    ThreadQueueStripSlot(
-        coreClient = coreClient,
-        isRunning = state.isStreaming,
-        onFeedback = viewModel::showFeedback,
-        outbox = state.outbox,
-        heldTurnId = feedSlice.heldTurnId,
-        canOperateThread = feedSlice.canOperateThread,
-        controlCoordinator = controlCoordinator,
-        onCancelOutbox = viewModel::cancelOutbox,
+    ThreadBarsColumn(
+        hasOpenRequest = feedSlice.hasOpenRequest,
+        notices = {
+            requests()
+            WithWholeState(viewModel) { whole ->
+                ThreadWorkspaceBannerSlot(
+                    coreClient = coreClient,
+                    threadKey = threadKey,
+                    isOnline = !whole.isOffline,
+                    canOperateThread = feedSlice.canOperateThread,
+                    turnEpoch = whole.runBoundaries.lastOrNull(),
+                )
+                ThreadOperationalBanners(
+                    operations = operations,
+                    coreClient = coreClient,
+                    ref = ref,
+                    state = whole,
+                    canOperateThread = feedSlice.canOperateThread,
+                    hasOpenRequest = feedSlice.hasOpenRequest,
+                    showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+                    onChangeModel = viewModel::openModelPicker,
+                    onStop = viewModel::stopRun,
+                )
+            }
+        },
+        line = {
+            WithWholeState(viewModel) { whole ->
+                // One pill for the goal, the work, computer use, browser tabs and devices (iOS parity, owner 2026-12-26).
+                ThreadStatusLineSlot(
+                    operations = operations, coreClient = coreClient, ref = ref, state = whole,
+                    canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+                    surfaces = wave11f, onForceStop = { viewModel.forceStopRun() }, onProblem = viewModel::showFeedback,
+                )
+            }
+        },
+        queue = {
+            ThreadQueueStripSlot(
+                coreClient = coreClient,
+                isRunning = state.isStreaming,
+                canSteer = state.canSteerActiveTurn,
+                onFeedback = viewModel::showFeedback,
+                outbox = state.outbox,
+                heldTurnId = feedSlice.heldTurnId,
+                canOperateThread = feedSlice.canOperateThread,
+                controlCoordinator = controlCoordinator,
+                onCancelOutbox = viewModel::cancelOutbox,
+            )
+            ThreadCompactBeforeSendNotice(compactFirst)
+            ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
+        },
     )
 
-    ThreadCompactBeforeSendNotice(compactFirst)
+    ThreadComposerSecretsSlot(secrets, state.draftText, state.isSending, rememberSecretProviders(coreClient, ref.environmentId), viewModel::updateDraftText, viewModel::showFeedback)
 
+    val hasSecrets = secrets.areWaiting()
+    val composerState = remember(state, hasSecrets) { if (hasSecrets) state.copy(hasSecrets = true) else state }
     // The capsule's send button reads the choice from here: a long press offers Steer or Queue while a run is active.
     CompositionLocalProvider(
         LocalThreadOpenNotice provides ThreadOpenNotice(feedSlice.link, feedSlice.hasMessages, onRetry = viewModel::retryLoad),
         LocalComposerLongPaste provides attachLongPaste,
+        LocalComposerSecretPaste provides takeKeysOut,
         LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
     ) {
         ThreadComposerBar(
-            state = state, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
+            state = composerState, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
+            onSelectionChange = viewModel::updateComposerCursor,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
+            onRemoveQuote = { viewModel.setQuote(null) },
             attachButton = {
                 ComposerAttachmentMenuButton(
                     threadId = threadId,
@@ -228,6 +312,7 @@ internal fun ThreadComposerSection(
                     existingAttachmentCount = state.attachments.size,
                     disabled = !state.hasSnapshot || state.isSending,
                     isDraft = false,
+                    onAddSecret = secrets::open,
                     onAttachmentsAdded = { picked ->
                         viewModel.addAttachments(picked).also {
                             if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)
@@ -239,6 +324,7 @@ internal fun ThreadComposerSection(
                 ThreadDraftAttachmentStrip(
                     attachments = state.attachments,
                     onRemove = viewModel::removeAttachment,
+                    canRemove = !state.isSending,
                 )
             },
             dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)
@@ -246,7 +332,7 @@ internal fun ThreadComposerSection(
             sendAllowed = feedSlice.canOperateThread && feedSlice.canReceive,
             hasPendingApproval = feedSlice.hasPendingApproval,
             // "Decline with feedback" would promise an answer that is not given yet.
-            placeholder = if (feedSlice.isCheckingApproval) ComposerCopy.placeholderAskAnything() else null,
+            placeholder = if (feedSlice.isCheckingApproval) ComposerPlaceholder.ASK_ANYTHING else null,
             onStartLiveVoice = liveVoice?.let { entry -> entry::open },
             liveVoiceActive = rememberLiveVoiceCallRunning(),
         )

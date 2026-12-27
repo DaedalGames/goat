@@ -57,16 +57,10 @@ class A8NotesRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a8-evidence/notes")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @After
     fun cleanup() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     @Test
@@ -115,7 +109,7 @@ class A8NotesRenderTest {
             val core = PreviewGoatCoreClient()
             val navigator = buildNotesNavigator(core)
             renderDirect(core, navigator) { NotesDestination(coreClient = core) }
-            ui.assertShows("Notes live on the selected hub")
+            ui.assertShows("Notes live on the selected computer")
             ui.assertShows("Pinned")
             ui.assertShows("Android release checklist")
             capture("notes-hub-list")
@@ -138,7 +132,7 @@ class A8NotesRenderTest {
             val navigator = buildNotesNavigator(core)
             val route = GoatRoute.Note(PreviewNotesHostCalls.ENV_MAC_LAN, "android/release-checklist.md")
             renderDirect(core, navigator) { NoteDestination(route = route, coreClient = core) }
-            ui.assertShows("Synced with hub")
+            ui.assertShows("Synced with computer")
             ui.assertShows("Edit markdown")
             ui.assertShows("Start work from this note")
             capture("note-read")
@@ -186,7 +180,7 @@ class A8NotesRenderTest {
             renderDirect(core, navigator) { NoteConflictDestination(route = route, coreClient = core) }
             ui.assertShows("Compare versions")
             ui.assertShows("On this phone · done")
-            ui.assertShows("On the hub · doing")
+            ui.assertShows("On the computer · doing")
             capture("note-conflict")
         }
 
@@ -212,12 +206,12 @@ class A8NotesRenderTest {
             ui.settle()
             ui.assertShows("Start work")
             ui.assertShows("goat · Selected")
-            ui.assertShows("Hub default")
+            ui.assertShows("Computer default")
             capture("note-start-work")
         }
 
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return saved
     }
 

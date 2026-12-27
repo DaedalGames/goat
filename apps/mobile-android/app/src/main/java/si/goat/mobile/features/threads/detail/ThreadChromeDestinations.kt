@@ -18,6 +18,7 @@ data class ThreadChromeDestinations(
     val openFiles: (() -> Unit)? = null,
     val closeFiles: (() -> Unit)? = null,
     val openTerminal: ((terminalId: String?) -> Unit)? = null,
+    val openBrowser: (() -> Unit)? = null,
     val openGitOverview: (() -> Unit)? = null,
     val mergeBack: (() -> Unit)? = null,
     val openBoard: (() -> Unit)? = null,
@@ -80,10 +81,13 @@ data class ThreadChromeDestinations(
             resumeGoal: (() -> Unit)? = null,
             clearGoal: (() -> Unit)? = null,
             resumeQueue: (() -> Unit)? = null,
+            /** The thread as its live view has to be asked for, see [liveViewThreadRef]. */
+            liveViewThread: () -> GoatThreadRef = { ref },
         ): ThreadChromeDestinations {
             val hasEnv = ref.environmentId.isNotBlank()
             val filesOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadFiles)
             val terminalOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadTerminal)
+            val browserOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadBrowserPreview)
             val gitOpen = hasEnv && navigator.canOpen(GoatRouteName.GitOverview)
             return ThreadChromeDestinations(
                 openFiles = if (filesOpen) {
@@ -108,6 +112,12 @@ data class ThreadChromeDestinations(
                             ?: GoatTerminalTarget.New
                         navigator.navigate(GoatRoute.ThreadTerminal(ref, terminal = target))
                     }
+                } else {
+                    null
+                },
+                // Without a tab the browser screen offers to open the first page.
+                openBrowser = if (browserOpen) {
+                    { navigator.navigate(GoatRoute.ThreadBrowserPreview(liveViewThread())) }
                 } else {
                     null
                 },

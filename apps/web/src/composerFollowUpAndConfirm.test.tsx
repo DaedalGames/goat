@@ -603,6 +603,7 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
       // This test host sends no host_status, so its soft delete setting is unknown: no recovery is promised.
       message: 'Delete thread "Pinned release"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.',
       variant: "destructive",
+      labels: { confirm: "Delete" },
     });
     expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
     await act(async () => {
@@ -683,9 +684,10 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
     client.close();
   });
 
-  it("falls back to the unchanged normal send path on invalid_params", async () => {
+  // A "yes" stays in the box then (requests/approvalFullText.test.tsx).
+  it("falls back to the unchanged normal send path on invalid_params, for a word that declines", async () => {
     const { transport, client } = renderThreadWithApproval("t-chat-approval-fallback");
-    await typeApprovalWord(transport, "yes");
+    await typeApprovalWord(transport, "no");
     const command = transport.sent.find(
       (frame): frame is Extract<ClientFrame, { type: "send_chat_approval" }> =>
         frame.type === "send_chat_approval",
@@ -730,7 +732,7 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
     expect(transport.sent.find((frame) => frame.type === "send_input")).toMatchObject({
       type: "send_input",
       threadId: "t-chat-approval-fallback",
-      text: "yes",
+      text: "no",
     });
     client.close();
   });

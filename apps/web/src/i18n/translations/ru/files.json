@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "Этот архив содержит более 2 048 элементов.",
   "files.audioUnavailable": "Аудио недоступно",
   "files.countOne": "{count} файл",
+  "files.gitStatusPartial": "Git работал здесь медленно, поэтому новые файлы не отмечены.",
   "files.hideTree": "Скрыть дерево файлов",
   "files.keyboardHelp": "↑↓ Навигация · ↵ Открыть · Esc Закрыть",
   "files.listFolderFailed": "Не удалось получить список папки.",
@@ -155,7 +156,7 @@
   "files.rootSwitcher.switchLabel": "Сменить базовую папку",
   "files.rootSwitcher.title": "Выбор папки",
   "files.rootSwitcher.workspaceRoot": "Корень рабочей области",
-  "files.rootSwitcher.worktreeRoot": "Корень worktree",
+  "files.rootSwitcher.worktreeRoot": "Корень рабочего дерева",
   "files.searchFailed": "Не удалось выполнить поиск в рабочей области.",
   "files.searchFiles": "Поиск файлов",
   "files.searchPlaceholder": "Поиск файлов...",
@@ -163,7 +164,7 @@
   "files.searchingProgress": "Поиск файлов...",
   "files.showFileFailed": "Не удалось показать файл.",
   "files.showTree": "Показать дерево файлов",
-  "files.truncatedMatches": "Показаны первые {count} результатов (список сокращён)",
+  "files.truncatedMatches": "Показаны первые результаты: {count} (список сокращён)",
   "files.workspaceFiles": "Файлы рабочей области",
   "files.workspaceRequired": "Откройте тред с папкой рабочей области для поиска файлов."
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as outside_model;
+use goat2_host_ports::core::codex_import::{CodexImport, Step};
 pub(super) use goat2_host_ports::scheduled_tasks::edit::{
     is_team_routine_prompt, prepare_ws_update_authority, resolve_ws_create_authority,
     rotate_ws_command, schedule_command_error, validate_ws_create_fields, validate_ws_task_id,
@@ -99,6 +100,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             )
             .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let req = crate::scheduled_tasks::CreateTaskRequest {
+                creator_project_id: Some(resolved_project_id.clone()),
                 project_id: resolved_project_id,
                 title: resolved_title,
                 prompt,
@@ -167,12 +169,18 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                     .into());
                 }
             }
+            // A person who turns an ended routine on again wants it to run: the end that passed goes.
+            let tasks = host.scheduled_tasks();
+            let ended = enabled == Some(true)
+                && (tasks.get_task(&scheduled_task_id).ok().flatten())
+                    .is_some_and(|task| task.expired_at(tasks.now_ms()));
             let req = crate::scheduled_tasks::UpdateTaskRequest {
                 id: scheduled_task_id,
                 caller_project_id: None,
                 title,
                 prompt,
                 enabled,
+                expires_at_ms: ended.then_some(None),
                 bound_thread_id,
                 fresh_session,
                 schedule: stored_schedule,
@@ -212,7 +220,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         } => {
             validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
             let wakes = svc
-                .delete_task_with_wakes(&scheduled_task_id, None)
+                .delete_task_with_wakes(&scheduled_task_id, None, |_| Ok(()))
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let Some(wakes) = wakes else {
                 return Err(command_error(
@@ -241,10 +249,14 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        frame @ Command::TestGateScript { .. } => {
+            host.test_gate_script(frame).await.map_err(Refused::from)
+        }
         frame @ (Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
         | Command::RotateWebhookToken { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }
         | Command::ListAppEventAttempts { .. }) => {
@@ -604,6 +616,12 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             let imported = joined.map_err(|e| command_error(Reason::Internal, e.to_string()))?;
             imported.map_err(|(reason, message)| Refused::passing(reason, message))
         }
+        Command::ListCodexThreads {
+            archived, before, ..
+        } => codex_import(host, Step::List { archived, before }).await,
+        Command::ImportCodexThreads { thread_ids, .. } => {
+            codex_import(host, Step::Import { thread_ids }).await
+        }
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
@@ -753,6 +771,31 @@ pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
         )),
     };
     res.map_err(Into::into)
+}
+
+/// One step of the Codex import (#7315), off the async runtime.
+pub(super) async fn codex_import(host: &Host, step: Step) -> Executed {
+    let request = CodexImport {
+        data_dir: host.inner.opts.data_dir.clone(),
+        default_cwd: host.inner.opts.default_cwd.clone(),
+        fallback_model: outside_model(host, None),
+        providers: host.inner.providers.clone(),
+    };
+    let host = host.clone();
+    let job = move || {
+        let inner = &host.inner;
+        // A thread deleted for good leaves its id fenced for screen and code cells.
+        let installed = |id: &ThreadId| {
+            if let Err(error) = inner.screen.cell_journals().unfence_thread(id.as_str()) {
+                tracing::warn!(thread = %id, %error, "an imported thread stays fenced for code cells");
+            }
+        };
+        let (lock, projects) = (&inner.dev_import_lock, inner.forge.projects());
+        request.run(step, lock, &*inner.store, projects, &installed)
+    };
+    let joined = tokio::task::spawn_blocking(job).await;
+    let done = joined.map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    done.map_err(|(reason, message)| Refused::passing(reason, message))
 }
 
 #[cfg(test)]

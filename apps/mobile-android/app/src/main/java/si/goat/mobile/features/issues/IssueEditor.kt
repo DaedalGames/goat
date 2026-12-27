@@ -30,6 +30,9 @@ data class IssueEditorState(
             assignees = assignees.takeIf { canEditMetadata && !sameNames(it, original.assignees.map(IssueActor::login)) },
         ).takeIf { it != IssueWriteInput.Update() }
 
+    /** Closing now would lose something, also a title that was emptied and cannot be saved. */
+    val hasEdits: Boolean get() = change != null || title != original.title
+
     val canSave: Boolean get() = title.isNotBlank() && change != null
 
     private fun sameNames(one: List<String>, other: List<String>) = one.toSet() == other.toSet()
@@ -66,3 +69,15 @@ internal fun List<String>.toggled(name: String): List<String> = when {
     size >= IssueEditorState.MAX_NAMES -> this
     else -> this + name
 }
+
+/** The labels and people a new issue starts with. It exists only when the account may set them. */
+data class NewIssueMetadata(
+    val labels: List<String> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    val query: String = "",
+    val labelOptions: List<String> = emptyList(),
+    val assigneeOptions: List<String> = emptyList(),
+    val optionsTruncated: Boolean = false,
+    val isLoadingOptions: Boolean = false,
+    val error: String? = null,
+)

@@ -98,6 +98,7 @@ impl McpSurface {
             let target = args.target.map(|t| crate::api::TaskCreateTarget {
                 host: None,
                 provider_instance_id: t.provider_instance_id,
+                driver: t.driver,
                 model: t.model,
                 options: t.options,
             });
@@ -147,7 +148,7 @@ impl McpSurface {
                 args.interaction_mode,
                 "Child task",
             )
-            && let Ok(selection) = child_selection(self, &parent, &args)
+            && let Ok(selection) = child_selection(self, &parent, &args, false)
         {
             let _ = crate::core::check_child_plan_support(self, &selection, &mode).await;
         }
@@ -322,6 +323,7 @@ impl McpSurface {
                     mode: None,
                     client_request_id: start_key,
                     model_override: None,
+                    quoted_message: None,
                 };
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
@@ -439,7 +441,7 @@ impl McpSurface {
         {
             return crate::core::plan_mode_read_only_error("thread.start (worktree)");
         }
-        let selection = match child_selection(self, &parent_card, &args) {
+        let selection = match child_selection(self, &parent_card, &args, false) {
             Ok(selection) => selection,
             Err(e) => return *e,
         };
@@ -463,12 +465,22 @@ impl McpSurface {
         {
             return *error;
         }
+        let is_named = args.cwd.is_some();
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
             None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
                 Ok(cwd) => cwd,
                 Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
             },
+        };
+        let guarded = crate::mcp::fenced_paths::fenced(caller);
+        let checked =
+            crate::mcp::fenced_paths::new_work_folder(guarded.as_ref(), child_cwd.clone()).await;
+        let child_cwd = match checked {
+            Ok(real) if is_named => real,
+            // The parent's own folder keeps its name.
+            Ok(_) => child_cwd,
+            Err(refused) => return *refused,
         };
         if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
             let root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);
@@ -634,6 +646,7 @@ impl McpSurface {
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
             model_override: None,
+            quoted_message: None,
         };
         // Never fires for a child made above: bot_of_thread matches a bot's session thread
         // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).

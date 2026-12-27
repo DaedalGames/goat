@@ -5,13 +5,23 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import si.goat.mobile.core.ffi.DirectSharedRuleUniFfi
+import si.goat.mobile.core.ffi.DirectSlashRankingUniFfi
+import si.goat.mobile.core.ffi.RustSlashCommand
+import si.goat.mobile.core.ffi.RustSlashSkill
+import si.goat.mobile.features.secrets.SecretVaultStrings
 
 /**
  * Mention ranking and slash menu.
  * composerTriggerParity.ts:450-760 and use-composer-command-menu.ts:136-309.
  */
 object ComposerTriggerMenuLogic {
+    /** The row that opens the secret sheet. The composer handles it by id and removes the typed command. */
+    const val SECRET_COMMAND_ID = "cmd:secret"
+
     private val prefixMap = mapOf(
+        "bot" to MentionKind.BOT,
+        "bots" to MentionKind.BOT,
         "capability" to MentionKind.CAPABILITY,
         "capabilities" to MentionKind.CAPABILITY,
         "skill" to MentionKind.SKILL,
@@ -24,7 +34,6 @@ object ComposerTriggerMenuLogic {
         "threads" to MentionKind.THREAD,
     )
     private val leadingWhitespace = Regex("^\\s+")
-    private val leadingSlashes = Regex("^/+")
     private val combiningMarks = Regex("[\\u0300-\\u036f]")
     private val mentionPrefix = Regex("^([a-z]+):(.*)$", RegexOption.IGNORE_CASE)
 
@@ -58,7 +67,15 @@ object ComposerTriggerMenuLogic {
 
     /** composerTriggerParity.ts:597-654. */
     fun scoreText(query: String, text: String, aliases: List<String> = emptyList()): Double? =
-        ComposerTriggerScoring.scoreFields(query, text, aliases, emptyList(), null)
+        scoreFields(query, text, aliases)
+
+    /** The rule is composer_scoring.rs. */
+    private fun scoreFields(
+        query: String,
+        text: String,
+        aliases: List<String> = emptyList(),
+        secondary: List<Pair<String, Double>> = emptyList(),
+    ): Double? = DirectSharedRuleUniFfi.composerScore(query, text, aliases, secondary)
 
     /**
      * composerTriggerParity.ts:656-736.
@@ -127,6 +144,7 @@ object ComposerTriggerMenuLogic {
         offersUsageLimits: Boolean = false,
         hasThread: Boolean = true,
         providerDriver: String? = null,
+        offersSecret: Boolean = false,
     ): List<TriggerMenuSection> {
         val commandSeeds = buildSlashSeeds(
             context = context,
@@ -136,19 +154,15 @@ object ComposerTriggerMenuLogic {
             offersUsageLimits = offersUsageLimits,
             hasThread = hasThread,
             providerDriver = providerDriver,
+            offersSecret = offersSecret,
         )
-        val normalized = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
-        val shownCommands = if (normalized.isEmpty()) {
-            commandSeeds
-        } else {
-            commandSeeds.mapIndexedNotNull { index, seed ->
-                val score = scoreSlashName(seed.name, seed.description, normalized) ?: return@mapIndexedNotNull null
-                IndexedSeed(seed, score, index)
-            }.sortedWith(compareByDescending<IndexedSeed> { it.score }.thenBy { it.index })
-                .map { it.seed }
-        }
-        val skillRows = rankSlashSkills(normalized, skills)
-        val combined = shownCommands.map { it.toRow() } + skillRows
+        val names = skills.map { it.title.removePrefix("/skill:").removePrefix("$").trim() }
+        val order = DirectSlashRankingUniFfi.rankSlashMenu(
+            query,
+            commandSeeds.map { RustSlashCommand(it.name, it.description) },
+            skills.zip(names) { skill, name -> RustSlashSkill(name, null, skill.description.orEmpty(), skill.aliases) },
+        )
+        val combined = order.commands.map { commandSeeds[it].toRow() } + order.skills.map { slashSkillRow(skills[it], names[it]) }
         if (combined.isEmpty()) return emptyList()
         // ComposerCommandPopover.tsx:195 + use-composer-command-menu.ts:749
         return listOf(TriggerMenuSection("Commands", combined))
@@ -166,7 +180,7 @@ object ComposerTriggerMenuLogic {
                 0.5
             } else {
                 val secondary = candidate.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
-                ComposerTriggerScoring.scoreFields(trimmed, candidate.title, candidate.aliases, secondary, null)
+                scoreFields(trimmed, candidate.title, candidate.aliases, secondary)
                     ?: return@mapNotNull null
             }
             val recencyBonus = candidate.recencyMs?.let { recency ->
@@ -181,46 +195,9 @@ object ComposerTriggerMenuLogic {
         return listOf(TriggerMenuSection("Skills", scored.map { rowFor(it.first) }))
     }
 
-    private fun rankSlashSkills(normalizedQuery: String, skills: List<TriggerCandidate>): List<TriggerMenuRow> {
-        if (skills.isEmpty()) return emptyList()
-        val skillQuery = when {
-            normalizedQuery == "skill" -> ""
-            normalizedQuery.startsWith("skill:") -> normalizedQuery.removePrefix("skill:")
-            else -> normalizedQuery
-        }
-        fun toSlashSkillRow(skill: TriggerCandidate): TriggerMenuRow {
-            val cleanName = skill.title.removePrefix("/skill:").removePrefix("$").trim()
-            val insert = skill.insertText.ifBlank { "$$cleanName " }
-            return TriggerMenuRow(
-                id = skill.id,
-                title = "/skill:$cleanName",
-                description = skill.description,
-                insertText = if (insert.endsWith(" ")) insert else "$insert ",
-                action = null,
-            )
-        }
-        val matched = if (skillQuery.isEmpty()) {
-            skills.map(::toSlashSkillRow)
-        } else {
-            skills.mapNotNull { skill ->
-                val secondary = skill.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
-                val score = ComposerTriggerScoring.scoreFields(skillQuery, skill.title, skill.aliases, secondary, null)
-                    ?: return@mapNotNull null
-                skill to score
-            }.sortedWith(compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey })
-                .map { toSlashSkillRow(it.first) }
-        }
-        if (
-            normalizedQuery.isNotEmpty() &&
-            normalizedQuery != "skill" &&
-            !normalizedQuery.startsWith("skill:") &&
-            "skill".startsWith(normalizedQuery)
-        ) {
-            val seenIds = matched.mapTo(HashSet()) { it.id }
-            val extra = skills.map(::toSlashSkillRow).filter { it.id !in seenIds }
-            return matched + extra
-        }
-        return matched
+    private fun slashSkillRow(skill: TriggerCandidate, name: String): TriggerMenuRow {
+        val insert = skill.insertText.ifBlank { "$$name " }
+        return TriggerMenuRow(skill.id, "/skill:$name", skill.description, if (insert.endsWith(" ")) insert else "$insert ")
     }
 
     /** composerTriggerParity.ts:764-783. */
@@ -287,8 +264,6 @@ object ComposerTriggerMenuLogic {
         fun toRow() = TriggerMenuRow(id, title, description.ifEmpty { null }, insertText, action)
     }
 
-    private data class IndexedSeed(val seed: SlashSeed, val score: Double, val index: Int)
-
     private fun buildSlashSeeds(
         context: SlashCommandContext,
         providerOffersPlan: Boolean,
@@ -297,6 +272,7 @@ object ComposerTriggerMenuLogic {
         offersUsageLimits: Boolean,
         hasThread: Boolean,
         providerDriver: String?,
+        offersSecret: Boolean,
     ): List<SlashSeed> {
         val seeds = ArrayList<SlashSeed>()
         fun add(
@@ -311,6 +287,7 @@ object ComposerTriggerMenuLogic {
         add("model", "Switch model", ComposerTriggerAction.OPEN_MODEL_PICKER)
         add("status", "Show session status", ComposerTriggerAction.OPEN_STATUS)
         if (context.offersBoard) add("board", "Open the board", ComposerTriggerAction.OPEN_BOARD)
+        if (offersSecret) add("secret", SecretVaultStrings.of().slashDescription, null, id = SECRET_COMMAND_ID)
         if (context.offersPlanMode && providerOffersPlan) {
             add("plan", "Switch to plan mode", ComposerTriggerAction.SET_PLAN_MODE)
             add("default", "Switch to default mode", ComposerTriggerAction.SET_DEFAULT_MODE)
@@ -328,6 +305,7 @@ object ComposerTriggerMenuLogic {
                 if (context.offersFork || reservesFork) add("fork")
                 if (context.offersClear) add("clear")
                 if (context.offersBoard) add("board")
+                if (offersSecret) add("secret")
                 add("model")
                 add("status")
                 if (context.offersSideChat) { add("side"); add("btw") }
@@ -349,16 +327,6 @@ object ComposerTriggerMenuLogic {
             }
         }
         return seeds
-    }
-
-    private fun scoreSlashName(name: String, description: String, normalized: String): Double? {
-        if (normalized.isEmpty()) return 1.0
-        val secondary = if (normalized.length >= 2 && description.isNotEmpty()) {
-            listOf(description to 0.45)
-        } else {
-            emptyList()
-        }
-        return ComposerTriggerScoring.scoreFields(normalized, name, emptyList(), secondary, null)
     }
 
     private fun escapeMarkdownLabel(label: String): String {

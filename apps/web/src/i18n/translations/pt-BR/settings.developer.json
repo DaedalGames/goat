@@ -1,13 +1,11 @@
 {
   "settings.developer.activeRunning": "Em execução ativa",
   "settings.developer.bots": "Bots",
-  "settings.developer.branch": "Branch",
   "settings.developer.buildTitle": "Metadados da build",
   "settings.developer.builtAt": "Compilado em",
   "settings.developer.cardsCaughtUp": "Cartões em dia",
   "settings.developer.clean": "Limpa",
   "settings.developer.clipboardUnavailable": "O acesso à área de transferência não está disponível.",
-  "settings.developer.commit": "Commit",
   "settings.developer.configuredBots": "Bots configurados",
   "settings.developer.connectionTitle": "Conexão e runtime",
   "settings.developer.copied": "Copiado",
@@ -42,6 +40,8 @@
   "settings.developer.notReported": "Não informado",
   "settings.developer.offForNewThreads": "Desativado para novas conversas",
   "settings.developer.outboxQueue": "Fila de saída",
+  "settings.developer.penRuns": "As conexões desta máquina usam {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Projetos",
   "settings.developer.providerTotals": "{enabled} ativados / {total} no total",
   "settings.developer.providersEmpty": "Nenhuma instância de provedor informada ainda.",
@@ -64,7 +64,6 @@
   "settings.developer.storeTitle": "Contagens ao vivo do armazenamento",
   "settings.developer.syncingCards": "Sincronizando cartões",
   "settings.developer.table.driver": "Driver",
-  "settings.developer.table.error": "Erro",
   "settings.developer.table.total": "Total",
   "settings.developer.table.warning": "Aviso",
   "settings.developer.threads": "Conversas",
@@ -76,6 +75,6 @@
   "settings.developer.waitingToSend": "Aguardando envio",
   "settings.developer.warningCount": "{count} aviso",
   "settings.developer.webPrototype": "Protótipo web",
-  "settings.developer.workingTree": "Árvore de trabalho",
+  "settings.developer.workingTree": "Worktree",
   "settings.developer.workspaceRoots": "Raízes de espaço de trabalho"
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.features.inbox.InboxUnreadableThreadsStore
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsRules
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /** The scope that lets this phone change threads (RN `AuthOrchestrationOperateScope`). */
@@ -18,6 +19,8 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  * - [softDeleteReceipts]: `host_status.softDeleteReceipts`. False means a delete is permanent.
  * - [remoteThreadCommands]: `host_status.remoteThreadCommands`. The host forwards pin, settle, snooze and
  *   rename to the machine that owns a thread (RN `remoteThreadCommandsCapability`).
+ * - [runsCloudAgents]: the host starts cloud agents with its own accounts, as the shared core reads `host_status`.
+ * - [markReadMany]: `host_status.markReadMany`. One command marks many threads of one machine read.
  * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
  */
 internal data class ThreadHostAccess(
@@ -25,6 +28,12 @@ internal data class ThreadHostAccess(
     val softDeleteReceipts: Boolean? = null,
     val remoteThreadCommands: Boolean? = null,
     val remoteDeleteArchive: Boolean = false,
+    val runsCloudAgents: Boolean = false,
+    val markReadMany: Boolean = false,
+    /** `phone_hello.hello.capabilities`: the host moves threads between projects for a phone, here and on computers behind it. */
+    val movesToProject: Boolean = false,
+    /** `phone_hello.hello`: set when this app and the host speak no common version of the phone wire. */
+    val protocolMismatch: HostProtocolMismatch? = null,
 )
 
 /** How a machine without its own connection is reached: the paired host, and the machine's id and name there. */
@@ -73,13 +82,20 @@ internal object ThreadHostAccessStore {
             // A new session starts with unknown status flags until its own host_status arrives.
             "phone_hello" -> {
                 HostListFrames.ensureRegistered()
-                put(environmentId) { ThreadHostAccess(canOperate = readOperateScope(frame)) }
+                put(environmentId) {
+                    ThreadHostAccess(
+                        canOperate = readOperateScope(frame), movesToProject = announces(frame, SET_PROJECT_CAPABILITY),
+                        protocolMismatch = HostProtocolMismatch.of(frame),
+                    )
+                }
             }
             "host_status" -> put(environmentId) { current ->
                 current.copy(
                     softDeleteReceipts = frame.opt("softDeleteReceipts") as? Boolean,
                     remoteThreadCommands = frame.opt("remoteThreadCommands") == true,
                     remoteDeleteArchive = frame.opt("remoteDeleteArchive") == true,
+                    markReadMany = frame.opt("markReadMany") == true,
+                    runsCloudAgents = CloudAgentsRules.core.isAvailable(frame.toString()),
                 )
             }
         }
@@ -104,6 +120,11 @@ internal object ThreadHostAccessStore {
             val next = change(state.byEnvironment[environmentId] ?: ThreadHostAccess())
             state.copy(byEnvironment = state.byEnvironment + (environmentId to next))
         }
+    }
+
+    private fun announces(hello: JSONObject, capability: String): Boolean {
+        val named = hello.optJSONObject("hello")?.optJSONArray("capabilities") ?: return false
+        return (0 until named.length()).any { named.optString(it).trim() == capability }
     }
 
     private fun readOperateScope(hello: JSONObject): Boolean {

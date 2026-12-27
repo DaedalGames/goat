@@ -202,10 +202,12 @@ internal object LiveGoatCoreClientProjections {
                 val image = file.optString("type") == "image" || mime?.startsWith("image/", ignoreCase = true) == true
                 ComposerAttachment(id = id, name = file.optString("name", id), kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE, sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1L).takeIf { it >= 0L })
             }
+            val routedBot = params?.optJSONArray("contextRecords").mapObjectsNotNull { record -> record.takeIf { it.optString("kind") == "bot" } }.firstOrNull()
             OutboxMessageItem(entry.entryId, HostScopedThreadId.format(logicalEnv, entry.threadId), params?.optString("text", "").orEmpty(),
                 selection, attachments, entry.status, entry.lastError, "now",
                 intent = if (params?.trimmed("mode").equals("steer", ignoreCase = true)) ThreadFeedInputIntent.STEER else ThreadFeedInputIntent.NORMAL,
-                clientRequestId = entry.clientRequestId)
+                clientRequestId = entry.clientRequestId, routedBotId = routedBot?.trimmed("botId"), routedBotName = routedBot?.trimmed("name"),
+                quote = params?.let(QuotedReplies::of), hostMessageId = entry.clientRequestId)
         }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {
@@ -265,9 +267,7 @@ internal object LiveGoatCoreClientProjections {
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")
-        val hasLiveTarget = pendingObj != null || dockObj != null
         val rawThreadId = pendingObj?.trimmed("threadId") ?: dockObj?.trimmed("threadId") ?: fromObj?.trimmed("threadId").orEmpty()
-        val requestId = if (hasLiveTarget) pendingObj?.trimmed("requestId") ?: dockObj?.trimmed("requestId") ?: itemId else ""
 
         val questionsArr = pendingObj?.optJSONArray("questions")
         val parsedQuestions = parseInboxQuestions(questionsArr)
@@ -318,7 +318,6 @@ internal object LiveGoatCoreClientProjections {
         }
         val secretPendingHandoff = rawKind == "secret" &&
             (handoffObj?.trimmed("state").orEmpty().lowercase() == "pending" || secretObj?.trimmed("status").orEmpty().lowercase() == "pending")
-        val responseCapability = if (!hasLiveTarget || obj.optBoolean("truncated", false)) InboxResponseCapability.OTHER else InboxResponseCapability.LIVE
         val fromThreadTitle = fromObj?.trimmed("threadTitle")
         val title = obj.trimmed("title") ?: fromThreadTitle ?: "Attention needed"
         val summary = obj.trimmed("context") ?: approvalObj?.trimmed("prompt") ?: firstQuestion?.trimmed("question")
@@ -331,26 +330,26 @@ internal object LiveGoatCoreClientProjections {
             environmentName = remoteMachineName ?: envName, kind = kind, createdRelativeLabel = formatRelativeTime(tsMs, nowMs),
             requiresAction = true, bucket = InboxBucket.NEEDS_YOU, isRead = false,
         ) to InboxResolutionMeta(
-            itemId = itemId, environmentId = environmentId, threadId = rawThreadId, requestId = requestId,
+            itemId = itemId, environmentId = environmentId, threadId = rawThreadId,
             source = source, rawKind = rawKind, threadTitle = fromThreadTitle,
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
-            questions = parsedQuestions, responseCapability = responseCapability, approvalOptions = approvalOptions,
+            questions = parsedQuestions, approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"),
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
-            routedToAgent = obj.trimmed("routedTo").equals("parent", ignoreCase = true),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
-            remoteMachineName = remoteMachineName, wireRemoteMachineNodeId = if (remoteMachineNodeId != null) rawRemoteNodeId else null,
+            remoteMachineName = remoteMachineName,
         )
     }
 
     private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> = arr.mapObjectsNotNullIndexed { i, q ->
         val text = q.trimmed("question") ?: q.trimmed("header") ?: return@mapObjectsNotNullIndexed null
         val opts = q.optJSONArray("options").mapObjectsNotNull { o ->
-            val label = o.trimmed("label"); val value = o.trimmed("value")
-            if (label == null && value == null) null else InboxQuestionOption(label ?: value.orEmpty(), value, o.trimmed("description"))
+            // An empty text is a value too, as in "Submit empty value".
+            val label = o.trimmed("label"); val value = (o.opt("value") as? String)?.trim()
+            if (label == null && value.isNullOrEmpty()) null else InboxQuestionOption(label ?: value.orEmpty(), value, o.trimmed("description"))
         }
         val required = if (q.has("required") && !q.isNull("required")) q.optBoolean("required", true) else true
         InboxQuestion(q.trimmed("id") ?: "q-$i", text, opts, q.optBoolean("multiSelect", false), q.optBoolean("allowCustomAnswer", true), !required, q.trimmed("initialAnswer"))

@@ -34,6 +34,10 @@ use tokio::sync::{broadcast, watch};
 
 use crate::cards::{CardChange, MachineCards, MirrorChange};
 pub use crate::cards::{InboxParentMeta, MAX_HOT_CARDS};
+use crate::rollups::MachineRollups;
+
+#[path = "remote_groups.rs"]
+mod groups;
 
 /// Enqueues owned source-frame changes; implementations must not perform disk I/O here.
 pub trait CardMirror: Send + Sync {
@@ -63,6 +67,13 @@ pub enum RemoteEvent {
         /// The machine has sent its first `cards_caught_up` in this generation.
         synced: bool,
         omitted: u64,
+    },
+    /// Changes of threads clients paged in that the projection leaves out ([RemoteCards::watch_threads]). Only a
+    /// subscription that watches threads reads it.
+    Watched {
+        machine: Arc<MachineRef>,
+        generation: Epoch,
+        changes: Arc<[CardChange]>,
     },
     /// The machine's link went up or down (a cursorless subscription stops waiting for an unreachable machine).
     Reachable { node_id: String, reachable: bool },
@@ -119,6 +130,8 @@ struct Entry {
     owner: u64,
     /// When it was detached (a hub-wide order), for the cap's LRU; 0 while attached.
     detached_at: u64,
+    /// The machine's own counts per group; none until it reports them.
+    rollups: Option<MachineRollups>,
 }
 
 /// Per machine counters for the host's perf record and `/debug/mesh`.
@@ -200,14 +213,57 @@ pub struct RemoteCards {
     /// Monotonic counter bumped only when any reachable machine's `needs_you` inbox set changes
     /// (or a machine with `needs_you` items joins/leaves/changes reachability).
     inbox_seq: watch::Sender<u64>,
+    /// Bumped when a machine's group rows change, or its link goes up or down.
+    rollup_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
     tokens: std::sync::atomic::AtomicU64,
     mirror: Option<Arc<dyn CardMirror>>,
+    labels: Arc<std::sync::OnceLock<crate::cards::CardLabels>>,
 }
 
 impl RemoteCards {
+    /// Set this host's labels for remote cards, once, and label every held card. False when they were set before.
+    pub fn set_card_labels(&self, labels: crate::cards::CardLabels) -> bool {
+        if self.labels.set(labels).is_err() {
+            return false;
+        }
+        let mut machines = self.lock();
+        for entry in machines.values_mut() {
+            let changes = entry.cards.relabel_all();
+            self.publish_relabeled(entry, changes);
+        }
+        true
+    }
+
+    /// Label one card again: this host learned about the thread after its card came.
+    pub fn relabel(&self, node_id: &str, id: &ThreadId) {
+        let mut machines = self.lock();
+        if let Some(entry) = machines.get_mut(node_id) {
+            let changes = entry.cards.relabel(id);
+            self.publish_relabeled(entry, changes);
+        }
+    }
+
+    fn publish_relabeled(&self, entry: &mut Entry, changes: Vec<CardChange>) {
+        if let Some(mirror) = &self.mirror {
+            for op in entry.cards.take_mirror() {
+                mirror.enqueue(op);
+            }
+        }
+        if !changes.is_empty() {
+            self.publish(RemoteEvent::Changes {
+                machine: entry.machine.clone(),
+                generation: entry.cards.generation().clone(),
+                seq: entry.cards.seq(),
+                changes: changes.into(),
+                synced: entry.synced,
+                omitted: entry.cards.omitted(),
+            });
+        }
+    }
+
     /// Roster invalidations carry the authenticated source only, never a profile.
     pub fn watch_bots(&self) -> broadcast::Receiver<Arc<MachineRef>> {
         self.bots.subscribe()
@@ -244,10 +300,12 @@ impl RemoteCards {
             bots: broadcast::channel(64).0,
             subscriber_seq: watch::channel(0u64).0,
             inbox_seq: watch::channel(0u64).0,
+            rollup_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
             mirror,
+            labels: Arc::default(),
         })
     }
 
@@ -434,6 +492,8 @@ impl RemoteCards {
         if self.mirror.is_some() {
             projection.enable_mirror();
         }
+        projection.share_labels(self.labels.clone());
+        projection.relabel_all();
         machines.insert(
             machine.node_id.clone(),
             Entry {
@@ -444,6 +504,7 @@ impl RemoteCards {
                 reachable: false,
                 owner: 0,
                 detached_at: self.token(),
+                rollups: None,
             },
         );
         Ok(())
@@ -490,6 +551,7 @@ impl RemoteCards {
         if self.mirror.is_some() {
             cards.enable_mirror();
         }
+        cards.share_labels(self.labels.clone());
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -501,6 +563,7 @@ impl RemoteCards {
                 reachable: true,
                 owner,
                 detached_at: 0,
+                rollups: None,
             },
         );
         Ok(Feed {
@@ -522,6 +585,26 @@ impl RemoteCards {
             entry.replay_wake.notify_one();
         }
         true
+    }
+
+    /// One card this hub holds of a machine, by the machine's node id.
+    pub fn card(&self, node_id: &str, id: &ThreadId) -> Option<Arc<ThreadCard>> {
+        self.lock().get(node_id)?.cards.card(id)
+    }
+
+    /// Specific cards this hub holds for `node_id` in O(K) without cloning the whole peer snapshot,
+    /// ordered by `cardSeq`.
+    pub fn cards_by_ids(
+        &self,
+        node_id: &str,
+        ids: &std::collections::HashSet<ThreadId>,
+    ) -> Option<(Arc<MachineRef>, Vec<Arc<ThreadCard>>)> {
+        let machines = self.lock();
+        let entry = machines.get(node_id)?;
+        let mut cards: Vec<Arc<ThreadCard>> =
+            ids.iter().filter_map(|id| entry.cards.card(id)).collect();
+        cards.sort_by_key(|card| card.card_seq);
+        Some((entry.machine.clone(), cards))
     }
 
     /// Machines in this hub and whether each currently holds the requested thread card.
@@ -820,6 +903,14 @@ impl Feed {
                 omitted: e.cards.omitted(),
             });
         }
+        let watched = e.cards.take_watched();
+        if !watched.is_empty() {
+            self.hub.publish(RemoteEvent::Watched {
+                machine: self.machine.clone(),
+                generation: e.cards.generation().clone(),
+                changes: watched.into(),
+            });
+        }
         r
     }
 
@@ -836,6 +927,7 @@ impl Feed {
             if e.cards.inbox_len() > 0 {
                 self.hub.bump_inbox();
             }
+            self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
             self.hub.publish(RemoteEvent::Reachable {
                 node_id: self.machine.node_id.clone(),
                 reachable,

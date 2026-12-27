@@ -11,18 +11,6 @@ export const MCP_APP_RESOURCE_SCHEME = "ui://";
 /** Frame URL query parameter carrying the host's color scheme before `ui/initialize`. */
 export const MCP_APP_COLOR_SCHEME_PARAM = "goat-color-scheme";
 
-/**
- * The URL a client loads an MCP App from: the app paints before `ui/initialize`, so it reads
- * the initial scheme from here. Plain string work, since React Native's URL cannot set params.
- */
-export function mcpAppFrameUrl(assetUrl: string, appearance: "light" | "dark"): string {
-  const hashAt = assetUrl.indexOf("#");
-  const base = hashAt === -1 ? assetUrl : assetUrl.slice(0, hashAt);
-  const hash = hashAt === -1 ? "" : assetUrl.slice(hashAt);
-  const separator = base.includes("?") ? "&" : "?";
-  return `${base}${separator}${MCP_APP_COLOR_SCHEME_PARAM}=${appearance}${hash}`;
-}
-
 const MCP_APP_MIN_HEIGHT = 80;
 export const MCP_APP_DEFAULT_HEIGHT = 320;
 export const MCP_APP_MAX_HEIGHT = 2000;
@@ -152,6 +140,7 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
   const resources = csp?.resourceDomains?.join(" ") ?? "";
   const list = (domains: ReadonlyArray<string> | undefined, fallback: string) =>
     domains === undefined || domains.length === 0 ? fallback : domains.join(" ");
+  const offline = (csp?.connectDomains?.length ?? 0) === 0;
   return [
     "default-src 'none'",
     `script-src 'unsafe-inline' ${resources}`.trim(),
@@ -164,6 +153,7 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
     "object-src 'none'",
     `base-uri ${list(csp?.baseUriDomains, "'none'")}`,
     "form-action 'none'",
+    ...(offline ? ["webrtc 'block'"] : []),
   ].join("; ");
 }
 

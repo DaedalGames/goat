@@ -23,6 +23,8 @@ import type { DiffFileContents } from "./DiffFileContents.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
+import type { ExternalJob } from "./ExternalJob.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
@@ -31,6 +33,8 @@ import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
+import type { GroupRollupCounts } from "./GroupRollupCounts.ts";
+import type { GroupRollupSummary } from "./GroupRollupSummary.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
@@ -55,6 +59,7 @@ import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
 import type { PenImplStatus } from "./PenImplStatus.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
+import type { PhoneAlertDetail } from "./PhoneAlertDetail.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhoneInviteEndReason } from "./PhoneInviteEndReason.ts";
@@ -78,6 +83,7 @@ import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { ResetReason } from "./ResetReason.ts";
+import type { RunId } from "./RunId.ts";
 import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
@@ -99,6 +105,7 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
+import type { VaultFenceHostStatus } from "./VaultFenceHostStatus.ts";
 import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
 
 /**
@@ -157,6 +164,16 @@ remotePanels?: boolean,
  */
 remoteMarkRead?: boolean,
 /**
+ * This host takes mark_read_many, for its own threads and for another machine's. A client sends
+ * single mark_read to a host without this field. Omitted when false.
+ */
+markReadMany?: boolean,
+/**
+ * This host takes `attended` on mark_read and mark_read_many. A client leaves the member out for a host
+ * without this field. Omitted when false.
+ */
+readAttended?: boolean,
+/**
  * This host forwards the thread commands that name another machine (change_thread, queue edits,
  * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
  * to that machine. A host before this field ignores `machine` on the open frames and would act
@@ -174,6 +191,11 @@ botModelPolicy?: boolean,
  * Clients show a bot's tab bar only when this is true. Omitted when false.
  */
 botChatTabs?: boolean,
+/**
+ * This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`
+ * ([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.
+ */
+quotedReply?: boolean,
 /**
  * Changes when the remote Hub publishes bot profiles. Re-read its roster
  * without changing the active Pool owner or merging remote bots into local ones.
@@ -226,9 +248,8 @@ remoteWorktreeScripts?: boolean,
  */
 remoteConversationBranching?: boolean,
 /**
- * This host accepts `background` on `run_storage_cleanup` and
- * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
- * Omitted when false; older hosts refuse the field.
+ * This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and
+ * sends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.
  */
 storageCleanupBackground?: boolean,
 /**
@@ -242,9 +263,8 @@ remoteMergeAndReceipts?: boolean,
  */
 softDeleteReceipts?: boolean,
 /**
- * This host routes machine-targeted settings and provider frames (`subscribe_settings`,
- * `subscribe_providers`, `update_settings`, `set_provider_instance`,
- * `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+ * Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+ * `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
  * false (older hosts drop unknown `machine` fields and would apply writes locally).
  */
 remoteSettings?: boolean,
@@ -264,6 +284,22 @@ remoteProviderSetup?: boolean,
  * fields and would run them locally).
  */
 remoteProviderFlows?: boolean,
+/**
+ * This host takes `open_secret_intake` and `answer_secret_envelope`.
+ */
+secretIntake?: boolean,
+/**
+ * This host takes `remote_vault`.
+ */
+remoteVault?: boolean,
+/**
+ * This host takes `machine_check` from its paired phones and shows the digits in its window.
+ */
+machineCheck?: boolean,
+/**
+ * This host takes `secret_providers`, also with `machine`.
+ */
+secretProviders?: boolean,
 /**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
@@ -327,11 +363,10 @@ remoteFleetRouting?: boolean,
  */
 remoteUsageLedger?: boolean,
 /**
- * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
- * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
- * the named Pen peer. Clients send those frames with `machine` only
- * when this is true: an older host drops the unknown `machine` and would act on itself.
- * Omitted when false.
+ * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without
+ * `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.
+ * Clients send those frames with `machine` only when this is true: an older host drops the unknown
+ * `machine` and would act on itself. Omitted when false.
  */
 remoteSkillsMcp?: boolean,
 /**
@@ -342,28 +377,26 @@ remoteSkillsMcp?: boolean,
  */
 remoteMcpEdit?: boolean,
 /**
- * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
- * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
- * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
- * when false, as a host before this field sends.
+ * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,
+ * `keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send
+ * those frames only when this is true. Omitted when false, as a host before this field sends.
  */
 keybindings?: boolean,
 /**
- * This host keeps this machine's appearance settings for its local windows
- * (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
- * saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
- * true. Sent to local UI connections only; omitted when false, as a host before this field
- * sends.
+ * This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,
+ * `appearance_updated`). Sent to local UI connections only; omitted when false.
  */
 appearanceSync?: boolean,
 /**
- * This host knows appearance layout slots, theme history and the agent theme review
- * (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
- * `update_appearance`). On a phone connection it also means the phone may read the
- * appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
- * (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+ * This host knows layout slots, theme history and the agent theme review. On a phone connection the
+ * phone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a
+ * review (`settings:write`, `themeAction` only). Omitted when false.
  */
 appearanceReview?: boolean,
+/**
+ * This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
+ */
+themeStudio?: boolean,
 /**
  * This host accepts `measure_storage`. Omitted on older hosts.
  */
@@ -375,9 +408,8 @@ storageMeasure?: boolean,
 storageCompact?: boolean,
 /**
  * This host sends a person's answer to a secret request of a thread on another machine
- * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
- * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
- * when false.
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+ * a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
  */
 remoteSecretAnswers?: boolean,
 /**
@@ -388,28 +420,33 @@ remoteSecretAnswers?: boolean,
  */
 decisionFreeText?: boolean,
 /**
- * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
- * `subscribe_cards.options`). Omitted when false.
+ * The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
- * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local
- * and linked remote machines (capability
- * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
- * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
- * This host serves cursor-paged all-threads / per-machine listing across the fleet
- * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+ */
+descendantPages?: boolean,
+/**
+ * [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.
+ */
+zeroIdleBootstrap?: boolean,
+/**
+ * [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
  */
 fleetThreadPages?: boolean,
+/**
+ * [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
+ */
+archivedPages?: boolean,
 /**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
@@ -424,11 +461,10 @@ remoteAssets?: boolean,
  */
 remoteSkills?: boolean,
 /**
- * This host reads another machine's project list, scripts included
- * (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
- * project scripts of a thread on that machine. Clients send `machine` on it only when this is
- * true: an older host refuses the unknown field as `bad_frame`, so the client says to update
- * it instead. Omitted when false.
+ * This host reads another machine's project list, scripts included (`subscribe_projects` with
+ * `machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on
+ * that machine. Clients send `machine` on it only when this is true: an older host refuses the
+ * unknown field as `bad_frame`, so the client says to update it instead. Omitted when false.
  */
 remoteProjects?: boolean,
 /**
@@ -467,11 +503,36 @@ artifacts?: boolean,
  */
 remoteArtifacts?: boolean,
 /**
+ * This host serves the artifact library: `artifact_query`, `artifact_facets`,
+ * `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+ * `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+ */
+artifactLibrary?: boolean,
+/**
+ * This host forwards those frames to the machine they name. Omitted when false.
+ */
+remoteArtifactLibrary?: boolean,
+/**
+ * This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+ * false: a phone, the hosted web and a host before it.
+ */
+artifactShares?: boolean,
+/**
+ * This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+ */
+artifactAi?: boolean,
+/**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
  */
 threadGroups?: boolean,
+/**
+ * This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+ * (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+ * before it sends.
+ */
+externalJobs?: boolean,
 /**
  * This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
  * Omitted when false, which is also what a host before this field sends.
@@ -502,11 +563,10 @@ boardWsV2?: boolean,
  */
 boardResolve?: boolean,
 /**
- * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
- * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
- * its board here, and relays that peer's `board_update` frames with the same `machine`.
- * Clients send `machine` on them only when this is true. Omitted when false, which is also
- * what a host before this field sends.
+ * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)
+ * with `machine` to the named Pen peer, so a thread on another machine shows its board here, and
+ * relays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them
+ * only when this is true. Omitted when false, which is also what a host before this field sends.
  */
 remoteBoard?: boolean,
 /**
@@ -545,9 +605,21 @@ computerUsePermissionGuide?: boolean,
  */
 screenRelay?: boolean,
 /**
+ * True when this host updates capabilities in place on a repeated `desktop_screen_attach`
+ * from the same connection and epoch (including `tabs_unavailable`) without detaching live
+ * tabs, pending calls or permission guides (#7090). Omitted when false; desktop sends
+ * capability updates only when this is true so older hosts never detach destructively.
+ */
+screenRelayCapUpdate?: boolean,
+/**
  * The relay accepts redacted browser-owner metadata on tab events.
  */
 screenRelayOwnerMetadata?: boolean,
+/**
+ * The relay accepts a diagnostic on a refused tab request. Omitted when false; a desktop
+ * sends one only when this is true, since an older host refuses the whole reply.
+ */
+screenRelayRefusalDiagnostic?: boolean,
 /**
  * True while a desktop adapter is attached to this host's screen relay, so screen cells
  * can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
@@ -710,10 +782,25 @@ threadFind?: boolean,
  */
 conversationBranching?: boolean,
 /**
+ * True when this host answers patch_provider_accounts, for its own accounts and for those of another
+ * machine. Omitted when false, as a host before this field sends.
+ */
+multiAccountSettings?: boolean,
+/**
+ * This host answers `cloud_agent` for its own accounts and for those of another machine, and this
+ * build can start at least one provider's cloud agents. It says nothing about accounts. Omitted
+ * when false, as a host before this field sends.
+ */
+cloudAgents?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
 devImport?: DevImportStatus,
+/**
+ * The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on.
+ */
+vaultFence?: VaultFenceHostStatus,
 /**
  * PR wire commands served by this host; omitted when forge is disabled.
  */
@@ -723,7 +810,34 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "machine_check_code", subId: string, runId: string, phoneName: string, code: string,
+/**
+ * Unix milliseconds.
+ */
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, title?: string, subtitle?: string, preview?: string, detail?: PhoneAlertDetail, bodyCut?: boolean, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "external_jobs", subId: string,
+/**
+ * Jobs with a running or waiting thread, latest launch first, at most
+ * [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+ */
+active: Array<ExternalJob>,
+/**
+ * Every active job, also those `active` has no room for.
+ */
+activeTotal: number,
+/**
+ * Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+ */
+pastTotal: number,
+/**
+ * Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+ */
+archivedTotal: number,
+/**
+ * Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+ * `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+ * says nothing about what changed before it: ask again for everything open then.
+ */
+changedJobIds: Array<ExternalJobId>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -760,9 +874,39 @@ externalMcpInjectionEnabled?: boolean,
  */
 settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_page", subId: string, pages: Array<ProjectCardPage>,
 /**
+ * Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+ * nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+ * subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+update?: boolean,
+/**
  * When present, replace metadata only for this remote machine.
  */
-nodeId?: string, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+nodeId?: string, } | { "type": "group_rollups", subId: string,
+/**
+ * The linked machine these rows belong to; absent for this host.
+ */
+nodeId?: string,
+/**
+ * The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`.
+ */
+epoch: Epoch, seq: number,
+/**
+ * Drop this machine's rows first. Omitted when false.
+ */
+reset?: boolean, rows: Array<GroupRollupSummary>, totals: GroupRollupCounts, groupCount: number,
+/**
+ * Threads whose unread state is not known yet. Omitted when zero.
+ */
+unreadPending?: number,
+/**
+ * Threads of a machine without this capability that these counts miss. Omitted when zero.
+ */
+omittedCount?: number,
+/**
+ * The machine is offline: these are its last known counts. Omitted when false.
+ */
+stale?: boolean, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -827,6 +971,13 @@ machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor, i
  */
 nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number,
 /**
+ * The newest turn that finished, exactly as of `cursor` like the native history
+ * ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+ * got a truncated replay, knows it without older lines. Absent when no turn has
+ * finished, when unknown, and on older hosts.
+ */
+lastSettledTurnId?: RunId,
+/**
  * Which rule chose where this host's fresh replay starts. A client keeping a thread's
  * lines across restarts stores the value with them and, when a later `thread_caught_up`
  * for a subscription it resumed from a cursor carries another value, drops those lines
@@ -869,7 +1020,15 @@ closed?: boolean, } | { "type": "browser_tab_owners_caught_up", subId: string, t
 /**
  * Identifies this host's owner sequence lifetime; missing on older hosts.
  */
-ownerEpoch?: string, } | { "type": "agent_cursor",
+ownerEpoch?: string,
+/**
+ * True when this replay named every open tab the host knows for the thread, in the
+ * desktop and in the headless browser, so one of those it did not name is closed. Tabs
+ * in another browser engine (the person's own Chrome) are never in the replay, and it
+ * says nothing about them. Missing when the list may be short, and on older hosts,
+ * whose replay leaves headless tabs out: a client then removes nothing.
+ */
+tabsComplete?: boolean, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -893,7 +1052,12 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory,
+/**
+ * The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+ * thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "thread_find_matches",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -922,7 +1086,12 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, 
  * Next exclusive upper sequence bound (`beforeSeq`) to continue filling the gap,
  * absent when the requested `[fromSeq, beforeSeq)` range is exhausted.
  */
-nextBeforeSeq?: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+nextBeforeSeq?: number,
+/**
+ * The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+ * the thread was rewritten during the read.
+ */
+epoch?: Epoch, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

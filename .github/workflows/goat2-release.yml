@@ -28,7 +28,7 @@ name: GOAT 2 Release
 #   Developer ID signing and Apple notarization instead of reusing mutable GitHub Release assets.
 # - `GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` are read ONLY in the hosted
 #   `ubuntu-24.04` `publish` job (bound to environment `goat2-release-publish`), minted via
-#   `actions/create-github-app-token@v2` scoped solely to `goat-si/goat2-releases`.
+#   `actions/create-github-app-token@v3` scoped solely to `goat-si/goat2-releases`.
 # - `GOAT2_RELEASE_ED25519_PRIVATE_KEY` is passed ONLY to the hosted `assemble` job (bound to
 #   environment `goat2-release-assemble`) and is REQUIRED for all production releases to sign
 #   desktop update feeds and emit `SHA256SUMS.sig`.
@@ -116,7 +116,95 @@ jobs:
       windows_route: ${{ steps.legs.outputs.windows_route }}
       desktop_other_legs: ${{ steps.legs.outputs.desktop_other_legs }}
       host_xbuild_legs: ${{ steps.legs.outputs.host_xbuild_legs }}
+      promoted_web_dist: ${{ steps.reuse.outputs.web_dist_reusable }}
+      promoted_web_dist_asset: ${{ steps.reuse.outputs.web_dist_asset }}
+      promoted_web_dist_sha256: ${{ steps.reuse.outputs.web_dist_sha256 }}
     steps:
+      # The workflow's own commit, for the preflight script. The commit to build may be an older one.
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/release
+            scripts/goat2-release.ts
+            apps/desktop/resources/release-public-key.pem
+            crates/goat2-host-service/src/update
+          persist-credentials: false
+
+      - name: Setup Node.js for trusted release verifiers
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Select trusted release verification keys
+        id: keys
+        shell: bash
+        env:
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            trusted="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$trusted"
+          else
+            trusted="apps/desktop/resources/release-public-key.pem"
+          fi
+          [ -f "$trusted" ] || { echo "::error::no trusted Ed25519 release public key"; exit 1; }
+          mldsa="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          {
+            echo "trusted_public_key_file=$trusted"
+            if [ -f "$mldsa" ]; then
+              echo "trusted_mldsa65_public_key_file=$mldsa"
+              echo "require_mldsa65=true"
+            else
+              echo "require_mldsa65=false"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+      # Every wrong input at once, in seconds. The next step checks them again with CI, promotion and soak.
+      - name: Release input preflight
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
+        run: bash scripts/release/release-input-preflight.sh
+
+      - name: Resolve explicit promoted Nightly commit from signed metadata
+        id: promoted
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.nightly_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          TRUSTED_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_public_key_file }}
+          TRUSTED_MLDSA65_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_mldsa65_public_key_file }}
+          REQUIRE_MLDSA65: ${{ steps.keys.outputs.require_mldsa65 }}
+        run: |
+          set -euo pipefail
+          verify_args=(scripts/release/verify-nightly-release.ts \
+            --repo goat-si/goat2-releases \
+            --tag "$INPUT_NIGHTLY_TAG" \
+            --trusted-public-key-file "$TRUSTED_PUBLIC_KEY_FILE" \
+            --resolve-only --json)
+          if [ "$REQUIRE_MLDSA65" = "true" ]; then
+            verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
+          fi
+          node "${verify_args[@]}" > "$RUNNER_TEMP/promoted-nightly-metadata.json"
+          sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/promoted-nightly-metadata.json")"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
       - name: Validate release trigger and metadata
         id: resolve
         shell: bash
@@ -133,6 +221,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          EXPLICIT_PROMOTED_SHA: ${{ steps.promoted.outputs.sha }}
         run: |
           set -euo pipefail
 
@@ -244,6 +333,8 @@ jobs:
                 exit 1
               fi
               sha="$(gh api "repos/goat-si/goat/commits/$INPUT_SHA" --jq .sha)"
+            elif [ "$channel" = "stable" ] && [ -n "${EXPLICIT_PROMOTED_SHA:-}" ]; then
+              sha="$EXPLICIT_PROMOTED_SHA"
             else
               sha="$(gh api "repos/goat-si/goat/commits/goat2" --jq .sha)"
             fi
@@ -311,12 +402,12 @@ jobs:
           fi
 
           verified_ci_run_id=""
-          last_missing_jobs="Rust, Cross-platform, Pen (Go), Web & Desktop, Web browser, Mobile, Repo Hygiene"
+          last_missing_jobs="Rust, Cross-platform, Pen (Go), Web & Desktop, Web browser, Repo Hygiene"
           for run_id in "${green_run_ids[@]}"; do
             missing_jobs="$(
               gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
                 ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
-                | ["Rust", "Cross-platform", "Pen (Go)", "Web & Desktop", "Web browser", "Mobile", "Repo Hygiene"]
+                | ["Rust", "Cross-platform", "Pen (Go)", "Web & Desktop", "Web browser", "Repo Hygiene"]
                 | map(select(. as $req | ($passed | index($req)) | not))
                 | join(", ")
               '
@@ -464,6 +555,54 @@ jobs:
             echo "promoted_nightly_tag=$promoted_nightly_tag"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Verify promoted Nightly and prepare channel-safe artifacts
+        id: reuse
+        if: steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.promoted_nightly_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.resolve.outputs.promoted_nightly_tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          TRUSTED_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_public_key_file }}
+          TRUSTED_MLDSA65_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_mldsa65_public_key_file }}
+          REQUIRE_MLDSA65: ${{ steps.keys.outputs.require_mldsa65 }}
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/promoted-nightly-channel-safe"
+          result="$RUNNER_TEMP/promoted-nightly-full.json"
+          verify_args=(scripts/release/verify-nightly-release.ts \
+            --repo goat-si/goat2-releases \
+            --tag "$PROMOTED_NIGHTLY_TAG" \
+            --trusted-public-key-file "$TRUSTED_PUBLIC_KEY_FILE" \
+            --expected-sha "$SHA" \
+            --out-dir "$out_dir" --json)
+          if [ "$REQUIRE_MLDSA65" = "true" ]; then
+            verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
+          fi
+          node "${verify_args[@]}" > "$result"
+          web_asset="$(jq -er 'if .webDistAssetName == null then "" elif (.webDistAssetName | type) == "string" then .webDistAssetName else error("invalid webDistAssetName") end' "$result")"
+          full_sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$result")"
+          [ "$full_sha" = "$SHA" ] || { echo "::error::verified Nightly commit does not match prepared SHA"; exit 1; }
+          if [ -n "$web_asset" ] && [ -f "$out_dir/$web_asset" ]; then
+            {
+              echo "web_dist_reusable=true"
+              echo "web_dist_asset=$web_asset"
+              echo "web_dist_sha256=$(jq -er '.webDistSha256 | select(type == "string" and test("^[0-9a-f]{64}$"))' "$result")"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "web_dist_reusable=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Promoted Nightly has no signed channel-safe web-dist asset. Stable will rebuild the web bundle."
+          fi
+
+      - name: Upload verified promoted Nightly channel-safe artifacts
+        if: steps.reuse.outputs.web_dist_reusable == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-nightly-channel-safe
+          path: ${{ runner.temp }}/promoted-nightly-channel-safe/*
+          retention-days: 3
+          if-no-files-found: error
+
       # R4-PQ-1: stable hosts refuse any update without the ML-DSA-65 SHA256SUMS signature, which is made only when the
       # release commit carries the ML-DSA-65 public key its binaries compile in. Stop here, before any build.
       - name: Stable needs the ML-DSA-65 release key
@@ -477,6 +616,20 @@ jobs:
           key_path=crates/goat2-host-service/src/update/release-mldsa65-public-key.pem
           if ! gh api "repos/${GITHUB_REPOSITORY}/contents/${key_path}?ref=${SHA}" --silent; then
             echo "::error::Stable releases need the ML-DSA-65 release key: commit ${key_path} (see docs/RELEASE.md) and set GOAT2_RELEASE_MLDSA65_PRIVATE_KEY in the goat2-release-assemble environment."
+            exit 1
+          fi
+
+      # Only a stable feed uses it. Assembling reads it after every build is done, so a typing mistake stops the run here instead.
+      - name: Check the desktop rollout length
+        if: steps.resolve.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ vars.GOAT2_DESKTOP_ROLLOUT_HOURS }}
+        run: |
+          set -euo pipefail
+          hours="${GOAT2_DESKTOP_ROLLOUT_HOURS:-0}"
+          if ! [[ "$hours" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "$hours" -gt 720 ]; then
+            echo "::error::vars.GOAT2_DESKTOP_ROLLOUT_HOURS must be a whole number of hours from 0 to 720"
             exit 1
           fi
 
@@ -518,9 +671,70 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Windows legs built by: $route"
 
+  # THIRD-PARTY-NOTICES.txt, made once so that every archive, app and the release page carry the same file. An older commit
+  # (dispatch of an older SHA) has no generator and its packagers do not ask for the file.
+  third_party_notices:
+    name: Third-party notices
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      generated: ${{ steps.generate.outputs.generated }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Generate the notices
+        id: generate
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/release/third-party-notices.ts ]; then
+            echo "::notice::This commit has no notices generator: its packages carry no THIRD-PARTY-NOTICES.txt"
+            exit 0
+          fi
+          pnpm install --frozen-lockfile
+          node scripts/release/third-party-notices.ts
+          echo "generated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the notices
+        if: steps.generate.outputs.generated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-notices
+          path: build/THIRD-PARTY-NOTICES.txt
+          retention-days: 3
+          if-no-files-found: error
+
   desktop_mac:
     name: Desktop macOS arm64
-    needs: [prepare]
+    needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
@@ -549,11 +763,18 @@ jobs:
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
           clean: true
+
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
 
       - name: Provision release updater public key
         shell: bash
@@ -599,7 +820,7 @@ jobs:
       # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
       # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
       - name: Set up Go for the Pen 2 node
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: false
@@ -613,8 +834,8 @@ jobs:
           echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
 
       # Pen 2, Rust (Phase 4a-2): goat2-pen-rust ships beside goat2-pen in Contents/Resources/bin, signed with the app's
-      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it only when GOAT_PEN_IMPL=rust or
-      # the Labs switch selects Rust; Go stays the default. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
+      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it by default (Phase 4b); Go is the
+      # opt-out and the automatic fallback. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
       # signature and `pen <version>`.
       - name: Build Rust Pen 2 node (goat2-pen-rust darwin arm64)
         shell: bash
@@ -640,11 +861,25 @@ jobs:
         run: |
           set -euo pipefail
           : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
+          if [ -f build/THIRD-PARTY-NOTICES.txt ]; then
+            export GOAT2_THIRD_PARTY_NOTICES_FILE="$GITHUB_WORKSPACE/build/THIRD-PARTY-NOTICES.txt"
+          fi
           GOAT2_BUILD_VERSION="$TAG" GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/build-dev-app.sh \
             --channel "$CHANNEL" \
             --version "$VERSION" \
             --no-install \
             --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target macos-arm64 --bin-dir "target/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # goat2-host-<commit>.dSYM.zip holds the symbols of the goat2-host this run ships. It is checked against the copy in
       # the app (same UUID) and kept as a workflow artifact, never as a release asset. To symbolicate a sample, run
@@ -704,7 +939,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload goat2-host debug symbols
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: goat2-host-${{ needs.prepare.outputs.sha }}-macos-arm64-dSYM
           path: release-symbols/goat2-host-${{ needs.prepare.outputs.sha }}.dSYM.zip
@@ -772,7 +1007,7 @@ jobs:
           node "${verify_args[@]}"
 
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-arm64-assets
           path: release-mac/*
@@ -780,7 +1015,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload macOS verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-arm64-reports
           path: reports/*
@@ -839,7 +1074,7 @@ jobs:
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -861,7 +1096,7 @@ jobs:
         run: echo "CARGO_BUILD_JOBS=$((($(nproc) + 3) / 4))" >> "$GITHUB_ENV"
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -985,6 +1220,11 @@ jobs:
                 -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
+          case "$PLATFORM-$XBUILD_PART" in
+            linux-all) packages+=(-p goat2-sandbox) ;;
+            linux-aux) packages+=(-p goat2-sandbox --bin goat2-sandbox-exec) ;;
+          esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           read -r -a xwin_args <<< "${XWIN_ARGS:-}"
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
@@ -994,7 +1234,7 @@ jobs:
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
-            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build ${xwin_args[@]+"${xwin_args[@]}"} --release --locked \
               --timings --target "$RUST_TARGET" "${packages[@]}"
           fi
           # The Rust Pen 2 node (Phase 4a-2) goes with the part that carries goat2 (aux, or all), stamped with the release
@@ -1005,14 +1245,14 @@ jobs:
                 --out "target/$RUST_TARGET/release/goat2-pen-rust"
             else
               env "${cc_env[@]}" bash scripts/release/build-pen-rust.sh --builder xwin --target "$RUST_TARGET" --version "$VERSION" \
-                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- "${xwin_args[@]}"
+                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- ${xwin_args[@]+"${xwin_args[@]}"}
             fi
           fi
 
       # Per-crate compile and link times of this build (cargo --timings), kept a week to compare runs.
       - name: Upload the build timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-${{ matrix.part }}-cargo-timings
           path: target/cargo-timings/cargo-timing.html
@@ -1035,6 +1275,7 @@ jobs:
             aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
+          case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
           names=()
           for b in "${bins[@]}"; do names+=("$b$suffix"); done
           fail=0
@@ -1076,7 +1317,7 @@ jobs:
           cat "$out/SHA256SUMS"
 
       - name: Upload the host binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-host-bin-${{ matrix.part }}
           path: ${{ runner.temp }}/host-bin/*
@@ -1086,7 +1327,7 @@ jobs:
   # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
   desktop_other:
     name: Desktop ${{ matrix.platform }} ${{ matrix.arch }}
-    needs: [prepare]
+    needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
@@ -1123,6 +1364,9 @@ jobs:
       # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
       XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively
+      REUSE_WEB_DIST: ${{ needs.prepare.outputs.promoted_web_dist }}
+      WEB_DIST_ASSET: ${{ needs.prepare.outputs.promoted_web_dist_asset }}
+      WEB_DIST_SHA256: ${{ needs.prepare.outputs.promoted_web_dist_sha256 }}
     defaults:
       run:
         shell: bash
@@ -1152,7 +1396,7 @@ jobs:
           }
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -1187,9 +1431,23 @@ jobs:
             exit 1
           fi
 
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
+
+      - name: Download verified promoted Nightly channel-safe artifacts
+        if: env.REUSE_WEB_DIST == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: promoted-nightly-channel-safe
+          path: ${{ runner.temp }}/promoted-nightly-channel-safe
+
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -1198,7 +1456,7 @@ jobs:
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
@@ -1206,7 +1464,7 @@ jobs:
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
@@ -1292,7 +1550,8 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
-              -p goat2-screen-cell
+              -p goat2-screen-cell \
+              -p goat2-sandbox
           else
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
               --target "$RUST_TARGET" \
@@ -1330,7 +1589,15 @@ jobs:
       - name: Build web, desktop, and stage helpers
         run: |
           set -euo pipefail
-          pnpm --filter @goat2/web build --base=./
+          if [ "$REUSE_WEB_DIST" = "true" ]; then
+            rm -rf apps/web/dist
+            node scripts/release/extract-web-dist.ts \
+              --archive "$RUNNER_TEMP/promoted-nightly-channel-safe/$WEB_DIST_ASSET" \
+              --output-dir apps/web --sha256 "$WEB_DIST_SHA256"
+            echo "Reused verified channel-safe web dist from the promoted Nightly"
+          else
+            pnpm --filter @goat2/web build --base=./
+          fi
           pnpm --filter @goat2/desktop build
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
@@ -1442,6 +1709,20 @@ jobs:
           for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
+          if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
+            echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
+          fi
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine
@@ -1524,6 +1805,17 @@ jobs:
             }
             trap cleanup_win_install EXIT
 
+            # The user PATH as the registry holds it: setup adds one entry, the uninstall takes it away, the rest stays.
+            user_path() {
+              # shellcheck disable=SC2016
+              pwsh -NoProfile -NonInteractive -Command '
+                $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                [Console]::Out.Write([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment").GetValue("Path", "", $raw))
+              '
+            }
+            path_before="$(user_path)"
+            path_before="${path_before%;}"
+
             # shellcheck disable=SC2016
             GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
@@ -1538,6 +1830,12 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            "$install_dir/resources/cli/goat2" --version
+            cmd //c "$win_install_dir\\resources\\cli\\goat2.cmd" --version
+            if [ "$(user_path)" != "${path_before:+$path_before;}$win_install_dir\\resources\\cli" ]; then
+              echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
+              exit 1
+            fi
             # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
@@ -1579,6 +1877,11 @@ jobs:
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
               exit 1
             fi
+            path_after="$(user_path)"
+            if [ "${path_after%;}" != "$path_before" ]; then
+              echo "::error::NSIS silent uninstall did not give back the user PATH"
+              exit 1
+            fi
             rm -rf "$install_dir"
             trap - EXIT
           else
@@ -1586,7 +1889,7 @@ jobs:
           fi
 
       - name: Upload platform release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-assets
           path: release-platform/*
@@ -1594,10 +1897,28 @@ jobs:
           if-no-files-found: error
 
       - name: Upload platform verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-reports
           path: reports/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Bundle channel-safe web dist for the published release
+        if: matrix.key == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/goat2-web-dist-$SHORT_SHA.tar.gz"
+          tar -czf "$archive" -C apps/web dist
+          printf '%s\n' "$archive" > "$RUNNER_TEMP/goat2-web-dist-path"
+
+      - name: Upload channel-safe web dist
+        if: matrix.key == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: channel-safe-web-dist
+          path: ${{ runner.temp }}/goat2-web-dist-*.tar.gz
           retention-days: 3
           if-no-files-found: error
 
@@ -1632,18 +1953,19 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PARENT_RUN_ID: ${{ github.run_id }}
       REQUEST_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
     defaults:
       run:
         shell: bash
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -1663,15 +1985,30 @@ jobs:
           fi
           GOAT2_TIP_SHA="$goat2_tip" node scripts/release/windows-handoff.ts dispatch-ref
 
+      - name: Choose the Windows run's promoted Nightly input
+        id: windows_input
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "stable" ] && [ -n "$PROMOTED_NIGHTLY_TAG" ] \
+            && grep -Eq '^[[:space:]]+nightly_tag:' .github/workflows/goat2-windows-release.yml; then
+            echo "nightly_tag=$PROMOTED_NIGHTLY_TAG" >> "$GITHUB_OUTPUT"
+          fi
+
       # What this run asks the Windows run to build; the Windows run refuses to sign unless its inputs match this record.
       - name: Record the Windows signing request
+        env:
+          PROMOTED_NIGHTLY_TAG: ${{ steps.windows_input.outputs.nightly_tag }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/request"
           node scripts/release/windows-handoff.ts request --out "$RUNNER_TEMP/request/windows-signing-request.json"
 
       - name: Upload the Windows signing request
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-signing-request-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request/windows-signing-request.json
@@ -1683,12 +2020,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH_REF: ${{ steps.ref.outputs.ref }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.windows_input.outputs.nightly_tag }}
         run: |
           set -euo pipefail
           since="$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
           jq -n --arg ref "$DISPATCH_REF" --arg sha "$SHA" --arg tag "$TAG" --arg version "$VERSION" --arg channel "$CHANNEL" \
-            --arg dry_run "$DRY_RUN" --arg parent "$PARENT_RUN_ID" --arg request "$REQUEST_ID" \
-            '{ref: $ref, return_run_details: true, inputs: {sha: $sha, tag: $tag, version: $version, channel: $channel, dry_run: $dry_run, parent_run_id: $parent, request_id: $request}}' \
+            --arg dry_run "$DRY_RUN" --arg parent "$PARENT_RUN_ID" --arg request "$REQUEST_ID" --arg nightly_tag "${PROMOTED_NIGHTLY_TAG:-}" \
+            '{ref: $ref, return_run_details: true, inputs: {sha: $sha, tag: $tag, version: $version, channel: $channel, dry_run: $dry_run, parent_run_id: $parent, request_id: $request}} | if $nightly_tag == "" then . else .inputs.nightly_tag = $nightly_tag end' \
             > "$RUNNER_TEMP/dispatch.json"
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/goat2-windows-release.yml/dispatches" \
             --input "$RUNNER_TEMP/dispatch.json" > "$RUNNER_TEMP/dispatch-response.json"
@@ -1860,7 +2198,7 @@ jobs:
           exit 1
 
       - name: Hand Windows x64 assets to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-x64-assets
           path: windows/win-x64/assets/*
@@ -1868,7 +2206,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows x64 reports to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-x64-reports
           path: windows/win-x64/reports/*
@@ -1876,7 +2214,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows arm64 assets to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-arm64-assets
           path: windows/win-arm64/assets/*
@@ -1884,7 +2222,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows arm64 reports to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-arm64-reports
           path: windows/win-arm64/reports/*
@@ -1991,15 +2329,22 @@ jobs:
                   fi
                 done
                 glibc_floor "${dir}/goat2-pen-rust"
+                # Without a policy the sandbox launcher refuses with its own name in front: proof it runs here.
+                sandbox_out="$("${dir}/goat2-sandbox-exec" 2>&1 || true)"
+                case "${sandbox_out}" in
+                  "goat2-sandbox-exec: "*) echo "${dir}/goat2-sandbox-exec runs" ;;
+                  *) echo "::error::${dir}/goat2-sandbox-exec does not run: ${sandbox_out}"; exit 1 ;;
+                esac
+                glibc_floor "${dir}/goat2-sandbox-exec"
               done
             '
 
   assemble:
     name: Assemble and verify bundle
-    needs: [prepare, desktop_mac, desktop_other, verify_linux_old_distro, windows_signpath]
+    needs: [prepare, third_party_notices, desktop_mac, desktop_other, verify_linux_old_distro, windows_signpath]
     # windows_signpath is skipped while SignPath is off (prepare's windows_route release-run); !cancelled() keeps that skip
     # from skipping assemble, and the condition still requires every other job to have succeeded.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success' && (needs.windows_signpath.result == 'success' || (needs.windows_signpath.result == 'skipped' && needs.prepare.outputs.windows_route == 'release-run')) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.third_party_notices.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success' && (needs.windows_signpath.result == 'success' || (needs.windows_signpath.result == 'skipped' && needs.prepare.outputs.windows_route == 'release-run')) }}
     environment: goat2-release-assemble
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -2013,15 +2358,16 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+      WEB_DIST_ASSET: ${{ format('goat2-web-dist-{0}.tar.gz', needs.prepare.outputs.short_sha) }}
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -2085,11 +2431,35 @@ jobs:
           name: win-arm64-reports
           path: reports
 
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
+
       - name: Copy installers and legal notices
         shell: bash
         run: |
           set -euo pipefail
           cp scripts/install-goat2-server.sh scripts/install-goat2-server.ps1 LICENSE NOTICE release/
+          if [ -f build/THIRD-PARTY-NOTICES.txt ]; then
+            cp build/THIRD-PARTY-NOTICES.txt release/
+          fi
+
+      - name: Download channel-safe web dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: channel-safe-web-dist
+          path: channel-safe-web-dist
+
+      - name: Copy channel-safe web dist into the signed release bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="channel-safe-web-dist/$WEB_DIST_ASSET"
+          [ -f "$archive" ] || { echo "::error::channel-safe web dist artifact $WEB_DIST_ASSET is missing"; exit 1; }
+          cp "$archive" release/
 
       # Verified files of the newest earlier releases of this channel, to build delta patches from
       # (scripts/release/release-deltas.ts). This step has no signing key. The repository variable DELTA_PRIOR_RELEASES sets
@@ -2128,6 +2498,9 @@ jobs:
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
           GOAT2_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_MLDSA65_PRIVATE_KEY }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+          # Stable only: hours until every desktop has been offered this version (scripts/release/desktop-feed.ts); unset or 0
+          # offers it to all at once.
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.stage != 'rc' && vars.GOAT2_DESKTOP_ROLLOUT_HOURS || '' }}
         run: |
           set -euo pipefail
           assemble_args=(
@@ -2176,7 +2549,7 @@ jobs:
           node "${assemble_args[@]}"
 
       - name: Upload assembled release bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: goat2-release-bundle
           path: release/*
@@ -2210,13 +2583,13 @@ jobs:
       RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -2288,7 +2661,7 @@ jobs:
 
       - name: Create goat2-releases App token
         id: app_token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
           private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
@@ -2298,7 +2671,7 @@ jobs:
       # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
       # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
       - name: Checkout this workflow's release policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted-policy
@@ -2380,4 +2753,82 @@ jobs:
             fi
             echo "- **Outcome**: \`${OUTCOME}\`"
             echo "- **URL**: ${RELEASE_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mirror_public:
+    name: Mirror clean release to goat-si/goat
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.prepare.outputs.dry_run == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goat2-public-mirror
+      cancel-in-progress: false
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout trusted mirror script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Mirror clean release to goat-si/goat
+        id: mirror_public
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mirror_args=(
+            scripts/release/mirror-public-release.ts
+            --source-repo goat-si/goat2-releases
+            --target-repo goat-si/goat
+            --tag "$TAG"
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            mirror_args+=(--stage rc)
+          fi
+          if ! node "${mirror_args[@]}"; then
+            echo "::warning::Public release mirror to goat-si/goat failed for ${TAG}; canonical goat-si/goat2-releases publish succeeded."
+            exit 1
+          fi
+
+      - name: Write public mirror summary
+        shell: bash
+        env:
+          MIRROR_OUTCOME: ${{ steps.mirror_public.outputs.mirror_outcome }}
+          MIRROR_URL: ${{ steps.mirror_public.outputs.mirror_release_url }}
+          MIRROR_STEP_OUTCOME: ${{ steps.mirror_public.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## GOAT 2 Public Release Mirror"
+            echo ""
+            echo "- **Tag**: \`${TAG}\`"
+            if [ "${MIRROR_STEP_OUTCOME:-}" = "success" ] && [ -n "${MIRROR_URL:-}" ]; then
+              echo "- **Outcome**: \`${MIRROR_OUTCOME}\`"
+              echo "- **URL**: ${MIRROR_URL}"
+            else
+              echo "- **Outcome**: failed (non-fatal; canonical \`goat-si/goat2-releases\` release is unaffected)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

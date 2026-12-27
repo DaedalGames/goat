@@ -142,16 +142,12 @@ impl Shared {
                 {
                     let flavor = Arc::clone(&self.flavor);
                     let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
-                    self.state
-                        .lock()
-                        .expect("state")
-                        .call_records
-                        .observe_with_extra_goat_tools(
-                            &session,
-                            update,
-                            extra_goat_tools,
-                            |tool| flavor.normalize_tool_call(tool),
-                        );
+                    self.state().call_records.observe_with_extra_goat_tools(
+                        &session,
+                        update,
+                        extra_goat_tools,
+                        |tool| flavor.normalize_tool_call(tool),
+                    );
                 }
                 let params = self.flavor.normalize_update(params);
                 let active_update = self.on_session_update(&params);
@@ -192,7 +188,7 @@ impl Shared {
             FlavorEvent::Notice { message, warning } => {
                 let mut out = Vec::new();
                 {
-                    let mut state = self.state.lock().expect("state");
+                    let mut state = self.state();
                     if let Some(turn) = state.turn.as_mut() {
                         turn.projector.notice(message, warning, &mut out);
                     }
@@ -214,9 +210,7 @@ impl Shared {
                     return;
                 }
                 let current = self
-                    .state
-                    .lock()
-                    .expect("state")
+                    .state()
                     .turn
                     .as_ref()
                     .map(|t| (t.turn_id.clone(), t.prompt_seq));
@@ -235,9 +229,7 @@ impl Shared {
                     return;
                 }
                 let current = self
-                    .state
-                    .lock()
-                    .expect("state")
+                    .state()
                     .turn
                     .as_ref()
                     .map(|t| (t.turn_id.clone(), t.prompt_seq));
@@ -257,15 +249,17 @@ impl Shared {
                     return;
                 }
                 let current = self
-                    .state
-                    .lock()
-                    .expect("state")
+                    .state()
                     .turn
                     .as_ref()
                     .map(|t| (t.turn_id.clone(), t.prompt_seq));
                 if let Some((turn_id, seq)) = current
                     && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
                 {
+                    emit(
+                        self,
+                        crate::usage_limit::rate_limited_event(reset_at.as_deref()),
+                    );
                     self.settle_with_options(
                         &turn_id,
                         seq,
@@ -287,7 +281,7 @@ impl Shared {
                 }
                 let mut out = Vec::new();
                 {
-                    let mut guard = self.state.lock().expect("state");
+                    let mut guard = self.state();
                     let state = &mut *guard;
                     let mut turn = state.turn.as_mut().map(|t| TurnRef {
                         turn_id: &t.turn_id,
@@ -316,7 +310,7 @@ impl Shared {
                     return;
                 }
                 let mut out = Vec::new();
-                if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                if let Some(turn) = self.state().turn.as_mut() {
                     turn.projector
                         .background_task(&task_id, status, output.as_deref(), &mut out);
                 }
@@ -333,7 +327,7 @@ impl Shared {
                     return;
                 }
                 let settle = {
-                    let mut state = self.state.lock().expect("state");
+                    let mut state = self.state();
                     match state.turn.as_mut() {
                         Some(turn) if !turn.interrupted => {
                             if running {
@@ -362,13 +356,7 @@ impl Shared {
             self.flavor
                 .sign_in_required_for_instance(&self.provider_instance_key);
         }
-        let turn_id = self
-            .state
-            .lock()
-            .expect("state")
-            .turn
-            .as_ref()
-            .map(|t| t.turn_id.clone());
+        let turn_id = self.state().turn.as_ref().map(|t| t.turn_id.clone());
         let message =
             message.unwrap_or_else(|| format!("Sign in to {} to continue.", self.flavor.driver()));
         emit(
@@ -397,9 +385,7 @@ impl Shared {
         // v1 makeUndecodableNotificationHandler (autoAcceptEdits.ts:133-155): what an unreadable
         // update may have changed stays unknown to auto-accept (final review finding 2).
         if let Some((session, tool_call)) = unread_tool_call_update(params) {
-            self.state
-                .lock()
-                .expect("state")
+            self.state()
                 .unread_tool_calls
                 .add(session.as_deref(), tool_call.as_deref());
         }
@@ -433,7 +419,7 @@ impl Shared {
             self.forget_reported_outliving(update);
         }
         let (continuation, held, idle, quarantined, finish) = {
-            let state = self.state.lock().expect("state");
+            let state = self.state();
             let finish = match state.turn.as_ref() {
                 Some(_) if state.wake.as_ref().is_some_and(|wake| wake.offered) => None,
                 Some(turn) if turn.prompt_settled.is_some() => Some((
@@ -476,7 +462,7 @@ impl Shared {
             if let Some((turn_id, seq, Some(result))) = finish {
                 self.finalize(&turn_id, seq, result);
             }
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             if state.stopped_wake_quarantine {
                 return false;
             }
@@ -557,7 +543,7 @@ impl Shared {
         let mut out = Vec::new();
         let mut updated_config_options: Option<Vec<Value>> = None;
         {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
@@ -596,6 +582,13 @@ impl Shared {
             let root_update = subagent_event.is_none() && child.is_none();
             if root_update && let Some(turn) = state.turn.as_mut() {
                 turn.before_root_update(kind, update, &mut out);
+                // Metadata can arrive before the prompt is written, and a refused prompt drops the turn.
+                if !is_startup_metadata_update(params)
+                    && std::mem::take(&mut state.goat_tools_missing)
+                {
+                    let message = mcp_ready::MISSING_TOOLS_NOTICE.to_owned();
+                    turn.projector.notice(message, true, &mut out);
+                }
             }
             {
                 let mut turn = state.turn.as_mut().map(|t| TurnRef {

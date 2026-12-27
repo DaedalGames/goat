@@ -1,9 +1,13 @@
 package si.goat.mobile.features.bots.chat
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -27,13 +31,18 @@ import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.findComponentActivity
+import si.goat.mobile.features.threads.detail.CrossThreadBot
+import si.goat.mobile.navigation.BotChatTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 
 // A client without full bot RPCs still exposes the bot's real conversation via BotProfile.sessionThreadId.
 internal val BotSummary.scopedSessionId: String?
@@ -58,13 +67,14 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val navigator = LocalGoatNavigator.current
         val appContext = LocalContext.current.applicationContext
         remember(appContext) {
-            GoatBotVisitStore.attachStore(
-                FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE)),
-            )
+            val preferences = FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE))
+            GoatBotVisitStore.attachStore(preferences)
+            BotBriefingHiddenItems.attachStore(preferences)
             true
         }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
+        GoatBotOpenRequestEffect(navigator, bot, viewModel, snapshot)
         val environmentId = snapshot?.environmentId
         val liveVoiceEntry = rememberGoatBotLiveVoiceEntry(
             coreClient = coreClient,
@@ -82,57 +92,75 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val richScope = remember(richHost, environmentId, snapshot?.activeThreadId, snapshot?.machineName, snapshot?.isOnline, navigator, viewModel) {
             richHost?.let { host -> goatBotRichContentScope(host, snapshot, navigator, viewModel) }
         }
-        GoatBotChatScreen(
-            viewModel = viewModel,
-            onBack = { navigator.goBack() },
-            onRoutineEdit = if (navigator.canOpen(GoatRouteName.SettingsScheduledTasks)) {
-                {
-                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsScheduledTasks)?.let { page ->
-                        viewModel.closeHomeSheet()
-                        navigator.push(page)
+        val openPeerBot = remember(navigator) { botChatOpener(navigator) }
+        CompositionLocalProvider(LocalOpenPeerBot provides openPeerBot) {
+            GoatBotChatScreen(
+                viewModel = viewModel,
+                onBack = { navigator.goBack() },
+                onRoutineEdit = if (navigator.canOpen(GoatRouteName.SettingsScheduledTasks)) {
+                    {
+                        GoatRoute.settingsPageRoute(GoatRouteName.SettingsScheduledTasks)?.let { page ->
+                            viewModel.closeHomeSheet()
+                            navigator.push(page)
+                        }
                     }
-                }
-            } else null,
-            // Artifact rows open RN ArtifactViewer (Stack.tsx:667) on the bot's machine; they stay inert until that
-            // screen registers or while the machine is unknown (RN returns early, GoatBotNativeFeed.tsx:690-691).
-            onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer) && environmentId != null) {
-                { artifactId, version ->
-                    goatBotArtifactRoute(environmentId, snapshot.machineName, artifactId, version)?.let(navigator::push)
-                }
-            } else {
-                null
-            },
-            onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
-            onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
-            onManageComputers = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
-                {
-                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)?.let { page ->
-                        navigator.push(page)
+                } else null,
+                // Artifact rows open RN ArtifactViewer (Stack.tsx:667) on the bot's machine; they stay inert until that
+                // screen registers or while the machine is unknown (RN returns early, GoatBotNativeFeed.tsx:690-691).
+                onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer) && environmentId != null) {
+                    { artifactId, version ->
+                        goatBotArtifactRoute(environmentId, snapshot.machineName, artifactId, version)?.let(navigator::push)
                     }
-                }
-            } else null,
-            onOpenChannels = if (navigator.canOpen(GoatRouteName.SettingsChannels)) {
-                { GoatRoute.settingsPageRoute(GoatRouteName.SettingsChannels)?.let(navigator::push) }
-            } else null,
-            canOpenThread = { envId, threadId ->
-                GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null
-            },
-            onOpenThread = { envId, threadId ->
-                GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw)?.let { route ->
-                    openGoatBotHomeTarget(navigator, GoatBotHomeActionTarget.OpenThread(route))
-                }
-            },
-            useAmbientNavigator = true,
-            richContentScope = richScope,
-            voiceTranscriber = remember(coreClient) {
-                wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
-            },
-            liveVoiceEntry = liveVoiceEntry,
-            presenceClient = coreClient as? ClientPresenceClient,
-            approvalAuthorizer = rememberGoatBotBiometricAuthorizer(),
-        )
+                } else {
+                    null
+                },
+                onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+                onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+                onManageComputers = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
+                    {
+                        GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)?.let { page ->
+                            navigator.push(page)
+                        }
+                    }
+                } else null,
+                onOpenChannels = if (navigator.canOpen(GoatRouteName.SettingsChannels)) {
+                    { GoatRoute.settingsPageRoute(GoatRouteName.SettingsChannels)?.let(navigator::push) }
+                } else null,
+                canOpenThread = { envId, threadId ->
+                    GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null
+                },
+                onOpenThread = { envId, threadId ->
+                    GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw)?.let { route ->
+                        openGoatBotHomeTarget(navigator, GoatBotHomeActionTarget.OpenThread(route))
+                    }
+                },
+                useAmbientNavigator = true,
+                richContentScope = richScope,
+                voiceTranscriber = remember(coreClient) {
+                    wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
+                },
+                liveVoiceEntry = liveVoiceEntry,
+                presenceClient = coreClient as? ClientPresenceClient,
+                approvalAuthorizer = rememberGoatBotBiometricAuthorizer(),
+            )
+        }
     }
 }
+
+/** Opens a bot's own chat, or its conversation elsewhere, over the screen that names it, so Back returns there. Null when this app has no bot chat. */
+internal fun botChatOpener(navigator: GoatNavigator): ((CrossThreadBot) -> Unit)? =
+    if (navigator.canOpen(GoatRouteName.GoatBot)) {
+        { bot ->
+            val thread = bot.chatThreadId?.takeIf { !bot.opensInBotChat }
+            if (thread != null && bot.environmentId != null) {
+                navigator.push(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(bot.environmentId, thread))))
+            } else {
+                navigator.openBotChat(BotChatTarget(bot.botId, bot.environmentId, bot.chatThreadId, bot.entry.isMain))
+            }
+        }
+    } else {
+        null
+    }
 
 /** Rich content callbacks of one bot chat (RN `GoatBotTimelineRow.tsx:136-161`); null callbacks hide their actions. */
 internal fun goatBotRichContentScope(
@@ -164,7 +192,7 @@ internal fun goatBotRichContentScope(
         onVisualFollowUp = if (online) { prompt, _ -> viewModel.sendFollowUp(prompt) } else null,
         onGenUiOpenFile = openFile,
         onGenUiFollowUp = if (online) { text -> viewModel.sendFollowUp(text) } else null,
-        onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
+        onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = true) },
     )
 }
 
@@ -218,16 +246,18 @@ fun rememberGoatBotViewModel(coreClient: GoatCoreClient, botId: String?, rosterE
     }
 }
 
-/** The device's biometric check for approvals; fails closed when the activity cannot show it. */
+/** The device's biometric check for approvals, in the phone's language; fails closed when the activity cannot show it. */
 @Composable
 private fun rememberGoatBotBiometricAuthorizer(): M4CBiometricAuthorizer {
     val activity = LocalContext.current.findComponentActivity()
-    return remember(activity) {
+    val title = stringResource(R.string.l10n_bio_approve_action)
+    val copy = botApprovalCopy()
+    return remember(activity, title, copy) {
         val fragmentActivity = activity as? FragmentActivity
         if (fragmentActivity != null) {
             val nativeAuth = AndroidBiometricApprovalAuthorizer(fragmentActivity)
             M4CBiometricAuthorizer { reason ->
-                when (val outcome = nativeAuth.authorize("Approve action", reason)) {
+                when (val outcome = nativeAuth.authorize(title, copy(reason))) {
                     BiometricAuthorizationResult.Authorized -> M4CBiometricOutcome.Authorized
                     is BiometricAuthorizationResult.Cancelled -> M4CBiometricOutcome.Cancelled
                     is BiometricAuthorizationResult.Unavailable -> M4CBiometricOutcome.Unavailable(outcome.reason)
@@ -273,6 +303,7 @@ class GoatBotViewModelHolder : ViewModel() {
                     service = coreClient.goatBotFull(botId, rosterEnvironmentId),
                     biometricAuthorizer = delegatingAuthorizer,
                     queueCalls = goatBotQueueCalls(coreClient),
+                    draftStore = GoatBotDrafts.storeFor(coreClient),
                 ) as T
         }
         return ViewModelProvider(store, factory)[GoatBotFullViewModel::class.java]

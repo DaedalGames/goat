@@ -55,6 +55,8 @@ internal class LiveGoatCoreClientCardsStore(
     /** Between two passes over all cards while no screen shows the list. A caller that sets its own pace keeps it. */
     private val hiddenListIntervalMs: Long =
         if (cardsPublishDebounceMs == LiveGoatCoreClientFrames.DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS) HIDDEN_LIST_INTERVAL_MS else cardsPublishDebounceMs,
+    /** The newest line this phone received of a thread. */
+    private val newestLine: (scopedId: String) -> Long = { 0L },
 ) {
     private val cardsLock = Any()
     private val cardsPublishLock = Any()
@@ -112,6 +114,7 @@ internal class LiveGoatCoreClientCardsStore(
     fun markListPageSubId(subId: String) { if (subId.isNotBlank()) listPageSubIds.add(subId) }
     fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
     fun hasAuthoritativeCards(): Boolean = synchronized(cardsLock) { authoritativeCardEnvs.isNotEmpty() }
+    fun heldCardIds(environmentId: String): List<String> = synchronized(cardsLock) { cardsByEnv[environmentId]?.keys?.toList().orEmpty() }
     fun remoteCardHub(nodeId: String): Pair<String, String>? = remoteCardHubByNodeId[nodeId]
     fun remoteCardWireNodeId(canonicalNodeId: String): String? = remoteCardWireNodeIdByCanonicalId[canonicalNodeId]
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
@@ -257,8 +260,7 @@ internal class LiveGoatCoreClientCardsStore(
     }
 
     fun restorePersistedBaseline(environmentId: String, baselineJson: String?): String? {
-        if (environmentId.isBlank() || baselineJson.isNullOrBlank()) return null
-        cardsCursorByEnv[environmentId]?.let { return it }
+        if (environmentId.isBlank() || baselineJson.isNullOrBlank()) return null else cardsCursorByEnv[environmentId]?.let { return it }
         val root = runCatching { JSONObject(baselineJson) }.getOrNull() ?: return null
         val cursorObj = root.optJSONObject("cursor") ?: return null
         val cardsArr = root.optJSONArray("cards") ?: return null
@@ -273,12 +275,14 @@ internal class LiveGoatCoreClientCardsStore(
         return cursorStr
     }
 
-    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
         synchronized(cardsLock) {
-            metadataByEnv.values.forEach { map ->
-                map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+            for (scopedId in scopedIds) {
+                metadataByEnv.values.forEach { map ->
+                    map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+                }
+                cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             }
-            cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             cardsDirty = true; metadataDirty = true
             catchupGuard.recordAllEnvironmentsMutated(cardsByEnv.keys)
         }
@@ -324,7 +328,11 @@ internal class LiveGoatCoreClientCardsStore(
         cardPagesByEnv.remove(environmentId)
     }
 
-    fun handleCardsCaughtUp(environmentId: String, root: JSONObject) {
+    /**
+     * [isOnlyActive]: the answer left finished threads out, so nobody can go on from its cursor. The Rust library has read the frame before.
+     * Returns true when the list is the one that shows already. Else [onCardsCaughtUpProvider] tells when it does.
+     */
+    fun handleCardsCaughtUp(environmentId: String, root: JSONObject, isOnlyActive: Boolean = false): Boolean {
         val remoteNode = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         val isDelta = root.optBoolean("delta", false)
         val isPartial = synchronized(cardsLock) {
@@ -333,9 +341,9 @@ internal class LiveGoatCoreClientCardsStore(
         var cursorChanged = false
         var effectiveCursor: String? = if (remoteNode.isEmpty()) cardsCursorByEnv[environmentId] else root.optJSONObject("cursor")?.toString()
         if (remoteNode.isEmpty()) {
-            if (isPartial) {
+            if (isPartial || isOnlyActive) {
                 cursorChanged = cardsCursorByEnv.remove(environmentId) != null; effectiveCursor = null
-                if (cursorChanged) onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
+                if (cursorChanged || isOnlyActive) onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
             } else {
                 root.optJSONObject("cursor")?.let { cursorObj ->
                     val prev = cardsCursorByEnv[environmentId]
@@ -363,7 +371,7 @@ internal class LiveGoatCoreClientCardsStore(
             }
             cardCount to decision
         }
-        if (action == LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) return
+        if (action == LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) return true
         GoatCoreLog.i("Cards caught up env=$environmentId count=$count partial=$isPartial")
         when (action) {
             LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.COALESCE_PUBLISH -> schedulePublishCards()
@@ -372,6 +380,7 @@ internal class LiveGoatCoreClientCardsStore(
             else -> Unit
         }
         if (invokeCaughtUpInline) onCardsCaughtUpProvider()?.invoke(environmentId)
+        return false
     }
 
     fun handleCardPageFrame(environmentId: String, root: JSONObject) {
@@ -483,6 +492,7 @@ internal class LiveGoatCoreClientCardsStore(
             val localNodeMap = localNodeIdMapProvider()
             for (serialized in cards) {
                 val card = serialized.json
+                val appliedSeq = card.optLong("appliedSeq", 0L)
                 val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap) ?: continue
                 val summary = parsed.first
                 if (summary.environmentId.isNotBlank() && summary.environmentId != environmentId) {
@@ -504,14 +514,17 @@ internal class LiveGoatCoreClientCardsStore(
                     parsed.second?.let { cardProjectIdByScopedId[summary.id] = it }
                     val pinKey = card.optNonNullString("pinOrderKey").trim().ifEmpty { card.optNonNullString("orderKey").trim() }
                     if (pinKey.isNotEmpty()) pinOrderKeyByScopedId[summary.id] = pinKey else if (!summary.isPinned) pinOrderKeyByScopedId.remove(summary.id)
-                    if (!summary.isRunning && threadFlows.containsKey(summary.id)) {
+                    // An older computer behind a hub never names its turn, for example while an approval waits in it.
+                    val report = ThreadRunState.ofCard(card, isRelayed = summary.environmentId != environmentId)
+                    // Cards and lines come on their own ways. A card from before the newest line can speak of the turn before.
+                    val isOutdated = appliedSeq in 1L until newestLine(summary.id)
+                    if (!summary.isRunning && !isOutdated && report != null && report.runId == null && threadFlows.containsKey(summary.id)) {
                         (settledThreadIds ?: ArrayList<String>(4).also { settledThreadIds = it }).add(summary.id)
                     }
                 }
                 if (environmentId !in partialCardEnvs && environmentId !in baselineOverflowEnvs) {
                     if (!trackRawBaselineCardLocked(environmentId, summary.id, serialized.text())) newlyOverflowed = true
                 }
-                val appliedSeq = card.optLong("appliedSeq", 0L)
                 if (appliedSeq > 0L) latestSeqByThread.merge(summary.id, appliedSeq, ::maxOf)
             }
             if (anyDirty) catchupGuard.recordMutation(environmentId)

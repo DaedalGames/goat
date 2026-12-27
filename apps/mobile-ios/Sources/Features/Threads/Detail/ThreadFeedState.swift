@@ -51,6 +51,8 @@ public enum ThreadFeedSourceResolver {
                 if message.id == "streaming-tail" || message.isStreaming { return true }
                 if case .queued = message.localTime { return true }
                 if case .sending = message.localTime { return true }
+                // Dated by this phone, whose clock may differ from the host's. The host's copy brings the real place.
+                if case .now = message.localTime, message.role == .user { return true }
                 return false
             }()
             if !isLiveOrQueuedTail,
@@ -215,8 +217,9 @@ public final class ThreadFeedState {
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
     /// A reply opened from a search. Zen shows it even when it would hide it.
     public var revealedMessageID: String?
-    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility, String?)?
+    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility, String?, language: String)?
     @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
+    @ObservationIgnored private var shownWorkGroupIDs: Set<String> = []
     @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
     @ObservationIgnored internal var perfResolveCount: Int = 0
@@ -254,14 +257,19 @@ public final class ThreadFeedState {
     /// never crashes on duplicate IDs across merged history pages.
     public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
         let visibility = ThreadToolVisibilityPreference.current
-        if let cachedInput, cachedInput.2 == visibility, cachedInput.3 == revealedMessageID, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
+        // The rows carry translated text.
+        let language = GoatL10n.activeLocale.identifier
+        if let cachedInput, cachedInput.language == language, cachedInput.2 == visibility, cachedInput.3 == revealedMessageID, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
         perfRowsComputeCount &+= 1
+        var disclosure = disclosure
+        disclosure.knownWorkGroupIDs = shownWorkGroupIDs
         let rawRows = ThreadToolVisibilityPreference.rows(
             for: resolved, disclosure: disclosure, visibility: visibility, revealedMessageID: revealedMessageID
         )
         let rows = Self.deduplicatedRows(rawRows)
-        cachedInput = (resolved, disclosure, visibility, revealedMessageID)
+        cachedInput = (resolved, self.disclosure, visibility, revealedMessageID, language: language)
         cachedRows = rows
+        shownWorkGroupIDs = Set(rows.compactMap(\.workGroupID))
         return rows
     }
 
@@ -427,13 +435,9 @@ extension ThreadMessageItem {
     /// The item with the feed message's times where it has none of its own; the host's own times stay.
     func withFeedDates(createdAt: Date, updatedAt: Date) -> ThreadMessageItem {
         guard self.createdAt == nil || self.updatedAt == nil else { return self }
-        return ThreadMessageItem(
-            id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
-            createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
-            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
-            secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
-            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId, steer: steer
-        )
+        var copy = self
+        copy.createdAt = self.createdAt ?? createdAt
+        copy.updatedAt = self.updatedAt ?? updatedAt
+        return copy
     }
 }

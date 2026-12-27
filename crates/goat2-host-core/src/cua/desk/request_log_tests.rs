@@ -201,6 +201,8 @@ fn mixed_batch_and_merge_back_inputs_are_not_person_started() {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+ google_workspace_connectors: None,
+
     };
     store.create(&t, created).unwrap();
     let card = store.card(&t).unwrap();
@@ -221,6 +223,7 @@ fn mixed_batch_and_merge_back_inputs_are_not_person_started() {
             request_hash: None,
             starts_run: true,
             model_override: None,
+            quoted_message: None,
         })
     };
     let started = |ids: &[&str]| {
@@ -509,6 +512,7 @@ fn run_inputs_authorized_in_validates_person_ancestor_steers_and_fails_closed() 
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     };
     let started = |ids: &[&str]| {

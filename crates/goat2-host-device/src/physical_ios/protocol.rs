@@ -101,9 +101,19 @@ impl PhysicalDeviceInfo {
         }
     }
 }
-pub const MIN_LIVE_VIDEO_IOS_MAJOR: u32 = 27;
+/// The major version in an iOS or iPadOS version string, with or without the OS name discovery
+/// may put in front ("18.6.2", "iOS 18.6.2", "iPadOS 18.6.2"). For diagnostics only: whether live
+/// video works is the daemon's per-device capability, never the version.
 pub fn parse_ios_major_version(version: &str) -> Option<u32> {
-    let mut parts = version.split('.');
+    let version = version.trim();
+    let number = match version.split_once(char::is_whitespace) {
+        Some((os, rest)) if os.eq_ignore_ascii_case("ios") || os.eq_ignore_ascii_case("ipados") => {
+            rest.trim_start()
+        }
+        Some(_) => return None,
+        None => version,
+    };
+    let mut parts = number.split('.');
     let major = parts.next()?;
     if major.is_empty()
         || !major.bytes().all(|b| b.is_ascii_digit())
@@ -112,13 +122,6 @@ pub fn parse_ios_major_version(version: &str) -> Option<u32> {
         return None;
     }
     major.parse().ok()
-}
-pub fn ensure_live_video_ios_version(version: &str) -> Result<(), PhysicalIosError> {
-    match parse_ios_major_version(version) {
-        Some(major) if major >= MIN_LIVE_VIDEO_IOS_MAJOR => Ok(()),
-        Some(_) => Err(PhysicalIosError::UnsupportedIosVersion),
-        None => Err(PhysicalIosError::InvalidInput("invalid iOS version".into())),
-    }
 }
 
 /// Prefer Pasteboard + Cmd+V by default even for ASCII so Korean 2-beolsik and other
@@ -231,8 +234,10 @@ pub fn validate_lan_wifi_host(host: &str) -> Result<String, PhysicalIosError> {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => {
             let seg0 = v6.segments()[0];
+            // The IPv6 block of a tailnet lies inside the unique-local range.
+            let tailnet = v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0];
             // fe80::/10 link-local or fc00::/7 unique-local (ULA)
-            (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
+            !tailnet && ((seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00)
         }
     };
     if is_lan {

@@ -19,9 +19,13 @@ data class ThreadsUiState(
     val isOffline: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingConnections: Boolean = false,
+    /** The list of a connected computer is still on its way. */
+    val awaitsThreads: Boolean = false,
     val isProjectingInitial: Boolean = false,
     val hasLoadedShellSnapshot: Boolean = false,
     val isClientUnsupported: Boolean = false,
+    /** Which side is the older one while [isClientUnsupported]: the computer, or else this app. */
+    val isHostOutdated: Boolean = false,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val isSearchPending: Boolean = false,
@@ -95,7 +99,7 @@ data class ThreadsUiState(
     fun toCatalogEmptyInput(): ThreadsCatalogEmptyInput = toThreadsCatalogEmptyInput(
         connectionState = connectionState,
         isOffline = isOffline,
-        isLoading = isLoading,
+        isLoading = isLoading || awaitsThreads,
         hasConnections = fleetMachines.isNotEmpty(),
         hasLoadedShellSnapshot = hasLoadedShellSnapshot,
         isLoadingConnections = isLoadingConnections,

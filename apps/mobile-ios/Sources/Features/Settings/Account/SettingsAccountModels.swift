@@ -112,8 +112,11 @@ public struct SettingsMeshDevice: Equatable, Sendable, Identifiable {
 public struct SettingsConfirm: Equatable, Sendable {
     public var title, message, confirmTitle, cancelTitle: String
     public var isDestructive: Bool
-    public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool) {
+    /// What the action applies to, when the question names one item of a list.
+    public var targetID: String?
+    public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool, targetID: String? = nil) {
         self.title = title; self.message = message; self.confirmTitle = confirmTitle; self.cancelTitle = cancelTitle; self.isDestructive = isDestructive
+        self.targetID = targetID
     }
 }
 
@@ -132,35 +135,36 @@ public enum SettingsAccountLabels {
         switch provider.lowercased() { case "github": "GitHub"; case "apple": "Apple"; default: "Google" }
     }
     public static func tier(_ tier: String) -> String {
-        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": "Free"; default: "Waitlist" }
+        switch tier.lowercased() { case "ultra": "Ultra"; case "pro": "Pro"; case "free": GoatL10n.sourceText("Free"); default: GoatL10n.sourceText("Waitlist") }
     }
 }
 
 public enum SettingsAccountCopy {
-    public static let emptyTitle = "No paired machine connected"
-    public static let emptyDetail = "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account."
-    public static let emptyAction = "Pair a machine"
-    public static let checking = "Checking account status…"
-    public static let loadError = "Could not load account status."
-    public static let retry = "Retry"
-    public static let notSignedIn = "Not signed in"
-    public static let notSignedInDetail = "Sign in on your GOAT desktop app to connect your cloud account and relay."
-    public static let deletionHoldDetail = "Cloud relay remains disconnected on this machine until you sign in again."
-    public static let signOut = "Sign out"
-    public static let signingOut = "Signing out…"
-    public static let signOutValue = "Signs out this machine only; local projects and threads stay."
-    public static let refresh = "Refresh status"
-    public static let bound = "Bound to account"
-    public static let notBound = "Not bound"
-    public static let showID = "Show account ID"
-    public static let hideID = "Hide account ID"
-    public static let copyID = "Copy account ID"
+    public static var emptyTitle: String { GoatL10n.sourceText("No paired machine connected") }
+    public static var emptyDetail: String { AppStoreComplianceL10n.unpairedAccount(GoatL10n.activeLocale) }
+    public static var emptyAction: String { GoatL10n.sourceText("Pair a computer") }
+    public static var checking: String { GoatL10n.sourceText("Checking account status…") }
+    public static var loadError: String { GoatL10n.sourceText("Could not load account status.") }
+    public static var retry: String { GoatL10n.sourceText("Retry") }
+    public static var notSignedIn: String { GoatL10n.sourceText("Not signed in") }
+    public static var notSignedInDetail: String { GoatL10n.sourceText("Sign in on your GOAT desktop app to connect your cloud account and relay.") }
+    public static var deletionHoldDetail: String { GoatL10n.sourceText("Cloud relay remains disconnected on this machine until you sign in again.") }
+    public static var signOut: String { GoatL10n.sourceText("Sign out") }
+    public static var signingOut: String { GoatL10n.sourceText("Signing out…") }
+    public static var signOutValue: String { GoatL10n.sourceText("Signs out this machine only; local projects and threads stay.") }
+    public static var refresh: String { GoatL10n.sourceText("Refresh status") }
+    public static var bound: String { GoatL10n.sourceText("Bound to account") }
+    public static var notBound: String { GoatL10n.sourceText("Not bound") }
+    public static var showID: String { GoatL10n.sourceText("Show account ID") }
+    public static var hideID: String { GoatL10n.sourceText("Hide account ID") }
+    public static var copyID: String { GoatL10n.sourceText("Copy account ID") }
+    /// The computer checks this phrase, so it stays the same in every language.
     public static let deletePhrase = "DELETE ACCOUNT"
-    public static let deleteTitle = "Delete account"
-    public static let completeTitle = "Complete account deletion"
-    public static let reachComputer = "Could not reach your paired computer."
-    public static let stillFinishing = "Account deletion is still finishing. Checking live status…"
-    public static let couldNotFinish = "Could not finish deleting your account. Please try again."
+    public static var deleteTitle: String { GoatL10n.sourceText("Delete account") }
+    public static var completeTitle: String { GoatL10n.sourceText("Complete account deletion") }
+    public static var reachComputer: String { GoatL10n.sourceText("Could not reach your paired computer.") }
+    public static var stillFinishing: String { GoatL10n.sourceText("Account deletion is still finishing. Checking live status…") }
+    public static var couldNotFinish: String { GoatL10n.sourceText("Could not finish deleting your account. Please try again.") }
 }
 
 @MainActor
@@ -190,4 +194,49 @@ public protocol SettingsAccountServing: AnyObject {
     func revokeAllWebSessions(machineID: String) async throws -> SettingsWebSessionRevokeResult
     func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice]
     func revokeMeshDevice(machineID: String, deviceID: String) async throws
+}
+
+
+enum SettingsAccountErrorCopy {
+    static func display(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Could not sign out.":
+            return GoatL10n.sourceText("Could not sign out.", locale: locale)
+        case "Could not unbind mesh.":
+            return GoatL10n.sourceText("Could not unbind mesh.", locale: locale)
+        case "Could not update paired devices.":
+            return GoatL10n.sourceText("Could not update paired devices.", locale: locale)
+        case "Could not revoke web session.":
+            return GoatL10n.sourceText("Could not revoke web session.", locale: locale)
+        case "Could not revoke web sessions.":
+            return GoatL10n.sourceText("Could not revoke web sessions.", locale: locale)
+        case "Temporary web session revoked.":
+            return GoatL10n.sourceText("Temporary web session revoked.", locale: locale)
+        case "All temporary web sessions revoked.":
+            return GoatL10n.sourceText("All temporary web sessions revoked.", locale: locale)
+        case "Refresh Account on an owner-paired computer.":
+            return GoatL10n.sourceText("Refresh Account on an owner-paired computer.", locale: locale)
+        case "Could not load active web sessions.":
+            return GoatL10n.sourceText("Could not load active web sessions.", locale: locale)
+        case "Could not revoke device.":
+            return GoatL10n.sourceText("Could not revoke device.", locale: locale)
+        case "Sign out must be done directly on your GOAT desktop app. Paired phones cannot sign out a remote computer to prevent self-lockout.":
+            return GoatL10n.sourceText("Sign out must be done directly on your GOAT desktop app. Paired phones cannot sign out a remote computer to prevent self-lockout.", locale: locale)
+        case "Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout.":
+            return GoatL10n.sourceText("Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout.", locale: locale)
+        case "This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.":
+            return GoatL10n.sourceText("This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.", locale: locale)
+        default:
+            if let status = failedRequestStatus(message) { return GoatL10n.sourceText("Account request failed (\(status)).", locale: locale) }
+            return GoatCoreErrorText.shown(message, locale: locale)
+        }
+    }
+
+    /// The HTTP status in the message LiveSettingsAccountService writes when the computer gives no reason.
+    private static func failedRequestStatus(_ message: String) -> Substring? {
+        let prefix = "Account request failed (", suffix = ")."
+        guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return nil }
+        let status = message.dropFirst(prefix.count).dropLast(suffix.count)
+        return !status.isEmpty && status.allSatisfy({ $0.isASCII && $0.isNumber }) ? status : nil
+    }
 }

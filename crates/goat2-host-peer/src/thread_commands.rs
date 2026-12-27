@@ -12,8 +12,12 @@ pub enum ThreadCommandKind {
     Control,
     /// Artifact commands: `ui_thread_control.artifacts/1`.
     Artifacts,
+    /// Artifact library commands: `ui_thread_control.artifact_library/1`.
+    ArtifactLibrary,
     /// mark_read: `ui_thread_control.mark_read/1`.
     MarkRead,
+    /// mark_read_many: ui_thread_control.mark_read_many/1.
+    MarkReadMany,
     /// Everything else in this list: `ui_thread_control.commands/1`.
     Command,
     /// delete_thread, archive_thread: `ui_thread_control.delete_archive/1`; the owner also needs
@@ -22,6 +26,11 @@ pub enum ThreadCommandKind {
     /// answer_secret_request: `ui_thread_control.secret_answers/1`. The sending host forwards it
     /// before its dedupe cache and log, like the owner's own secret path.
     SecretAnswer,
+    /// open_secret_intake, answer_secret_envelope: `ui_thread_control.secret_envelopes/1`. Forwarded like a
+    /// secret answer, with the phone it came from.
+    SecretEnvelope,
+    /// remote_vault: `remote_vault/1`. The sending host keeps no receipt and writes no log.
+    RemoteVault,
     /// A side chat start (start_thread with sideChatOf) and fork_thread:
     /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
     /// thread and keeps its own receipt; the sending host keeps none.
@@ -32,6 +41,13 @@ pub enum ThreadCommandKind {
     Workspace,
     /// Managed worktree removal requires owner trust.
     RemoveWorktree,
+    /// offload_thread: `ui_thread_control.offload/1`; the owner also needs ManageThreads, since a
+    /// move stops and archives the thread there.
+    Offload,
+    /// delete_finished_threads: `ui_thread_control.delete_finished/1`, with ManageThreads like a delete.
+    DeleteFinished,
+    /// set_thread_project: `ui_thread_control.set_project/1`, with ManageThreads.
+    SetProject,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -45,6 +61,46 @@ pub enum ThreadCommandKind {
     Branch,
 }
 
+impl ThreadCommandKind {
+    /// The capability a kind needs when its refusal only names the machine to update. The other
+    /// kinds have a flag and a message of their own. After a refused mark_read_many the client
+    /// sends single marks.
+    pub fn capability(self) -> Option<&'static str> {
+        match self {
+            Self::MarkReadMany => Some(crate::peer::MESH_CAP_UI_MARK_READ_MANY),
+            Self::RemoteVault => Some(crate::peer::MESH_CAP_REMOTE_VAULT),
+            Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
+            Self::DeleteFinished => Some(crate::peer::MESH_CAP_UI_DELETE_FINISHED),
+            Self::SetProject => Some(crate::peer::MESH_CAP_UI_SET_PROJECT),
+            _ => None,
+        }
+    }
+}
+
+/// The answer to a read nobody attended, for a machine that cannot tell it from a person's own: it is not sent there,
+/// and the next attended read moves that machine's mark too.
+pub fn skipped_read(
+    frame: &ClientFrame,
+    supports: impl Fn(&str) -> bool,
+) -> Option<goat2_contracts::CommandValue> {
+    let mut value = goat2_contracts::CommandValue::default();
+    match frame {
+        ClientFrame::MarkRead {
+            attended: Some(false),
+            thread_id,
+            ..
+        } => value.thread_id = Some(thread_id.clone()),
+        ClientFrame::MarkReadMany {
+            attended: Some(false),
+            ..
+        } => {
+            value.mark_read_many = Some(Box::new(goat2_contracts::MarkReadManyResult::default()));
+        }
+        _ => return None,
+    }
+    (!supports(crate::peer::MESH_CAP_UI_READ_ATTENDED)).then_some(value)
+}
+
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
 pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
     matches!(
@@ -52,7 +108,10 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
         ClientFrame::DeleteThread { .. }
             | ClientFrame::ArchiveThread { .. }
             | ClientFrame::SetThreadParent { .. }
+            | ClientFrame::SetThreadProject { .. }
             | ClientFrame::RemoveWorktree { .. }
+            | ClientFrame::OffloadThread { .. }
+            | ClientFrame::DeleteFinishedThreads { .. }
             | ClientFrame::ApproveWorktreeScript { .. }
     )
 }
@@ -81,7 +140,18 @@ macro_rules! forwarded {
             | ClientFrame::ArtifactSaveToWorkspace { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Artifacts)
             }
+            ClientFrame::ArtifactQuery { machine: $bind, .. }
+            | ClientFrame::ArtifactFacets { machine: $bind, .. }
+            | ClientFrame::ArtifactPreviews { machine: $bind, .. }
+            | ClientFrame::ArtifactSetArchived { machine: $bind, .. }
+            | ClientFrame::ArtifactSetPurpose { machine: $bind, .. }
+            | ClientFrame::ArtifactMarkOpened { machine: $bind, .. } => {
+                $body(ThreadCommandKind::ArtifactLibrary)
+            }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
+            ClientFrame::MarkReadMany { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MarkReadMany)
+            }
             ClientFrame::ChangeThread { machine: $bind, .. }
             | ClientFrame::EditQueued { machine: $bind, .. }
             | ClientFrame::CancelQueued { machine: $bind, .. }
@@ -117,11 +187,25 @@ macro_rules! forwarded {
             ClientFrame::RemoveWorktree { machine: $bind, .. } => {
                 $body(ThreadCommandKind::RemoveWorktree)
             }
+            ClientFrame::OffloadThread { machine: $bind, .. } => $body(ThreadCommandKind::Offload),
+            ClientFrame::DeleteFinishedThreads { machine: $bind, .. } => {
+                $body(ThreadCommandKind::DeleteFinished)
+            }
+            ClientFrame::SetThreadProject { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SetProject)
+            }
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)
             }
             ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretAnswer)
+            }
+            ClientFrame::OpenSecretIntake { machine: $bind, .. }
+            | ClientFrame::AnswerSecretEnvelope { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SecretEnvelope)
+            }
+            ClientFrame::RemoteVault { machine: $bind, .. } => {
+                $body(ThreadCommandKind::RemoteVault)
             }
             // A start names a machine for a launch too (UiStartThread); only a side chat start is a
             // command on an existing thread of that machine.
@@ -209,6 +293,10 @@ mod tests {
                 ThreadCommandKind::MarkRead,
             ),
             (
+                serde_json::json!({"type": "mark_read_many", "reqId": "r", "clientRequestId": "c", "machine": machine, "entries": [{"threadId": "t", "seq": 3}]}),
+                ThreadCommandKind::MarkReadMany,
+            ),
+            (
                 serde_json::json!({"type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),
                 ThreadCommandKind::DeleteArchive,
             ),
@@ -219,6 +307,10 @@ mod tests {
             (
                 serde_json::json!({"type": "answer_secret_request", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q", "answer": {"type": "decline"}}),
                 ThreadCommandKind::SecretAnswer,
+            ),
+            (
+                serde_json::json!({"type": "open_secret_intake", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q"}),
+                ThreadCommandKind::SecretEnvelope,
             ),
             (
                 serde_json::json!({"type": "start_thread", "reqId": "r", "clientRequestId": "c", "kind": "user", "title": "Side 1", "sideChatOf": "t", "machine": machine}),
@@ -247,6 +339,18 @@ mod tests {
             (
                 serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
                 ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"delete_finished_threads","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"threads":[{"threadId":"a","seq":3}],"includeUnsaved":true}),
+                ThreadCommandKind::DeleteFinished,
+            ),
+            (
+                serde_json::json!({"type":"set_thread_project","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"projectId":null}),
+                ThreadCommandKind::SetProject,
+            ),
+            (
+                serde_json::json!({"type":"offload_thread","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"sourceNodeId":"mbp-hub"}),
+                ThreadCommandKind::Offload,
             ),
             (
                 serde_json::json!({"type":"handoff_worktree","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"branch":"topic"}),

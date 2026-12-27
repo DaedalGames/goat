@@ -19,10 +19,13 @@ public struct BotStatusLine: Sendable, Equatable {
         isMain: Bool,
         now: Date,
         machines: [MachineSummary],
-        locale: Locale = GoatL10n.activeLocale
+        locale: Locale = GoatL10n.activeLocale,
+        includeMachineName: Bool = false
     ) -> BotStatusLine {
         let machineName = machineLabel(bot.machineID, machines: machines, locale: locale)
-        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
+        return resolve(
+            bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale, includeMachineName: includeMachineName
+        )
     }
 
     /// O(1) machine-name lookup overload for multi-machine rosters (avoids O(B × M) scans across 19+ machines).
@@ -31,11 +34,14 @@ public struct BotStatusLine: Sendable, Equatable {
         isMain: Bool,
         now: Date,
         machineNamesByID: [String: String],
-        locale: Locale = GoatL10n.activeLocale
+        locale: Locale = GoatL10n.activeLocale,
+        includeMachineName: Bool = false
     ) -> BotStatusLine {
         let raw = machineNamesByID[bot.machineID]
         let machineName = raw.flatMap { $0.isEmpty ? nil : $0 } ?? BotL10n.pairedMachine(locale)
-        return resolve(bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale)
+        return resolve(
+            bot, isMain: isMain, now: now, resolvedMachineName: machineName, locale: locale, includeMachineName: includeMachineName
+        )
     }
 
     private static func resolve(
@@ -43,7 +49,8 @@ public struct BotStatusLine: Sendable, Equatable {
         isMain: Bool,
         now: Date,
         resolvedMachineName: String,
-        locale: Locale
+        locale: Locale,
+        includeMachineName: Bool
     ) -> BotStatusLine {
         let waiting = bot.needsYou || bot.activityState == .needsAttention
         let needsYou = waiting || bot.ownedAskCount > 0
@@ -63,14 +70,18 @@ public struct BotStatusLine: Sendable, Equatable {
             let purpose = bot.roleSummary.trimmingCharacters(in: .whitespacesAndNewlines)
             subtitle = purpose.isEmpty ? BotL10n.memberBot(locale) : purpose
         }
-        return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
+        guard includeMachineName else { return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle) }
+        let machineSuffix = " · \(resolvedMachineName)"
+        let namedSubtitle = subtitle.hasSuffix(machineSuffix) ? subtitle : subtitle + machineSuffix
+        return BotStatusLine(needsYou: needsYou, working: working, subtitle: namedSubtitle)
     }
 
     /// Suppresses internal turn placeholders (`NO_REPLY`, `[SILENT]`, `NOTHING_TO_DO`, fenced or
     /// wrapped variants matching RN `mobileInternalTurnNotice.ts`) so they never render as bot roster copy.
     public static func sanitizedRosterExcerpt(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A computer with an older GOAT can still send an engine's own lines.
+        let trimmed = GoatBotPageProjection.sanitizeBotReplyText(raw)
         guard !trimmed.isEmpty else { return nil }
         if isSuppressedNoReplyExcerpt(trimmed) { return nil }
         let plain = goatBotPlainLine(trimmed)
@@ -152,7 +163,7 @@ public func goatBotPlainLine(_ markdown: String) -> String {
     if let cached = BotStatusLinePlainLineCache.lookup(markdown) {
         return cached
     }
-    var text = markdown
+    var text = InlineMarkScanner.strip(markdown)
     for step in goatBotPlainLineSteps {
         text = step.regex.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: step.template

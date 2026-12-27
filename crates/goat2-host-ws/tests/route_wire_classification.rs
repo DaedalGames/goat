@@ -53,6 +53,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
     ("/ws/device-stream", Wire::Stream),
+    // The Android companion app, on the local server and on the paired-phone router.
+    ("/android-bridge/v1", Wire::Stream),
     ("/api/device-hub/vendor/serve-emu/ws", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
@@ -70,6 +72,7 @@ const ROUTES: &[(&str, Wire)] = &[
     // Server-sent events and NDJSON streams.
     ("/api/device/events", Wire::Stream),
     ("/lifecycle/cua/events", Wire::Stream),
+    ("/api/computer-use/stage/foreground", Wire::Stream),
     // MCP streamable HTTP for engines on loopback: GET is the event stream.
     ("/mcp", Wire::Stream),
     // Physical iOS video and input sockets (the proxy answers no-store on every response).
@@ -83,10 +86,18 @@ const ROUTES: &[(&str, Wire)] = &[
     // Asset files: strong ETag, 304 and Range (wire_budget media rows); content-addressed sources (thread
     // blobs, icons) answer immutable, workspace and host files revalidate (P14-2).
     ("/api/assets/{token}/{name}", Wire::Media),
+    // A theme's picture: immutable by its random key, no-store with the token alone.
+    ("/api/appearance/themes/{theme_id}/background", Wire::Media),
+    ("/api/appearance/themes/open-vsx/search", Wire::NoStore),
     // Write-once `av_<uuid>` names: immutable (P14-2).
     ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
+    // The listener guests of a shared artifact reach (artifact_shares/listener.rs): its three routes
+    // answer no-store, refusals too, because a link can end at any time.
+    ("/share/artifact", Wire::NoStore),
+    ("/api/artifacts/shared/open", Wire::NoStore),
+    ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),
@@ -95,6 +106,7 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/connectors/bots", Wire::NoStore),
+    ("/api/connectors/templates", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
@@ -104,6 +116,10 @@ const ROUTES: &[(&str, Wire)] = &[
     // B-08 external bot API: replies and refusals per caller, never cached.
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
+    (
+        "/api/threads/{thread_id}/computer-use/final-frame",
+        Wire::NoStore,
+    ),
     ("/api/device/physical-ios/devices", Wire::NoStore),
     ("/api/device/physical-ios/{udid}/screenshot", Wire::NoStore),
     (
@@ -118,6 +134,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/device/physical-ios/input-ticket", Wire::NoStore),
     ("/api/account/status", Wire::NoStore),
     ("/api/account/pending", Wire::NoStore),
+    ("/api/account/denied", Wire::NoStore),
+    ("/api/account/replace-device/status", Wire::NoStore),
     ("/api/account/web-sessions", Wire::NoStore),
     ("/api/account/phone/bind-sign-key/pending", Wire::NoStore),
     ("/api/account/phone-admits", Wire::NoStore),
@@ -649,6 +667,11 @@ fn answers_get(methods_masked: &str) -> bool {
 
 /// Every registration in one source file whose router can answer GET.
 fn scan_source(file: &str, src: &str, consts: &Consts) -> Vec<Found> {
+    scan_routes(file, src, consts, true)
+}
+
+/// The registrations in one source file: those that can answer GET, or the other ones.
+fn scan_routes(file: &str, src: &str, consts: &Consts, get: bool) -> Vec<Found> {
     let mut masked = mask(src);
     mask_test_items(&mut masked);
     let text = String::from_utf8_lossy(&masked).into_owned();
@@ -691,7 +714,7 @@ fn scan_source(file: &str, src: &str, consts: &Consts) -> Vec<Found> {
                 if methods_masked == "true" || methods_masked == "false" {
                     continue;
                 }
-                if *call == "route" && !answers_get(methods_masked) {
+                if get != (*call != "route" || answers_get(methods_masked)) {
                     continue;
                 }
                 let path = resolve(&squash(&src[open + 1..split]), consts);
@@ -706,7 +729,7 @@ fn scan_source(file: &str, src: &str, consts: &Consts) -> Vec<Found> {
                         .to_owned(),
                 )
             }
-            ("fallback" | "fallback_service", None) => (
+            ("fallback" | "fallback_service", None) if get => (
                 format!("{call}:{}", squash(&src[open + 1..close])),
                 collapse(&src[open + 1..close]),
             ),
@@ -886,23 +909,25 @@ fn evidence_problems(
                     f.file, f.line, f.key
                 ));
             }
-            Some(Wire::NoStore) => {
-                // Outside comments: a comment saying no-store is not evidence.
-                let src = without_comments(&read(&f.file));
-                let says_no_store = src.contains("no-store")
-                    || src.contains("attach_no_store")
-                    || (src.contains("account_http::") && src.contains("json_response"));
-                if !says_no_store {
-                    problems.push(format!(
-                        "{}:{}: {} is NoStore but {} never sets Cache-Control: no-store",
-                        f.file, f.line, f.key, f.file
-                    ));
-                }
+            Some(Wire::NoStore) if !says_no_store(&read(&f.file)) => {
+                problems.push(format!(
+                    "{}:{}: {} is NoStore but {} never sets Cache-Control: no-store",
+                    f.file, f.line, f.key, f.file
+                ));
             }
             _ => {}
         }
     }
     problems
+}
+
+/// Whether a file sets Cache-Control: no-store, outside comments.
+fn says_no_store(src: &str) -> bool {
+    let src = without_comments(src);
+    src.contains("no-store")
+        || src.contains("attach_no_store")
+        || src.contains("isolated_webhook_listener::no_store")
+        || (src.contains("account_http::") && src.contains("json_response"))
 }
 
 fn is_test_file(path: &Path) -> bool {
@@ -1041,6 +1066,58 @@ fn every_get_route_is_wire_classified() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// Routes that only take writes, in files that never set no-store, with the reason why neither side carries a secret.
+const WRITES_WITHOUT_NO_STORE: &[(&str, &str)] = &[
+    ("/api/fleet/complete-drain", MACHINE_IDS),
+    ("/api/fleet/cordon", MACHINE_IDS),
+    ("/api/fleet/decommission", MACHINE_IDS),
+    ("/api/fleet/drain", MACHINE_IDS),
+    ("/api/fleet/hide", MACHINE_IDS),
+    ("/api/fleet/home", MACHINE_IDS),
+    ("/api/fleet/home/step-down", MACHINE_IDS),
+    ("/api/fleet/uncordon", MACHINE_IDS),
+    ("/api/fleet/unhide", MACHINE_IDS),
+    ("/api/fleet/voters", MACHINE_IDS),
+    ("/debug/mesh/remove", "test hosts only: names a machine"),
+    ("/debug/overflow", "test hosts only: no body"),
+    (
+        "/diagnostics/problem-report",
+        "a report that is redacted before it is answered",
+    ),
+];
+const MACHINE_IDS: &str = "machine ids and flags in, their state out";
+
+/// A route that takes or returns a secret answers no-store. Most of them only take writes, so ROUTES misses them.
+#[test]
+fn every_write_route_answers_no_store_or_carries_no_secret() {
+    let consts = all_consts();
+    let files = host_files();
+    let mut without = BTreeMap::new();
+    let mut seen = 0;
+    for (rel, src) in &files {
+        let writes = scan_routes(rel, src, &consts, false);
+        seen += writes.len();
+        if !says_no_store(src) {
+            without.extend(writes.into_iter().map(|f| (f.key, f.file)));
+        }
+    }
+    assert!(seen >= 40, "only {seen} write routes found");
+    let listed: BTreeMap<_, _> = WRITES_WITHOUT_NO_STORE.iter().copied().collect();
+    let new: Vec<_> = without
+        .iter()
+        .filter(|(key, _)| !listed.contains_key(key.as_str()))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "set no-store, or say why no secret passes: {new:#?}"
+    );
+    let gone: Vec<_> = listed
+        .keys()
+        .filter(|key| !without.contains_key(**key))
+        .collect();
+    assert!(gone.is_empty(), "no longer needed: {gone:?}");
 }
 
 /// The scanner itself (the RED proof for the gate): a new GET route without a class fails, and

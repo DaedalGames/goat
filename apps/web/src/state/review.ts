@@ -13,14 +13,16 @@ import type { AtomCommand, AtomCommandResult } from "~/lib/atomCommands.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HostClient } from "../host/client.ts";
 import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../host/wire.ts";
 import type { Goat2GitDiffFileContentsInput } from "../lib/diffFileContents.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
 import { useTimelineThreadId } from "../timeline/threadContext.ts";
+import { webT } from "../i18n/index.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
 export interface Goat2ReviewScope {
@@ -104,13 +106,32 @@ export function goat2DiffPreviewInput(input: {
 const lists = new Map<string, DiffList>();
 const listListeners = new Set<() => void>();
 const listKey = (input: ReviewDiffPreviewInput) => JSON.stringify(input);
+/** Lists kept after nothing shows them, so going back to a recent one is instant; each names every changed file. */
+export const MAX_KEPT_DIFF_LISTS = 32;
+const listReaders = new Map<string, number>();
+
+function listenToList(key: string | null, listener: () => void): () => void {
+  listListeners.add(listener);
+  if (key !== null) listReaders.set(key, (listReaders.get(key) ?? 0) + 1);
+  return () => {
+    listListeners.delete(listener);
+    if (key === null) return;
+    const left = (listReaders.get(key) ?? 1) - 1;
+    if (left > 0) listReaders.set(key, left);
+    else listReaders.delete(key);
+  };
+}
+
+function keepList(key: string, list: DiffList): void {
+  lists.delete(key);
+  lists.set(key, list);
+  trimOldest(lists, { max: MAX_KEPT_DIFF_LISTS, inUse: (held) => listReaders.has(held) });
+  for (const cb of [...listListeners]) cb();
+}
 
 export function useGoat2DiffList(input: ReviewDiffPreviewInput | undefined): DiffList | null {
   return useSyncExternalStore(
-    (cb) => {
-      listListeners.add(cb);
-      return () => listListeners.delete(cb);
-    },
+    (cb) => listenToList(input ? listKey(input) : null, cb),
     () => (input ? (lists.get(listKey(input)) ?? null) : null),
   );
 }
@@ -198,7 +219,7 @@ function query<I, A>(
 
 async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPreviewResult> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
+  if (!client) throw new Error(webT("context.offline"));
   const list = await client.vcsDiff({
     threadId: input.goat2.threadId,
     scope: input.goat2.scope,
@@ -207,8 +228,7 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
     ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
     ignoreWhitespace: input.ignoreWhitespace ?? true,
   });
-  lists.set(listKey(input), list);
-  for (const cb of listListeners) cb();
+  keepList(listKey(input), list);
   return {
     cwd: input.cwd,
     generatedAt: DateTime.nowUnsafe(),
@@ -218,10 +238,10 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
 
 async function readPatch(input: PatchInput): Promise<ReviewDiffPreviewSource> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
+  if (!client) throw new Error(webT("context.offline"));
   const list = input.preview ? lists.get(listKey(input.preview)) : undefined;
   const threadId = (input.preview as Goat2ReviewPreviewInput | undefined)?.goat2.threadId;
-  if (!list?.from || !list.to || !threadId) throw new Error("Diff no longer available. Refresh the comparison.");
+  if (!list?.from || !list.to || !threadId) throw new Error(webT("appError.diffGone"));
   const file = input.request.file;
   const stat = list.files.find((candidate) => candidate.path === file.path);
   const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
@@ -260,18 +280,15 @@ function refreshPatchOnNewRange(input: PatchInput, rerun: () => void) {
     signature = next;
     rerun();
   };
-  listListeners.add(onList);
-  return () => {
-    listListeners.delete(onList);
-  };
+  return listenToList(key, onList);
 }
 
 async function readDiffFileContents(
   input: Goat2GitDiffFileContentsInput,
 ): Promise<ReviewDiffFileContentsResult> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
-  if (!input.goat2) throw new Error("Diff file contents are unavailable for this selection.");
+  if (!client) throw new Error(webT("context.offline"));
+  if (!input.goat2) throw new Error(webT("appError.diffContentsUnavailable"));
   const contents = await client.vcsDiffFileContents({
     threadId: input.goat2.threadId,
     from: input.goat2.from,
@@ -334,14 +351,50 @@ export const useChangesScopeStore = create<ChangesScopeState>()(
   ),
 );
 
+interface BranchRefsInput { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null }
+
+/** One read of a folder's branches from the installed host, made when something shows it. */
+function branchRefsSource(key: string | null, hostEpoch: number, input: BranchRefsInput | null, threadId: string | undefined, last: VcsListRefsResult | null) {
+  let data = last;
+  return {
+    key,
+    hostEpoch,
+    read: () => data,
+    subscribe: (changed: () => void) => {
+      let live = true;
+      const answer = (next: VcsListRefsResult | null) => {
+        if (!live || next === data) return;
+        data = next;
+        changed();
+      };
+      if (!input || !host) {
+        answer(null);
+        return () => {};
+      }
+      void host
+        .listRefs({
+          cwd: input.cwd,
+          includeMatchingRemoteRefs: true,
+          refKind: input.refKind,
+          ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
+          ...(threadId ? { threadId } : {}),
+          limit: 100,
+        })
+        .then((result) => answer(result.ok ? result.value : null), () => answer(null));
+      return () => {
+        live = false;
+      };
+    },
+  };
+}
+
 /** v1 vcsEnvironment.listRefs for the branch base picker (DiffPanel.tsx): the folder's local or remote branches
  * through the host's list_refs (lane R-REF), read again when the folder, kind or query changes. */
 export function useGoat2BranchRefs(
-  input: { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null } | null,
+  input: BranchRefsInput | null,
 ): { readonly data: VcsListRefsResult | null } {
   const contextThreadId = useTimelineThreadId();
   const effectiveThreadId = input?.threadId ?? contextThreadId ?? undefined;
-  const [data, setData] = useState<VcsListRefsResult | null>(null);
   const key = input ? JSON.stringify({ ...input, threadId: effectiveThreadId ?? null }) : null;
   // A host installed after the panel mounted reads the refs then (the list atoms wait for it the same way; review r1).
   const hostEpoch = useSyncExternalStore(
@@ -354,29 +407,12 @@ export function useGoat2BranchRefs(
     () => hostGeneration,
     () => hostGeneration,
   );
-  useEffect(() => {
-    if (!input || !host) {
-      setData(null);
-      return;
-    }
-    let live = true;
-    void host
-      .listRefs({
-        cwd: input.cwd,
-        includeMatchingRemoteRefs: true,
-        refKind: input.refKind,
-        ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
-        ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
-        limit: 100,
-      })
-      .then((answer) => {
-        if (live) setData(answer.ok ? answer.value : null);
-      }, () => {
-        if (live) setData(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [key, hostEpoch]);
-  return { data };
+  const [kept, setKept] = useState(() => branchRefsSource(key, hostEpoch, input, effectiveThreadId, null));
+  let source = kept;
+  if (source.key !== key || source.hostEpoch !== hostEpoch) {
+    // The last answer stays until the next one is in.
+    source = branchRefsSource(key, hostEpoch, input, effectiveThreadId, kept.read());
+    setKept(source);
+  }
+  return { data: useSyncExternalStore(source.subscribe, source.read, source.read) };
 }

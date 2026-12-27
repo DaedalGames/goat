@@ -2,11 +2,11 @@ use super::*;
 
 impl ArtifactStore {
     /// [ArtifactStore::create] with the ledger `opKind` `create` and the payload of its fields, or
-    /// `promote` with `promote_payload`.
+    /// an explicit `(op_kind, payload_sha256)` override (used by `promote` and path-based `create`).
     pub(super) fn create_keyed(
         &self,
         req: CreateArtifact,
-        promote_payload: Option<String>,
+        keyed_override: Option<(&'static str, String)>,
     ) -> Result<WriteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
         let title = validate_title(&req.title)?;
@@ -20,20 +20,26 @@ impl ArtifactStore {
                 .is_some_and(|t| !valid_scope(t.as_str()))
             || !req.kind.is_known()
             || !req.origin.is_known()
+            || req.labels.purpose.as_ref().is_some_and(|p| !p.is_known())
+            || req
+                .labels
+                .bot_id
+                .as_deref()
+                .is_some_and(|b| !valid_scope(b))
         {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
-        // P1-C serves the storage bridge only; the other bridges are not built yet.
+        // The bridges a frame can have. Links and offline copies are a person's, never declared.
         let caps = req.capabilities;
-        if caps.ai || caps.offline_snapshot || caps.share {
+        if caps.offline_snapshot || caps.share || (caps.ai && req.kind != ArtifactKind::Html) {
             return Err(err(
                 Code::InvalidRequest,
-                "only the storage capability can be declared",
+                "only storage, and ai for html, can be declared",
             ));
         }
         self.check_text(&req.text)?;
-        let (key, payload_sha256) = match promote_payload {
-            Some(payload) => (ledger_key(&req.request, "promote"), payload),
+        let (key, payload_sha256) = match keyed_override {
+            Some((op_kind, payload)) => (ledger_key(&req.request, op_kind), payload),
             None => (
                 ledger_key(&req.request, "create"),
                 create_payload(&req, &title),
@@ -48,7 +54,7 @@ impl ArtifactStore {
                 return self.finish_replay(key, hit);
             }
         }
-        let prepared = Prepared::new(&req.text)?;
+        let prepared = Prepared::new(&req.kind, &req.text)?;
         let plan = Plan {
             key,
             payload_sha256,
@@ -60,6 +66,7 @@ impl ArtifactStore {
                 thread_id: req.thread_id,
                 origin: req.origin,
                 capabilities: req.capabilities,
+                labels: req.labels,
             },
             prepared,
         };
@@ -68,6 +75,14 @@ impl ArtifactStore {
 
     /// Adds a version to an artifact, made from `expected_version`.
     pub fn update(&self, req: UpdateArtifact) -> Result<WriteOutcome, ArtifactStoreError> {
+        self.update_keyed(req, None)
+    }
+
+    pub(super) fn update_keyed(
+        &self,
+        req: UpdateArtifact,
+        payload_override: Option<String>,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
         if let Some(key) = &req.request {
             validate_key(key)?;
@@ -90,9 +105,9 @@ impl ArtifactStore {
             ArtifactEdit::Restore { .. } => {}
         }
         let key = ledger_key(&req.request, "update");
-        let payload_sha256 = update_payload(&req);
+        let payload_sha256 = payload_override.unwrap_or_else(|| update_payload(&req));
         // Step 2: the ledger, the latest version and the patch base in one snapshot.
-        let (text, change) = {
+        let (kind, text, change) = {
             let _gate = self.inner.gate.read().unwrap_or_else(|p| p.into_inner());
             let mut conn = self.reader()?;
             let tx = conn.transaction().map_err(sql)?;
@@ -113,7 +128,7 @@ impl ArtifactStore {
                     "expected version is not the latest",
                 ));
             }
-            match req.edit {
+            let (text, change) = match req.edit {
                 ArtifactEdit::Replace { text } => (text, ArtifactChange::Replace),
                 ArtifactEdit::Restore { version } => {
                     let version = load_version(&tx, &req.artifact_id, version)?
@@ -146,10 +161,11 @@ impl ArtifactStore {
                         })?;
                     (text, ArtifactChange::Patch)
                 }
-            }
+            };
+            (artifact.kind, text, change)
         };
         self.check_text(&text)?;
-        let prepared = Prepared::new(&text)?;
+        let prepared = Prepared::new(&kind, &text)?;
         let plan = Plan {
             key,
             payload_sha256,
@@ -220,8 +236,8 @@ impl ArtifactStore {
                 plan.prepared.compressed.len() as u64
             };
             if reserve > 0 {
-                let usage = usage_of(&tx, limits)?;
-                if usage.stored_bytes.saturating_add(reserve) > limits.hard_stored_bytes {
+                let usage = usage_of(&tx, 0)?;
+                if usage.stored_bytes.saturating_add(reserve) > self.byte_limits().0 {
                     return Err(
                         err(Code::QuotaExceeded, "the artifact storage quota is full").into(),
                     );

@@ -7,7 +7,7 @@ import { V1Boundary } from "../surfaces.ts";
 import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
 import { ChromeExtensionBridgeCard } from "./ChromeExtensionBridgeCard.tsx";
 import { GeneralBrowserSection } from "./general/GeneralBrowserSection.tsx";
-import { StatusPill } from "./projects/styles.tsx";
+import { FactRow, StatusPill } from "./projects/styles.tsx";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SETTINGS_BROWSER_PATH } from "./SettingsMode.tsx";
 import { SettingsPageShell } from "./SettingsPageShell.tsx";
@@ -48,10 +48,10 @@ export function BrowserSettingsMain() {
             {webT("settings.browser.subtitle")}
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <FactRow>
           <StatusPill
             dot
-            tone={settingsStatus === "unavailable" ? "muted" : accessEnabled ? "ready" : "muted"}
+            tone={settingsStatus !== "live" ? "muted" : accessEnabled ? "ready" : "muted"}
             label={
               settingsStatus === "unavailable"
                 ? webT("settings.computerUse.status.hostOffline")
@@ -62,14 +62,16 @@ export function BrowserSettingsMain() {
                     : webT("settings.browser.statusOff")
             }
           />
-          <StatusPill
-            label={
-              blockedCount === 0
-                ? webT("settings.browser.blockedCountZero")
-                : webT("settings.browser.blockedCount", { count: blockedCount })
-            }
-          />
-        </div>
+          {settingsStatus === "live" ? (
+            <StatusPill
+              label={
+                blockedCount === 0
+                  ? webT("settings.browser.blockedCountZero")
+                  : webT("settings.browser.blockedCount", { count: blockedCount })
+              }
+            />
+          ) : null}
+        </FactRow>
       </header>
 
       <SettingsScopeSentence compact />

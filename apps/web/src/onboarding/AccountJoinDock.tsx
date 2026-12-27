@@ -3,10 +3,16 @@
 // Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
 import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
+import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
+import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { ApprovalCorner } from "./ApprovalCorner.tsx";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
+import { offerJoinUndo, useJoinUndos } from "./joinUndoStore.ts";
 import {
   disabledStyle,
   dockCardStyle,
@@ -66,9 +72,24 @@ export function AccountJoinDock() {
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const undos = useJoinUndos();
+  // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
+  const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
+  const displacedNotice = useDisplacedCornerNotice(displaced);
 
-  const answer = async (id: string, accept: boolean) => {
+  // The same computer asks again under the same id. Once its request left the list, the old answer is over.
+  const liveIds = [...requests.map((r) => r.id), ...phoneAdmits.map((r) => r.id), ...signKeyBinds.map((b) => "bind:" + b.bindId)];
+  const [knownIds, setKnownIds] = useState<ReadonlyArray<string>>(liveIds);
+  if (liveIds.join("\0") !== knownIds.join("\0")) {
+    const stayed = (id: string) => knownIds.includes(id) && liveIds.includes(id);
+    setKnownIds(liveIds);
+    setAnswered(Object.fromEntries(Object.entries(answered).filter(([id]) => stayed(id))));
+    setAbsentIds(new Set([...absentIds].filter(stayed)));
+  }
+
+  const answer = async (request: AccountJoinApprovalRequest, accept: boolean) => {
     if (client === null) return;
+    const id = request.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await client.accountJoinAnswer(id, accept);
     if (!result.ok) {
@@ -83,10 +104,13 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerJoinUndo({ id, fingerprint: request.fingerprint, name: request.name });
     }
   };
 
-  const answerPhoneAdmit = async (id: string, accept: boolean) => {
+  const answerPhoneAdmit = async (phoneReq: PhoneAccountAdmitRequest, accept: boolean) => {
+    const id = phoneReq.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await phoneAccountAdmitsStore.answer(id, accept);
     if (!result.ok) {
@@ -101,6 +125,8 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerJoinUndo({ id, fingerprint: phoneReq.fingerprint, name: phoneReq.deviceName });
     }
   };
 
@@ -128,27 +154,26 @@ export function AccountJoinDock() {
   const visibleSignKeyBinds = signKeyBinds.filter((bind) => !absentIds.has(`bind:${bind.bindId}`));
   if (
     client === null ||
-    (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0 && visibleSignKeyBinds.length === 0)
+    (visibleRequests.length === 0 &&
+      visiblePhoneAdmits.length === 0 &&
+      visibleSignKeyBinds.length === 0 &&
+      undos.length === 0 &&
+      displacedNotice === null)
   ) {
     return null;
   }
 
   return (
-    <div
-      data-account-join-dock=""
-      style={{
-        position: "fixed",
-        right: 20,
-        bottom: 20,
-        zIndex: 905,
-        display: "flex",
-        flexDirection: "column",
-        gap: 12,
-        maxWidth: 380,
-        maxHeight: "calc(100vh - 40px)",
-        overflowY: "auto",
-      }}
-    >
+    <ApprovalCorner
+      dock="account"
+      waiting={[...visibleRequests.map((r) => r.id), ...visiblePhoneAdmits.map((r) => r.id), ...visibleSignKeyBinds.map((b) => "bind:" + b.bindId)]}
+      notices={<>
+      {displacedNotice}
+      {undos.map((undo) => (
+        <JoinDeniedUndoBar key={"undo-" + undo.computer.id} undo={undo} />
+      ))}
+      </>}
+      cards={(onLater) => <>
       {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
@@ -162,8 +187,9 @@ export function AccountJoinDock() {
             fingerprint: request.fingerprint,
           }}
           pendingAction={answered[request.id] ?? null}
-          onAllow={(id) => void answer(id, true)}
-          onDeny={(id) => void answer(id, false)}
+          onAllow={() => void answer(request, true)}
+          onDeny={() => void answer(request, false)}
+          onLater={onLater}
         />
       ))}
       {visiblePhoneAdmits.map((phoneReq) => (
@@ -179,8 +205,9 @@ export function AccountJoinDock() {
             fingerprint: phoneReq.fingerprint,
           }}
           pendingAction={answered[phoneReq.id] ?? null}
-          onAllow={(id) => void answerPhoneAdmit(id, true)}
-          onDeny={(id) => void answerPhoneAdmit(id, false)}
+          onAllow={() => void answerPhoneAdmit(phoneReq, true)}
+          onDeny={() => void answerPhoneAdmit(phoneReq, false)}
+          onLater={onLater}
         />
       ))}
       {visibleSignKeyBinds.map((bind) => {
@@ -251,6 +278,7 @@ export function AccountJoinDock() {
             </dl>
 
             <div style={{ display: "flex", gap: 10 }}>
+              {onLater ? <button type="button" data-join-later="" onClick={onLater} style={{ ...secondaryButtonStyle, flex: "1 1 0%" }}>{webT("onboarding.j4.laterAction")}</button> : null}
               <button
                 type="button"
                 data-phone-sign-key-deny={bind.bindId}
@@ -277,6 +305,7 @@ export function AccountJoinDock() {
           </section>
         );
       })}
-    </div>
+      </>}
+    />
   );
 }

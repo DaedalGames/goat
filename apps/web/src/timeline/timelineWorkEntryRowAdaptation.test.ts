@@ -2,12 +2,81 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 
 // The row adds screen metadata, thumbnails, and setup refusal recovery. Strip every approved seam and check
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // Audit of the desktop parity work (2026-12-24): the row's ink is not thinned, so it reads above 4.5:1.
+  ['? "text-secondary-label"', '? "text-secondary-label/85"'],
+  // The thumbnail's corner follows the corner setting.
+  ["h-20 max-w-32 rounded-sm object-contain", "h-20 max-w-32 rounded object-contain"],
   // Phase 09 + 10: work-log 14px/1.5px micro-glyphs, 3px mid-dot run dedupe, cd directory suffix, and trailing meta alignment.
+  // Consecutive identical unresolved failed tool calls render a subtle ×N count badge beside the label.
+  ["  repeatCount?: number | undefined;\n", ""],
+  [
+    `            {props.repeatCount !== undefined && props.repeatCount > 1 ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "ms-1.5 inline-flex shrink-0 items-center rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  warning ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive",
+                )}
+              >
+                {\`×\${props.repeatCount}\`}
+              </span>
+            ) : null}
+`,
+    "",
+  ],
+  ["  const hasRepeatCount = props.repeatCount !== undefined && props.repeatCount > 1;\n", ""],
+  ["commandDirectory || hasRepeatCount || auditLabel", "commandDirectory || auditLabel"],
+  [
+    `  const accessiblePreview =
+    [
+      threadLabel?.text ??
+        (commandDirectory
+          ? \`\${previewText} \${tr("timeline.workCommandDirectory", { directory: commandDirectory })}\`
+          : previewText),
+      answerPreview,
+      toolSummary,
+      auditLabel,
+      lineCounts ? lineCountsAccessibleText(lineCounts) : null,
+    ]
+      .filter(Boolean)
+      .join(": ") + (hasRepeatCount ? \` ×\${props.repeatCount}\` : "");`,
+    `  const accessiblePreview = [
+    threadLabel?.text ??
+      (commandDirectory
+        ? \`\${previewText} \${tr("timeline.workCommandDirectory", { directory: commandDirectory })}\`
+        : previewText),
+    answerPreview,
+    toolSummary,
+    auditLabel,
+    lineCounts ? lineCountsAccessibleText(lineCounts) : null,
+  ]
+    .filter(Boolean)
+    .join(": ");`,
+  ],
+  [
+    `            {hasRepeatCount ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "shrink-0 rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  showDestructiveRowStyle
+                    ? "bg-destructive/10 text-destructive"
+                    : "bg-muted text-secondary-label",
+                )}
+              >
+                {\`×\${props.repeatCount}\`}
+              </span>
+            ) : null}
+`,
+    "",
+  ],
   ['import "./TimelineWorkLog.css";\n', ""],
   ['import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";\n', ""],
   ["  WORK_LOG_GLYPH_CLASS,\n  WorkLogMidDot,\n", ""],
@@ -375,10 +444,11 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 imports the scoped-ref
-// helpers from @goat2/client; map them back before comparing with the GOAT 1 bytes.
+// helpers from @goat2/client, as P13-M1-A does the tool presentation; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client/scoped-refs"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client/runtime/work-log/toolPresentation"', '"@goat2/client-runtime/work-log/tool-presentation"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
@@ -391,7 +461,7 @@ function assertV1AfterAdaptations(source: string) {
 }
 
 describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {
-  const source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8");
+  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", withEnglishInCode("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8")));
 
   it("is v1's byte for byte without the adaptations", () => {
     assertV1AfterAdaptations(source);

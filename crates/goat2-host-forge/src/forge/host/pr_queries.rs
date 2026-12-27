@@ -139,6 +139,14 @@ impl ForgeHost {
         &self,
         input: PullRequestListInput,
     ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
+        self.pull_request_list_read(input, false).await
+    }
+
+    pub(in crate::forge) async fn pull_request_list_read(
+        &self,
+        input: PullRequestListInput,
+        refresh: bool,
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         let PullRequestListInput {
             cwd,
             host,
@@ -201,9 +209,9 @@ impl ForgeHost {
                     SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
                         ForgeError::Transport
                     }
-                    SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => {
-                        ForgeError::Unavailable
-                    }
+                    SourceFailure::Cli(
+                        CliCredentialProblem::Failed { .. } | CliCredentialProblem::Fenced { .. },
+                    ) => ForgeError::Unavailable,
                     SourceFailure::Azure(
                         AzureCredentialProblem::NotApplicable
                         | AzureCredentialProblem::AzMissing { .. }
@@ -213,9 +221,10 @@ impl ForgeHost {
                     SourceFailure::Azure(AzureCredentialProblem::Unreachable { .. }) => {
                         ForgeError::Transport
                     }
-                    SourceFailure::Azure(AzureCredentialProblem::Failed { .. }) => {
-                        ForgeError::Unavailable
-                    }
+                    SourceFailure::Azure(
+                        AzureCredentialProblem::Failed { .. }
+                        | AzureCredentialProblem::Fenced { .. },
+                    ) => ForgeError::Unavailable,
                 }
                 .into()
             })?;
@@ -233,6 +242,7 @@ impl ForgeHost {
             involvement,
             limit,
             cursor,
+            refresh,
         };
         match service
             .read_list_scoped(

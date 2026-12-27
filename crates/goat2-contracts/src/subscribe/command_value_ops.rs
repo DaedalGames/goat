@@ -7,6 +7,26 @@ macro_rules! command_value_ops {
     ($($fields:tt)*) => {
         command_value_struct! {
             $($fields)*
+            /// Result of `open_secret_intake`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_intake: Option<Box<crate::SecretIntakeReply>>,
+            /// Result of `answer_secret_envelope`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_receipt: Option<Box<crate::SecretReceipt>>,
+            /// Result of `remote_vault` with the action locate.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub remote_vault: Option<Box<crate::RemoteVaultReply>>,
+            /// Result of `machine_check`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub machine_check: Option<Box<crate::MachineCheckReply>>,
+            /// Result of `secret_providers`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_providers: Option<Box<crate::SecretProvidersReply>>,
             /// Result of `memory_list_files`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -215,6 +235,19 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub webhook_delivery_id: Option<String>,
+            /// Result of `test_gate_script`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::GateScriptTest")]
+            pub gate_script_test: Option<Box<crate::GateScriptTest>>,
+            /// Result of `pause_thread_automations`: the routines it paused.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub paused_scheduled_task_ids: Option<Vec<String>>,
             /// Result of `list_app_event_catalog`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -508,6 +541,24 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::Goat1ImportReport")]
             pub goat1_import: Option<Box<crate::Goat1ImportReport>>,
+            /// Result of `list_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexCatalog")]
+            pub codex_catalog: Option<Box<crate::CodexCatalog>>,
+            /// Result of `import_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexImportReport")]
+            pub codex_import: Option<Box<crate::CodexImportReport>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -732,6 +783,33 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::PreCompactForkResult")]
             pub pre_compact_fork: Option<Box<crate::PreCompactForkResult>>,
+            /// Result of `external_job_list`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobListPage")]
+            pub external_job_list: Option<Box<crate::ExternalJobListPage>>,
+            /// Result of `external_job_detail`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobDetail")]
+            pub external_job_detail: Option<Box<crate::ExternalJobDetail>>,
+            /// Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobActionResult")]
+            pub external_job_action: Option<Box<crate::ExternalJobActionResult>>,
             /// Result of `codex_hooks` (`list` or `update`).
             #[serde(
                 default,
@@ -759,6 +837,70 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BoardWsActionResult")]
             pub board_action: Option<Box<crate::BoardWsActionResult>>,
+            /// Result of patch_provider_accounts: the driver's account settings right after the edit.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ProviderAccounts")]
+            pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+            /// fence is on. A sentence for the person. Absent when everything counts.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "String")]
+            pub provider_notice: Option<String>,
+            /// Result of `delete_finished_threads`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadCleanupResult")]
+            pub thread_cleanup: Option<Box<crate::ThreadCleanupResult>>,
+            /// Result of `offload_thread`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadOffloadResult")]
+            pub thread_offload: Option<Box<crate::ThreadOffloadResult>>,
+            /// Result of `cloud_agent`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CloudAgentResult")]
+            pub cloud_agent: Option<Box<crate::CloudAgentResult>>,
+            /// Result of `mark_group_read`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::GroupReadResult")]
+            pub group_read: Option<Box<crate::GroupReadResult>>,
+            /// Result of mark_read_many.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::MarkReadManyResult")]
+            pub mark_read_many: Option<Box<crate::MarkReadManyResult>>,
         }
     };
 }

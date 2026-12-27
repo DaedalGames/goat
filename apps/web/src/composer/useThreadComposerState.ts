@@ -1,10 +1,11 @@
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { quoteArriving, quoteLeaving } from "../quote/quotedMessage.ts";
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
@@ -19,8 +20,11 @@ import {
   getComposerDraft,
   setComposerDraft,
   setComposerDraftContextRecords,
+  setComposerDraftBotTarget,
+  setComposerDraftQuote,
   setComposerDraftChips,
   useComposerDraft,
+  type ComposerBotTarget,
 } from "./composerDraftStore.ts";
 import {
   getRecordedPrompts,
@@ -45,10 +49,13 @@ import {
   usePromptStashStore,
   type PromptStashEntry,
 } from "./promptStashStore.ts";
-import { clearIsolatedSecretsForDraft } from "./composerSecretStore.ts";
+import { dropVaultedSecretsForDraft } from "./composerSecretStore.ts";
+import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
 export interface ThreadComposerState {
+  /** The key of this draft in composerDraftStore. */
+  readonly draftKey: string;
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
@@ -57,6 +64,12 @@ export interface ThreadComposerState {
   readonly setContextRecords: (next: ReadonlyArray<ComposerContextRecord>) => void;
   readonly draftChips?: ComposerDraftChips | undefined;
   readonly setDraftChips: (chips: ComposerDraftChips) => void;
+  /** The bot this draft goes to instead of the chat's own (bot chats only); null for the chat's own bot. */
+  readonly botTarget: ComposerBotTarget | null;
+  readonly setBotTarget: (target: ComposerBotTarget | null) => void;
+  /** The message this draft replies to. */
+  readonly quotedMessage: QuotedMessage | null;
+  readonly setQuotedMessage: (quote: QuotedMessage | null) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
@@ -71,14 +84,19 @@ export interface ThreadComposerState {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords: ReadonlyArray<ComposerContextRecord>;
+    readonly botTarget: ComposerBotTarget | null;
+    readonly quotedMessage: QuotedMessage | null;
   };
   readonly restoreAfterFailedSend: (snapshot: {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly quotedMessage?: QuotedMessage | null;
   }) => void;
-  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<LargePasteChip>) => void;
-  readonly recordSent: (prompt: string) => void;
+  /** Takes the sent quote off the draft too; a quote picked while the send ran stays. */
+  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<LargePasteChip>, sentQuote?: QuotedMessage | null) => void;
+  /** keepInHistory false: a message to another bot, which ArrowUp must not offer as one to this chat's. */
+  readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<PromptStashEntry>;
   readonly stashMenuOpen: boolean;
@@ -93,11 +111,15 @@ export function useThreadComposerState(input: {
   readonly threadId: string | null;
   /** Optional explicit persistence key (e.g. `bot:${botId}`) for drafts and prompt history. */
   readonly draftKey?: string | null;
+  /** The threadKey of the chat, when draftKey is not it. */
+  readonly chatKey?: string | null;
   /** Optional timeline user prompts (oldest -> newest) merged with recorded sent history. */
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   /** When true (e.g. editing a queued message or answering a dock question), disable history & stash replacement. */
   readonly suspended?: boolean;
+  /** This composer can address another bot (a bot chat on this machine). Elsewhere a stored target is never read. */
+  readonly botTargets?: boolean | undefined;
   /** Optional upload hook for main/bot threads: uploads collapsed `.txt` pastes eagerly to the host. */
   readonly onPasteUpload?: ((chip: LargePasteChip) => void) | undefined;
   /** Optional cleanup hook for unsent paste discards (remove, inline unwrap, stash, swap-restore). */
@@ -125,6 +147,7 @@ export function useThreadComposerState(input: {
     timelinePrompts = [],
     editorRef,
     suspended = false,
+    botTargets = false,
     onPasteUpload,
     onReleasePasteUpload,
     pasteUploadsAvailable = false,
@@ -134,6 +157,7 @@ export function useThreadComposerState(input: {
   const draftKey = composerDraftKeyForThread(explicitDraftKey ?? threadId);
   const owner = useOptionalHostClient();
   const historyScopeKey = explicitDraftKey ?? threadId;
+  const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
@@ -174,6 +198,13 @@ export function useThreadComposerState(input: {
     expandLargePaste: expandPersistedLargePaste,
   } = persisted;
 
+  const botTarget = botTargets ? persisted.botTarget : null;
+  const setBotTarget = (target: ComposerBotTarget | null) => {
+    if (botTargets || target === null) setComposerDraftBotTarget(draftKey, target);
+  };
+
+  const setQuotedMessage = (quote: QuotedMessage | null) => setComposerDraftQuote(draftKey, quote);
+
   const setDraftChips = (chips: ComposerDraftChips) => setComposerDraftChips(draftKey, chips);
 
   const setContextRecords = (next: ReadonlyArray<ComposerContextRecord>) => {
@@ -193,11 +224,17 @@ export function useThreadComposerState(input: {
     setPersistedDraft({ text: persistedText, largePastes: next });
   };
 
-  const setDraftWithPastes = (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>) => {
+  /** botTarget absent: the draft keeps the bot it is addressed to, which the target bar shows. */
+  const setDraftWithPastes = (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>, nextTarget?: ComposerBotTarget | null) => {
     draftRef.current = nextText;
     pastesRef.current = nextPastes;
     contextRecordsRef.current = [];
-    setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
+    setPersistedDraft({
+      text: nextText,
+      largePastes: nextPastes,
+      contextRecords: [],
+      ...(nextTarget !== undefined ? { botTarget: nextTarget } : {}),
+    });
   };
 
   // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
@@ -295,6 +332,9 @@ export function useThreadComposerState(input: {
       text: liveText,
       largePastes: pastesRef.current,
       contextRecords: mergedRecords,
+      // From the store, as the text is: a pick made just before Enter counts.
+      botTarget: botTargets ? getComposerDraft(draftKey).botTarget ?? null : null,
+      quotedMessage: getComposerDraft(draftKey).quotedMessage ?? null,
     };
   };
 
@@ -336,8 +376,10 @@ export function useThreadComposerState(input: {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly quotedMessage?: QuotedMessage | null;
   }) => {
     const latest = getComposerDraft(draftKey);
+    if (snapshot.quotedMessage && !latest.quotedMessage) setComposerDraftQuote(draftKey, snapshot.quotedMessage);
     // Never clobber in-flight user edits; restore only fields that are currently empty.
     const restoringText = latest.text.trim().length === 0;
     const nextText = restoringText ? snapshot.text : latest.text;
@@ -362,8 +404,10 @@ export function useThreadComposerState(input: {
     }
   };
 
-  const clearAfterSend = (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = []) => {
+  const clearAfterSend = (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = [], sentQuote: QuotedMessage | null = null) => {
     setHistoryCursor(null);
+    const quoted = getComposerDraft(draftKey).quotedMessage;
+    if (sentQuote && quoted?.messageId === sentQuote.messageId && quoted?.selectedText === sentQuote.selectedText) setComposerDraftQuote(draftKey, null);
     const sentIds = new Set(sentPastes.map((p) => p.id));
     const clearLiveEditorIfMatching = () => {
       if (
@@ -385,17 +429,21 @@ export function useThreadComposerState(input: {
       text: nextText,
       largePastes: remainingPastes,
       contextRecords: nextContextRecords,
+      ...(nextText === "" ? { botTarget: null } : {}),
     });
     draftRef.current = nextText;
     contextRecordsRef.current = nextContextRecords;
     if (nextText === "") {
       clearLiveEditorIfMatching();
-      clearIsolatedSecretsForDraft(historyScopeKey);
+      // Undecided keys stay in memory: the message carried only their names, and the agent may now ask for one.
+      dropVaultedSecretsForDraft(historyScopeKey);
     }
   };
 
-  const recordSent = (prompt: string) => {
-    recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
+  const recordSent = (prompt: string, createdThreadKey?: string, keepInHistory = true) => {
+    if (keepInHistory) recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
+    // Only the warning is lost when its code cannot load. The message itself was already sent.
+    void noteSentSecrets(createdThreadKey ?? historyScopeKey, prompt).catch(() => undefined);
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {
@@ -413,7 +461,6 @@ export function useThreadComposerState(input: {
       currentLargePastes: pastesRef.current,
     });
     if (!step) return false;
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(step.cursor === null ? null : { scopeKey: historyScopeKey, cursor: step.cursor });
     setDraftWithPastes(step.text, step.largePastes);
     requestAnimationFrame(() => {
@@ -438,6 +485,8 @@ export function useThreadComposerState(input: {
       context: { terminalFocus: false, editableFocus: true, composerFocus: true },
     }) ?? "";
 
+  const stashedQuote = () => (persisted.quotedMessage ? quoteLeaving(chatKey, persisted.quotedMessage) : null);
+
   const stashCurrentDraft = (): boolean => {
     if (suspended) return false;
     const text = draftRef.current;
@@ -449,14 +498,14 @@ export function useThreadComposerState(input: {
       }
       return false;
     }
-    const result = stashPromptAction({ prompt: text, largePastes: pastes });
+    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget, quotedMessage: stashedQuote() });
     if (!result.written) return false;
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
-    setDraftWithPastes("", []);
+    setDraftWithPastes("", [], null);
+    setQuotedMessage(null);
     return true;
   };
 
@@ -467,15 +516,16 @@ export function useThreadComposerState(input: {
     // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
     const result = swapStashAction(
       entry.id,
-      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
+      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget, quotedMessage: stashedQuote() } : null,
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
       releasePasteUpload(paste.id);
     }
-    clearIsolatedSecretsForDraft(historyScopeKey);
     setHistoryCursor(null);
-    setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
+    setDraftWithPastes(result.entry.prompt, result.entry.largePastes, botTargets ? result.entry.botTarget ?? null : null);
+    // An empty composer keeps the quote it has, so a stashed text can answer it.
+    if (hasCurrentDraft || result.entry.quotedMessage) setQuotedMessage(result.entry.quotedMessage ? quoteArriving(chatKey, result.entry.quotedMessage) : null);
     for (const restoredPaste of result.entry.largePastes) {
       onPasteUploadRef.current?.(restoredPaste);
     }
@@ -495,6 +545,7 @@ export function useThreadComposerState(input: {
   const hasContent = draft.trim().length > 0 || largePastes.length > 0;
 
   return {
+    draftKey,
     draft,
     setDraft,
     largePastes,
@@ -503,6 +554,10 @@ export function useThreadComposerState(input: {
     setContextRecords,
     draftChips: persisted.draftChips,
     setDraftChips,
+    botTarget,
+    setBotTarget,
+    quotedMessage: persisted.quotedMessage,
+    setQuotedMessage,
     hasContent,
     handleLargePaste,
     removeLargePaste,

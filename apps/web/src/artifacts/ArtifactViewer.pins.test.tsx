@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, ArtifactVersionRecord } from "@goat2/contracts-rs";
+import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
@@ -21,11 +22,15 @@ class ArtifactHost implements Transport {
   readonly sent: ClientFrame[] = [];
   versions = [version(2, false), version(1, true)];
   refusePin: string | null = null;
+  /** host_status.artifactLibrary; null: the host has not answered. */
+  library: boolean | null = null;
   private readonly frames = new Set<(frame: HostFrame) => void>();
   send(frame: ClientFrame): void {
     this.sent.push(frame);
     const reply = (value: Record<string, unknown>) => this.emit({ type: "command_result", reqId: (frame as { reqId: string }).reqId, ok: true, value } as HostFrame);
-    if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
+    if (frame.type === "subscribe_host_status" && this.library !== null) this.emit({ type: "host_status", subId: frame.subId, artifacts: true, ...(this.library ? { artifactLibrary: true } : {}) } as unknown as HostFrame);
+    else if (frame.type === "artifact_mark_opened") reply({ artifactDetail: { artifact: { ...record, lastOpenedAtMs: 1 }, versions: this.versions } });
+    else if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
     else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
     else if (frame.type === "artifact_delete") reply({ artifactDeleted: { artifact: record, replayed: false } });
     else if (frame.type === "artifact_set_starred") reply({ artifactDetail: { artifact: { ...record, starred: frame.starred }, versions: this.versions } });
@@ -162,6 +167,35 @@ describe("ArtifactViewer retention pins", () => {
     expect(container.querySelector("[data-artifact-use-latest]")).not.toBeNull();
     expect(container.querySelector("[data-artifact-keep-draft]")).not.toBeNull();
   });
+  it("keeps an edit for its artifact while another one or nothing is shown", async () => {
+    const client = new HostClient(new ArtifactHost(), { outbox: memoryStorage(), cache: null, demo: null });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+    const show = async (artifactId: string | null) => {
+      act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: artifactId === null ? null : createElement(ArtifactViewer, {
+        client, artifact: { artifactId, machine: null }, record: { ...record, artifactId }, machineLabel: null, placement: "well", deleted: false, confirmDelete: async () => true,
+        renderMarkdown: (text: string) => createElement("pre", null, text),
+      }) })));
+      await flush();
+    };
+    const draft = () => container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]");
+    await show("art_1");
+    act(() => { container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]')?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-edit]")?.click(); });
+    act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft(), "half an edit"); draft()?.dispatchEvent(new Event("input", { bubbles: true })); });
+    await show("art_2");
+    expect(draft()).toBeNull();
+    await show(null);
+    await show("art_1");
+    expect(draft()?.value).toBe("half an edit");
+    act(() => { [...container.querySelectorAll("button")].find((b) => b.textContent === "Cancel")?.click(); });
+    await show(null);
+    await show("art_1");
+    expect(draft()).toBeNull();
+  });
   it("re-bases a conflicting draft only on an explicit choice", async () => {
     const host = new ArtifactHost();
     const container = await render(host);
@@ -250,5 +284,28 @@ describe("ArtifactViewer retention pins", () => {
     await flush();
     expect(container.querySelector("[data-artifact-notice]")?.textContent).toContain("25");
     expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("ArtifactViewer opened artifacts", () => {
+  const opened = (host: ArtifactHost) => host.sent.filter((f) => f.type === "artifact_mark_opened");
+
+  it("reports the artifact it shows as opened once, however often it reads it again", async () => {
+    const host = new ArtifactHost();
+    host.library = true;
+    const container = await render(host);
+    expect(opened(host)).toMatchObject([{ artifactId: "art_1" }]);
+    const reads = host.sent.filter((f) => f.type === "artifact_get").length;
+    act(() => pinButton(container)!.click());
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_get").length).toBeGreaterThanOrEqual(reads);
+    expect(opened(host)).toHaveLength(1);
+  });
+
+  it("reports nothing to a host without the library", async () => {
+    const host = new ArtifactHost();
+    host.library = false;
+    await render(host);
+    expect(opened(host)).toEqual([]);
   });
 });

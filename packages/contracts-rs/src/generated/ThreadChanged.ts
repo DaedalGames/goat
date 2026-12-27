@@ -2,11 +2,15 @@
 import type { BotApiOriginStamp } from "./BotApiOriginStamp.ts";
 import type { ChildRegistration } from "./ChildRegistration.ts";
 import type { ExecutionFence } from "./ExecutionFence.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
+import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { OriginClient } from "./OriginClient.ts";
 import type { ParentRef } from "./ParentRef.ts";
+import type { ProjectId } from "./ProjectId.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
@@ -26,6 +30,11 @@ export type ThreadChanged = {
  * Sidebar parent override. Omit to keep the current placement, null to move to top level.
  */
 organizedParentThreadId?: ThreadId | null,
+/**
+ * The project the thread moved to, null for no project (#7315). A changed working folder is
+ * in workspace, on the same line.
+ */
+projectId?: ProjectId | null,
 /**
  * Per-round child registration metadata accompanying child.started on the parent log.
  */
@@ -64,6 +73,10 @@ lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: strin
  */
 parent?: ParentRef | null,
 /**
+ * Null cuts the thread off its launcher (a detach); absent keeps it.
+ */
+launchedBy?: LaunchLineage | null,
+/**
  * Updated thread kind (e.g., promoting a `worker` child thread to `user`).
  */
 kind?: ThreadKind,
@@ -76,4 +89,13 @@ executionFence?: ExecutionFence,
  * B-08: the external bot API stamp of the thread ([crate::bot_api::BotApiOriginStamp]).
  * Host-written only.
  */
-botApiOrigin?: BotApiOriginStamp, };
+botApiOrigin?: BotApiOriginStamp,
+/**
+ * The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.
+ * Host-written only.
+ */
+originClient?: OriginClient,
+/**
+ * The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only.
+ */
+externalJobId?: ExternalJobId, };

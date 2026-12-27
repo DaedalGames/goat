@@ -1,6 +1,7 @@
 // Local UI state (docs/structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
+import { capReadPositions, MAX_READ_POSITIONS } from "../threads/readState.ts";
 import {
   moveGoat2RailDestination,
   resetGoat2RailPrefs,
@@ -22,6 +23,8 @@ export interface UiState {
   splitThreadId?: string | null;
   /** Thread open in thread mode. */
   threadId: string | null;
+  /** External job open in thread mode (external-jobs/): no thread is open then, so threadId is null. */
+  externalJobId?: string | null;
   /** Native agent open in the main column, scoped to its parent thread. */
   nativeAgent?: { parentThreadId: string; key: string } | null;
   pinned: string[];
@@ -62,6 +65,12 @@ export interface UiState {
   routineDraftBotId?: string | null;
 }
 
+/** ':' cannot be part of a local thread id (goat2-client threadIdentity), so a job's key never names a thread. */
+export const JOB_KEY_PREFIX = "external-job:";
+/** Whose right panel shows in thread mode: the open thread's, the open job's, or New chat's (null). */
+export const panelKeyOf = (ui: Pick<UiState, "threadId" | "externalJobId">): string | null =>
+  ui.externalJobId ? JOB_KEY_PREFIX + ui.externalJobId : ui.threadId;
+
 /** Where the return banner leads: the bot chat the person was in. */
 export interface BotReturnTarget {
   readonly botId: string;
@@ -72,6 +81,7 @@ export interface SettingsReturnContext {
   readonly mode: Exclude<UiState["mode"], "settings">;
   readonly botId?: string | null;
   readonly threadId?: string | null;
+  readonly externalJobId?: string | null;
   readonly fleetTab?: UiState["fleetTab"];
 }
 
@@ -81,46 +91,22 @@ export function buildReturnContext(state: UiState): SettingsReturnContext | null
   return {
     mode: state.mode,
     ...(state.mode === "bots" ? { botId: state.botId } : {}),
-    ...(state.mode === "threads" ? { threadId: state.threadId } : {}),
+    ...(state.mode === "threads" ? { threadId: state.threadId, ...(state.externalJobId ? { externalJobId: state.externalJobId } : {}) } : {}),
     ...(state.mode === "fleet" && state.fleetTab ? { fleetTab: state.fleetTab } : {}),
   };
 }
 
 /** Build the UiState patch that restores a previously captured returnContext in one step. */
 export function buildReturnPatch(ctx: SettingsReturnContext | null | undefined): Partial<UiState> {
-  if (!ctx) {
-    return { mode: "threads", returnContext: null, returnTo: null };
-  }
-  switch (ctx.mode) {
-    case "bots":
-      return {
-        mode: "bots",
-        ...(ctx.botId ? { botId: ctx.botId } : {}),
-        panelThreadId: null,
-        returnContext: null,
-        returnTo: null,
-      };
-    case "threads":
-      return {
-        mode: "threads",
-        threadId: ctx.threadId ?? null,
-        returnContext: null,
-        returnTo: null,
-      };
-    case "fleet":
-      return {
-        mode: "fleet",
-        ...(ctx.fleetTab ? { fleetTab: ctx.fleetTab } : {}),
-        returnContext: null,
-        returnTo: null,
-      };
-    default:
-      return {
-        mode: ctx.mode,
-        returnContext: null,
-        returnTo: null,
-      };
-  }
+  const mode = ctx?.mode ?? "threads";
+  return {
+    mode,
+    ...(ctx && mode === "threads" ? { threadId: ctx.threadId ?? null, externalJobId: ctx.externalJobId ?? null } : {}),
+    ...(mode === "bots" ? { ...(ctx?.botId ? { botId: ctx.botId } : {}), panelThreadId: null } : {}),
+    ...(mode === "fleet" && ctx?.fleetTab ? { fleetTab: ctx.fleetTab } : {}),
+    returnContext: null,
+    returnTo: null,
+  };
 }
 
 /** Modes that keep a return target: the connection, fleet, and settings flows opened from a workspace. */
@@ -131,19 +117,43 @@ export const DEFAULT_UI: UiState = {
   pinned: [], railBots: [], readMarks: {},
 };
 
+/** Trailing debounce window for UiStore localStorage writes (P1-1: avoids sync serialization on every set()). */
+export const UI_STORE_PERSIST_DEBOUNCE_MS = 300;
+
+const pendingPersistByKey = new Map<string, () => void>();
+let unloadBound = false;
+
+function flushAllPendingUiStores(): void {
+  for (const flush of [...pendingPersistByKey.values()]) flush();
+}
+
+function bindGlobalUnloadFlush(): void {
+  if (unloadBound || typeof window === "undefined") return;
+  unloadBound = true;
+  window.addEventListener("pagehide", flushAllPendingUiStores);
+  window.addEventListener("beforeunload", flushAllPendingUiStores);
+}
+
 type Listener = () => void;
 export class UiStore {
   private state: UiState;
   private listeners = new Set<Listener>();
   private readonly key: string | null;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDirty = false;
   constructor(initial: Partial<UiState>, key: string | null) {
     this.key = key;
     let saved: Partial<UiState> = {};
     if (key) {
+      pendingPersistByKey.get(key)?.();
       try {
         saved = JSON.parse(localStorage.getItem(key) ?? "{}");
       } catch {
         saved = {};
+      }
+      if (saved.hostReadState === true && saved.readPositions) {
+        const capped = capReadPositions(saved.readPositions, MAX_READ_POSITIONS);
+        if (capped && capped !== saved.readPositions) saved = { ...saved, readPositions: capped };
       }
       if (saved.mode === "fleet") {
         const legacyTab = saved.fleetTab;
@@ -164,18 +174,45 @@ export class UiStore {
   }
   get = () => this.state;
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
+  flush = () => {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.key && pendingPersistByKey.get(this.key) === this.flush) {
+      pendingPersistByKey.delete(this.key);
+    }
+    if (!this.persistDirty || !this.key) return;
+    this.persistDirty = false;
+    try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ }
+  };
+  private schedulePersist(): void {
+    if (!this.key) return;
+    const prior = pendingPersistByKey.get(this.key);
+    if (prior && prior !== this.flush) prior();
+    this.persistDirty = true;
+    bindGlobalUnloadFlush();
+    pendingPersistByKey.set(this.key, this.flush);
+    if (this.persistTimer !== null) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(this.flush, UI_STORE_PERSIST_DEBOUNCE_MS);
+  }
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
+    // Nothing to change: no write of the whole state, and nobody draws again.
+    if (Object.keys(p).length === 0) return;
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
     const enteringSettings = p.mode === "settings" && this.state.mode !== "settings" && p.returnContext === undefined;
     const capturedReturnContext = enteringSettings ? buildReturnContext(this.state) : undefined;
     // Going anywhere but Settings or Routines ends the return trip, so a later visit to Settings never offers a stale way back.
-    const leavingReturnFlow = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnTo === undefined && this.state.returnTo != null;
-    const clearingReturnContext = p.mode !== undefined && !RETURN_MODES.has(p.mode) && p.returnContext === undefined && this.state.returnContext != null;
+    const leavingReturnModes = p.mode !== undefined && !RETURN_MODES.has(p.mode);
+    const leavingReturnFlow = leavingReturnModes && p.returnTo === undefined && this.state.returnTo != null;
+    const clearingReturnContext = leavingReturnModes && p.returnContext === undefined && this.state.returnContext != null;
     // A bot's new-routine draft belongs to the visit that opened Routines; any other destination drops it.
     const leavingRoutineDraft = p.mode !== undefined && p.mode !== "routines" && p.routineDraftBotId === undefined && this.state.routineDraftBotId != null;
     this.state = {
       ...this.state,
+      // Naming a thread, or none (New chat), leaves an open job.
+      ...(p.threadId !== undefined ? { externalJobId: null } : {}),
       ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}),
       ...(capturedReturnContext !== undefined ? { returnContext: capturedReturnContext } : {}),
       ...(leavingReturnFlow ? { returnTo: null } : {}),
@@ -183,7 +220,7 @@ export class UiStore {
       ...(leavingRoutineDraft ? { routineDraftBotId: null } : {}),
       ...p,
     };
-    if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
+    this.schedulePersist();
     for (const l of this.listeners) l();
   };
 }

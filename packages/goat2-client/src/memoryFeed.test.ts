@@ -78,6 +78,21 @@ describe("MemoryStatusFeedController", () => {
     expect(seen.at(-1)).toMatchObject({ state: "unavailable", status: null });
   });
 
+  it("asks again from an unavailable feed", () => {
+    const sent: ClientFrame[] = [];
+    let ids = 0;
+    const feed = new MemoryStatusFeedController((f) => sent.push(f), () => "memory-" + ++ids, fakeTimers().port, 0);
+    const seen: MemoryStatusFeed[] = [];
+    feed.onOpen();
+    feed.watch((f) => seen.push(f));
+    feed.onFrame({ type: "error", subId: "memory-1", code: "internal", message: "locked" } as unknown as HostFrame);
+    seen.at(-1)!.retry!();
+    expect(seen.at(-1)?.state).toBe("loading");
+    expect(sent.at(-1)).toEqual({ type: "subscribe_memory", subId: "memory-2" });
+    feed.onFrame({ type: "memory_status", subId: "memory-2", status: snapshot } as unknown as HostFrame);
+    expect(seen.at(-1)).toEqual({ state: "ready", status: snapshot, message: null });
+  });
+
   it("clears the deadline when memory_status arrives and keeps the last status while disconnected", () => {
     const timers = fakeTimers();
     const sent: ClientFrame[] = [];
@@ -172,5 +187,13 @@ describe("readMemoryStatusDetail", () => {
     expect(readMemoryStatusDetail(snapshot)).toMatchObject({ hasV2Fields: false, episodicRetention: "90d", semantic: { modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID, state: "not_downloaded" } });
     const v2 = { dream_enabled: true, semantic: { state: "ready_warm", download_percent: 99.6 } } as unknown as MemoryStatusSnapshot;
     expect(readMemoryStatusDetail(v2)).toMatchObject({ hasV2Fields: true, dreamEnabled: true, semantic: { state: "ready_warm", downloadPercent: 100 } });
+  });
+
+  it("reads how many vectors a build kept, and leaves the field out for an older host", () => {
+    const build = { reason: "changed_files", provider: "CPU", outcome: "committed", items: 1, chunks: 3 };
+    const read = (vectorBuild: object) =>
+      readMemoryStatusDetail({ semantic: { state: "ready_warm", vectorBuild } } as unknown as MemoryStatusSnapshot).semantic.vectorBuild;
+    expect(read({ ...build, reusedChunks: 1271 })).toEqual({ ...build, reusedChunks: 1271 });
+    expect(read(build)).toEqual(build);
   });
 });

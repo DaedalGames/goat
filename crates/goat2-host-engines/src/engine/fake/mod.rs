@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -136,6 +136,8 @@ pub enum FakeCall {
 
 #[derive(Default)]
 struct Shared {
+    /// Sessions the host asked to remove, in order.
+    removed_sessions: Vec<super::SessionRemoval>,
     /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
     /// it takes.
     text_answer: Option<Result<serde_json::Value, EngineError>>,
@@ -270,6 +272,8 @@ struct Shared {
     /// While set, auth_start counts the call and then waits for its [ProbeHold]
     /// ([FakeEngine::hold_auth_start]).
     auth_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// auth_logout answers that the account is signed out ([FakeEngine::set_logout_succeeds]).
+    logout_succeeds: bool,
     /// How many auth_logout calls arrived.
     logouts: usize,
     /// How many probes ran.
@@ -286,6 +290,11 @@ struct Shared {
         Result<goat2_contracts::ProviderProbeResult, EngineError>,
     >,
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
+    /// Whether each session start came with a request for the Vault fence, in order.
+    start_fences: Vec<(ThreadId, bool)>,
+    vault_fence_support: goat2_engine_api::vault_fence::VaultFenceSupport,
+    /// Accounts whose sessions run without the Vault fence whatever the others do.
+    never_fenced: Vec<String>,
     /// The instructions each session start was handed, in order.
     start_instructions: Vec<Option<crate::engine::Instructions>>,
     /// P0-01.8: every EngineSession::withdraw_memory call, in order, with its replacement.
@@ -364,6 +373,14 @@ pub struct FakeEngine {
     turn_start_gate: Arc<tokio::sync::Notify>,
 }
 
+impl FakeEngine {
+    /// The knobs and records every session shares. A poisoned lock panics at the caller's line.
+    #[track_caller]
+    fn lock_shared(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().expect("fake")
+    }
+}
+
 /// A streamed final answer: one delta, then the completed item.
 pub fn reply_events(thread_id: &ThreadId, turn_id: &str, answer: &str) -> Vec<EngineEvent> {
     let item_id = ItemId::new(new_id("item"));
@@ -434,7 +451,7 @@ impl FakeSession {
         struct Waiting<'a>(&'a FakeSession);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
-                let mut shared = self.0.engine.shared.lock().expect("fake");
+                let mut shared = self.0.engine.lock_shared();
                 if let Some(n) = shared.turn_starts_waiting.get_mut(&self.0.thread_id) {
                     *n -= 1;
                     if *n == 0 {
@@ -447,7 +464,7 @@ impl FakeSession {
         loop {
             let released = self.engine.turn_start_gate.notified();
             {
-                let mut shared = self.engine.shared.lock().expect("fake");
+                let mut shared = self.engine.lock_shared();
                 if !shared.held_turn_starts.contains(&self.thread_id) {
                     break;
                 }

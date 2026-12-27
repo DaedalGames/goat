@@ -394,7 +394,8 @@ pub fn note_line(
     // v1 slices by JavaScript length (UTF-16 units), never splitting a character.
     let mut text = String::new();
     let mut units = 0;
-    for c in collapse(note).chars() {
+    let note = goat2_host_kit::inline_marks::strip_inline_marks(note);
+    for c in collapse(&note).chars() {
         if units + c.len_utf16() > NOTE_MAX_CHARS {
             break;
         }
@@ -410,7 +411,7 @@ pub fn note_line(
     let marker = replaces.map(replaces_marker).unwrap_or_default();
     Some(format!(
         "- {}: {text}{source}{marker}",
-        &day[..10.min(day.len())]
+        &day[..day.floor_char_boundary(10)]
     ))
 }
 

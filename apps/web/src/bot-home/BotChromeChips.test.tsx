@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Red-first unit tests for the cohesive monochrome SVG chrome icon & chip system across Web Bot Sidebar,
-// ConnectHub, BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
+// BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,12 +10,11 @@ import type { ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import type { RoutineEntry, RoutinesStorePort } from "../settings/routines/types.ts";
 import { BotLibraryView } from "../slot-features/bot-inspector/BotLibrary.tsx";
-import { BotOverviewComputers } from "./BotOverviewComputers.tsx";
+import { BotOverviewComputers } from "../slot-features/bot-inspector/BotOverviewComputers.tsx";
 import { BotOverviewRoutines } from "../slot-features/bot-inspector/BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "../slot-features/bot-inspector/BotOverviewTasks.tsx";
-import { ConnectHub } from "./ConnectHub.tsx";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { slackStatusStore } from "./connectStatus.ts";
+import { slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,8 +29,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function renderNode(node: ReturnType<typeof createElement>): HTMLElement {
-  setWebLocaleForTest("en");
+function renderNode(node: ReturnType<typeof createElement>, locale: "en" | "ko" = "en"): HTMLElement {
+  setWebLocaleForTest(locale);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -119,51 +118,19 @@ function msgLine(seq: number, at: string, attachments: ChatAttachment[]): LogLin
   } as never);
 }
 
-describe("Web Bot Sidebar & ConnectHub SVG chrome chips", () => {
-  it("renders compact SVG status chips for Working and Needs you roster rows while keeping text labels", async () => {
+describe("Bot Home row states", () => {
+  it("leads the preview with Working or Needs you in words, without an icon or a second dot", async () => {
     setUpDom();
     const { container } = await mountBotHome();
-
-    const workingChip = container.querySelector<HTMLElement>('[data-bot-row="ci"] [data-chrome-chip="bot-working"]');
-    expect(workingChip).not.toBeNull();
-    expect(workingChip?.textContent).toBe("Working");
-    const workingSvg = workingChip?.querySelector("svg");
-    expect(workingSvg).not.toBeNull();
-    expect(workingSvg?.getAttribute("aria-hidden")).toBe("true");
-
-    const needsChip = container.querySelector<HTMLElement>('[data-bot-row="reviewer"] [data-chrome-chip="bot-needs-you"]');
-    expect(needsChip).not.toBeNull();
-    expect(needsChip?.textContent).toBe("Needs you");
-    expect(needsChip?.querySelector("[data-bot-needs-you-dot]")).not.toBeNull();
-  });
-
-  it("renders ConnectHub bespoke computer/channel SVG icons and neutral status count chips", () => {
-    const host = renderNode(
-      createElement(ConnectHub, {
-        computers: { kind: "ready", online: 22, total: 24 },
-        slack: { kind: "ready", status: "connected" },
-        onOpenComputers: vi.fn(),
-        onOpenChannels: vi.fn(),
-      }),
-    );
-
-    const compIcon = host.querySelector<SVGElement>('[data-connect-hub-line="computers"] [data-chrome-icon="computer"] svg');
-    const chanIcon = host.querySelector<SVGElement>('[data-connect-hub-line="channels"] [data-chrome-icon="channel"] svg');
-    expect(compIcon).not.toBeNull();
-    expect(chanIcon).not.toBeNull();
-    expect(compIcon?.getAttribute("aria-hidden")).toBe("true");
-    expect(chanIcon?.getAttribute("aria-hidden")).toBe("true");
-
-    const compChip = host.querySelector<HTMLElement>('[data-connect-hub-line="computers"] [data-chrome-chip="hub-status"]');
-    const chanChip = host.querySelector<HTMLElement>('[data-connect-hub-line="channels"] [data-chrome-chip="hub-status"]');
-    expect(compChip).not.toBeNull();
-    expect(chanChip).not.toBeNull();
-    expect(compChip?.textContent).toContain("22 of 24 online");
-    expect(chanChip?.textContent).toContain("Slack connected");
+    const line = (id: string) => container.querySelector<HTMLElement>(`[data-bot-row="${id}"] .bh-row-line`)!;
+    expect(line("ci").textContent).toBe("Working · 3/5 checks passing");
+    expect(line("reviewer").textContent).toBe("Needs you · Your call on #7712");
+    expect(line("ci").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
+    expect(line("reviewer").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
   });
 });
 
-describe("BotInspector Home SVG chips: Suggested, Tasks, Routines, Computers", () => {
+describe("BotInspector Home facts and icons: Suggested, Tasks, Routines, Computers", () => {
   it("renders bespoke 16px SVG icon badges on Suggested cards (connect-slack and create-routine)", async () => {
     setUpDom();
     const { container } = await mountBotHome({}, (client) => {
@@ -184,7 +151,7 @@ describe("BotInspector Home SVG chips: Suggested, Tasks, Routines, Computers", (
     expect(routineBadge?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   });
 
-  it("renders a machine SVG icon inside remote task peer chips", () => {
+  it("names a remote task's machine with an SVG icon, as text without a pill", () => {
     const host = renderNode(
       createElement(BotOverviewTasks, {
         tasks: [makeTask("remote-1", { status: "running", machine: { nodeId: "peer-1", name: "Mac Studio" } })],
@@ -193,13 +160,14 @@ describe("BotInspector Home SVG chips: Suggested, Tasks, Routines, Computers", (
       }),
     );
 
-    const peerChip = host.querySelector<HTMLElement>('[data-task-peer][data-chrome-chip="machine"]');
-    expect(peerChip).not.toBeNull();
-    expect(peerChip?.textContent).toBe("Mac Studio");
-    expect(peerChip?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    const peer = host.querySelector<HTMLElement>('[data-task-peer]');
+    expect(peer).not.toBeNull();
+    expect(peer?.textContent).toBe("Mac Studio");
+    expect(peer?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(peer?.closest(".bh-chip")).toBeNull();
   });
 
-  it("renders a clock SVG cadence chip and section count chip in BotOverviewRoutines", async () => {
+  it("shows a routine's cadence with a clock and the section count as text without a pill", async () => {
     const store: RoutinesStorePort = {
       listRoutines: vi.fn(() => Promise.resolve({ ok: true, routines: [makeRoutine("r1")] } as const)),
       setRoutineEnabled: vi.fn(() => Promise.resolve({ ok: true } as const)),
@@ -222,17 +190,18 @@ describe("BotInspector Home SVG chips: Suggested, Tasks, Routines, Computers", (
       await Promise.resolve();
     });
 
-    const cadenceChip = host.querySelector<HTMLElement>('[data-routine-row="r1"] [data-chrome-chip="cadence"]');
-    expect(cadenceChip).not.toBeNull();
-    expect(cadenceChip?.textContent).toBe("Every hour");
-    expect(cadenceChip?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    const cadence = host.querySelector<HTMLElement>('[data-routine-row="r1"] [data-routine-cadence]');
+    expect(cadence).not.toBeNull();
+    expect(cadence?.textContent).toBe("Every hour");
+    expect(cadence?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(host.querySelector(".bh-chip")).toBeNull();
 
-    const countChip = host.querySelector<HTMLElement>('[data-routines-count][data-chrome-chip="count"]');
-    expect(countChip).not.toBeNull();
-    expect(countChip?.textContent).toBe("1");
+    const count = host.querySelector<HTMLElement>('[data-routines-count]');
+    expect(count).not.toBeNull();
+    expect(count?.textContent).toBe("1");
   });
 
-  it("renders machine SVG glyphs and neutral count/role chips in BotOverviewComputers", () => {
+  it("renders machine SVG glyphs and shows the online count and roles as text without a pill", () => {
     const snapshot = {
       machines: [makeMachine("local-0", "Studio", "online"), makeMachine("peer-1", "Linux Box", "online")],
       home: { nodeId: "peer-1", voterCount: 1 },
@@ -246,17 +215,18 @@ describe("BotInspector Home SVG chips: Suggested, Tasks, Routines, Computers", (
       }),
     );
 
-    const countChip = host.querySelector<HTMLElement>('[data-computers-count][data-chrome-chip="count"]');
-    expect(countChip).not.toBeNull();
-    expect(countChip?.textContent).toBe("2/2 online");
+    const count = host.querySelector<HTMLElement>('[data-computers-count]');
+    expect(count).not.toBeNull();
+    expect(count?.textContent).toBe("2/2 online");
 
     const rows = [...host.querySelectorAll<HTMLElement>("[data-computer-row]")];
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.querySelector('[data-chrome-icon="computer"] svg[aria-hidden="true"]')).not.toBeNull();
     }
-    expect(rows[0]?.querySelector('[data-computer-tag][data-chrome-chip="role"]')?.textContent).toBe("This computer");
-    expect(rows[1]?.querySelector('[data-computer-tag][data-chrome-chip="role"]')?.textContent).toBe("Home");
+    expect(rows[0]?.querySelector('[data-computer-tag]')?.textContent).toBe("This computer");
+    expect(rows[1]?.querySelector('[data-computer-tag]')?.textContent).toBe("Home");
+    expect(host.querySelector(".bh-chip")).toBeNull();
   });
 });
 

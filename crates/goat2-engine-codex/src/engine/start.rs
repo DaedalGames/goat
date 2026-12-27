@@ -1,5 +1,6 @@
 //! Session start: launch, initialize, external MCP and skill roots, and thread start or resume.
 
+use super::fence::{Purpose, is_refusal, serves_session, session_did_not_open};
 use super::*;
 
 /// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
@@ -62,7 +63,7 @@ pub(super) async fn start_codex_session(
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
-    let (mut launch, redact) = launch_for(&options, &spec)?;
+    let (mut launch, redact) = launch_for(&options, &spec, Purpose::Session)?;
     let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
     // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
     // one was started without them).
@@ -152,22 +153,46 @@ pub(super) async fn start_launched_codex(
         .as_ref()
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
+    let instance = instance_options(&options, spec.launch());
+    let cwd = Path::new(&spec.engine.cwd);
+    let (_, settings) = crate::launch_control::split(&instance.extra_args, cwd);
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let mut warm = warm;
+    // The same program once more, after its damaged database was repaired.
+    let mut again: Option<Launch> = None;
+    let mut repaired = false;
     let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode)) = loop {
-        let Some(candidate) = attempts.next() else {
-            unreachable!("first attempt always exists")
+        let candidate = match again.take() {
+            Some(candidate) => candidate,
+            None => {
+                let Some(mut candidate) = attempts.next() else {
+                    unreachable!("first attempt always exists")
+                };
+                if !settings.is_empty() {
+                    let program = &candidate.program;
+                    let version = crate::probe::cli_version(&instance, program, cwd, None).await;
+                    if crate::launch_control::takes_dedicated_flags(
+                        version.ok().flatten().as_deref(),
+                    ) {
+                        crate::launch_control::dedicated_form(&mut candidate.args, &settings);
+                    }
+                }
+                candidate
+            }
         };
+        let spawned = std::time::SystemTime::now();
         let mut child = if let Some(warm) = warm.take()
             && let Some(child) = warm.take(&spec, &candidate, spawn_hooks_gen).await
         {
             child
         } else {
-            match ChildProcess::spawn(&candidate) {
+            match ChildProcess::start(&candidate).await {
                 Ok(child) => child,
                 Err(error) => {
                     attempts.failed("could not start");
-                    if attempts.has_more() {
+                    // Another program would get the same answer.
+                    let is_refused = is_refusal(&error);
+                    if !is_refused && attempts.has_more() {
                         continue;
                     }
                     return Err(EngineError::StartFailed(format!(
@@ -201,16 +226,21 @@ pub(super) async fn start_launched_codex(
         let opened = match init {
             Ok(initialized) => {
                 attempts.started();
-                open_initialized_thread(
-                    &conn,
-                    initialized,
-                    &options,
-                    &spec,
-                    strict_mcp_only_tools.as_deref(),
-                    bot_api_confined,
-                    Some(&compaction),
-                )
-                .await
+                match serves_session(&child, &conn, &spec, &candidate).await {
+                    Ok(()) => {
+                        open_initialized_thread(
+                            &conn,
+                            initialized,
+                            &options,
+                            &spec,
+                            strict_mcp_only_tools.as_deref(),
+                            bot_api_confined,
+                            Some(&compaction),
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Err(error) => Err(("initialize", error.to_string())),
         };
@@ -222,7 +252,22 @@ pub(super) async fn start_launched_codex(
             Err((stage, error)) => {
                 conn.close_input();
                 let summary = child.terminate_group().await;
-                let stderr = child.stderr_tail();
+                let mut stderr = child.stderr_tail();
+                if closed
+                    && !repaired
+                    && crate::state_rebuild::after_failed_start(
+                        &options, &spec, &candidate, &stderr, spawned,
+                    )
+                    .await
+                {
+                    repaired = true;
+                    stderr.push_str(crate::state_rebuild::REPAIRED);
+                    let thread = spec.thread_id.as_str();
+                    let _ = diagnostic_ref(&options, &redact, thread, "start", &stderr);
+                    again = Some(candidate);
+                    continue;
+                }
+                session_did_not_open(&spec, closed);
                 let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
                 if closed {
                     attempts.closed(brief.as_ref().map(|(cause, _)| cause.as_str()));
@@ -245,8 +290,13 @@ pub(super) async fn start_launched_codex(
                     Some((cause, _)) => format!(": {cause}"),
                     None => String::new(),
                 };
+                let repair = if repaired {
+                    format!(" {}", crate::state_rebuild::REPAIRED)
+                } else {
+                    String::new()
+                };
                 return Err(EngineError::StartFailed(format!(
-                    "Codex could not start ({}): {stage}: {stage_error}{cause_suffix}{details}{}",
+                    "Codex could not start ({}): {stage}: {stage_error}{cause_suffix}{details}{repair}{}",
                     status_text(&summary),
                     attempts.tried_suffix()
                 )));
@@ -829,6 +879,21 @@ async fn open_initialized_thread(
         }
         Err((stage, e)) => return Err(format_open_error(stage, e)),
     };
+    if spec
+        .external_mcp_servers
+        .iter()
+        .any(|server| goat2_contracts::google_workspace_connector(&server.name).is_some())
+    {
+        // Codex can write memories from its threads, and nothing could take a Google Workspace
+        // connector's data out of those again. A Codex without this method, or with memories off,
+        // changes nothing here, so an error is not one of the session.
+        let _ = conn
+            .request_value(
+                methods::THREAD_MEMORY_MODE_SET,
+                &json!({"threadId": opened.thread.id, "mode": "disabled"}),
+            )
+            .await;
+    }
     let active = opened
         .thread
         .status
@@ -924,6 +989,7 @@ fn format_open_error(stage: &'static str, error: OpenRpcError) -> (&'static str,
         OpenRpcError::Call(err) if stage == "thread/resume" || stage == "thread/fork" => {
             let msg = match &err {
                 CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc)
+                    .or_else(|| crate::retry::put_away_message(rpc))
                     .map(str::to_owned)
                     .unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),

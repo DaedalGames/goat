@@ -10,6 +10,8 @@ struct TerminalKeyBar: View {
     @Bindable var viewModel: TerminalViewModel
     @Binding var showCompose: Bool
     let dismissKeyboard: () -> Void
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     /// RN colors the key bar from the terminal theme (`TerminalOverlayControls.tsx:318-324`), so it follows Light and Dark.
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
 
@@ -23,7 +25,7 @@ struct TerminalKeyBar: View {
                         Button {
                             activate(key)
                         } label: {
-                            Text(key)
+                            Text(terminalKeyTitle(key, locale: language))
                                 // RN upper-cases modifier and clear labels (TerminalOverlayControls.tsx:336-340).
                                 .textCase(["ctrl", "alt", "cmd", "clear"].contains(key) ? .uppercase : nil)
                                 .font(.system(size: isMultiChar ? 14 : 15, weight: .medium))
@@ -49,7 +51,7 @@ struct TerminalKeyBar: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(terminalKeyAccessibilityLabel(key))
+                        .accessibilityLabel(terminalKeyAccessibilityLabel(key, locale: language))
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
@@ -72,7 +74,7 @@ struct TerminalKeyBar: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss keyboard")
+            .accessibilityLabel(TerminalL10n.string(.dismissKeyboard, locale: language))
             .padding(.trailing, 8)
         }
         .frame(minHeight: 53)
@@ -116,10 +118,33 @@ struct TerminalKeyBar: View {
 
 }
 
+/// The text size a pinch would lead to. The accessible way to the same setting is the menu with A- and A+.
+struct TerminalPinchSizeLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let size: Double
+    let theme: TerminalThemeSpec
+
+    var body: some View {
+        Text(SettingsAppearanceMath.pointsLabel(size, fractionDigits: 1))
+            .font(.system(size: 15, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(theme.foregroundColor.color)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(theme.backgroundColor.color, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// RN TerminalComposeSheet.tsx:18-44,50-98 sends one bracketed paste.
 struct TerminalComposeView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: TerminalL10n.Key) -> String { TerminalL10n.string(key, locale: language) }
     @Bindable var viewModel: TerminalViewModel
     @State private var text = ""
     /// RN disables both buttons while a send is in flight (TerminalComposeSheet.tsx:25-34,77-93).
@@ -130,7 +155,7 @@ struct TerminalComposeView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Type or dictate multi-line input, then send as a single paste.")
+                Text(t(.typeOrDictateMultiLineInputThenSendAsA))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                 TextEditor(text: $text)
@@ -144,10 +169,10 @@ struct TerminalComposeView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                     )
-                    .accessibilityLabel("Terminal input")
+                    .accessibilityLabel(t(.terminalInput))
                     .overlay(alignment: .topLeading) {
                         if text.isEmpty {
-                            Text("Write a command or message…")
+                            Text(t(.writeACommandOrMessage))
                                 .font(.system(size: 16))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.top, 16)
@@ -157,7 +182,7 @@ struct TerminalComposeView: View {
                     }
                 HStack(spacing: 12) {
                     Button { send(false) } label: {
-                        Text("Paste")
+                        Text(t(.paste))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -171,7 +196,7 @@ struct TerminalComposeView: View {
                     Button { send(true) } label: {
                         HStack(spacing: 6) {
                             if sending { ProgressView().controlSize(.small).tint(palette.primaryForeground.color) }
-                            Text("Send & Enter")
+                            Text(t(.sendEnter))
                                 .font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(palette.primaryForeground.color)
@@ -187,7 +212,7 @@ struct TerminalComposeView: View {
             }
             .padding(16)
             .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle("Compose command")
+            .navigationTitle(t(.composeCommand))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -197,7 +222,7 @@ struct TerminalComposeView: View {
                         Image(systemName: "xmark")
                             .foregroundStyle(palette.icon.color)
                     }
-                    .accessibilityLabel("Close Compose command")
+                    .accessibilityLabel(GoatL10n.string(.actionClose, locale: language))
                 }
             }
         }
@@ -221,6 +246,8 @@ struct TerminalComposeView: View {
 struct TerminalHeaderTitleModifier: ViewModifier {
     let subtitle: String?
     let theme: TerminalThemeSpec
+    @Environment(\.locale) private var locale
+    private var title: String { TerminalL10n.string(.title, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -234,7 +261,7 @@ struct TerminalHeaderTitleModifier: ViewModifier {
             content.toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
-                        Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
+                        Text(title).font(.headline).foregroundStyle(theme.foregroundColor.color)
                         if let subtitle {
                             Text(subtitle).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
                         }
@@ -246,7 +273,7 @@ struct TerminalHeaderTitleModifier: ViewModifier {
         content.toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
+                    Text(title).font(.headline).foregroundStyle(theme.foregroundColor.color)
                     if let subtitle {
                         Text(subtitle).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
                     }

@@ -7,9 +7,12 @@ use serde_json::{Value, json};
 use crate::api::{self, ErrorCode, SurfaceResult};
 
 pub mod agent_attachments;
+/// Host-free answers of the artifact commands and tools (moved from goat2-host-core).
+pub mod artifact_answers;
 pub mod artifact_transfer;
 pub mod artifacts;
 pub mod cell_recover;
+pub mod cloud;
 pub mod code_mode;
 pub mod code_run;
 pub mod completion_rules;
@@ -19,7 +22,9 @@ pub mod docs;
 pub mod environment;
 pub mod extra_dispatch;
 pub mod failure_classes;
+pub mod fleet_hub_grant;
 pub mod host_status_budget;
+pub mod host_status_compact;
 pub mod key_domains;
 pub mod keys;
 pub mod outbound;
@@ -31,9 +36,13 @@ mod provider_lifecycle_gate;
 pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod remote_dispatch_framing;
+pub mod remote_vault;
 pub mod repo_map;
 pub mod repo_map_policy;
 pub mod schedule;
+pub mod scheduler_status;
+pub mod secret_fetch;
+pub mod start_account;
 pub mod workspace_path;
 
 /// The call signature of a registry entry, `(path :required :optional?)`.

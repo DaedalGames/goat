@@ -41,13 +41,21 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     public let machineLabel: String
     /// The machine the artifact lives on (RN `environmentId`); nil when the host did not say.
     public let machineID: String?
+    /// html, markdown and so on; nil when nobody said.
+    public let kind: String?
+    /// The mesh id of the computer a link names, when it may be another one than the bot's.
+    public let host: String?
 
-    public init(artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil) {
+    public init(
+        artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil, kind: String? = nil, host: String? = nil
+    ) {
         self.artifactID = artifactID
         self.title = title
         self.version = version
         self.machineLabel = machineLabel
         self.machineID = machineID
+        self.kind = kind
+        self.host = host
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
@@ -120,8 +128,13 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case proposal(GoatBotProposal)
     /// A page the bot made with `html.render` (GoatBotHtmlRender.tsx).
     case htmlRender(GoatBotHtmlRenderRef)
+    /// Work of the bot that ended, reported by its computer.
+    case workResult(GoatBotWorkResult)
     /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
     case sessionCleared
+    case historyGap // Messages are missing here. They are on their way.
+    /// What another bot wrote into this chat.
+    case peer(GoatBotPeerUpdate)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -137,8 +150,17 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public var delivery: GoatBotDelivery
     /// Inline quick-reply choices attached to a bot question row (RN `GoatBotQuestionCard`).
     public let options: [String]
+    /// The raw words of the error this row says in a sentence.
+    public let failureDetail: String?
     /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
     public var attachments: [ThreadMessageAttachment]
+    /// The host wrote this line for work whose report is not known yet.
+    let isHostLine: Bool
+    var origin = GoatBotRowOrigin()
+    /// The host's own ID of this message, read from its log line. A quote names the message by it.
+    var hostMessageID: String?
+    /// The message the person quoted with this one.
+    var quote: GoatQuotedMessage?
 
     public init(
         id: String,
@@ -148,10 +170,13 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         isStreaming: Bool = false,
         isProactive: Bool = false,
         isFailure: Bool = false,
+        failureDetail: String? = nil,
         delivery: GoatBotDelivery = .sent,
         options: [String] = [],
-        attachments: [ThreadMessageAttachment] = []
+        attachments: [ThreadMessageAttachment] = [],
+        isHostLine: Bool = false
     ) {
+        self.isHostLine = isHostLine
         self.id = id
         self.kind = kind
         self.text = text
@@ -159,34 +184,25 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         self.isStreaming = isStreaming
         self.isProactive = isProactive
         self.isFailure = isFailure
+        self.failureDetail = failureDetail
         self.delivery = delivery
         self.options = options
         self.attachments = attachments
     }
 
     /// A message of only attachments carries their names as text, for search and copy; the previews replace that text.
-    var showsText: Bool { attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)) }
+    var showsText: Bool {
+        attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)
+            && text != attachments.map(\.name).joined(separator: ", "))
+    }
 
     /// What the bot said counts as unread, a page it made included (rows.ts).
     var countsAsUnread: Bool {
         if case .htmlRender = kind { return true }
-        return kind == .bot
+        return isBotMessage
     }
 
     var isPersonSide: Bool { kind == .user }
-}
-
-public enum GoatBotGroupPosition: Sendable, Equatable, Hashable {
-    case single
-    case first
-    case middle
-    case last
-
-    /// RN goatBotRowGap (GoatBotMessageParts.tsx:32-33).
-    public var rowGap: CGFloat { self == .single || self == .first ? 16 : 4 }
-
-    /// Time captions sit under the last or single message of a group (GoatBotMessageParts.tsx:214-216).
-    public var showsTime: Bool { self == .single || self == .last }
 }
 
 public enum GoatBotFeedItem: Identifiable, Sendable, Equatable {
@@ -207,12 +223,15 @@ public enum GoatBotChatListItem: Identifiable, Sendable, Equatable {
     case dayStamp(id: String, at: Date)
     case unreadDivider(id: String, count: Int)
     case row(GoatBotChatRow, GoatBotGroupPosition)
+    /// Results that follow each other, under the id of the first one.
+    case workResults([GoatBotChatRow], GoatBotGroupPosition)
 
     public var id: String {
         switch self {
         case .dayStamp(let id, _): return id
         case .unreadDivider(let id, _): return id
         case .row(let row, _): return row.id
+        case .workResults(let rows, _): return rows.first?.id ?? "work-results"
         }
     }
 }
@@ -242,7 +261,8 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let proactiveStart = row.kind == .bot && row.isProactive && !(previous.kind == .bot && previous.isProactive)
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
-            || previous.kind == .sessionCleared || row.kind == .sessionCleared
+            || previous.isDivider || row.isDivider
+            || previous.isPeer || row.isPeer
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart
         breaks.append((stamp, first))
@@ -267,7 +287,8 @@ public func goatBotChatListItems(
     unreadFirstRowID: String? = nil,
     unreadCount: Int = 0
 ) -> [GoatBotChatListItem] {
-    let base = goatBotFeedItems(rows, calendar: calendar)
+    let folded = goatBotFoldingPeerRows(rows, calendar: calendar, unreadFirstRowID: unreadCount > 0 ? unreadFirstRowID : nil)
+    let base = goatBotFeedItems(folded, calendar: calendar)
     var out: [GoatBotChatListItem] = []
     out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
     for item in base {
@@ -278,7 +299,15 @@ public func goatBotChatListItems(
             if let unreadFirstRowID, unreadCount > 0, row.id == unreadFirstRowID {
                 out.append(.unreadDivider(id: GoatBotFeedRules.unreadDividerID, count: unreadCount))
             }
-            out.append(.row(row, position))
+            // Results that follow each other are one line. A day stamp or the New line between them keeps them apart.
+            if row.workResult == nil {
+                out.append(.row(row, position))
+            } else if case .workResults(let earlier, let first) = out.last {
+                let isFirst = first == .first || first == .single, isLast = position == .last || position == .single
+                out[out.count - 1] = .workResults(earlier + [row], isFirst ? (isLast ? .single : .first) : (isLast ? .last : .middle))
+            } else {
+                out.append(.workResults([row], position))
+            }
         }
     }
     return out
@@ -439,15 +468,17 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
 
     public let botID: String
     public let chatID: String
-    public let rows: [GoatBotChatRow]
+    public internal(set) var rows: [GoatBotChatRow]
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
+    /// Open requests only the person can finish: secrets, handoffs and messages held for a resend.
+    public let personRequests: [GoatBotPersonRequest]
     /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
     public let proposals: [GoatBotProposal]
     /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
     public let canResolveProposals: Bool
-    public let liveStatus: GoatBotLivePhase?
+    public internal(set) var liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?
@@ -459,6 +490,14 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
+    /// The rows are all there is from "oldestSeq" on, so they replace what is on screen from there.
+    var isWindow = false
+    /// The last line of a window.
+    var newestSeq: UInt64?
+    /// Lines are missing between this window and what was read before it, and they are on their way.
+    var isGapClosing = false
+    /// Grows with every newest page read (`GoatBotReadOrder`). Nil for older pages and saved messages.
+    var readOrder: UInt64?
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
@@ -467,6 +506,11 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hasUnreadAtOpen: Bool
     /// Real collapsible tool-step stretches placed above bot replies or trailing at the bottom.
     public let activityPlacement: GoatBotActivityPlacement
+    /// The run has given its answer, so the text the agent still writes is not shown.
+    public let hidesLiveReply: Bool
+    /// What workers reported up to the end of this page.
+    public let workReports: [GoatBotWorkReport]
+    public let lastRunEnd: GoatBotRunEnd?
 
     public init(
         botID: String,
@@ -486,10 +530,18 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activeWork: [GoatBotActiveWorkItem] = [],
         lastVisitedAt: Date? = nil,
         hasUnreadAtOpen: Bool = false,
-        activityPlacement: GoatBotActivityPlacement = .empty
+        activityPlacement: GoatBotActivityPlacement = .empty,
+        personRequests: [GoatBotPersonRequest] = [],
+        hidesLiveReply: Bool = false,
+        workReports: [GoatBotWorkReport] = [],
+        lastRunEnd: GoatBotRunEnd? = nil
     ) {
+        self.workReports = workReports
+        self.lastRunEnd = lastRunEnd
+        self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID
+        self.personRequests = personRequests
         self.rows = rows
         self.approvals = approvals
         self.questions = questions

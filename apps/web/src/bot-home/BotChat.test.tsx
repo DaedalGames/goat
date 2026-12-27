@@ -191,17 +191,17 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
       const [open, setOpen] = useState(false);
       const [suspended, setSuspended] = useState(false);
       return <><button onClick={() => setOpen(true)}>Open split</button><button onClick={() => setSuspended(true)}>Suspend</button>{open && <Suspense fallback={<p>Loading</p>}>
-        <SplitThreadPane threadId={card.id} cards={{ [card.id]: card }} onClose={vi.fn()} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />
+        <SplitThreadPane threadId={card.id} cards={{ [card.id]: card }} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />
         <Gate active={suspended} />
       </Suspense>}</>;
     }
     const host = mount(client, <Harness />);
     await act(async () => { host.querySelector("button")!.click(); });
-    expect(host.querySelector('[data-split-thread-pane] [data-testid="composer-editor"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="composer-editor"]')).not.toBeNull();
     await act(async () => { host.querySelectorAll("button")[1]!.click(); });
     expect(host.textContent).toContain("Loading");
     await act(async () => { release(); await gate; });
-    expect(host.querySelector('[data-split-thread-pane] [data-testid="composer-editor"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="composer-editor"]')).not.toBeNull();
     expect(host.textContent).not.toContain("editor view is not available");
   });
   it("routes the model shortcut to the focused bot or split composer", async () => {
@@ -243,7 +243,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const parent = makeCard("t-parent", { kind: "user", status: "idle" });
     const side = makeCard("t-side", { kind: "user", sideChatOf: parent.id, status: "idle" });
-    const host = mount(client, <SplitThreadPane threadId={side.id} cards={{ [parent.id]: parent, [side.id]: side }} onClose={vi.fn()} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />);
+    const host = mount(client, <SplitThreadPane threadId={side.id} cards={{ [parent.id]: parent, [side.id]: side }} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />);
     await act(async () => {});
     expect(host.querySelector("[data-send-to-main]")).not.toBeNull();
   });
@@ -566,11 +566,19 @@ describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its 
     commits.chat = 0;
     commits.face = 0;
     for (let i = 2; i <= 6; i++) {
-      await act(async () => { emitCard({ ...other, status: i % 2 === 0 ? "running" : "idle", updatedAt: `2026-11-30T00:00:0${i}Z`, cardSeq: i + 2 }); });
+      await act(async () => {
+        emitCard({ ...other, status: i % 2 === 0 ? "running" : "idle", updatedAt: `2026-11-30T00:00:0${i}Z`, cardSeq: i + 2 });
+        // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+        await new Promise((resolve) => setTimeout(resolve, 170));
+      });
     }
     expect(commits).toEqual({ chat: 0, face: 0 });
     // The bot's own worker starting still reaches both (the face shows the work).
-    await act(async () => { emitCard({ ...worker, status: "running", updatedAt: "2026-11-30T00:00:09Z", cardSeq: 20 }); });
+    await act(async () => {
+      emitCard({ ...worker, status: "running", updatedAt: "2026-11-30T00:00:09Z", cardSeq: 20 });
+      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+      await new Promise((resolve) => setTimeout(resolve, 170));
+    });
     expect(commits.chat).toBeGreaterThan(0);
     expect(commits.face).toBeGreaterThan(0);
   });

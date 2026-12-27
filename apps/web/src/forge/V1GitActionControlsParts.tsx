@@ -1,4 +1,5 @@
 import { useWebT } from "../i18n/index";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
@@ -113,13 +114,15 @@ export function ChangesAction({
         part="row"
         panel
         data-changes-action=""
+        className="h-auto min-h-8 py-1.5"
         disabled={!onOpenChanges}
         onClick={onOpenChanges}
       />
           }
         >
         <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-        <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+        {/* A long label takes a second line, so the line counts stay inside the card. */}
+        <span className={cn("line-clamp-2 min-w-0 flex-1 wrap-anywhere text-left leading-tight whitespace-normal", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
           {baseRef === null ? t("forge.changesUncommitted") : t("forge.changesVs", { ref: baseRef })}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
@@ -216,7 +219,7 @@ export function CommitFileOpenButton({ path, rootPath, threadId, excluded }: {
       toastManager.add(stackedThreadToast({
         type: "error",
         title: t("forge.openFileFailed"),
-        description: error instanceof Error ? error.message : t("settings.archived.errorGeneric"),
+        description: error instanceof Error ? localizeHostError(error.message) : t("settings.archived.errorGeneric"),
         ...(threadToastData !== undefined ? { data: threadToastData } : {}),
       }));
     })();
@@ -379,7 +382,7 @@ async function initializeGit(
   if (pending || disabled || !canWrite) return;
   setPending(true);
   try { await run(); }
-  catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? error.message : t("settings.archived.errorGeneric") })); }
+  catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? localizeHostError(error.message) : t("settings.archived.errorGeneric") })); }
   finally { setPending(false); }
 }
 

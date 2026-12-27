@@ -1,18 +1,27 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.core.rpc.LiveRequestWire
+import si.goat.mobile.features.threads.asRequest
+import si.goat.mobile.features.threads.InlineAskPayload
+import si.goat.mobile.features.threads.isMyAnswerInLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.LiveAttachmentUpload
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.QuotedReplies
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotFollowUpBridge
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
 import si.goat.mobile.features.bots.chat.GoatBotProactiveState
-import si.goat.mobile.features.bots.chat.GoatBotSendContextBridge
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.sha256HexUtf8
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -22,6 +31,7 @@ import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.rpc.OutboxAttachmentUploadHelper
 
 /**
  * Attachment upload, message dispatch, and proactive RPC helpers extracted from
@@ -32,6 +42,19 @@ internal object LiveGoatBotSendAndProactive {
     private fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
 
+    const val CHAT_CHANGED = "The chat changed before this message was sent. Check it and send it again."
+
+    /** The computer binds a file to the thread that takes the message, so one for another bot goes up without a thread. */
+    private fun uploadThread(rawTid: String?, context: GoatBotSendContext?): String? = if (context?.isRouted == true) "" else rawTid
+
+    /** A file that went up for one thread is no use to a message for another. */
+    private fun uploadKey(draftId: String, uploadTid: String?): String = draftId + "@" + uploadTid.orEmpty()
+
+    private fun chatMoved(rawTid: String?, context: GoatBotSendContext?): M4CResult.Failure? {
+        val written = context?.threadId?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId) ?: return null
+        return if (written == rawTid) null else M4CResult.Failure(M4CServiceError.ValidationFailed(CHAT_CHANGED))
+    }
+
     suspend fun uploadAttachments(
         attachments: List<GoatBotDraftAttachment>,
         route: BotTargetRoute,
@@ -39,8 +62,14 @@ internal object LiveGoatBotSendAndProactive {
         runtime: LiveGoatCoreClientRuntime,
         uploader: ((String) -> LiveAttachmentUpload)?,
         uploadedAttachments: ConcurrentHashMap<String, JSONObject>,
+        context: GoatBotSendContext? = null,
     ): M4CResult<List<GoatBotDraftAttachment>> {
         if (attachments.isEmpty()) return M4CResult.Success(emptyList())
+        chatMoved(rawTid, context)?.let { return it }
+        // The outbox uploads them when the computer is back.
+        if (rawTid != null && uploader != null && !route.isRemoteHub && route.transportEnvId?.let { runtime.resolveAttachedSocket(it) == null } == true) {
+            return M4CResult.Success(attachments)
+        }
         val targetEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
             ?: return if (route.isRemoteHub) {
                 val hubName = LiveGoatBotRouting.hubDisplayName(route, runtime)
@@ -48,19 +77,11 @@ internal object LiveGoatBotSendAndProactive {
             } else {
                 M4CResult.Failure(M4CServiceError.Offline("No host connected."))
             }
-        val tid = rawTid ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
+        val tid = uploadThread(rawTid, context) ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
         val socket = runtime.resolveAttachedSocket(targetEnv)
             ?: return M4CResult.Failure(M4CServiceError.Offline("Connect this computer before uploading attachments."))
         for (draft in attachments) {
-            val composerAtt = ComposerAttachment(
-                id = draft.id,
-                name = draft.name,
-                kind = if (draft.isImage) AttachmentKind.IMAGE else AttachmentKind.FILE,
-                sizeLabel = draft.sizeLabel,
-                mimeType = draft.mimeType,
-                sizeBytes = draft.sizeBytes,
-                uriString = draft.uriString,
-            )
+            val composerAtt = draft.toComposerAttachment()
             val wire = if (!draft.uriString.isNullOrBlank()) {
                 val factory = uploader
                     ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment upload is unavailable on this host."))
@@ -75,10 +96,20 @@ internal object LiveGoatBotSendAndProactive {
                 LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(composerAtt)
                     ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment '${draft.name}' is missing required metadata."))
             }
-            uploadedAttachments[draft.id] = wire
+            uploadedAttachments[uploadKey(draft.id, tid)] = wire
         }
         return M4CResult.Success(attachments)
     }
+
+    private fun GoatBotDraftAttachment.toComposerAttachment() = ComposerAttachment(
+        id = id,
+        name = name,
+        kind = if (isImage) AttachmentKind.IMAGE else AttachmentKind.FILE,
+        sizeLabel = sizeLabel,
+        mimeType = mimeType,
+        sizeBytes = sizeBytes,
+        uriString = uriString,
+    )
 
     suspend fun sendMessage(
         text: String,
@@ -92,42 +123,54 @@ internal object LiveGoatBotSendAndProactive {
         optimisticMessages: MutableList<OptimisticBotMessage>,
         freshCid: () -> String,
         buildResult: () -> GoatBotFullSnapshot,
+        context: GoatBotSendContext? = null,
     ): M4CResult<GoatBotFullSnapshot> {
+        chatMoved(rawTid, context)?.let { return it }
         val transport = route.transportEnvId
             ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
-        val stagedCtx = GoatBotSendContextBridge.take(route.effectiveEnvId, rawTid)
         val mode = GoatBotFollowUpBridge.take(route.effectiveEnvId, rawTid)
-        val trimmed = (stagedCtx?.overrideText ?: text).trim()
+        val trimmed = (context?.text ?: text).trim()
         val cid = freshCid()
+        fun keyOf(draft: GoatBotDraftAttachment) = uploadKey(draft.id, uploadThread(rawTid, context))
+        var pendingFiles: JSONArray? = null
         val encodedAttachments = if (attachments.isNotEmpty()) {
             if (rawTid == null) {
                 return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready for attachments."))
             }
-            JSONArray().apply {
-                for (draft in attachments) {
-                    put(
-                        uploadedAttachments[draft.id]
-                            ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment '${draft.name}' must be uploaded before sending.")),
-                    )
-                }
+            val waiting = attachments.filter { !uploadedAttachments.containsKey(keyOf(it)) }
+            if (waiting.isNotEmpty() && route.isRemoteHub) {
+                return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment '${waiting.first().name}' must be uploaded before sending."))
             }
+            val offline = when (val kept = OutboxAttachmentUploadHelper.encodeOfflineAttachments(waiting.map { it.toComposerAttachment() })) {
+                is CoreValueResult.Failure -> return kept.toM4c()
+                is CoreValueResult.Success -> kept.value
+            }
+            pendingFiles = offline.pendingLocal.takeIf { it.length() > 0 }
+            JSONArray().apply {
+                attachments.forEach { draft -> uploadedAttachments[keyOf(draft)]?.let(::put) }
+                for (i in 0 until offline.uploadedWire.length()) put(offline.uploadedWire.get(i))
+            }.takeIf { it.length() > 0 }
         } else {
             null
         }
-        val ctxRecords = stagedCtx?.contextRecords?.takeIf { it.length() > 0 }
-        if (rawTid == null && ctxRecords != null && (0 until ctxRecords.length()).any { ctxRecords.optJSONObject(it)?.optString("kind") == "bot" }) {
+        val ctxRecords = context?.contextRecords?.takeIf { it.length() > 0 }
+        val quote = currentQuote()
+        val isRouted = context?.isRouted == true
+        if (rawTid == null && isRouted) {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Cannot address another bot before this bot session is ready."))
         }
         val method = if (rawTid != null) LiveGoatCoreClient.METHOD_SEND_INPUT else LiveGoatCoreClient.METHOD_START_THREAD
         val params = if (rawTid != null) {
             JSONObject().put("threadId", rawTid).put("text", trimmed).put("mode", mode.wireInputMode)
                 .apply {
+                    QuotedReplies.outgoing(quote, trimmed)?.let { put(QuotedReplies.FIELD, it) }
                     if (encodedAttachments != null) put("attachments", encodedAttachments)
                     if (ctxRecords != null) put("contextRecords", ctxRecords)
                 }
                 .withRoute(route, runtime, includeExpectedPoolOwner = true)
         } else {
-            JSONObject().put("kind", "bot").put("botId", botKey).put("text", trimmed)
+            // A new thread has no field for a quote.
+            JSONObject().put("kind", "bot").put("botId", botKey).put("text", QuotedReplies.written(quote, trimmed))
                 .apply {
                     if (encodedAttachments != null) put("attachments", encodedAttachments)
                     if (ctxRecords != null) put("contextRecords", ctxRecords)
@@ -135,7 +178,10 @@ internal object LiveGoatBotSendAndProactive {
                 .withRoute(route, runtime, includeExpectedPoolOwner = false)
         }
         val outcome = if (rawTid != null) {
-            LiveGoatBotOutbox.send(runtime, transport, rawTid, params, cid)
+            val payload = pendingFiles?.let {
+                JSONObject().put("params", params).put(OutboxAttachmentUploadHelper.KEY_PENDING_ATTACHMENTS, it)
+            } ?: params
+            LiveGoatBotOutbox.send(runtime, transport, rawTid, payload, cid)
         } else {
             when (val res = runtime.performCanonicalRpc(transport, method, params, cid)) {
                 is CoreValueResult.Failure -> LiveGoatBotOutbox.Outcome.Refused(res)
@@ -143,22 +189,23 @@ internal object LiveGoatBotSendAndProactive {
             }
         }
         return when (outcome) {
-            is LiveGoatBotOutbox.Outcome.Refused -> outcome.failure.toM4c()
+            is LiveGoatBotOutbox.Outcome.Refused -> LiveGoatBotHostRefusals.failure(outcome.failure)
             LiveGoatBotOutbox.Outcome.Kept -> {
-                attachments.forEach { uploadedAttachments.remove(it.id) }
+                attachments.forEach { uploadedAttachments.remove(keyOf(it)) }
                 M4CResult.Success(buildResult())
             }
             is LiveGoatBotOutbox.Outcome.Delivered -> {
                 // The host keeps the files under the ids it gave them, so the sent row can open them at once.
                 val userAttachments = attachments.map {
-                    val hostId = uploadedAttachments.remove(it.id)?.string("id") ?: it.id
+                    val hostId = uploadedAttachments.remove(keyOf(it))?.string("id") ?: it.id
                     GoatBotUserAttachment(hostId, it.name, it.mimeType, it.sizeLabel, it.isImage, it.sizeBytes)
                 }
                 val responseObj = runCatching { JSONObject(outcome.answer) }.getOrNull()
                 val serverInputId = responseObj?.string("inputId") ?: responseObj?.string("messageId")
-                if (trimmed.isNotEmpty() || userAttachments.isNotEmpty()) {
+                // A message to another bot is logged in that bot's chat, so no row here would ever be confirmed.
+                if (!isRouted && (trimmed.isNotEmpty() || userAttachments.isNotEmpty())) {
                     synchronized(optimisticMessages) {
-                        optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments))
+                        optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments, quote.takeUnless { QuotedReplies.isCommand(trimmed) }))
                     }
                 }
                 M4CResult.Success(buildResult())
@@ -174,7 +221,7 @@ internal object LiveGoatBotSendAndProactive {
     ): M4CResult<GoatBotProactiveDraftChallenge> {
         val directEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
             ?: return if (route.isRemoteHub) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the bot's computer."))
             } else {
                 M4CResult.Failure(M4CServiceError.Offline("No host connected."))
             }
@@ -197,7 +244,7 @@ internal object LiveGoatBotSendAndProactive {
     ): M4CResult<GoatBotProactiveState> {
         val directEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
             ?: return if (route.isRemoteHub) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the bot's computer."))
             } else {
                 M4CResult.Failure(M4CServiceError.Offline("No host connected."))
             }
@@ -226,28 +273,27 @@ internal object LiveGoatBotSendAndProactive {
         .put("approvedTextSha256", sha256HexUtf8(text))
         .apply { if (!expectedThreadTs.isNullOrBlank()) put("expectedThreadTs", expectedThreadTs) }
 
-    fun buildQuestionAnswerParams(
-        route: BotTargetRoute,
-        rawTid: String,
-        messageId: String,
-        optionIndex: Int?,
-        freeformText: String?,
-        runtime: LiveGoatCoreClientRuntime,
-    ): JSONObject? {
-        val scopedKey = si.goat.mobile.core.models.HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        val ask = runtime.threadFlows[scopedKey]?.value?.items
-            ?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
-        val realRequestId = ask?.askId?.takeIf { it.isNotBlank() } ?: messageId
-        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: realRequestId
-        val answerText = (freeformText?.trim()?.takeIf { it.isNotEmpty() }
-            ?: optionIndex?.let { ask?.options?.getOrNull(it) ?: it.toString() }).orEmpty()
-        if (answerText.isBlank()) return null
-        return JSONObject()
-            .put("threadId", rawTid)
-            .put("requestId", realRequestId)
-            .put("outcome", "answered")
-            .put("text", answerText)
-            .put("answers", JSONObject().put(questionId, answerText))
-            .withRoute(route, runtime, includeExpectedPoolOwner = false)
+    /** Sends nothing when the question or the option is not there: only what the person chose or wrote is an answer. Null when it was sent. */
+    suspend fun sendAnswer(
+        route: BotTargetRoute, rawTid: String, messageId: String, isOwnWords: Boolean, runtime: LiveGoatCoreClientRuntime, cid: String,
+        answersTo: (InlineAskPayload) -> Map<String, List<String>>?,
+    ): M4CResult.Failure? {
+        val flow = runtime.threadFlows[HostScopedThreadId.format(route.effectiveEnvId, rawTid)]
+        val ask = flow?.value?.items?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
+        val answers = ask?.takeUnless { it.isItemOnly }?.let(answersTo) ?: return M4CResult.Failure(M4CServiceError.NotFound("Question"))
+        val answer = ask.asRequest().answeredWith(answers, isOwnWords)
+        val params = LiveRequestWire.answer(rawTid, ask.askId, answer).withRoute(route, runtime, includeExpectedPoolOwner = false)
+        val sent = runtime.performCanonicalRpc(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params, cid)
+        if (sent is CoreValueResult.Failure) return when (flow.value.isMyAnswerInLog(ask.askId, params)) {
+            true -> null
+            false -> M4CResult.Failure(M4CServiceError.ValidationFailed(runtime.alreadyAnsweredError()))
+            null -> LiveGoatBotHostRefusals.failure(sent)
+        }
+        // The card stays closed until the log brings the answer. A fresh load replaces this row with what the log has.
+        val shownAnswer = answers.values.flatten().joinToString(", ")
+        flow.update { shown ->
+            shown?.copy(items = shown.items.map { if (it.ask?.askId == ask.askId && it.ask.selectedAnswer == null) it.copy(ask = it.ask.copy(selectedAnswer = shownAnswer)) else it })
+        }
+        return null
     }
 }

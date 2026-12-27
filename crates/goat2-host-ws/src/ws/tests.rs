@@ -105,6 +105,9 @@ struct Fake {
     search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
     /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
     fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
+    fleet_calls: std::sync::atomic::AtomicUsize,
+    offload_facts:
+        std::sync::Mutex<HashMap<String, goat2_host_service::offload_fleet::OffloadTargetFacts>>,
     /// What [WsHost::fleet_usage] answers (lane goat2_p6_fleet_usage); None: not served.
     fleet_usage: std::sync::Mutex<Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>>>,
     host_status_tick: tokio::sync::watch::Sender<u64>,
@@ -296,7 +299,14 @@ impl WsHost for Fake {
         Some(self.lan_tick.subscribe())
     }
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        self.fleet_calls.fetch_add(1, Ordering::SeqCst);
         self.fleet_snapshot.lock().unwrap().clone()
+    }
+    fn offload_target_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        self.offload_facts.lock().unwrap().get(node_id).copied()
     }
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
         self.fleet_usage.lock().unwrap().clone()
@@ -424,6 +434,7 @@ pub(super) fn created() -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 fn host_status_fixture() -> crate::api::HostStatusValue {
@@ -442,6 +453,7 @@ fn host_status_fixture() -> crate::api::HostStatusValue {
         pool_owner: None,
         pool_main: None,
         pool_brain: None,
+        vault_fence: None,
     }
 }
 
@@ -479,6 +491,36 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
     let next = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(next["poolOwner"]["rosterRevision"], "2");
     assert_eq!(next["poolOwner"]["roster"]["a/helper"], "helper");
+}
+
+/// It names threads, so neither a phone nor another machine gets it.
+#[tokio::test]
+async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
+    let (_dir, host, _url) = setup().await;
+    let mut status = host_status_fixture();
+    status.vault_fence = Some(goat2_contracts::VaultFenceHostStatus {
+        enforced: 2,
+        ..Default::default()
+    });
+    *host.test_host_status.lock().unwrap() = Some(status);
+    for local in [true, false] {
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = outgoing::Tx::new(sender, 64 << 20).for_subscription();
+        let changes = tokio::sync::watch::channel(0).1;
+        let scope = feeds_status::StatusScope {
+            push: false,
+            local,
+            thread_groups: false,
+            external_jobs: false,
+        };
+        let feed =
+            feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
+        let feed = tokio::spawn(feed);
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        let first = format!("{:?}", first.unwrap().unwrap());
+        assert_eq!(first.contains("enforced"), local, "{first}");
+        feed.abort();
+    }
 }
 
 // pen-lan-off slice 2b review r1: a change of connections on this network alone (a lease, Pen's report) sends a
@@ -611,6 +653,8 @@ async fn setup_with_pause(
         store_override: std::sync::Mutex::new(None),
         search: Default::default(),
         fleet_snapshot: std::sync::Mutex::new(None),
+        fleet_calls: std::sync::atomic::AtomicUsize::new(0),
+        offload_facts: std::sync::Mutex::new(HashMap::new()),
         fleet_usage: std::sync::Mutex::new(None),
         host_status_tick: tokio::sync::watch::channel(0).0,
         lan_connections: std::sync::Mutex::new(None),
@@ -1668,7 +1712,7 @@ async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
     let fence: Value = serde_json::from_str(&fence.into_text()).unwrap();
     assert_eq!(fence["code"], "owner_stream_lagged");
     // The real socket writer accounts for draining; release the artificial pressure.
-    pressure.queued.store(0, Ordering::SeqCst);
+    pressure.unreserve(pressure.queued.load(Ordering::SeqCst));
     let mut replay = false;
     loop {
         let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
@@ -2983,6 +3027,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         ),
         (json!("first-run"), json!(1))
     );
+    assert!(none_yet.get("lastSettledTurnId").is_none(), "{none_yet}");
     host.store
         .append(
             &id,
@@ -3050,6 +3095,8 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         "replayed from the checkpoint: {seqs:?}"
     );
     assert_eq!(caught_up(&done), expected);
+    // r2 is still running: the turn that settled last is the filler before it.
+    assert_eq!(done["lastSettledTurnId"], "f9", "{done}");
     // Resume from that cursor: nothing to replay, same history.
     let cursor = done["cursor"].clone();
     let mut again = connect(&url).await;
@@ -3065,6 +3112,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         }
     };
     assert_eq!(caught_up(&resumed), expected);
+    assert_eq!(resumed["lastSettledTurnId"], "f9", "{resumed}");
 }
 
 #[tokio::test]
@@ -3124,6 +3172,7 @@ async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
                 client_request_id: "large".into(),
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             })],
         )
         .unwrap();
@@ -3406,6 +3455,7 @@ fn live_run_end(store: &LaneAStore, run: &str, cut: Option<&str>) -> Vec<LogLine
                 item,
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             },
         )));
     }
@@ -4676,6 +4726,8 @@ async fn setup_served(
         store_override: std::sync::Mutex::new(None),
         search: Default::default(),
         fleet_snapshot: std::sync::Mutex::new(None),
+        fleet_calls: std::sync::atomic::AtomicUsize::new(0),
+        offload_facts: std::sync::Mutex::new(HashMap::new()),
         fleet_usage: std::sync::Mutex::new(None),
         host_status_tick: tokio::sync::watch::channel(0).0,
         lan_connections: std::sync::Mutex::new(None),
@@ -4690,7 +4742,7 @@ async fn setup_served(
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router_paused(host.clone(), options, pause);
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    tokio::spawn(async move { super::tcp_drain::serve(listener, router).await.unwrap() });
     (dir, host, format!("ws://{addr}/ws"))
 }
 
@@ -5043,6 +5095,41 @@ async fn a_client_that_stops_reading_resumes_instead_of_an_unbounded_queue() {
             break;
         }
     }
+}
+
+/// A write that waits keeps the connection loop from its heartbeat check, so nothing else would notice this client.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_client_that_never_reads_again_loses_its_connection() {
+    let (_dir, host, url) = setup_with_options(WsOptions {
+        ping_interval: Duration::from_millis(500),
+        ..WsOptions::default()
+    })
+    .await;
+    let mut ws = connect_slow_reader(&url).await;
+    subscribe_to_snapshot(&mut ws).await;
+    assert_eq!(host.lines.receiver_count(), 1);
+    let chunk = "y".repeat(4096);
+    let gone = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut offset = 5;
+        // Sending fails once the subscription went with its connection.
+        while host
+            .lines
+            .send(ThreadLive::Text {
+                stream: 1,
+                item_id: ItemId::from("item"),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset,
+                text: chunk.clone(),
+            })
+            .is_ok()
+        {
+            offset += 4096;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    gone.await.expect("the connection is still there");
+    drop(ws);
 }
 
 #[tokio::test]
@@ -6048,8 +6135,13 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         "GOAT_SCRATCH": worktree_scratch,
         "GOAT_WORKTREE_PATH": worktree,
     });
+    let mut run_envs = core.run_envs();
+    for env in &mut run_envs {
+        // Every terminal gets an empty one.
+        env.as_object_mut().unwrap().remove("HC_SOCKET");
+    }
     assert_eq!(
-        core.run_envs(),
+        run_envs,
         vec![
             worktree_env.clone(),
             json!({
@@ -6204,6 +6296,12 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     assert_eq!(err["type"], "error", "{err}");
     assert_eq!(err["code"], "not_available", "{err}");
     assert_eq!(err["subId"], "in", "{err}");
+    assert_eq!(err["message"], "this host has no inbox feed", "{err}");
+    write(&mut ws, json!({"type":"subscribe_phones","subId":"ph"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "ph", "{err}");
+    assert_eq!(err["message"], "this host does not serve phones", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
@@ -6453,6 +6551,7 @@ async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_o
     card_a.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "Run remote migration".into(),
+        request_id: None,
     });
     card_a.needs_you_at = Some("2026-12-06T12:00:00Z".into());
     feed_a.apply(|p| {
@@ -6467,6 +6566,7 @@ async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_o
     card_b.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Handoff,
         summary: "Take over Beta browser".into(),
+        request_id: None,
     });
     card_b.needs_you_at = Some("2026-12-06T13:00:00Z".into());
     feed_b.apply(|p| {
@@ -8318,6 +8418,68 @@ async fn browser_owner_metadata_is_never_forwarded() {
     }
 }
 
+/// #7090: host_status advertises screenRelayCapUpdate and same-connection same-epoch
+/// desktop_screen_attach updates tabs_unavailable in place without detaching live requests.
+#[tokio::test]
+async fn screen_relay_in_place_cap_update_advertised_and_non_destructive() {
+    let (_dir, host, url) = setup().await;
+    *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
+    host.screen_relay.set_environment("env".into());
+    let credential = host.screen_relay.credential_for_host_json().to_owned();
+    let mut desktop = connect(&url).await;
+    write(
+        &mut desktop,
+        json!({"type":"subscribe_host_status","subId":"hs"}),
+    )
+    .await;
+    let status = read_until(&mut desktop, |f| f["type"] == "host_status").await;
+    assert_eq!(status["screenRelay"], true);
+    assert_eq!(status["screenRelayCapUpdate"], true);
+
+    let epoch = "0123456789abcdef0123456789abcdef";
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a1","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a1")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.tabs_available());
+
+    // Same connection + same epoch updates capabilities in place without detaching.
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a2","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts","tabs_unavailable"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a2")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.is_attached());
+    assert!(!host.screen_relay.tabs_available());
+
+    // Recovering clears tabs_unavailable in place.
+    write(
+        &mut desktop,
+        json!({"type":"desktop_screen_attach","reqId":"a3","version":2,"epoch":epoch,"relayCredential":credential,"capabilities":["blocked_browser_hosts"]}),
+    )
+    .await;
+    assert_eq!(
+        read_until(&mut desktop, |f| f["type"] == "command_result"
+            && f["reqId"] == "a3")
+        .await["ok"],
+        true
+    );
+    assert!(host.screen_relay.tabs_available());
+}
+
 /// P3-S relay: desktop_screen_attach is answered from the raw frame, credential first and
 /// then version (a missing credential is not_authorized, never a parse error), and nothing of
 /// the frame is echoed. Replies count only from the attached connection, and a newer attach
@@ -8524,6 +8686,8 @@ fn test_fleet_machine(
             },
             folders_not_responding: Vec::new(),
             availability: None,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: Some(goat2_contracts::FleetMachineWork {
@@ -8965,6 +9129,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
         action: None,
         lines: None,
         holder: None,
+        settings_deep_link: None,
     };
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
@@ -9407,6 +9572,12 @@ fn artifact_update(n: u32) -> goat2_host_ports::api::ArtifactUpdate {
             starred: false,
             version_count: None,
             pinned_count: 0,
+            purpose: None,
+            purpose_source: None,
+            source_kind: None,
+            source_id: None,
+            archived_at_ms: None,
+            last_opened_at_ms: None,
             created_at_ms: u64::from(n),
             updated_at_ms: u64::from(n),
         },
@@ -9449,7 +9620,7 @@ async fn artifacts_feed_bounds_a_stalled_client_and_asks_it_to_resync() {
     );
     // The client reads its queue down: the feed asks it to resync and ends.
     let mut seen = frames(&mut rx);
-    tx.queued.store(0, Ordering::SeqCst);
+    tx.unreserve(tx.queued.load(Ordering::SeqCst));
     tokio::time::timeout(Duration::from_secs(10), feed)
         .await
         .expect("the feed ends after asking for a resync")
@@ -9645,6 +9816,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
                 _ => TabSend::Answered(ScreenTabOutcome::Refused {
                     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::CaptureTimeout,
                     receipt: None,
+                    diagnostic: None,
                 }),
             }
         }
@@ -9857,9 +10029,13 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 }
 
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
+mod browser_tab_list;
 mod fold_settled;
+mod last_settled;
 mod live_view_close_tab;
 mod live_view_remote;
+mod page_budget;
+mod replay_batch;
 mod replay_gap;
 
 /// query_usage with machine or fleet (host status remoteUsageLedger): the answer carries the report naming the
@@ -9994,6 +10170,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str| {
@@ -10017,6 +10194,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10167,6 +10345,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str, reply: &str| {
@@ -10191,6 +10370,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10225,6 +10405,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         },
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
                         run_id: RunId::new(run),
@@ -10454,6 +10635,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                     sender_thread_id: None,
                     creation_source: None,
                     model_override: None,
+                    quoted_message: None,
                 }),
             ],
         )
@@ -10535,6 +10717,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -10558,6 +10741,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     sender_thread_id: None,
                     creation_source: Some(CreationSource::Web),
                     model_override: None,
+                    quoted_message: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("rA"),
@@ -10569,6 +10753,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     run_id: RunId::new("rA"),
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                     item: TurnItem {
                         id: ItemId::new("mA"),
                         thread_id: id.clone(),
@@ -10640,6 +10825,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             sender_thread_id: None,
             creation_source: Some(CreationSource::Web),
             model_override: None,
+            quoted_message: None,
         }),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new("rB"),
@@ -10653,6 +10839,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),
@@ -10751,6 +10938,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),
@@ -10850,4 +11038,550 @@ async fn compact_fleet_tracks_home_without_membership_changes() {
         assert_eq!(delta.get("homeNodeId"), Some(&expected));
         assert!(delta.get("updated").is_none() && delta.get("removed").is_none());
     }
+}
+
+/// Subscriptions waiting for a client that stopped reading each looked at the queue every 10 ms.
+#[tokio::test(start_paused = true)]
+async fn subscriptions_waiting_for_room_sleep_until_the_client_reads() {
+    use futures_util::FutureExt as _;
+    use std::task::{Context, Wake, Waker};
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let (raw_tx, rx) = mpsc::unbounded_channel::<Outgoing>();
+    let tx = Tx::new(raw_tx, 1_000);
+    tx.queued.store(900, Ordering::SeqCst);
+    let subs: Vec<Tx> = (0..30).map(|_| tx.for_subscription()).collect();
+    subs.iter().for_each(Tx::mark_behind);
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut waits: Vec<_> = subs.iter().map(|sub| sub.wait_drained().boxed()).collect();
+    for _ in 0..1_000 {
+        for wait in &mut waits {
+            assert!(wait.poll_unpin(&mut cx).is_pending());
+        }
+        if wakes.0.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "ten idle seconds wake nobody"
+    );
+    // Still over half: not yet.
+    tx.release(300);
+    assert!(
+        waits
+            .iter_mut()
+            .all(|wait| wait.poll_unpin(&mut cx).is_pending())
+    );
+    tx.release(200);
+    assert!(
+        waits
+            .iter_mut()
+            .all(|wait| wait.poll_unpin(&mut cx).is_ready())
+    );
+    assert!(subs.iter().all(|sub| !sub.behind()), "each sends again");
+    // A closed connection ends the wait too.
+    tx.queued.store(900, Ordering::SeqCst);
+    let mut wait = subs[0].wait_drained().boxed();
+    assert!(wait.poll_unpin(&mut cx).is_pending());
+    drop(rx);
+    assert!(wait.poll_unpin(&mut cx).is_ready());
+}
+
+#[test]
+fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
+    struct PageCountingStore {
+        inner: Arc<LaneAStore>,
+        page_cursor: AtomicUsize,
+    }
+    impl ThreadStore for PageCountingStore {
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            created: goat2_contracts::ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, created)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            events: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn card_and_fold(
+            &self,
+            id: &ThreadId,
+        ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
+            self.inner.card_and_fold(id)
+        }
+        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
+            self.inner.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_page_cursor(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+            self.page_cursor.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_page_cursor(id, before, limit)
+        }
+        fn read_page_sized(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
+            self.inner.read_page_sized(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            blob: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
+    let id = ThreadId::new("thr_replay_fast");
+    let created: goat2_contracts::ThreadCreated = serde_json::from_value(json!({
+        "kind": "user",
+        "title": "Replay fast path",
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        },
+        "followUpMode": "steer"
+    }))
+    .unwrap();
+    raw.create(&id, created).unwrap();
+    let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+    raw.append(
+        &id,
+        vec![
+            ev(json!({
+                "type": "input.accepted",
+                "inputId": "in-1",
+                "from": {"kind": "user"},
+                "mode": "followup",
+                "text": "hello",
+                "attachments": [],
+                "clientRequestId": "cr-1",
+                "startsRun": false
+            })),
+            ev(json!({
+                "type": "run.started",
+                "runId": "run-1",
+                "inputIds": ["in-1"],
+                "generation": 1,
+                "engineRef": {"driver": "codex", "id": "c-1"}
+            })),
+            ev(json!({
+                "type": "run.finished",
+                "runId": "run-1",
+                "outcome": "completed"
+            })),
+            ev(json!({
+                "type": "thread.changed",
+                "title": "Updated after checkpoint"
+            })),
+        ],
+    )
+    .unwrap();
+    let (card, fold) = raw.card_and_fold(&id).unwrap();
+    let counting = PageCountingStore {
+        inner: raw.clone(),
+        page_cursor: AtomicUsize::new(0),
+    };
+    let cursor_at_head = ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: card.applied_seq,
+    };
+    let res_head = super::replay::replay_once(
+        &counting,
+        &id,
+        Some(cursor_at_head),
+        None,
+        super::replay::TailBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting.page_cursor.load(Ordering::SeqCst),
+        0,
+        "cursor resume at head must reuse card_fold without disk scan"
+    );
+    assert_eq!(res_head.native.last_settled, fold.last_settled_turn_id);
+    assert_eq!(res_head.native.from, fold.native_agents_from);
+
+    let cursor_before_tail = ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: card.applied_seq - 1,
+    };
+    let res_delta = super::replay::replay_once(
+        &counting,
+        &id,
+        Some(cursor_before_tail),
+        None,
+        super::replay::TailBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting.page_cursor.load(Ordering::SeqCst),
+        0,
+        "cursor resume with delta ending at last must reuse card_fold without disk scan"
+    );
+    assert_eq!(res_delta.lines.len(), 1);
+    assert_eq!(res_delta.native.last_settled, fold.last_settled_turn_id);
+}
+
+#[tokio::test]
+async fn fleet_cache_shares_arc_per_tick_reuses_arc_on_unchanged_tick_and_bypasses_gen_zero() {
+    let (_dir, host, _url) = setup().await;
+    let make = |running: u32| goat2_contracts::FleetSnapshot {
+        machines: vec![test_fleet_machine("node-a", "Node A", running, 0, 10)],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    };
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(1)));
+    let cache = FleetCache::default();
+
+    // gen == 0 bypasses cache so mutations without ticking stay fresh.
+    host.fleet_calls.store(0, Ordering::SeqCst);
+    let g0_a = cache.get(host.as_ref(), 0, false).unwrap().unwrap();
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(2)));
+    let g0_b = cache.get(host.as_ref(), 0, false).unwrap().unwrap();
+    assert_ne!(*g0_a, *g0_b);
+    assert_eq!(host.fleet_calls.load(Ordering::SeqCst), 2);
+
+    // gen == 1 builds once and shares the exact Arc across summary & full subscribers.
+    host.fleet_calls.store(0, Ordering::SeqCst);
+    let s1 = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    let s2 = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s1, &s2));
+    let p1 = cache.get(host.as_ref(), 1, true).unwrap().unwrap();
+    let p2 = cache.get(host.as_ref(), 1, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&p1, &p2));
+    assert_eq!(
+        host.fleet_calls.load(Ordering::SeqCst),
+        1,
+        "multiple fleet/summary subscribers at same status_gen must call host.fleet() once"
+    );
+
+    // gen == 2 with value-identical snapshot advances gen and reuses the exact same Arc.
+    let s3 = cache.get(host.as_ref(), 2, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s1, &s3));
+    let p3 = cache.get(host.as_ref(), 2, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&p1, &p3));
+
+    // gen == 3 with unchanged `base` but changed `offload_target_facts` refreshes `with_plans`
+    // while keeping `base` Arc reused for summary subscribers (Review P1-3).
+    let mut overloaded = test_fleet_machine("node-a", "Node A", 10, 0, 10);
+    if let Some(sample) = overloaded.sample.as_mut() {
+        sample.pressure.level = goat2_contracts::HostPressureLevel::Critical;
+        sample.load_per_core = Some(4.0);
+    }
+    let mut target = test_fleet_machine("node-b", "Node B", 0, 0, 10);
+    if let Some(sample) = target.sample.as_mut() {
+        sample.load_per_core = Some(0.1);
+        sample.disk.available_bytes = 200_u64 * 1_073_741_824;
+    }
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+        machines: vec![overloaded, target],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    }));
+    {
+        let mut facts = host.offload_facts.lock().unwrap();
+        facts.insert(
+            "node-b".into(),
+            goat2_host_service::offload_fleet::OffloadTargetFacts {
+                drain_state: goat2_fleet::admission::DrainState::Active,
+                provider_ready: true,
+            },
+        );
+    }
+    let base_before = cache.get(host.as_ref(), 3, false).unwrap().unwrap();
+    let plan_before = cache.get(host.as_ref(), 3, true).unwrap().unwrap();
+    // Flip node-b to Draining without modifying `fleet_snapshot` (base stays value-identical).
+    {
+        let mut facts = host.offload_facts.lock().unwrap();
+        facts.insert(
+            "node-b".into(),
+            goat2_host_service::offload_fleet::OffloadTargetFacts {
+                drain_state: goat2_fleet::admission::DrainState::Draining,
+                provider_ready: true,
+            },
+        );
+    }
+    let base_after = cache.get(host.as_ref(), 4, false).unwrap().unwrap();
+    let plan_after = cache.get(host.as_ref(), 4, true).unwrap().unwrap();
+    assert!(
+        Arc::ptr_eq(&base_before, &base_after),
+        "unchanged base still reuses Arc for fleet_summary"
+    );
+    assert!(
+        !Arc::ptr_eq(&plan_before, &plan_after),
+        "changed offload_target_facts on unchanged base must refresh with_plans"
+    );
+    assert_ne!(
+        plan_before.machines[0]
+            .sample
+            .as_ref()
+            .and_then(|s| s.offload_plan.as_ref()),
+        plan_after.machines[0]
+            .sample
+            .as_ref()
+            .and_then(|s| s.offload_plan.as_ref()),
+    );
+    // Tick again with no further change: `with_plans` reuses `plan_after` Arc cleanly.
+    let plan_same = cache.get(host.as_ref(), 5, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&plan_after, &plan_same));
+
+    // gen == 6 with changed snapshot updates the Arc; stale gen == 1 call never overwrites gen == 6.
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(5)));
+    let s4 = cache.get(host.as_ref(), 6, false).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&s1, &s4));
+    let _stale = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    let after_stale = cache.get(host.as_ref(), 6, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s4, &after_stale));
+}
+
+#[tokio::test]
+async fn send_child_keys_and_resumed_cards_answer_avoid_redundant_full_store_scans() {
+    struct CountingStore {
+        inner: Arc<LaneAStore>,
+        full_cards: AtomicUsize,
+        by_ids: AtomicUsize,
+        after_none: AtomicUsize,
+    }
+    impl ThreadStore for CountingStore {
+        fn create(
+            &self,
+            id: &ThreadId,
+            c: ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, c)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            e: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, e)
+        }
+        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn cards(&self) -> Vec<ThreadCard> {
+            self.full_cards.fetch_add(1, Ordering::SeqCst);
+            self.inner.cards()
+        }
+        fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+            self.by_ids.fetch_add(1, Ordering::SeqCst);
+            self.inner.cards_by_ids(ids)
+        }
+        fn cards_after(&self, a: Option<&CardCursor>) -> crate::store::CardsAfter {
+            if a.is_none() {
+                self.after_none.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.cards_after(a)
+        }
+        fn subscribe_cards(
+            &self,
+            a: Option<&CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(a)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            b: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, b)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let (_dir, host, _url) = setup().await;
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let tid = ThreadId::from(format!("child-{i}"));
+        let mut c = created();
+        c.title = format!("Child {i}");
+        host.store.create(&tid, c).unwrap();
+        ids.push(tid);
+    }
+    let cursor = host.store.cards_after(None).cursor;
+    let counting = Arc::new(CountingStore {
+        inner: host.store.clone(),
+        full_cards: AtomicUsize::new(0),
+        by_ids: AtomicUsize::new(0),
+        after_none: AtomicUsize::new(0),
+    });
+    *host.store_override.lock().unwrap() = Some(counting.clone());
+    let ws_host: Arc<dyn WsHost> = host.clone();
+
+    // 1. send_child_keys_raw uses targeted cards_by_ids (0 full cards() scans).
+    let (sender, mut rx) = mpsc::unbounded_channel();
+    let tx = Tx::new(sender, 64 << 20).for_subscription();
+    cards_remote::send_child_keys_raw(
+        &ws_host,
+        None,
+        &tx.unbounded(),
+        "sub1",
+        vec![(None, ids[3].clone()), (None, ids[1].clone())],
+    );
+    assert_eq!(counting.full_cards.load(Ordering::SeqCst), 0);
+    assert_eq!(counting.by_ids.load(Ordering::SeqCst), 1);
+    let mut got = Vec::new();
+    while let Ok(out) = rx.try_recv() {
+        let v: Value = serde_json::from_str(&out.into_text()).unwrap();
+        got.push(v["card"]["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(got, vec!["child-1".to_owned(), "child-3".to_owned()]);
+
+    // 2. Repeated resumed cards_answer calls run the cold unread full-store scan at most once.
+    let warmed = AtomicBool::new(false);
+    for attempt in 0..3 {
+        let (sender, _rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let mut client = CardsClient {
+            local_management: true,
+            cursor: Some(cursor.clone()),
+            bots: HashSet::new(),
+            policy: None,
+            pages: None,
+            held: push::HeldCards::default(),
+            local_sent: None,
+            known: None,
+            whole_next: true,
+            pages_due: None,
+        };
+        cards_answer(
+            &ws_host,
+            &tx.unbounded(),
+            &format!("sub-{attempt}"),
+            &mut client,
+            None,
+            Some(&warmed),
+        )
+        .await;
+    }
+    assert!(warmed.load(Ordering::Acquire));
+    assert_eq!(
+        counting.after_none.load(Ordering::SeqCst),
+        1,
+        "cold unread full-store scan must run at most once across repeated resumed reconnects"
+    );
 }

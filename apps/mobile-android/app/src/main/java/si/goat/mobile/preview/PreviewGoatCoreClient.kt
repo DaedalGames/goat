@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.prs.data.PreviewPullRequestCalls
 import si.goat.mobile.features.prs.data.PreviewPullRequestHosts
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
@@ -222,6 +223,9 @@ class PreviewGoatCoreClient private constructor(
                     ?: GoatBotFullFixtures.BOT_NAME
                 previewRoutineService(GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(
                     botName = botName, isMember = botId != null, environmentId = rosterEnvironmentId ?: "env-studio",
+                    avatar = (listOf(_botRoster.value) + previewRosters.values).firstNotNullOfOrNull { roster ->
+                        roster.entries.firstOrNull { it.id == botId }?.avatar
+                    }.orEmpty(),
                 ), settingsSuite, botId)
             }
         }
@@ -308,6 +312,7 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
 
     override suspend fun loadThreadsTerminals() = previewThreadsTerminals(devSurfaceStore, _workspace.value)
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) = devSurfaceStore.closeListedTerminal(terminalId)
 
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
@@ -542,7 +547,7 @@ class PreviewGoatCoreClient private constructor(
         text: String,
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
-    ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments)
+    ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments, quote = currentQuote())
     override suspend fun stopThreadRun(threadId: String): CoreActionResult =
         threadStore.stopThreadRun(threadId)
     override suspend fun updateComposerSelection(

@@ -91,7 +91,7 @@ async fn promoted_child_result_wakes_once_before_wait_is_polled() {
         &parent,
         crate::core::actor::Msg::ChildResult {
             outcome,
-            delivered_in_wait: false
+            only_if_running: false
         }
     ));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -506,6 +506,7 @@ async fn wait_run_end_and_reply_wait_promote_on_human_message_but_ignore_system_
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User, InputMode::Followup), tx)
@@ -910,6 +911,7 @@ async fn promoted_wait_child_survives_parent_run_finish() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User), tx)
@@ -1083,7 +1085,7 @@ async fn wait_child_promotes_to_background_on_human_followup_and_delivers_child_
         &parent,
         crate::core::actor::Msg::ChildResult {
             outcome,
-            delivered_in_wait: false
+            only_if_running: false
         }
     ));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -2129,6 +2131,7 @@ async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2182,6 +2185,7 @@ async fn escalation_admission_rechecks_policy_after_approval_precheck() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2229,6 +2233,7 @@ async fn escalation_consumed_grant_cannot_deliver() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let result = super::super::commands::ask(&host, &recipient, |tx| {
         super::super::actor::Msg::ApprovedInput(
@@ -2268,6 +2273,7 @@ async fn escalation_recovers_when_delivery_precedes_resolution() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     super::super::commands::ask(&host, &recipient, |tx| {
@@ -2514,6 +2520,14 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
     for (path, args) in [
         ("skill.list", json!({"scope":"global"})),
         ("secret.list", json!({})),
+        (
+            "secret.locate_peer_vault",
+            json!({"origin": "https://a.example"}),
+        ),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let result = crate::mcp::control_extended::handle_host(&host, &caller, path, args)
             .await
@@ -2620,6 +2634,7 @@ async fn recipient_rechecks_capabilities_after_precheck() {
         mode: Some(InputMode::Followup),
         client_request_id: "capability-race".into(),
         model_override: None,
+        quoted_message: None,
     };
     let admitted = ask(&host, &recipient.session_thread_id, |tx| {
         Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
@@ -3060,10 +3075,14 @@ async fn escalation_digest_binds_run_recipient_and_message() {
     let sender = host.store().card(&parent).unwrap();
     let mut recipient = host.store().card(&child).unwrap();
     recipient.engine.runtime_mode = RuntimeMode::FullAccess;
-    let tools = BotTools {
+    register_bot_fixture(&host, &parent);
+    let mut bot = host.bots_snapshot().remove(0);
+    bot.tools = Some(BotTools {
         mcp_servers: BotToolAllowlist::Only(vec![]),
         skills: BotToolAllowlist::Only(vec![]),
-    };
+    });
+    // The default access is Off: no external server at all.
+    bot.connectors = Some(goat2_contracts::BotConnectorBindings::default());
     let evaluate = |message: &str| {
         evaluate_message_escalation(
             &sender,
@@ -3072,7 +3091,7 @@ async fn escalation_digest_binds_run_recipient_and_message() {
             message,
             Caps::NO_PERSONAL_CAPABILITIES,
             Caps::PERSONAL_CAPABILITIES,
-            Some(&tools),
+            Some(&bot),
             None,
             false,
             true,
@@ -3093,6 +3112,30 @@ async fn escalation_digest_binds_run_recipient_and_message() {
     assert!(first.escalated_axes.contains(&"runtimeMode".to_owned()));
     assert!(first.escalated_axes.contains(&"personalMemory".to_owned()));
     assert!(first.escalated_axes.contains(&"tools".to_owned()));
+    assert!(first.escalated_axes.contains(&"connectors".to_owned()));
+    // Limits on external servers alone are enough, and a sender without limits exceeds nothing.
+    let verdict = |sender_bot| {
+        evaluate_message_escalation(
+            &sender,
+            &sender,
+            &caller.run_id,
+            "hello",
+            Caps::PERSONAL_CAPABILITIES,
+            Caps::PERSONAL_CAPABILITIES,
+            sender_bot,
+            None,
+            false,
+            false,
+        )
+    };
+    bot.tools = None;
+    assert!(matches!(
+        verdict(Some(&bot)),
+        EscalationVerdict::HardBlock { .. }
+    ));
+    let mut unlimited = bot.clone();
+    unlimited.connectors = None;
+    assert_eq!(verdict(Some(&unlimited)), EscalationVerdict::Allow);
     host.shutdown().await;
 }
 
@@ -3185,6 +3228,12 @@ async fn thread_list_returns_both_threads_and_children_includes_launched_and_fil
         .thread_launch(
             &caller,
             ThreadLaunchArgs {
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
                 capabilities: None,
                 interaction_mode: None,
                 title: "Launched Local Thread".into(),
@@ -3198,6 +3247,7 @@ async fn thread_list_returns_both_threads_and_children_includes_launched_and_fil
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("launch-local-1".into()),
                 bot_work_kind: None,
@@ -3991,6 +4041,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -4017,6 +4068,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -4905,6 +4957,7 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
                 mode: None,
                 client_request_id: "race-send-1".into(),
                 model_override: None,
+                quoted_message: None,
             },
             ceiling.clone(),
             in_tx,
@@ -5066,6 +5119,7 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
                         mode: None,
                         client_request_id: req,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 ),
@@ -5388,6 +5442,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
                 context_records: Vec::new(),
                 mode: crate::core::actor::agent_send_mode(None).unwrap(),
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
@@ -5422,6 +5477,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
                 },
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })),
             LogEvent::RunFinished(RunFinished {
                 run_id: run_id.clone(),

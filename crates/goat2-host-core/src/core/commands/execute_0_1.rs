@@ -537,7 +537,7 @@ pub(super) async fn execute_1(
                         worktree_path,
                         ..
                     }) => Some(std::path::Path::new(worktree_path)),
-                    Some(goat2_contracts::WorkspaceStrategy::Worktree { .. }) => None,
+                    Some(strategy) if strategy.makes_worktree() => None,
                     _ => Some(workspace_root.as_path()),
                 };
                 engine.additional_workspace_roots =
@@ -738,6 +738,7 @@ pub(super) async fn execute_1(
                         mode: None,
                         client_request_id,
                         model_override: None,
+                        quoted_message: None,
                     },
                     None,
                 )

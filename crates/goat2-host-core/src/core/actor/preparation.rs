@@ -75,7 +75,7 @@ impl Actor {
                 crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
             }
             if let Some(notice) = parent_notice {
-                notice.send(&self.host);
+                crate::core::child_preparation::send(notice, &self.host);
             }
         }
         self.maybe_start();
@@ -393,6 +393,7 @@ impl Actor {
                     target_boundary: None,
                     // Its one-reply model goes with it; the send checks it again.
                     model_override: accepted.model_override,
+                    quoted_message: accepted.quoted_message,
                 },
                 Vec::new(),
                 false,
@@ -717,7 +718,7 @@ impl Actor {
         if self.append(events).is_some()
             && let Some(notice) = parent_notice
         {
-            notice.send(&self.host);
+            crate::core::child_preparation::send(notice, &self.host);
         }
     }
 }

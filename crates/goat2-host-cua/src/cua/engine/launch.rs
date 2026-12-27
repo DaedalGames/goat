@@ -266,12 +266,19 @@ impl CuaAppEngine {
             let Inner {
                 bound: bound_map,
                 cell_trackers,
+                foreign,
                 ..
             } = inner;
             let bound = bound_map
                 .get_mut(&key)
                 .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
+            foreign.check(
+                &ctx.thread,
+                bound,
+                "invoke_menu",
+                args.as_object().unwrap_or(&empty),
+            )?;
             let tracker = cell_trackers.entry(tracker_key).or_default();
             tracker.clipboard.observe(self.pasteboard.change_count());
             let path =
@@ -317,9 +324,23 @@ impl CuaAppEngine {
             .await?
         {
             InputDispatch::Envelope(envelope) => envelope,
-            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
-            InputDispatch::Ambiguous { error, .. } => return Err(app_error(&error)),
+            InputDispatch::PassThroughRefusal(refused) => {
+                if Self::refusal_clears_foreground(&refused.value) {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                return Ok(refused);
+            }
+            InputDispatch::Ambiguous { envelope, error } => {
+                if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope)
+                {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                return Err(app_error(&error));
+            }
         };
+        if Self::result_names_sheet(&reply) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();
             let sent = driver_error(&reply, Some("invoke_menu"), None).is_none();
@@ -333,7 +354,12 @@ impl CuaAppEngine {
                 .clipboard
                 .finish_copy(before, after);
         }
-        Ok(input_reply("invoke_menu", &reply, None))
+        let mut out = input_reply("invoke_menu", &reply, None);
+        if let Some(settle) = SettleRequest::from_args("invoke_menu", menu_args) {
+            self.settle_after_input(inner, ctx, &key, settle, &mut out)
+                .await?;
+        }
+        Ok(out)
     }
 
     /// Evaluates the per-session 1x Screen Recording permission guide gate (`DF-703`) and builds

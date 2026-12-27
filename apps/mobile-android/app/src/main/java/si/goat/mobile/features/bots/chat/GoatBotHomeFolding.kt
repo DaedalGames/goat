@@ -32,8 +32,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.RoutedMarkdown
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.Box
 
 /** RN `GoatBotTaskRow.tsx:21-23` long-summary fold thresholds. */
 const val GOAT_BOT_TASK_SUMMARY_LINES: Int = 4
@@ -64,13 +69,10 @@ internal fun GoatBotTaskSummaryFold(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            text = summary,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.foreground,
-            maxLines = if (isLong && !expanded) GOAT_BOT_TASK_SUMMARY_LINES else Int.MAX_VALUE,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val foldedHeight = with(LocalDensity.current) { (MaterialTheme.typography.bodyMedium.lineHeight * GOAT_BOT_TASK_SUMMARY_LINES).toDp() }
+        Box(if (isLong && !expanded) Modifier.heightIn(max = foldedHeight).clipToBounds() else Modifier) {
+            RoutedMarkdown(summary, environmentId = null)
+        }
         if (isLong) {
             Row(
                 modifier = Modifier
@@ -155,9 +157,10 @@ internal fun GoatBotTaskChildWorkDetails(
                     }
                 }
             }
+            val copy = threadCopy()
             val activityLines = task.activityPreview.mapNotNull { item ->
                 when (item) {
-                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel()
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel(copy)
                     is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
                 }
             }

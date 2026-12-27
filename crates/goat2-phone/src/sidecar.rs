@@ -19,6 +19,7 @@ use std::time::Duration;
 use goat2_engine_api::owned_groups::{OwnedGroup, register_child};
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
+use goat2_engine_api::vault_fence::HostFolder;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -33,17 +34,25 @@ use crate::provision::{
     provision_sidecar,
 };
 
+mod apps;
 mod control_rpc;
 mod envelope;
+#[cfg(all(test, unix))]
+#[path = "sidecar_exit_tests.rs"]
+mod exit_tests;
+mod exit_warning;
 mod ios_handle;
 mod lifecycle;
+mod observe;
 mod secret_fill;
 pub(crate) mod uds;
 pub mod winpipe;
+pub(crate) use control_rpc::refused_by_stored_stop;
 pub use envelope::{UdsError, UdsRequest, UdsResponse};
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
 use lifecycle::{graceful_shutdown_child, kill_child_tree_now, spawn_stderr_drain};
+pub use observe::ObserveOptions;
 pub(crate) use secret_fill::scrub_receipt_secret;
 pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 pub use winpipe::{
@@ -188,7 +197,8 @@ struct SpawnedSidecar {
     /// Guard arguments it was started with ([PhoneGuardToggles::serve_args]).
     serve_args: Vec<&'static str>,
     socket_path: PathBuf,
-    owned_socket_dir: Option<PathBuf>,
+    /// Held for as long as the sidecar runs.
+    _owned_socket_dir: Option<HostFolder>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
     /// Records the sidecar's process group in `host.json` while it runs on Unix (A9).
     _group: Option<OwnedGroup>,
@@ -251,6 +261,7 @@ pub struct SidecarTransport {
     daemon_generation: AtomicU64,
     peer: StdMutex<PeerState>,
     stderr_ring: StderrRingBuffer,
+    exit_warning: exit_warning::ExitWarning,
 }
 
 impl std::fmt::Debug for SidecarTransport {
@@ -274,12 +285,12 @@ impl Drop for SidecarTransport {
             }
             kill_child_tree_now(&mut s.child, &s.tree);
             let _ = s.child.try_wait();
-            cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
+            cleanup_owned_socket(&s.socket_path);
         }
     }
 }
 
-fn cleanup_owned_socket(socket_path: &Path, owned_dir: Option<&Path>) {
+fn cleanup_owned_socket(socket_path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(socket_path)
         && !meta.file_type().is_symlink()
     {
@@ -293,9 +304,6 @@ fn cleanup_owned_socket(socket_path: &Path, owned_dir: Option<&Path>) {
     {
         let _ = std::fs::remove_file(&lock_path);
     }
-    if let Some(dir) = owned_dir {
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }
 
 impl SidecarTransport {
@@ -307,6 +315,7 @@ impl SidecarTransport {
             daemon_generation: AtomicU64::new(1),
             peer: StdMutex::default(),
             stderr_ring: StderrRingBuffer::new(),
+            exit_warning: Default::default(),
         }
     }
 
@@ -323,6 +332,11 @@ impl SidecarTransport {
 
     fn peer_state(&self) -> std::sync::MutexGuard<'_, PeerState> {
         self.peer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Advances whenever the daemon behind the socket stops, restarts or changes.
+    pub(crate) fn daemon_generation(&self) -> u64 {
+        self.daemon_generation.load(Ordering::SeqCst)
     }
 
     fn bump_daemon_generation(&self) {
@@ -405,7 +419,7 @@ impl SidecarTransport {
         if let Some(drain) = s.stderr_drain.take() {
             drain.abort();
         }
-        cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
+        cleanup_owned_socket(&s.socket_path);
     }
 
     fn alloc_id(&self) -> u64 {
@@ -431,6 +445,9 @@ impl SidecarTransport {
                     return Ok(existing.socket_path.clone());
                 }
                 status => {
+                    if let Ok(Some(exit)) = status {
+                        self.exit_warning.note(exit);
+                    }
                     self.bump_daemon_generation();
                     if let Some(mut dead) = guard.take() {
                         if matches!(status, Ok(None)) {
@@ -441,7 +458,7 @@ impl SidecarTransport {
                             drain.abort();
                         }
                         dead.tree.close();
-                        cleanup_owned_socket(&dead.socket_path, dead.owned_socket_dir.as_deref());
+                        cleanup_owned_socket(&dead.socket_path);
                     }
                 }
             }
@@ -478,7 +495,7 @@ impl SidecarTransport {
             (explicit.clone(), None)
         } else {
             let dir = make_uid_scoped_socket_dir()?;
-            let sock = dir.join(SIDECAR_SOCKET_FILE);
+            let sock = dir.path().join(SIDECAR_SOCKET_FILE);
             (sock, Some(dir))
         };
 
@@ -511,7 +528,7 @@ impl SidecarTransport {
         self.stderr_ring.clear();
         let (mut child, tree) = ProcessTree::spawn(&mut cmd, |cmd| spawn_locked(|| cmd.spawn()))
             .map_err(|err| {
-                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                cleanup_owned_socket(&socket_path);
                 crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
                     .into_phone_error()
             })?;
@@ -541,7 +558,7 @@ impl SidecarTransport {
                 {
                     drain.abort();
                 }
-                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                cleanup_owned_socket(&socket_path);
                 return Err(crate::sidecar_failure::SidecarFailure::new(
                     crate::sidecar_failure::SidecarFailureKind::Launch,
                     "owned_group_unrecorded",
@@ -576,7 +593,7 @@ impl SidecarTransport {
                     "agent-iphone sidecar exited before ready"
                 );
             }
-            cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+            cleanup_owned_socket(&socket_path);
             return Err(err);
         }
 
@@ -586,7 +603,7 @@ impl SidecarTransport {
             tree,
             serve_args,
             socket_path: socket_path.clone(),
-            owned_socket_dir,
+            _owned_socket_dir: owned_socket_dir,
             stderr_drain,
             _group: group,
         });
@@ -869,29 +886,6 @@ impl SidecarTransport {
         let receipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))?;
         Ok((receipt, peer_id))
-    }
-
-    pub async fn observe_with_image(
-        &self,
-        target: &CommandTarget,
-        include_image: bool,
-    ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
-        if include_image && let Some(map) = params.as_object_mut() {
-            map.insert("includeImage".to_owned(), Value::Bool(true));
-            map.insert("includeScreenshot".to_owned(), Value::Bool(true));
-        }
-        let timeout = observe_request_timeout(self.config.request_timeout);
-        let (resp, _) = self
-            .call_raw_bound_with_timeout("observe", params, None, timeout)
-            .await?;
-        let val = if resp.ok {
-            resp.result.unwrap_or(Value::Null)
-        } else {
-            return Err(map_observe_uds_error(resp.error));
-        };
-        serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
     }
 
     pub async fn act(

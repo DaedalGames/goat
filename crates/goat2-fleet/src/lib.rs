@@ -13,6 +13,7 @@ pub mod label;
 pub mod linux_pressure;
 pub mod memory;
 pub mod naming;
+pub mod overload_alert;
 pub mod placement;
 pub mod probe;
 pub mod usage;
@@ -143,6 +144,8 @@ pub fn host_sample(
         folders_not_responding: Vec::new(),
         // Filled by the host from its own availability log (availability.rs).
         availability: None,
+        top_agents: Vec::new(),
+        offload_plan: None,
     })
 }
 

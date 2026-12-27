@@ -78,6 +78,12 @@ export interface DraftPersistence {
    * that changed nothing claims nothing (P15: it must not delete a draft another window typed). True when there was one.
    */
   supersede(key: string, changed: boolean): boolean;
+  /** This key's spilled draft is being read back: what the store holds for it says nothing yet. */
+  loading(key: string): boolean;
+  /** Storage names a spilled draft for this key that could not be read back. A later page may still read it. */
+  unread(key: string): boolean;
+  /** Runs `run` once this key's draft is read back or cannot be (at once when nothing is loading); returns a cancel. */
+  whenLoaded(key: string, run: () => void): () => void;
   /** Forgets every pending write and what storage holds (tests: a new page). */
   reset(): void;
 }
@@ -176,6 +182,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let blobs: Promise<DraftBlobStore | null> | null = null;
   /** Spilled references in storage whose draft was not read back yet. */
   const pending = new Map<string, SpillRef>();
+  /** What waits for a draft to be read back, in order. */
+  let loadWaiters: Array<{ readonly key: string; readonly run: () => void }> = [];
   /** Drafts this page changed since storage last held its version of them (P15: its own, never taken from others). */
   const unsaved = new Set<string>();
   /** Per key, the newest entry a committed blob holds exactly, and that blob. */
@@ -394,11 +402,14 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     const before = written;
     const newest = Object.entries(drafts).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     const isBig = (entry: ComposerDraftEntry) => metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
+    // An older version never stands in for a draft addressed to another bot since: its text would go to the wrong one.
+    const canStandIn = (kept: ComposerDraftEntry | null | undefined, entry: ComposerDraftEntry) =>
+      kept === entry || (isBig(entry) && kept?.botTarget?.botId === entry.botTarget?.botId);
     const refs = new Map<string, Written>();
     for (const [key, value] of attempted) if (value.ref !== null) refs.set(key, value);
     for (const [key, entry] of Object.entries(drafts)) {
       const kept = trustedCommitted(key);
-      if (refs.has(key) || key === newest?.[0] || kept === undefined || (kept.entry !== entry && !isBig(entry))) continue;
+      if (refs.has(key) || key === newest?.[0] || kept === undefined || !canStandIn(kept.entry, entry)) continue;
       refs.set(key, refWritten(kept.ref));
     }
     const tries: Array<ReadonlyMap<string, Written>> = [];
@@ -406,9 +417,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       const [key, entry] = newest;
       tries.push(new Map(refs).set(key, inlineWritten(entry)));
       const kept = trustedCommitted(key);
-      if (kept !== undefined && (kept.entry === entry || isBig(entry))) tries.push(new Map(refs).set(key, refWritten(kept.ref)));
+      if (kept !== undefined && canStandIn(kept.entry, entry)) tries.push(new Map(refs).set(key, refWritten(kept.ref)));
       if (entry.largePastes.length > 0 && entry.text.length > 0) {
-        const stripped = JSON.stringify({ text: entry.text, largePastes: [], updatedAt: entry.updatedAt });
+        const stripped = JSON.stringify({ text: entry.text, largePastes: [], ...(entry.botTarget ? { botTarget: entry.botTarget } : {}), ...(entry.quotedMessage ? { quotedMessage: entry.quotedMessage } : {}), updatedAt: entry.updatedAt });
         tries.push(new Map(refs).set(key, { fragment: stripped, updatedAt: entry.updatedAt, ref: null }));
       }
     }
@@ -664,6 +675,11 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     return true;
   }
 
+  /** Until its waiters ran, so nobody reads the draft between its arrival and what waits to join it. */
+  function loading(key: string): boolean {
+    return hydrating && (pending.has(key) || loadWaiters.some((waiter) => waiter.key === key));
+  }
+
   /** Reads the pending references back; one already running reads again once it is done. */
   function requestHydrate(): void {
     if (hydrating) {
@@ -675,9 +691,14 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     void hydrateSpilled(started).finally(() => {
       if (started !== generation) return;
       hydrating = false;
-      if (!hydrateAgain) return;
-      hydrateAgain = false;
-      requestHydrate();
+      if (hydrateAgain) {
+        hydrateAgain = false;
+        requestHydrate();
+        return;
+      }
+      const waiters = loadWaiters;
+      loadWaiters = [];
+      for (const waiter of waiters) waiter.run();
     });
   }
 
@@ -781,6 +802,17 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (changed || had) unsaved.add(key);
       return had;
     },
+    loading,
+    unread: (key) => pending.has(key) && !loading(key),
+    whenLoaded(key, run) {
+      if (!loading(key)) {
+        run();
+        return () => {};
+      }
+      const waiter = { key, run };
+      loadWaiters.push(waiter);
+      return () => { loadWaiters = loadWaiters.filter((other) => other !== waiter); };
+    },
     reset() {
       cancelScheduled();
       generation += 1;
@@ -789,6 +821,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       storedComplete = false;
       hydrating = false;
       hydrateAgain = false;
+      loadWaiters = [];
       pending.clear();
       unsaved.clear();
       committed.clear();

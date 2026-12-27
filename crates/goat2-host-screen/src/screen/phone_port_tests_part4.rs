@@ -128,6 +128,7 @@ async fn and14_dense_observe_elements_fit_the_cell_return_limit() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let default_return = AppLimits::default().return_bytes;
 
@@ -234,7 +235,7 @@ impl PhoneEngine for ShotEngine {
                 };
                 let clear = goat2_phone::CurtainSnapshot {
                     active: false,
-                    epoch: 0,
+                    epoch: goat2_phone::CurtainEpoch::default(),
                 };
                 super::observe_image::attach_observe_image(
                     &mut reply,
@@ -355,7 +356,7 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 0,
+        epoch: goat2_phone::CurtainEpoch::default(),
     };
     let reply_with = |locked: bool, secure_element: bool| PhoneReply {
         value: json!({
@@ -415,7 +416,10 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
             false,
             CurtainSnapshot {
                 active: true,
-                epoch: 1,
+                epoch: goat2_phone::CurtainEpoch {
+                    device_epoch: 1,
+                    ..Default::default()
+                },
             },
         ),
     ] {
@@ -437,6 +441,8 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
 async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_confirmed() {
     let driver = Arc::new(goat2_phone::MockPhoneDriver::new("sim-tap"));
     driver.set_locked(false);
+    // Input is refused until an observation names the app on the screen.
+    driver.set_foreground_bundle(Some("com.example.notes".to_owned()));
     let adapter = Arc::new(Goat2PhoneAdapter::with_mock(Arc::clone(&driver)));
     let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
         Arc::clone(&adapter),
@@ -451,6 +457,7 @@ async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_con
         r#"
             const phone = await screen.phone('sim-tap');
             await phone.claimControl();
+            await phone.observe();
             const tap = await phone.tap({ x: 120, y: 240 });
             return { verdict: tap.verdict, screenVerified: tap.screenVerified };
         "#,
@@ -544,6 +551,7 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(
@@ -625,6 +633,7 @@ async fn open_app_launch_rejected_surfaces_allowlisted_apple_domain_and_code_wit
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(

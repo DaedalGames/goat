@@ -476,9 +476,8 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
             onOpen: { _ in }
         )
         await signedInVM.load()
-        XCTAssertTrue(signedInVM.showsSubscriptionCard)
+        XCTAssertTrue(signedInVM.showsRelayCard)
         XCTAssertEqual(signedInVM.subscriptionPlanLabel, "Ultra")
-        XCTAssertEqual(signedInVM.subscriptionBillingStatus, "Active")
         XCTAssertTrue(signedInVM.isMeshBound)
         XCTAssertEqual(signedInVM.activeRunsCount, 2)
 
@@ -514,7 +513,8 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
             "Features/Settings/ProviderAccounts/SettingsProviderAccountsPage.swift",
             "Features/Settings/ProviderAccounts/SettingsProviderAccountAuthView.swift",
             "Features/Settings/ProviderAccounts/SettingsProviderHomeControls.swift",
-            "Features/Settings/ProviderAccounts/SettingsClaudeAccountControls.swift",
+            "Features/Settings/ProviderAccounts/SettingsProviderAccountControls.swift",
+            "Features/Settings/ProviderAccounts/SettingsProviderAccountHeader.swift",
             "Features/Media/Studio/MediaStudioMaskCanvas.swift",
             "Features/Media/Studio/MediaStudioScreen.swift",
             "Features/Media/Studio/MediaStudioPromptCapsule.swift",

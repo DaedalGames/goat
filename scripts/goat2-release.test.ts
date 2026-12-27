@@ -23,6 +23,7 @@ import {
   type ReleaseCutInput,
   type ReleaseGatePorts,
 } from "./goat2-release.ts";
+import type { VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
@@ -65,6 +66,23 @@ function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
       return { ok: true };
     },
     listPublishedReleases: async () => defaultReleases,
+    verifyPromotedNightly: async (tag): Promise<VerifiedPromotedNightly> => ({
+      tagName: tag,
+      baseVersion: "0.1.0",
+      shortSha: SHORT_SHA,
+      commit: TARGET_SHA,
+      manifestName: `goat2-release-manifest-nightly-0.1.0-nightly.20261203.1-${SHORT_SHA}.json`,
+      release: {
+        id: 1,
+        tagName: tag,
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+        draft: false,
+        prerelease: true,
+        assets: [],
+      },
+      verifiedAssetDigests: new Map(),
+      files: new Map(),
+    }),
     listExistingTags: async () => ["goat2-v0.1.0-nightly.20261203.1"],
     getRepoVariable: async () => null,
     countOpenReleaseBlockers: async () => 0,
@@ -243,13 +261,13 @@ NodeTest.test("validateReleaseGates refuses missing or incomplete CI runs", asyn
       REQUIRED_CI_JOBS.map((name) => ({
         name,
         status: "completed",
-        conclusion: name === "Mobile" ? "failure" : "success",
+        conclusion: name === "Web browser" ? "failure" : "success",
       })),
   });
   await NodeAssert.rejects(
     () =>
       validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, failedJob.ports),
-    /missing passing required job\(s\): Mobile/,
+    /missing passing required job\(s\): Web browser/,
   );
 
   const missingJob = makePassingPorts({
@@ -344,6 +362,29 @@ NodeTest.test("validateReleaseGates and planReleaseCut enforce all stable promot
   await NodeAssert.rejects(
     () => planReleaseCut(makeInput({ channel: "stable", version: "0.2.0" }), mismatchedBase.ports),
     /does not match promoted nightly base version "0.1.0"/,
+  );
+
+  const unverifiedAutoNightly = makePassingPorts({ verifyPromotedNightly: undefined });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), unverifiedAutoNightly.ports),
+    /requires a release verifier that checks the Nightly manifest and signed SHA256SUMS/,
+  );
+
+  const mismatchedVerifiedNightly = makePassingPorts({
+    verifyPromotedNightly: async (tag) => ({
+      tagName: tag,
+      baseVersion: "0.1.0",
+      shortSha: SHORT_SHA,
+      commit: "f".repeat(40),
+      manifestName: "fixture.json",
+      release: {} as VerifiedPromotedNightly["release"],
+      verifiedAssetDigests: new Map(),
+      files: new Map(),
+    }),
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), mismatchedVerifiedNightly.ports),
+    /binds to .* expected Stable commit/,
   );
 });
 
@@ -568,7 +609,7 @@ NodeTest.test("runReleaseCut promotes a published nightly tag end-to-end with ga
   ]);
   const result = await runReleaseCut(input, happy.ports);
 
-  NodeAssert.deepEqual(resolvedRefs, [SHORT_SHA]);
+  NodeAssert.deepEqual(resolvedRefs, [TARGET_SHA]);
   NodeAssert.equal(result.pushed, true);
   NodeAssert.equal(result.plan.sha, TARGET_SHA);
   NodeAssert.equal(result.plan.shortSha, SHORT_SHA);
@@ -721,7 +762,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;

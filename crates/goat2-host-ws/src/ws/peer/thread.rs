@@ -179,7 +179,7 @@ pub(super) async fn thread_peer_connection(
                         Ok(ClientFrame::ResyncItem { sub_id, item_id }) => {
                             if let Some(sender) = subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _ = sender.send(item_id); }
                         }
-                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor }) => {
+                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor, max_bytes }) => {
                             if limit == 0 || limit > 500 {
                                 error(&tx, None, Some(req_id), "bad_frame", "limit must be between 1 and 500");
                                 continue;
@@ -196,12 +196,13 @@ pub(super) async fn thread_peer_connection(
                             let store = app.host.store();
                             let page_tx = tx.clone();
                             pages.spawn(async move {
-                                let id = thread_id.clone();
-                                let result = tokio::task::spawn_blocking(move || crate::ws::local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)).await;
+                                let ask = crate::ws::page_budget::PageRequest { before, limit, max_bytes, include_inherited, inherited_cursor };
+                                let answer_id = req_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::page_budget::page_answer(store.as_ref(), answer_id, thread_id, &ask)).await;
                                 match result {
-                                    Ok(Ok((lines, has_more, inherited_history))) => {
+                                    Ok(Ok(page)) => {
                                         let room = page_tx.has_burst_room();
-                                        send(&page_tx, HostFrame::Page { machine: None, req_id, thread_id, lines, has_more, inherited_history });
+                                        send(&page_tx, page);
                                         if room { page_tx.burst_done(); }
                                     }
                                     Ok(Err(e)) => error(&page_tx, None, Some(req_id), "store_error", e),
@@ -226,12 +227,12 @@ pub(super) async fn thread_peer_connection(
                             let store = app.host.store();
                             let backfill_tx = tx.clone();
                             pages.spawn(async move {
-                                let id = thread_id.clone();
-                                let result = tokio::task::spawn_blocking(move || crate::ws::replay_gap::local_history_backfill(store.as_ref(), &id, from_seq, before_seq, limit, max_bytes)).await;
+                                let answer_id = req_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::page_budget::backfill_answer(store.as_ref(), answer_id, thread_id, from_seq..before_seq, limit, max_bytes)).await;
                                 match result {
-                                    Ok(Ok((lines, has_more, next_before_seq))) => {
+                                    Ok(Ok(slice)) => {
                                         let room = backfill_tx.has_burst_room();
-                                        send(&backfill_tx, HostFrame::HistoryBackfill { machine: None, req_id, thread_id, lines, has_more, next_before_seq });
+                                        send(&backfill_tx, slice);
                                         if room { backfill_tx.burst_done(); }
                                     }
                                     Ok(Err(e)) => error(&backfill_tx, None, Some(req_id), "store_error", e),
@@ -288,6 +289,21 @@ pub(super) async fn thread_peer_connection(
                                 }
                             });
                         }
+                        Ok(frame @ (ClientFrame::SubscribeCards { .. } | ClientFrame::MarkGroupRead { .. })) => {
+                            while pages.try_join_next().is_some() {}
+                            if pages.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, None, None, "busy", "too many reads on this stream");
+                                continue;
+                            }
+                            let may = |capability| app.access.peer_may(&peer.node_id, capability);
+                            pages.spawn(crate::ws::project_pages_rollups::serve_peer(
+                                app.host.clone(),
+                                tx.clone(),
+                                frame,
+                                may(PeerCapability::ReadCards),
+                                may(PeerCapability::ControlThreads),
+                            ));
+                        }
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -299,8 +315,7 @@ pub(super) async fn thread_peer_connection(
                 let Some(out) = out else { break };
                 let len = out.len();
                 if out.retired() {
-                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    tx.release(len);
                     continue;
                 }
                 let text = out.into_text();
@@ -327,8 +342,7 @@ pub(super) async fn thread_peer_connection(
                         result = &mut write => break Some(result),
                     }
                 };
-                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                tx.release(len);
                 if !matches!(sent, Some(Ok(()))) { break; }
                 // A finished write proves the peer is still reading: under a steady stream the biased select
                 // can starve the ping timer, so a busy, healthy view must not time out for lack of pongs.
@@ -386,14 +400,24 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                         {
                             error(&tx, Some(sub_id), None, "bad_frame", "too many card subscriptions on this stream");
                         }
-                        Ok(ClientFrame::SubscribeCards { sub_id, after, .. }) => {
+                        Ok(ClientFrame::SubscribeCards { sub_id, after, options, .. }) => {
+                            // its own drop flag: the cards feed must not clear the one that tells rows were dropped
+                            let rows = options
+                                .filter(|o| o.group_rollups)
+                                .map(|_| crate::ws::project_pages_rollups::peer_rows(app.host.clone(), tx.for_subscription(), sub_id.clone()));
                             tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, sub = %sub_id, "peer subscribed to cards");
                             // The old subscription's task stops and its queued frames are skipped.
                             subs.remove(&sub_id);
                             let (host, sub_tx, id) = (app.host.clone(), tx.for_subscription(), sub_id.clone());
                             let live = sub_tx.live.clone();
                             // includeRemote is forced off: a peer gets this host's own cards only
-                            let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None, None).await });
+                            let handle = tokio::spawn(async move {
+                                let cards = cards(host, sub_tx, id, after, None, None);
+                                match rows {
+                                    Some(rows) => { tokio::join!(cards, rows); }
+                                    None => cards.await,
+                                }
+                            });
                             subs.insert(sub_id, crate::ws::Sub::new(handle, None, live));
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
@@ -417,13 +441,11 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                 let len = out.len();
                 // An ended subscription's frame is not written.
                 if out.retired() {
-                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    tx.release(len);
                     continue;
                 }
                 let sent = sink.send(Message::Text(out.into_text().into())).await;
-                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                tx.release(len);
                 if sent.is_err() {
                     break;
                 }

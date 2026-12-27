@@ -247,6 +247,7 @@ fn shot_of(v: &Value) -> target_points::ScreenshotBasis {
         capture_id: opt_str(v.get("captureId")),
         point_basis: opt_str(v.get("pointBasis")),
         point_basis_missing: opt_str(v.get("pointBasisMissing")),
+        delivered: None,
     }
 }
 fn shot_json(b: &target_points::ScreenshotBasis) -> Value {
@@ -985,6 +986,7 @@ fn run(fun: &str, a: &[Value]) -> Value {
             let placed = a[0].as_object().map(|p| FramePlaced {
                 frame: rect(&p["frame"]).expect("frame"),
                 window: p.get("window").and_then(rect),
+                sheet: None,
             });
             match frames::aim_of(placed, rect(&a[1])) {
                 Some(ComputerUseOverlayPoint { fx, fy }) => json!({"fx": fx, "fy": fy}),

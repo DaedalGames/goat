@@ -118,17 +118,16 @@ describe("WorkerPanel", () => {
     expect(host.querySelectorAll('div[role="button"], svg[role="button"]')).toHaveLength(0);
     const backBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Back to Overview"]');
     const openBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Open in Threads");
-    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]');
     expect(backBtn?.type).toBe("button");
     expect(openBtn?.type).toBe("button");
-    expect(closeBtn?.type).toBe("button");
+    // One way back: the header carries no second button for the same action.
+    expect(host.querySelectorAll(".bh-worker-header button")).toHaveLength(2);
 
     act(() => {
       backBtn!.click();
       openBtn!.click();
-      closeBtn!.click();
     });
-    expect(onBack).toHaveBeenCalledTimes(2);
+    expect(onBack).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledTimes(1);
 
     // Live 1s elapsed tick while running: starts at 10s -> advances to 15s -> 1m 10s.
@@ -155,7 +154,7 @@ describe("WorkerPanel", () => {
         subId: cardsSub.subId,
         card: idleCard,
       });
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
     expect(meta?.textContent).toBe("Done · gpt-6.1-sol");
     expect(vi.getTimerCount()).toBe(0);
@@ -198,11 +197,11 @@ function setup() {
   return { transport, client, cardsSub, threadSub };
 }
 
-// HostClient wakes listeners on a timer; these tests run on fake timers.
+// HostClient wakes listeners on a timer (CARD_PUBLISH_MS = 150ms); these tests run on fake timers.
 function deliver(send: () => void) {
   act(() => {
     send();
-    vi.advanceTimersByTime(50);
+    vi.advanceTimersByTime(200);
   });
 }
 
@@ -391,7 +390,7 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: A refused");
   });
 
-  it("localizes header Back to Overview and Close thread aria-labels in Korean", async () => {
+  it("localizes the header Back to Overview aria-label in Korean", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     const transport = new TestTransport();
@@ -409,7 +408,6 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
 
     expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
-    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekCloseThread"]}"]`)).not.toBeNull();
   });
 
   it("collapses tool batches by default, expands on click, and humanizes goat-direct.goat_call and /bin/zsh -lc steps", () => {
@@ -563,6 +561,7 @@ it("starts a general task immediately and leaves coding and unknown kinds on Wor
   const { transport, client, cardsSub } = setup();
   const card = makeWorkerCard("task", { botWorkKind: "general", activeRunId: "retry", latestAnswerExcerpt: "Old answer" });
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, "task");
   expect(host.textContent).toContain("Task started");
   expect(host.textContent).toContain("Getting ready");
@@ -581,6 +580,7 @@ it("sends general task actions to the scoped machine and shows a refusal", async
   const card = makeWorkerCard("t-same", { botWorkKind: "general", machine });
   vi.spyOn(client, "remoteThreadCommands").mockReturnValue(true);
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, threadKey(card.id, machine));
   const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q", ok: false });
   for (const [label, type] of [["Pin", "pin_thread"], ["Mark done", "settle_thread"], ["Stop", "stop_thread"]]) {
@@ -594,6 +594,7 @@ it("does not turn a retained excerpt into a deliverable after an empty retry", (
   const { transport, client, cardsSub } = setup();
   const card = makeWorkerCard("retry", { botWorkKind: "general", status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Previous attempt" });
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, card.id);
   expect(host.textContent).not.toContain("Previous attempt");
   expect(host.querySelector(".gw-result")).toBeNull();

@@ -175,7 +175,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(composerRoot.hasAttribute("data-composer-layout")).toBe(false);
     expect(surface.hasAttribute("data-composer-layout")).toBe(false);
     expect(host.querySelector("[data-chat-composer-layout-grid]")).toBeNull();
-    expect(surface.className).toContain("rounded-[14px]");
+    expect(surface.className).toContain("rounded-[max(0px,calc(var(--radius-composer)-1px))]");
     expect(body.parentElement).toBe(surface);
     expect(footer.parentElement).toBe(surface);
     // Row 1 body precedes Row 2 footer in DOM order
@@ -618,6 +618,8 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     const pi = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "pi" });
     expect(pi.triggerText).toBe("Auto-accept edits");
     expect(pi.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Full access"]);
+    const omo = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "omo" });
+    expect(omo.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Auto", "Full access"]);
 
     // cursorCloud in "full-access" -> only Full access
     const cursorCloud = renderModeDropdown({

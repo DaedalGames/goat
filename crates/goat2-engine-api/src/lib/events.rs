@@ -167,6 +167,8 @@ pub enum EngineEvent {
     /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
     /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
     /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    /// An `assistant_message` comes here only when the engine already knows that it is commentary or
+    /// a partial answer (Codex): it shows no row, and a bot thread leaves its live text out.
     ItemStarted {
         turn_id: String,
         item: Box<TurnItem>,
@@ -280,6 +282,10 @@ pub enum EngineEvent {
     ProviderUsageRouted {
         usage: goat2_contracts::ProviderUsageSnapshot,
     },
+    /// What a provider error said about the account behind this session: status, a known code and a
+    /// reset, never provider text. Session-level, sent beside [Self::UsageLimited] and for refused,
+    /// revoked or unpaid accounts. The host keeps the account's health from it.
+    AccountSignal { signal: crate::AccountSignal },
     /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
     /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
     SubagentUpdate {
@@ -395,6 +401,11 @@ pub enum EngineError {
         reason: RefusalReason,
         message: String,
     },
+    /// The answer could not satisfy the required output schema
+    /// ([crate::SCHEMA_ENFORCEMENT_FAILED]). The driver already used its retries
+    /// ([crate::retry_schema_failures]), so callers do not add their own. Fixed, value-free text.
+    #[error("the answer did not match its schema: {message}")]
+    SchemaEnforcement { message: String },
 }
 
 /// Why a provider refused a request for good ([EngineError::Refused]).

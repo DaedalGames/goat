@@ -22,6 +22,11 @@ struct ThreadRemoteReportsCardView: View {
     }
 }
 
+/// What the chevron of a report card does, for VoiceOver.
+private func reportToggleLabel(_ isExpanded: Bool, _ locale: Locale) -> String {
+    isExpanded ? GoatL10n.sourceText("Hide report", locale: locale) : GoatL10n.sourceText("Show report", locale: locale)
+}
+
 private struct ThreadSingleRemoteReportCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -33,10 +38,6 @@ private struct ThreadSingleRemoteReportCard: View {
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
-
-    private var isKo: Bool {
-        GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
     }
 
     private func resolveTarget() -> ThreadDeliveryResolvedTarget? {
@@ -122,7 +123,7 @@ private struct ThreadSingleRemoteReportCard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Open \(title)", locale: effectiveLocale))
                 } else {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
@@ -159,7 +160,7 @@ private struct ThreadSingleRemoteReportCard: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? (isKo ? "리포트 접기" : "Hide report") : (isKo ? "리포트 펼치기" : "Show report"))
+                .accessibilityLabel(reportToggleLabel(isExpanded, effectiveLocale))
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
@@ -204,7 +205,7 @@ private struct ThreadSingleRemoteReportCard: View {
                         if canOpenSourceThread {
                             Button { openSourceThread(target) } label: {
                                 HStack(spacing: 4) {
-                                    Text(isKo ? "스레드 열기" : "Open thread")
+                                    Text(GoatL10n.sourceText("Open thread", locale: effectiveLocale))
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(palette.foreground.color)
                                     Image(systemName: "arrow.up.right")
@@ -252,7 +253,7 @@ enum ThreadChildWakeOutcome: Equatable {
         case .completed: MobileFeatureL10n.string(.remoteReportCompleted, locale: locale)
         case .failed: MobileFeatureL10n.string(.remoteReportFailed, locale: locale)
         case .needsInput: MobileFeatureL10n.string(.remoteReportNeedsInput, locale: locale)
-        case .stopped: GoatSupportedLocale.resolve(from: locale) == .ko ? "중지됨" : "Stopped"
+        case .stopped: GoatL10n.sourceTextInContext("child-agent", "Stopped", locale: locale)
         }
     }
 
@@ -273,6 +274,7 @@ struct ThreadInternalDeliveryCardView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     let presentation: ThreadInternalDeliveryPresentation
     let timestampLabel: String
     let attachments: [ThreadMessageAttachment]
@@ -315,10 +317,6 @@ struct ThreadInternalDeliveryCardView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKo: Bool {
-        GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
-    }
-
     private func resolveSourceTarget() -> ThreadDeliveryResolvedTarget? {
         guard let threadID = presentation.senderThreadID, !threadID.isEmpty else { return nil }
         if let resolved = deliveryContext?.resolveThread?(threadID, presentation.senderMachine) {
@@ -349,7 +347,6 @@ struct ThreadInternalDeliveryCardView: View {
         resolvedTitle: String? = nil,
         locale: Locale
     ) -> String {
-        let isKo = GoatSupportedLocale.resolve(from: locale) == .ko
         switch presentation.kind {
         case .crossThread:
             if let resolvedTitle, !resolvedTitle.isEmpty {
@@ -361,8 +358,8 @@ struct ThreadInternalDeliveryCardView: View {
             return MobileFeatureL10n.string(.threadDeliveryCrossThread, locale: locale)
         case .watchdog: return MobileFeatureL10n.string(.threadDeliveryWatchdog, locale: locale)
         case .runtimeNote: return MobileFeatureL10n.string(.threadDeliveryRuntimeNote, locale: locale)
-        case .prWatch: return isKo ? "PR 업데이트" : "PR update"
-        case .boardWake: return isKo ? "보드 업데이트" : "Board update"
+        case .prWatch: return GoatL10n.sourceText("PR update", locale: locale)
+        case .boardWake: return GoatL10n.sourceText("Board update", locale: locale)
         case .remoteReports: return MobileFeatureL10n.string(.threadDeliveryReport, locale: locale)
         case .decision: return MobileFeatureL10n.string(.threadDeliveryDecision, locale: locale)
         case .systemNotice: return MobileFeatureL10n.string(.threadDeliverySystem, locale: locale)
@@ -411,7 +408,7 @@ struct ThreadInternalDeliveryCardView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Open \(title)", locale: effectiveLocale))
                 } else {
                     childWakeTitle(title)
                 }
@@ -420,7 +417,7 @@ struct ThreadInternalDeliveryCardView: View {
             if hasReport {
                 Button { toggleExpanded() } label: { childWakeTrailing(status: status, outcome: outcome) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(status), \(isExpanded ? (isKo ? "리포트 접기" : "Hide report") : (isKo ? "리포트 펼치기" : "Show report"))")
+                    .accessibilityLabel("\(status), \(reportToggleLabel(isExpanded, effectiveLocale))")
             } else {
                 childWakeTrailing(status: status, outcome: outcome)
             }
@@ -475,6 +472,46 @@ struct ThreadInternalDeliveryCardView: View {
     }
 
     var body: some View {
+        if let bot = presentation.senderBot {
+            CrossThreadBotRowView(
+                bot: bot, machineName: presentation.senderMachine, preview: collapsedLine, note: timestampLabel, isExpanded: isExpanded,
+                onToggle: toggleExpanded,
+                onOpen: workspace.map { workspace in { workspace.openBotChat(bot, threadID: presentation.senderThreadID) } },
+                loadAvatar: workspace?.botAvatarLoader
+            ) { report }
+        } else {
+            card
+        }
+    }
+
+    /// One line of another thread's message. Every other delivery keeps its own summary.
+    private var collapsedLine: String {
+        guard presentation.kind == .crossThread else { return presentation.summary }
+        return CrossThreadText.trimmed(CrossThreadText.preview(presentation.body)) ?? presentation.summary
+    }
+
+    @ViewBuilder
+    private var report: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasVisibleAttachments {
+                ThreadMessageAttachmentsView(
+                    attachments: attachments,
+                    threadRef: threadRef,
+                    inlineAttachmentIDs: inlineAttachmentIDs
+                )
+            }
+            if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ThreadMarkdownRendererView(
+                    markdown: presentation.body,
+                    isMutedProse: false,
+                    insideBorderedSurface: true
+                )
+                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+            }
+        }
+    }
+
+    private var card: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let sourceTarget = resolveSourceTarget()
         let canOpenSourceThread = openThreadReference != nil && sourceTarget != nil
@@ -486,7 +523,7 @@ struct ThreadInternalDeliveryCardView: View {
         let badge = presentation.watchdogCode?.replacingOccurrences(of: "_", with: " ")
         let isChildWake = presentation.kind == .childWake
 
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             if isChildWake {
                 childWakeHeader(title: title, target: sourceTarget)
             } else {
@@ -512,7 +549,7 @@ struct ThreadInternalDeliveryCardView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(isKo ? "\(title) 열기" : "Open \(title)")
+                        .accessibilityLabel(GoatL10n.sourceText("Open \(title)", locale: effectiveLocale))
                     } else {
                         Text(title)
                             .font(.caption.weight(.semibold))
@@ -554,14 +591,14 @@ struct ThreadInternalDeliveryCardView: View {
 
             if isChildWake, !isExpanded {
                 EmptyView()
-            } else if !isExpanded, !presentation.summary.isEmpty {
+            } else if !isExpanded, !collapsedLine.isEmpty {
                 Button {
                     toggleExpanded()
                 } label: {
-                    Text(presentation.summary)
+                    Text(collapsedLine)
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(2)
+                        .lineLimit(presentation.kind == .crossThread && !dynamicTypeSize.isAccessibilitySize ? 1 : 2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
@@ -576,27 +613,13 @@ struct ThreadInternalDeliveryCardView: View {
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    if hasVisibleAttachments {
-                        ThreadMessageAttachmentsView(
-                            attachments: attachments,
-                            threadRef: threadRef,
-                            inlineAttachmentIDs: inlineAttachmentIDs
-                        )
-                    }
-                    if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ThreadMarkdownRendererView(
-                            markdown: presentation.body,
-                            isMutedProse: false,
-                            insideBorderedSurface: true
-                        )
-                        .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
-                    }
+                    report
                     if canOpenSourceThread || isChildWake {
                         HStack(spacing: 8) {
                             if canOpenSourceThread {
                                 Button { openSourceThread(sourceTarget) } label: {
                                     HStack(spacing: 4) {
-                                        Text(isKo ? "스레드 열기" : "Open thread")
+                                        Text(GoatL10n.sourceText("Open thread", locale: effectiveLocale))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(palette.foreground.color)
                                         Image(systemName: "arrow.up.right")

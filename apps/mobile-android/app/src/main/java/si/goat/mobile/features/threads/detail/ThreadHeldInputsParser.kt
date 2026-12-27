@@ -386,6 +386,7 @@ internal object ThreadHeldInputsParser {
                 if (reqId.isEmpty()) continue
                 if (req.optNonNull("origin").trim().equals("agent", ignoreCase = true)) continue
                 val kind = req.optNonNull("kind").trim().lowercase()
+                CodeCellApprovals.record(reqId, req)
                 val nestedItem = req.optJSONObject("item")
                 val isInRunWithoutPayload = req.optNonNull("runId").trim().isNotEmpty() &&
                     nestedItem == null &&
@@ -417,6 +418,7 @@ internal object ThreadHeldInputsParser {
                                     question = summary.ifEmpty { "Input requested" },
                                     options = fallbackOptions,
                                     allowCustomAnswer = true,
+                                    isFromSummary = true,
                                 ),
                             )
                         }
@@ -424,6 +426,7 @@ internal object ThreadHeldInputsParser {
                             requestId = reqId,
                             questions = questions,
                             dismissible = req.optBoolean("dismissible", false),
+                            isDecision = kind == "decision",
                             responseCapability = if (req.has("responseCapability")) {
                                 req.responseCapability()
                             } else {

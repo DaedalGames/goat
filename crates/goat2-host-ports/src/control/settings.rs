@@ -155,7 +155,15 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 41] = [
+pub const PERSON_ONLY_KEYS: [&str; 53] = [
+    "driverDefaultAccounts",
+    "providerAccountOrder",
+    "pausedAccounts",
+    "automaticAccountSwitching",
+    "excludeApiKeysFromAutoSwitch",
+    "codexAllowExtraCredits",
+    "runningSessionSwitchPolicy",
+    "claudeOAuthUsageChecks",
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -165,6 +173,7 @@ pub const PERSON_ONLY_KEYS: [&str; 41] = [
     "proactiveBot",
     "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
+    "artifactStorageLimitGiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
@@ -174,12 +183,15 @@ pub const PERSON_ONLY_KEYS: [&str; 41] = [
     "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
+    "automaticUpdateWindow",
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
     "enableComputerScreenCapture",
     "finalConfirm",
+    "vaultFenceEnabled",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
+    "browserCaptureRedaction",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -199,7 +211,15 @@ pub const PERSON_ONLY_KEYS: [&str; 41] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 62] = [
+pub const ALL_KNOWN_KEYS: [&str; 74] = [
+    "driverDefaultAccounts",
+    "providerAccountOrder",
+    "pausedAccounts",
+    "automaticAccountSwitching",
+    "excludeApiKeysFromAutoSwitch",
+    "codexAllowExtraCredits",
+    "runningSessionSwitchPolicy",
+    "claudeOAuthUsageChecks",
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -207,9 +227,11 @@ pub const ALL_KNOWN_KEYS: [&str; 62] = [
     "cuaStrictInputGuards",
     "enableComputerScreenCapture",
     "finalConfirm",
+    "vaultFenceEnabled",
     "promptSuggestions",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
+    "browserCaptureRedaction",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "sourceControlWritingStyle",
@@ -232,6 +254,7 @@ pub const ALL_KNOWN_KEYS: [&str; 62] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "artifactStorageLimitGiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
@@ -241,6 +264,7 @@ pub const ALL_KNOWN_KEYS: [&str; 62] = [
     "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
+    "automaticUpdateWindow",
     "enableAgentThemeWrites",
     "showAgentCursor",
     "cursorNameLabel",
@@ -274,7 +298,55 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
+    SettingDescriptor {
+        key: "driverDefaultAccounts",
+        value_type: "object",
+        agent_writable: false,
+        description: "The account each provider uses when a new session names none ({driver: instance id}).",
+    },
+    SettingDescriptor {
+        key: "providerAccountOrder",
+        value_type: "object",
+        agent_writable: false,
+        description: "Per provider, the order its other accounts are tried in when the default cannot take work ({driver: [instance id]}).",
+    },
+    SettingDescriptor {
+        key: "pausedAccounts",
+        value_type: "object",
+        agent_writable: false,
+        description: "Per provider, accounts that are never chosen for a session that names no account ({driver: [instance id]}).",
+    },
+    SettingDescriptor {
+        key: "automaticAccountSwitching",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let GOAT move work off an account that cannot take it (on by default).",
+    },
+    SettingDescriptor {
+        key: "excludeApiKeysFromAutoSwitch",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Never choose an API key account in place of a closed one, since it bills per use (on by default).",
+    },
+    SettingDescriptor {
+        key: "codexAllowExtraCredits",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let Codex go on with paid credits after the plan limits are used up (off by default).",
+    },
+    SettingDescriptor {
+        key: "runningSessionSwitchPolicy",
+        value_type: "string",
+        agent_writable: false,
+        description: "What running sessions do when their provider account is switched (ask, restart or keep).",
+    },
+    SettingDescriptor {
+        key: "claudeOAuthUsageChecks",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let GOAT read Claude usage with the account's own sign-in when a person asks for it (off by default).",
+    },
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -426,6 +498,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         description: "Keep this machine awake while agents are actively running.",
     },
     SettingDescriptor {
+        key: "artifactStorageLimitGiB",
+        value_type: "number",
+        agent_writable: false,
+        description: "How much compressed text this machine's artifacts may use, in GiB (1 to 1024, default 10). The search index comes on top.",
+    },
+    SettingDescriptor {
         key: "keepAwakeDisplay",
         value_type: "boolean",
         agent_writable: false,
@@ -459,7 +537,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         key: "penImpl",
         value_type: "enum",
         agent_writable: false,
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
     },
     SettingDescriptor {
         key: "publicWebhookBaseUrl",
@@ -478,6 +556,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Update this machine's GOAT 2 server on its release channel while it is idle (an OpenCodex Child follows its Home).",
+    },
+    SettingDescriptor {
+        key: "automaticUpdateWindow",
+        value_type: "object|null",
+        agent_writable: false,
+        description: "The daily local time, such as 04:00-05:00, at which automatic updates stop running threads instead of waiting for them; null always waits.",
     },
     SettingDescriptor {
         key: "enableAgentThemeWrites",
@@ -504,6 +588,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         description: "Pause once before externally visible sends, posts, purchases, deletions, or final submits in normal threads (default false).",
     },
     SettingDescriptor {
+        key: "vaultFenceEnabled",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Start agents behind the Vault fence, which keeps them out of GOAT's data folders and the Keychain (default false).",
+    },
+    SettingDescriptor {
         key: "promptSuggestions",
         value_type: "boolean",
         agent_writable: true,
@@ -520,6 +610,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
         value_type: "array",
         agent_writable: false,
         description: "Hosts agent browser tabs may never reach, each with its subdomains (bare host names; [] clears).",
+    },
+    SettingDescriptor {
+        key: "browserCaptureRedaction",
+        value_type: "enum",
+        agent_writable: false,
+        description: "Where browser captures hide passwords and secrets: all sites, all but localhost (default), or none.",
     },
     SettingDescriptor {
         key: "showAgentCursor",
@@ -677,9 +773,28 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "notifications" => "Cross-surface notification policy is person-only.",
         "proactiveBot" => {
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only when the person asks in its own chat, with bot.proactive_update, and never opens a channel."
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
+        "driverDefaultAccounts" => {
+            "A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."
+        }
+        "providerAccountOrder" => {
+            "A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."
+        }
+        "pausedAccounts" => {
+            "A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."
+        }
+        "automaticAccountSwitching" => {
+            "A person decides whether work may move between their accounts."
+        }
+        "excludeApiKeysFromAutoSwitch" => {
+            "It decides whether work may bill an API key. A person chooses it."
+        }
+        "codexAllowExtraCredits" => "It spends paid credits. A person chooses it.",
+        "runningSessionSwitchPolicy" => "A person decides what happens to running sessions.",
+        "claudeOAuthUsageChecks" => "It uses the person's Claude sign-in. A person allows it.",
+        "artifactStorageLimitGiB" => "This machine's artifact storage limit is person-only.",
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
         "hubStandbyReplication" | "hubStandbyMachines" => {
             "A person decides whether bot data leaves its home machine."
@@ -691,7 +806,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "publicWebhookBaseUrl" => {
             "A person chooses the public address webhook senders are given for this machine."
         }
-        "automaticRuntimeUpdates" | "automaticServerUpdates" => {
+        "automaticRuntimeUpdates" | "automaticServerUpdates" | "automaticUpdateWindow" => {
             "Automatic update policy is person-only."
         }
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
@@ -702,8 +817,12 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "finalConfirm" => {
             "A person chooses whether agents pause for final confirmation before external actions."
         }
+        "vaultFenceEnabled" => "A person chooses whether agents run behind the Vault fence.",
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
         "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
+        "browserCaptureRedaction" => {
+            "It decides where browser capture redaction runs; a person chooses in Settings."
+        }
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
         "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
         "cursorWindowBorder" => "Controlled window border highlight is person-only.",
@@ -791,11 +910,47 @@ pub fn parse_bool_value(key: &str, value: &Value) -> Result<bool, Box<SurfaceErr
     value.as_bool().ok_or_else(|| invalid_value_error(key))
 }
 
+/// The frame value of automaticUpdateWindow: null waits for idle, else `04:00-05:00` or its object.
+fn parse_update_window(
+    key: &str,
+    value: &Value,
+) -> Result<Option<goat2_contracts::AutomaticUpdateWindow>, Box<SurfaceError>> {
+    let window = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => goat2_contracts::AutomaticUpdateWindow::parse(text),
+        other => serde_json::from_value(other.clone()).ok(),
+    };
+    window.map(Some).ok_or_else(|| invalid_value_error(key))
+}
+
 fn parse_standby_machines(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
     goat2_contracts::settings::hub_standby_machines::deserialize_present(value)
         .ok()
         .flatten()
         .ok_or_else(|| invalid_value_error(key))
+}
+
+fn parse_account_defaults(
+    key: &str,
+    value: &Value,
+) -> Result<BTreeMap<String, String>, Box<SurfaceError>> {
+    let raw = serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+    goat2_contracts::account_settings::clean_defaults(raw).map_err(|_| invalid_value_error(key))
+}
+
+fn parse_account_lists(
+    key: &str,
+    value: &Value,
+) -> Result<BTreeMap<String, Vec<String>>, Box<SurfaceError>> {
+    let raw = serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+    goat2_contracts::account_settings::clean_lists(raw).map_err(|_| invalid_value_error(key))
+}
+
+fn parse_switch_policy(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::RunningSessionSwitchPolicy, Box<SurfaceError>> {
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
 }
 
 pub fn parse_title_instructions(key: &str, value: &Value) -> Result<String, Box<SurfaceError>> {
@@ -940,6 +1095,14 @@ pub fn parse_goat_bot_alerts(
     if !value.is_string() {
         return Err(invalid_value_error(key));
     }
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
+pub fn parse_browser_capture_redaction(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction, Box<SurfaceError>>
+{
     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
 }
 
@@ -1096,6 +1259,14 @@ pub fn parse_mcp_servers(
         out.insert(name.clone(), input);
     }
     Ok(out)
+}
+
+fn parse_artifact_storage_limit(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=goat2_contracts::ARTIFACT_MAX_STORAGE_LIMIT_GIB).contains(n))
+        .ok_or_else(|| invalid_value_error(key))
 }
 
 fn parse_automatic_git_fetch_interval(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
@@ -1361,6 +1532,7 @@ pub fn build_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -1369,14 +1541,17 @@ pub fn build_update_frame(
         pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
+        automatic_update_window: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        vault_fence_enabled: None,
         default_execution_machine: None,
         prompt_suggestions,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1410,6 +1585,14 @@ pub fn build_update_frame(
         notifications: None,
         proactive_bot: None,
         allowed_model_providers: None,
+        driver_default_accounts: None,
+        provider_account_order: None,
+        paused_accounts: None,
+        automatic_account_switching: None,
+        exclude_api_keys_from_auto_switch: None,
+        codex_allow_extra_credits: None,
+        running_session_switch_policy: None,
+        claude_oauth_usage_checks: None,
         machine: None,
     })
 }
@@ -1432,6 +1615,7 @@ pub fn text_generation_update_frame(
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -1440,14 +1624,17 @@ pub fn text_generation_update_frame(
         pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
+        automatic_update_window: None,
         computer_use_enabled: None,
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        vault_fence_enabled: None,
         default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1481,6 +1668,14 @@ pub fn text_generation_update_frame(
         notifications: None,
         proactive_bot: None,
         allowed_model_providers: None,
+        driver_default_accounts: None,
+        provider_account_order: None,
+        paused_accounts: None,
+        automatic_account_switching: None,
+        exclude_api_keys_from_auto_switch: None,
+        codex_allow_extra_credits: None,
+        running_session_switch_policy: None,
+        claude_oauth_usage_checks: None,
         machine: None,
     }
 }
@@ -1593,9 +1788,14 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_goat_bot_alerts(key, value)?;
             Ok(())
         }
+        "artifactStorageLimitGiB" => parse_artifact_storage_limit(key, value).map(|_| ()),
         "keepAwakeWhileAgentsWork"
         | "keepAwakeDisplay"
         | "hubStandbyReplication"
+        | "automaticAccountSwitching"
+        | "excludeApiKeysFromAutoSwitch"
+        | "codexAllowExtraCredits"
+        | "claudeOAuthUsageChecks"
         | "lanConnections"
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
@@ -1603,6 +1803,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "cuaStrictInputGuards"
         | "enableComputerScreenCapture"
         | "finalConfirm"
+        | "vaultFenceEnabled"
         | "enableAgentBrowserAccess"
         | "showAgentCursor"
         | "cursorWindowBorder"
@@ -1614,6 +1815,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "tailscaleProxyRouting"
         | "cliProxyEnabled" => {
             parse_bool_value(key, value)?;
+            Ok(())
+        }
+        "automaticUpdateWindow" => {
+            parse_update_window(key, value)?;
             Ok(())
         }
         "publicWebhookBaseUrl" => {
@@ -1654,6 +1859,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_blocked_browser_hosts(key, value)?;
             Ok(())
         }
+        "browserCaptureRedaction" => {
+            parse_browser_capture_redaction(key, value)?;
+            Ok(())
+        }
         "remoteLiveAccess" => {
             parse_remote_live_access(key, value)?;
             Ok(())
@@ -1670,6 +1879,9 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "hubStandbyMachines" => parse_standby_machines(key, value).map(drop),
+        "driverDefaultAccounts" => parse_account_defaults(key, value).map(drop),
+        "providerAccountOrder" | "pausedAccounts" => parse_account_lists(key, value).map(drop),
+        "runningSessionSwitchPolicy" => parse_switch_policy(key, value).map(drop),
         "allowedModelProviders" => {
             let raw: Vec<String> =
                 serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
@@ -1785,16 +1997,27 @@ pub fn build_human_update_frame(
     let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
     let mut keep_awake_display = None;
+    let mut artifact_storage_limit_gib = None;
     let mut hub_standby_replication = None;
     let mut hub_standby_machines = None;
+    let mut driver_default_accounts = None;
+    let mut provider_account_order = None;
+    let mut paused_accounts = None;
+    let mut automatic_account_switching = None;
+    let mut exclude_api_keys_from_auto_switch = None;
+    let mut codex_allow_extra_credits = None;
+    let mut running_session_switch_policy = None;
+    let mut claude_oauth_usage_checks = None;
     let mut lan_connections = None;
     let mut public_webhook_base_url = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
+    let mut automatic_update_window = None;
     let mut computer_use_enabled = None;
     let mut cua_strict_input_guards = None;
     let mut enable_computer_screen_capture = None;
     let mut final_confirm = None;
+    let mut vault_fence_enabled = None;
     let mut default_execution_machine = None;
     let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
@@ -1828,6 +2051,7 @@ pub fn build_human_update_frame(
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
     let mut blocked_browser_hosts = None;
+    let mut browser_capture_redaction = None;
     let mut remote_live_access = None;
     let mut notifications = None;
     let mut proactive_bot = None;
@@ -1865,11 +2089,38 @@ pub fn build_human_update_frame(
             "keepAwakeDisplay" => {
                 keep_awake_display = Some(parse_bool_value(key, value)?);
             }
+            "artifactStorageLimitGiB" => {
+                artifact_storage_limit_gib = Some(parse_artifact_storage_limit(key, value)?);
+            }
             "hubStandbyReplication" => {
                 hub_standby_replication = Some(parse_bool_value(key, value)?);
             }
             "hubStandbyMachines" => {
                 hub_standby_machines = Some(parse_standby_machines(key, value)?);
+            }
+            "driverDefaultAccounts" => {
+                driver_default_accounts = Some(Box::new(parse_account_defaults(key, value)?));
+            }
+            "providerAccountOrder" => {
+                provider_account_order = Some(Box::new(parse_account_lists(key, value)?));
+            }
+            "pausedAccounts" => {
+                paused_accounts = Some(Box::new(parse_account_lists(key, value)?));
+            }
+            "runningSessionSwitchPolicy" => {
+                running_session_switch_policy = Some(parse_switch_policy(key, value)?);
+            }
+            "automaticAccountSwitching" => {
+                automatic_account_switching = Some(parse_bool_value(key, value)?);
+            }
+            "excludeApiKeysFromAutoSwitch" => {
+                exclude_api_keys_from_auto_switch = Some(parse_bool_value(key, value)?);
+            }
+            "codexAllowExtraCredits" => {
+                codex_allow_extra_credits = Some(parse_bool_value(key, value)?);
+            }
+            "claudeOAuthUsageChecks" => {
+                claude_oauth_usage_checks = Some(parse_bool_value(key, value)?);
             }
             "publicWebhookBaseUrl" => {
                 public_webhook_base_url = Some(parse_public_webhook_base_url(key, value)?);
@@ -1883,6 +2134,9 @@ pub fn build_human_update_frame(
             "automaticServerUpdates" => {
                 automatic_server_updates = Some(parse_bool_value(key, value)?);
             }
+            "automaticUpdateWindow" => {
+                automatic_update_window = Some(parse_update_window(key, value)?);
+            }
             "computerUseEnabled" => {
                 computer_use_enabled = Some(parse_bool_value(key, value)?);
             }
@@ -1894,6 +2148,9 @@ pub fn build_human_update_frame(
             }
             "finalConfirm" => {
                 final_confirm = Some(parse_bool_value(key, value)?);
+            }
+            "vaultFenceEnabled" => {
+                vault_fence_enabled = Some(parse_bool_value(key, value)?);
             }
             "defaultExecutionMachine" => {
                 default_execution_machine = Some(
@@ -2043,6 +2300,9 @@ pub fn build_human_update_frame(
             "blockedBrowserHosts" => {
                 blocked_browser_hosts = Some(parse_blocked_browser_hosts(key, value)?);
             }
+            "browserCaptureRedaction" => {
+                browser_capture_redaction = Some(parse_browser_capture_redaction(key, value)?);
+            }
             _ => unreachable!(
                 "validate_human_patch enforces known settings and mcpServers rejected above"
             ),
@@ -2062,6 +2322,7 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         keep_awake_display,
+        artifact_storage_limit_gib,
         hub_standby_replication,
         hub_standby_machines,
         lan_connections,
@@ -2070,14 +2331,17 @@ pub fn build_human_update_frame(
         pen_impl,
         automatic_runtime_updates,
         automatic_server_updates,
+        automatic_update_window,
         computer_use_enabled,
         cua_strict_input_guards,
         enable_computer_screen_capture,
         final_confirm,
+        vault_fence_enabled,
         default_execution_machine,
         prompt_suggestions,
         enable_agent_browser_access,
         blocked_browser_hosts,
+        browser_capture_redaction,
         show_agent_cursor,
         cursor_name_label,
         cursor_window_border,
@@ -2111,6 +2375,14 @@ pub fn build_human_update_frame(
         notifications,
         proactive_bot,
         allowed_model_providers,
+        driver_default_accounts,
+        provider_account_order,
+        paused_accounts,
+        automatic_account_switching,
+        exclude_api_keys_from_auto_switch,
+        codex_allow_extra_credits,
+        running_session_switch_policy,
+        claude_oauth_usage_checks,
         machine: None,
     })
 }
@@ -2262,6 +2534,10 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "keepAwakeWhileAgentsWork"
             | "keepAwakeDisplay"
             | "hubStandbyReplication"
+            | "automaticAccountSwitching"
+            | "excludeApiKeysFromAutoSwitch"
+            | "codexAllowExtraCredits"
+            | "claudeOAuthUsageChecks"
             | "lanConnections"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
@@ -2269,6 +2545,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "cuaStrictInputGuards"
             | "enableComputerScreenCapture"
             | "finalConfirm"
+            | "vaultFenceEnabled"
             | "enableAgentBrowserAccess"
             | "showAgentCursor"
             | "cursorWindowBorder"
@@ -2299,8 +2576,10 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "defaultExecutionMachine"
             | "goatBotAlerts"
             | "cursorNameLabel"
+            | "browserCaptureRedaction"
             | "directMode"
             | "penImpl"
+            | "runningSessionSwitchPolicy"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "githubAccountChoices"
@@ -2321,6 +2600,9 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "notifications"
             | "proactiveBot"
             | "hubStandbyMachines"
+            | "driverDefaultAccounts"
+            | "providerAccountOrder"
+            | "pausedAccounts"
             | "allowedModelProviders" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }
@@ -2352,7 +2634,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "disabledGlobalSkills" => Some(json!(settings.disabled_global_skills)),
         "disabledBuiltInSkills" => Some(json!(settings.disabled_built_in_skills)),
         "agentToolListing" => Some(json!(settings.agent_tool_listing)),
-        "storageCleanup" => Some(json!(settings.storage_cleanup)),
+        "storageCleanup" => Some(settings.storage_cleanup.shown()),
         "worktreeCleanup" => Some(json!(settings.worktree_cleanup)),
         "snoozePresets" => Some(json!(settings.snooze_presets)),
         "snoozeLimitedThreads" => Some(json!(settings.snooze_limited_threads)),
@@ -2362,6 +2644,25 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod storage_cleanup_tests {
+    use super::*;
+
+    /// The wire leaves these two out while they have their defaults; a reader still sees them.
+    #[test]
+    fn build_output_settings_are_shown_at_any_value() {
+        let mut settings = HostSettings::default();
+        for (hours, gib) in [(Some(24), Some(50)), (Some(48), Some(7)), (None, None)] {
+            settings.storage_cleanup.worktree_build_output_hours = hours;
+            settings.storage_cleanup.worktree_build_output_budget_gib = gib;
+            let value = agent_setting_value(&settings, "storageCleanup").unwrap();
+            assert_eq!(value.get("worktreeBuildOutputHours"), Some(&json!(hours)));
+            assert_eq!(value.get("worktreeBuildOutputBudgetGib"), Some(&json!(gib)));
+            assert_eq!(value["worktreeAfterDays"], json!(7));
+        }
     }
 }
 

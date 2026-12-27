@@ -21,16 +21,18 @@ import { Button } from "../components/ui/button";
 import { CheckboxMark } from "../components/ui/checkbox";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronLeftIcon, ChevronRightIcon, ShieldIcon } from "../components/solar";
-import { isEditableFocused } from "../lib/editableFocus";
 import { derivePendingUserInputProgress } from "../pendingUserInput";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";
+import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
+import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
-import { SecretRequestCard } from "../components/chat/SecretRequestCard.tsx";
+import { pressInboxSubmit, questionKey } from "../ui-state/questionKeys.ts";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import {
   ComputerUseApprovalDock,
   ComputerUsePermissionDock,
@@ -38,11 +40,13 @@ import {
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
 import { DockSigninDrawer, openDefaultComputerUseSettings } from "../dock/DockQueueChrome.tsx";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem } from "../dock/dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { DockHandoffCard } from "../dock/DockHandoffCard.tsx";
 import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
   RESEND_QUESTION_ID,
+  resolveBody,
   resendOutcome,
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
@@ -50,6 +54,7 @@ import {
   type Goat2DockRequests,
 } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { inboxAnswerPlace } from "./answerPlace.ts";
 import { OptionRadio } from "./InboxDecisionCard";
 import { InboxInlineCardSkeleton, humanizeInboxReason } from "./InboxStates";
 import { decisionAge, type WebTranslate } from "./inboxModel";
@@ -88,6 +93,7 @@ function defaultInboxApprovalOptions(
 
 export function ApprovalCardBody({
   item,
+  requestId: reqId,
   threadId,
   liveDock,
   createdAt,
@@ -99,6 +105,8 @@ export function ApprovalCardBody({
   onOpenComputerUseSettings,
 }: {
   readonly item: Extract<DecisionItem, { readonly kind: "approval" }>;
+  /** The thread's own request id once it is known (liveRequestForItem), else the item's. */
+  readonly requestId: string;
   readonly threadId: string;
   readonly liveDock: Goat2DockRequests | null;
   readonly createdAt: string;
@@ -110,8 +118,8 @@ export function ApprovalCardBody({
   readonly onOpenComputerUseSettings?: (() => void) | undefined;
 }) {
   const t = useWebT();
-  const reqId = item.request.requestId;
-  const liveApproval = liveDock?.approvals.find((a) => a.requestId === reqId) ?? item.request;
+  const loadedApproval = liveDock?.approvals.find((a) => a.requestId === reqId);
+  const liveApproval = loadedApproval ?? item.request;
   const cuaPermission = liveDock?.computerUsePermissions.find((p) => p.requestId === reqId) ?? null;
   const cuaResume = liveDock?.computerUseResumes.find((r) => r.requestId === reqId) ?? null;
   const cuaApprovalMeta = liveDock?.computerUseApprovals.get(reqId) ?? null;
@@ -196,7 +204,9 @@ export function ApprovalCardBody({
       ? liveApproval.options.filter((o) => allowedDecisions.has(o.decision))
       : defaultInboxApprovalOptions(singleCallOnly, t);
   const canRespond = liveApproval.responseCapability !== "not_resumable";
-  const kindTitle = approvalKindTitle(liveApproval.requestKind, t);
+  // Another machine's summary waits for its thread; only a loaded request can say its provider process is gone.
+  const detailsPending = !canRespond && loadedApproval === undefined;
+  const kindTitle = liveApproval.incomplete ? t("dock.approval.header") : approvalKindTitle(liveApproval.requestKind, t);
 
   const orderedOptions = [...rawOptions].sort((a, b) => {
     const rank = (d: string) =>
@@ -223,12 +233,21 @@ export function ApprovalCardBody({
         </time>
       </div>
 
-      <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
-        {!canRespond ? t("inbox.approval.notResumable") : liveApproval.detail || kindTitle}
+      <McpApprovalSummaryLine kind={liveApproval.requestKind} detail={liveApproval.detail} reason={liveApproval.reason} appName={liveApproval.appName} />
+      {!canRespond && !detailsPending ? <p className="m-0 text-xs text-muted-foreground">{t("inbox.approval.notResumable")}</p> : null}
+      <pre data-inbox-approval-detail="" tabIndex={0} aria-label={kindTitle} className="goat2-inbox-code-well scroll-edge-fade">
+        {liveApproval.detail || kindTitle}
       </pre>
+      <ApprovalIncompleteNote approval={liveApproval} />
+
+      {detailsPending ? (
+        <p data-inbox-details-pending="" data-goat-skeleton-delay="" className="m-0 text-xs text-muted-foreground">
+          {t("inbox.unwatchedNotice")}
+        </p>
+      ) : null}
 
       {liveApproval.reason ? (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{humanizeInboxReason(liveApproval.reason)}</p>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{liveApproval.requestKind === "permission" || liveApproval.requestKind === "mcp-elicitation" ? liveApproval.reason : humanizeInboxReason(liveApproval.reason)}</p>
       ) : null}
 
       {codeCellMeta ? (
@@ -298,14 +317,12 @@ export function HandoffCardBody({
     const machinePatch = machine ? { machine } : {};
     return (
       <section data-inbox-question-card={requestId} className="goat2-inbox-card">
-        <HandoffCard
+        <DockHandoffCard
           key={requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
-          inherited={false}
-          layout="dock"
-          offline={disabled || submitting}
-          location={handoffEntry.handoff.location}
+          threadId={threadId}
+          entry={handoffEntry}
+          machine={machine}
+          disabled={disabled || submitting}
           {...(hostClient
             ? {
                 onTakeOver: async () => {
@@ -334,6 +351,8 @@ export function HandoffCardBody({
   );
 }
 
+const NO_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
+
 export function QuestionCardBody({
   item,
   requestId: reqId,
@@ -346,7 +365,7 @@ export function QuestionCardBody({
   nowMs,
   disabled,
   submitting,
-  onSubmitBody,
+  onSubmitBody: sendBody,
   onResolved,
   onSkip,
   onOpenThread,
@@ -365,9 +384,9 @@ export function QuestionCardBody({
   readonly submitting: boolean;
   readonly onSubmitBody: (
     body:
-      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]>; readonly text?: string }
       | { readonly outcome: "resend" | "dropped" | "accept" | "cancel" },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onResolved?: () => void;
   readonly onSkip: () => void;
   readonly onOpenThread: () => void;
@@ -381,9 +400,16 @@ export function QuestionCardBody({
   const isSignin = firstQuestionId === SIGNIN_QUESTION_ID || Boolean(liveDock?.signinRequests.has(reqId));
   const isResend = firstQuestionId === RESEND_QUESTION_ID || Boolean(liveDock?.resendRequests.has(reqId));
 
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, PendingUserInputDraftAnswer>>(() =>
-    seedUserInputDraftAnswers(liveInput.questions, {}) as Record<string, PendingUserInputDraftAnswer>,
-  );
+  // An answer waits for its own request while another row, another page or a lost connection takes the card away.
+  // (A secret is typed into SecretRequestCard, which keeps it to itself.)
+  const [keptAnswers, keepAnswers] = useKeptText<Record<string, PendingUserInputDraftAnswer>>(inboxAnswerPlace(threadId, machine, reqId));
+  const draftAnswers = keptAnswers ?? NO_ANSWERS;
+  const setDraftAnswers = (change: (current: Record<string, PendingUserInputDraftAnswer>) => Record<string, PendingUserInputDraftAnswer>) =>
+    keepAnswers((current) => change(current ?? NO_ANSWERS));
+  // A sent answer leaves nothing behind; one that failed stays to be sent again.
+  const onSubmitBody = async (body: Parameters<typeof sendBody>[0]) => {
+    if (await sendBody(body)) keepAnswers(unlessChanged(keptAnswers));
+  };
   const [questionIndex, setQuestionIndex] = useState(0);
 
   const answers = seedUserInputDraftAnswers(
@@ -416,29 +442,14 @@ export function QuestionCardBody({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isImeComposingEvent(event) ||
-        hasBlockingShortcutOverlay()
-      ) {
+      const key = questionKey(event, reqId, activeQuestion.multiSelect === true);
+      if (key === null) return;
+      if (key === "send") {
+        event.preventDefault();
+        pressInboxSubmit(reqId);
         return;
       }
-      if (isEditableFocused(event.target)) return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest(
-          '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-        )
-      ) {
-        return;
-      }
-      const digit = Number.parseInt(event.key, 10);
-      if (Number.isNaN(digit) || digit < 1 || digit > 9) return;
-      const option = activeQuestion.options[digit - 1];
+      const option = activeQuestion.options[key];
       if (!option) return;
       event.preventDefault();
       setDraftAnswers((prev) => {
@@ -458,7 +469,7 @@ export function QuestionCardBody({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeQuestion, canRespond, disabled, isHandoff, isSecret, isSignin, liveInput.questions, submitting]);
+  }, [activeQuestion, canRespond, disabled, isHandoff, isSecret, isSignin, liveInput.questions, reqId, submitting]);
 
   if (isSecret) {
     const secretEntry = liveDock?.secretRequests.get(reqId) ?? null;
@@ -486,6 +497,7 @@ export function QuestionCardBody({
             key={reqId}
             environmentId={GOAT2_ENVIRONMENT_ID}
             item={toDockSecretItem(threadId, secretEntry, t("dock.secret.header"))}
+            hostFacts={toSecretHostFacts(secretEntry, machine)}
             visibility="local"
             layout="dock"
             disabled={disabled || submitting}
@@ -561,6 +573,11 @@ export function QuestionCardBody({
     if (isResend) {
       const resend = resendOutcome(built[RESEND_QUESTION_ID]);
       if (resend) void onSubmitBody(resend);
+      return;
+    }
+    if (liveDock?.summaryQuestions.has(reqId)) {
+      const body = resolveBody(reqId, built, liveDock);
+      if (body?.outcome === "answered" && "answers" in body) void onSubmitBody(body);
       return;
     }
     const cleanAnswers: Record<string, string | string[]> = {};

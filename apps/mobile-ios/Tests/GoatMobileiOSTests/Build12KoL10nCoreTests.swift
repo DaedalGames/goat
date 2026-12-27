@@ -32,7 +32,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(AccountMenuItem.pullRequests.localizedTitle(locale: ko), "풀 리퀘스트")
         XCTAssertEqual(AccountMenuItem.usage.localizedTitle(locale: ko), "사용량")
         XCTAssertEqual(AccountMenuItem.settings.localizedTitle(locale: ko), "설정")
-        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: ko), "기기 연결")
+        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: ko), "컴퓨터 연결")
         XCTAssertEqual(AccountMenuItem.pairedHosts.localizedTitle(locale: ko), "기기")
         XCTAssertEqual(AccountMenuItem.mediaStudio.localizedTitle(locale: ko), "미디어 스튜디오")
 
@@ -42,7 +42,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(AccountMenuItem.mediaStudio.localizedTitle(locale: en), "Media Studio")
         XCTAssertEqual(AccountMenuItem.usage.localizedTitle(locale: en), "Usage")
         XCTAssertEqual(AccountMenuItem.settings.localizedTitle(locale: en), "Settings")
-        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: en), "Pair a machine")
+        XCTAssertEqual(AccountMenuItem.pairMachine.localizedTitle(locale: en), "Pair a computer")
 
         // WorkspaceTab & Route table titles
         XCTAssertEqual(WorkspaceTab.bots.localizedTitle(locale: ko), "봇")
@@ -83,7 +83,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "GOAT에게 메시지 보내기")
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: en), "Message GOAT")
         workspace.selectedTab = .threads
-        XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "새 스레드")
+        XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "새 대화")
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: en), "New thread")
     }
 
@@ -102,12 +102,12 @@ final class Build12KoL10nCoreTests: XCTestCase {
             librarySections: []
         )
         let hubEmptyKo = ThreadsEmptyState.derive(loadState: .loaded(emptySnap), locale: ko)
-        XCTAssertEqual(hubEmptyKo.title, "허브 연결")
-        XCTAssertEqual(hubEmptyKo.detail, "허브에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다.")
+        XCTAssertEqual(hubEmptyKo.title, "컴퓨터 연결")
+        XCTAssertEqual(hubEmptyKo.detail, "GOAT2는 내 Mac, Windows, Linux 컴퓨터의 코딩 에이전트를 조작해요. 컴퓨터의 GOAT에 표시된 QR 코드를 스캔하세요.")
         XCTAssertEqual(hubEmptyKo.localizedActionTitle(locale: ko), "QR 코드 스캔")
 
         let hubEmptyEn = ThreadsEmptyState.derive(loadState: .loaded(emptySnap), locale: en)
-        XCTAssertEqual(hubEmptyEn.title, "Connect your hub")
+        XCTAssertEqual(hubEmptyEn.title, "Pair your computer")
         XCTAssertEqual(hubEmptyEn.localizedActionTitle(locale: en), "Scan QR code")
 
         let readySnap = WorkspaceSnapshot(
@@ -121,7 +121,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         )
         let noThreadsKo = ThreadsEmptyState.derive(loadState: .loaded(readySnap), locale: ko)
         XCTAssertEqual(noThreadsKo.title, "아직 스레드가 없습니다")
-        XCTAssertEqual(noThreadsKo.localizedActionTitle(locale: ko), "새 스레드")
+        XCTAssertEqual(noThreadsKo.localizedActionTitle(locale: ko), "새 대화")
 
         let failedKo = ThreadsEmptyState.derive(loadState: .failed("offline"), locale: ko)
         XCTAssertEqual(failedKo.localizedActionTitle(locale: ko), "다시 시도")

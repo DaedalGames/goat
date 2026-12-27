@@ -10,6 +10,7 @@ use thiserror::Error;
 pub enum HostFrameDomain {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -50,9 +51,10 @@ pub enum HostFrameDomain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostFrameRouteKind {
-    // host_frame_cards_threads.rs (28 variants)
+    // host_frame_cards_threads.rs (29 variants)
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -60,6 +62,7 @@ pub enum HostFrameRouteKind {
     CardsReset,
     CardChanged,
     CardPage,
+    GroupRollups,
     CardsChanged,
     CardRemoved,
     CardsCaughtUp,
@@ -96,6 +99,8 @@ pub enum HostFrameRouteKind {
     PhonePairing,
     PhonePairingEnded,
     PhoneInviteEnded,
+    MachineCheckCode,
+    MachineCheckEnded,
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
@@ -142,10 +147,11 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 87 canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
+/// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 91] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
+    HostFrameRouteKind::ExternalJobs,
     HostFrameRouteKind::Providers,
     HostFrameRouteKind::Inbox,
     HostFrameRouteKind::Attention,
@@ -153,6 +159,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
     HostFrameRouteKind::CardsReset,
     HostFrameRouteKind::CardChanged,
     HostFrameRouteKind::CardPage,
+    HostFrameRouteKind::GroupRollups,
     HostFrameRouteKind::CardsChanged,
     HostFrameRouteKind::CardRemoved,
     HostFrameRouteKind::CardsCaughtUp,
@@ -188,6 +195,8 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
     HostFrameRouteKind::PhonePairing,
     HostFrameRouteKind::PhonePairingEnded,
     HostFrameRouteKind::PhoneInviteEnded,
+    HostFrameRouteKind::MachineCheckCode,
+    HostFrameRouteKind::MachineCheckEnded,
     HostFrameRouteKind::NotificationDismissed,
     HostFrameRouteKind::TemporaryWebSessionAlert,
     HostFrameRouteKind::PhoneAlert,
@@ -239,6 +248,7 @@ impl HostFrameRouteKind {
         match self {
             Self::Projects => "projects",
             Self::ThreadGroups => "thread_groups",
+            Self::ExternalJobs => "external_jobs",
             Self::Providers => "providers",
             Self::Inbox => "inbox",
             Self::Attention => "attention",
@@ -246,6 +256,7 @@ impl HostFrameRouteKind {
             Self::CardsReset => "cards_reset",
             Self::CardChanged => "card_changed",
             Self::CardPage => "card_page",
+            Self::GroupRollups => "group_rollups",
             Self::CardsChanged => "cards_changed",
             Self::CardRemoved => "card_removed",
             Self::CardsCaughtUp => "cards_caught_up",
@@ -281,6 +292,8 @@ impl HostFrameRouteKind {
             Self::PhonePairing => "phone_pairing",
             Self::PhonePairingEnded => "phone_pairing_ended",
             Self::PhoneInviteEnded => "phone_invite_ended",
+            Self::MachineCheckCode => "machine_check_code",
+            Self::MachineCheckEnded => "machine_check_ended",
             Self::NotificationDismissed => "notification_dismissed",
             Self::TemporaryWebSessionAlert => "temporary_web_session_alert",
             Self::PhoneAlert => "phone_alert",
@@ -332,6 +345,7 @@ impl HostFrameRouteKind {
         match self {
             Self::Projects => HostFrameDomain::Projects,
             Self::ThreadGroups => HostFrameDomain::ThreadGroups,
+            Self::ExternalJobs => HostFrameDomain::ExternalJobs,
             Self::Providers => HostFrameDomain::Providers,
             Self::Inbox => HostFrameDomain::Inbox,
             Self::Attention => HostFrameDomain::Attention,
@@ -339,6 +353,7 @@ impl HostFrameRouteKind {
             Self::CardsReset
             | Self::CardChanged
             | Self::CardPage
+            | Self::GroupRollups
             | Self::CardsChanged
             | Self::CardRemoved
             | Self::CardsCaughtUp => HostFrameDomain::Cards,
@@ -366,7 +381,9 @@ impl HostFrameRouteKind {
             Self::Phones
             | Self::PhonePairing
             | Self::PhonePairingEnded
-            | Self::PhoneInviteEnded => HostFrameDomain::Phones,
+            | Self::PhoneInviteEnded
+            | Self::MachineCheckCode
+            | Self::MachineCheckEnded => HostFrameDomain::Phones,
             Self::NotificationDismissed
             | Self::TemporaryWebSessionAlert
             | Self::PhoneAlert
@@ -432,6 +449,10 @@ pub struct NormalizedHostFrame {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub has_replay_gap: bool,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. `None` when the host left
+    /// it out, and for every other frame. Only `Some(true)` allows removing a tab the replay did not name.
+    #[serde(default)]
+    pub tabs_complete: Option<bool>,
     pub requires_resync: bool,
     pub raw_json: String,
 }
@@ -459,6 +480,7 @@ impl NormalizedHostFrame {
             error_code: None,
             error_message: None,
             has_replay_gap: false,
+            tabs_complete: None,
             requires_resync: false,
             raw_json: raw_json.to_owned(),
         }

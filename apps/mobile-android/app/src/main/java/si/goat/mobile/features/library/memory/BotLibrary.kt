@@ -1,7 +1,6 @@
 package si.goat.mobile.features.library.memory
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -15,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -27,14 +27,18 @@ import si.goat.mobile.features.bots.BotLibraryFile
 import si.goat.mobile.features.bots.BotLibraryListing
 import si.goat.mobile.features.bots.GoatBotLibraryClient
 import si.goat.mobile.features.media.studio.decodeBoundedMediaBitmap
+import si.goat.mobile.features.media.viewer.ImageLightboxDialog
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
 import si.goat.mobile.designsystem.components.GoatFilterPill
 import si.goat.mobile.designsystem.components.GoatLibraryRow
 import si.goat.mobile.designsystem.components.GoatLibrarySectionHeader
-import si.goat.mobile.designsystem.components.GoatLibrarySheet
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/goat-bot/MobileBotLibrary.tsx:41-213. */
 @Composable
 internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, connected: Boolean) {
+    val tr = appCopy()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var attempt by remember(environmentId) { mutableIntStateOf(0) }
@@ -78,7 +82,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                 if (matching.isEmpty()) Text(if (query.isBlank()) libraryText("No files of this kind yet.") else libraryFormat("No files match “{query}”.", "query" to query.trim()))
                 val today = LocalDate.now()
                 val shown = matching.take(limit)
-                listOf("Today", "This week", "Older").forEach { period ->
+                listOf(tr("Today"), tr("This week"), tr("Older")).forEach { period ->
                     val files = shown.filter { file ->
                         val date = Instant.ofEpochMilli(file.modifiedAtMs).atZone(ZoneId.systemDefault()).toLocalDate()
                         val days = java.time.temporal.ChronoUnit.DAYS.between(date, today)
@@ -101,7 +105,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
                                             if (content.mimeType.startsWith("image/")) preview = file to content
                                             else shareBotLibraryFile(context, file.relativePath, content)
                                         } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { message = "Couldn't load GOAT Bot's files." }
+                                        catch (_: Exception) { message = tr("Couldn't load GOAT Bot's files.") }
                                         finally { opening = null }
                                     }
                                 }) else null, leading = { Icon(if (isMedia) Icons.Rounded.Image else Icons.Rounded.Description, contentDescription = null) })
@@ -115,28 +119,34 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
         }
     }
     preview?.let { (file, content) ->
-        GoatLibrarySheet(onDismiss = { preview = null }) {
-            Column {
-                Row { TextButton(onClick = { preview = null }) { Text(libraryText("Close")) }
-                    TextButton(onClick = { try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." } }) { Text(libraryText("Share")) } }
-                var decoded by remember(content) { mutableStateOf<ImageBitmap?>(null) }
-                var decodeFinished by remember(content) { mutableStateOf(false) }
-                LaunchedEffect(content) {
-                    decoded = null
-                    decodeFinished = false
-                    decoded = withContext(Dispatchers.Default) {
-                        decodeBoundedMediaBitmap(content.bytes, targetWidthPx = 2048)?.image
-                            ?: runCatching { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap() }.getOrNull()
-                    }
-                    decodeFinished = true
-                }
-                val image = decoded
-                when {
-                    image != null -> Image(image, contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
-                    decodeFinished -> Text(libraryText("Image unavailable"))
-                    else -> CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
-                }
+        // A picture opens full screen, where it zooms and pans, and its share button sends the file itself.
+        var decoded by remember(content) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(content) {
+            decoded = null
+            val image = withContext(Dispatchers.Default) {
+                decodeBoundedMediaBitmap(content.bytes, targetWidthPx = 2048)?.image
+                    ?: runCatching { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap() }.getOrNull()
             }
+            if (image == null) {
+                preview = null
+                message = "Image unavailable"
+            } else {
+                decoded = image
+            }
+        }
+        val name = file.relativePath.substringAfterLast('/')
+        val image = decoded
+        if (image == null) {
+            Dialog(onDismissRequest = { preview = null }) {
+                CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
+            }
+        } else {
+            val item = remember(image, file.relativePath, content.mimeType) {
+                LightboxImageItem(id = file.relativePath, title = name, contentDescription = name, mimeType = content.mimeType, source = LightboxImageSource.BitmapSource(image))
+            }
+            ImageLightboxDialog(item = item, onDismiss = { preview = null }, onShare = {
+                try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." }
+            })
         }
     }
 }

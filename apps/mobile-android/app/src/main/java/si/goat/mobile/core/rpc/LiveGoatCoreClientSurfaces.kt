@@ -51,6 +51,7 @@ import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
 import si.goat.mobile.features.prs.data.PullRequestThreadCommentsResult
 import si.goat.mobile.features.prs.data.PullRequestUpdateInput
 import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.media.ArtifactWrite
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerSelection
@@ -217,25 +218,31 @@ internal class LiveGoatCoreClientSurfaces :
     }
 
     internal fun setStickyModelSelection(selection: ComposerSelection?): CoreActionResult {
-        val backend = resolveRustComposerDraftsBackend()
-            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        val backend = resolveRustComposerDraftsBackend() ?: return draftsUnavailable("set sticky model selection")
         return runCatching {
             backend.setStickyModelSelection(selection)
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            CoreActionResult.Rejected(err.message ?: "Failed to update sticky model selection.")
+            GoatCoreLog.w("composer drafts: could not set the sticky model selection (" + err::class.java.name + ")")
+            CoreActionResult.Rejected(RpcUserCopy.modelNotSaved())
         }
     }
 
     internal fun flushComposerDrafts(): CoreActionResult {
-        val backend = resolveRustComposerDraftsBackend()
-            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        val backend = resolveRustComposerDraftsBackend() ?: return draftsUnavailable("flush drafts")
         return runCatching {
             backend.flushDrafts()
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            CoreActionResult.Rejected(err.message ?: "Failed to flush composer drafts.")
+            GoatCoreLog.w("composer drafts: could not flush the drafts (" + err::class.java.name + ")")
+            CoreActionResult.Rejected(RpcUserCopy.draftsNotSaved())
         }
+    }
+
+    /** The person reads plain words; the name of the missing Rust handle goes to the log. */
+    private fun draftsUnavailable(operation: String): CoreActionResult {
+        GoatCoreLog.w("composer drafts: Rust ComposerOutboxHandle is unavailable ($operation)")
+        return CoreActionResult.Unavailable(RpcUserCopy.draftsUnavailable())
     }
 
     internal fun loadThreadBaseline(
@@ -372,6 +379,7 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun openMediaStream(environmentId: String, urlPath: String) = media.openMediaStream(environmentId, urlPath)
 
     // PullRequestCoreCalls
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String) = pullRequests.mayMovePullRequest(fromEnvironmentId, toEnvironmentId)
     override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = pullRequests.loadPullRequestEnvironments()
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> = pullRequests.listPullRequests(environmentId, input)
     override suspend fun loadPullRequestListStats(environmentId: String, refs: List<PullRequestRef>): CoreValueResult<List<PullRequestDiffStat>> = pullRequests.loadPullRequestListStats(environmentId, refs)
@@ -409,6 +417,7 @@ internal class LiveGoatCoreClientSurfaces :
 
     // GoatRichContentHost
     override fun observeEnvironmentLink(environmentId: String) = richContent.observeEnvironmentLink(environmentId)
+    override fun observeConnection(environmentId: String) = richContent.observeConnection(environmentId)
     override suspend fun openArtifactCache(environmentId: String) = richContent.openArtifactCache(environmentId)
     override suspend fun listArtifacts(environmentId: String) = richContent.listArtifacts(environmentId)
     override suspend fun getArtifact(environmentId: String, artifactId: String) = richContent.getArtifact(environmentId, artifactId)
@@ -426,6 +435,7 @@ internal class LiveGoatCoreClientSurfaces :
     override fun conversationThreadFor(environmentId: String, threadId: String, requested: String?) = richContent.conversationThreadFor(environmentId, threadId, requested)
     override fun observeAwaitingUser(environmentId: String, threadId: String) = richContent.observeAwaitingUser(environmentId, threadId)
     override fun heldThreadRefs() = richContent.heldThreadRefs()
+    override fun threadsOnCodexSession(session: String) = richContent.threadsOnCodexSession(session)
 
     // ArtifactParityHost
     override fun subscribeArtifacts(environmentId: String): String? = richContent.subscribeArtifacts(environmentId)
@@ -478,6 +488,9 @@ internal class LiveGoatCoreClientSurfaces :
 
     // InboxQueueClient
     override val inboxQueue: StateFlow<InboxQueueSnapshot> get() = inboxAndThreads.inboxQueue
+    override fun openInboxRequest(itemId: String) = inboxAndThreads.openInboxRequest(itemId)
+    override fun closeInboxRequest(itemId: String) = inboxAndThreads.closeInboxRequest(itemId)
+    override fun retryInboxRequest(itemId: String) = inboxAndThreads.retryInboxRequest(itemId)
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) = inboxAndThreads.respondInboxApproval(ref, decision)
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) = inboxAndThreads.answerInboxQuestions(ref, answers)
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String) = inboxAndThreads.answerInboxDecision(ref, optionId)
@@ -514,9 +527,9 @@ internal class LiveGoatCoreClientSurfaces :
                     backend.clearDraft(parsed.environmentId, parsed.threadId, false, nowMs)
                 }
                 if (cleared.isFailure) {
-                    return CoreActionResult.Rejected(
-                        cleared.exceptionOrNull()?.message ?: "Failed to discard composer draft.",
-                    )
+                    // Only the class: a draft error can quote what the person typed.
+                    GoatCoreLog.w("composer drafts: could not clear a draft (" + cleared.exceptionOrNull()?.let { it::class.java.name } + ")")
+                    return CoreActionResult.Rejected(RpcUserCopy.draftNotDiscarded())
                 }
             }
             val flushed = flushComposerDrafts()
@@ -564,9 +577,8 @@ internal class LiveGoatCoreClientSurfaces :
             }
             return rustPendingDrafts
         }
+    override val launchedThreads get() = threadsAndFleet.launchedThreads
     override fun currentLaunchPageSources() = threadsAndFleet.currentLaunchPageSources()
-    override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) =
-        threadsAndFleet.loadLaunchChildrenPage(parentKey, limit)
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsAndFleet.acknowledgeThreadWoke(threadId, visitedAtEpochMs)

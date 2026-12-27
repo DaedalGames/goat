@@ -18,11 +18,13 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 
 use goat2_contracts::ChatAttachmentTypeKnown;
 use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
+use goat2_host_kit::data_folders::FolderRefusal;
+use goat2_host_kit::fenced_files::{FenceRule, FencedFiles, FencedFolder, VAULT_FENCE_REASON};
 use sha2::{Digest, Sha256};
 
 #[path = "agent_workspace_save.rs"]
@@ -86,7 +88,7 @@ pub struct RootCandidate {
     pub kind: RootKind,
 }
 
-/// What a workspace root may not be.
+/// What a workspace root may not be. Verbatim and plain Windows paths compare alike.
 pub struct BoundaryPolicy<'a> {
     /// The user's home folder.
     pub home: Option<&'a Path>,
@@ -94,8 +96,8 @@ pub struct BoundaryPolicy<'a> {
     pub data_dirs: &'a [PathBuf],
     /// Managed worktree folders inside those data folders, where a workspace may live.
     pub managed_worktrees: &'a [PathBuf],
-    /// A raw temp directory (`goat2-host-worktree` `is_raw_tmp_path`).
-    pub is_raw_tmp: &'a dyn Fn(&Path) -> bool,
+    /// Raw temp directories: too broad themselves, while a folder inside one may be a workspace.
+    pub temp_roots: &'a [PathBuf],
 }
 
 struct HeldRoot {
@@ -106,8 +108,18 @@ struct HeldRoot {
     /// A thread folder root: its first segment must not name host state.
     thread_folder: bool,
     workspace: bool,
+    guarded: Guarded,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+}
+
+/// Who opens the files of a root.
+enum Guarded {
+    /// This module, because the sender runs without the Vault fence, or can read the root itself: a thread's own folder.
+    No,
+    /// The fence's guard.
+    By(Box<FencedFolder>),
+    Refused(FenceRule),
 }
 
 /// A thread's roots, resolved, checked and (on Unix) held open.
@@ -133,6 +145,8 @@ pub enum AdmitError {
     },
     /// The file could not be read, or changed while it was read.
     Unreadable,
+    /// The sender runs behind the Vault fence, which hides the file.
+    Fence(FenceRule),
 }
 
 impl AdmitError {
@@ -149,6 +163,7 @@ impl AdmitError {
             Self::Empty => "empty_file",
             Self::TooLarge { .. } => "payload_too_large",
             Self::Unreadable => "attachment_unreadable",
+            Self::Fence(_) => VAULT_FENCE_REASON,
         }
     }
 
@@ -179,6 +194,7 @@ impl AdmitError {
             Self::Unreadable => {
                 format!("'{name}' could not be read (or changed while it was read)")
             }
+            Self::Fence(rule) => format!("'{name}' is not sent: {rule}"),
         }
     }
 }
@@ -282,6 +298,21 @@ fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     }
 }
 
+/// Whether two path prefixes name the same drive or share: `\\?\C:` is `C:`, and `\\?\UNC\srv\share` is
+/// `\\srv\share`. canonicalize answers the verbatim form.
+fn prefix_eq(a: PrefixComponent<'_>, b: PrefixComponent<'_>) -> bool {
+    match (a.kind(), b.kind()) {
+        (Prefix::Disk(a) | Prefix::VerbatimDisk(a), Prefix::Disk(b) | Prefix::VerbatimDisk(b)) => {
+            a.eq_ignore_ascii_case(&b)
+        }
+        (
+            Prefix::UNC(a, a_share) | Prefix::VerbatimUNC(a, a_share),
+            Prefix::UNC(b, b_share) | Prefix::VerbatimUNC(b, b_share),
+        ) => components_eq(a, b) && components_eq(a_share, b_share),
+        _ => components_eq(a.as_os_str(), b.as_os_str()),
+    }
+}
+
 /// `path` below `root` as its remaining normal components (same comparison as the file system).
 fn below(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
     let mut p = path.components();
@@ -293,7 +324,7 @@ fn below(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
                 }
             }
             (Component::Prefix(a), Component::Prefix(b)) => {
-                if !components_eq(a.as_os_str(), b.as_os_str()) {
+                if !prefix_eq(a, b) {
                     return None;
                 }
             }
@@ -317,7 +348,10 @@ fn inside(path: &Path, root: &Path) -> bool {
 fn too_broad(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {
     real.parent().is_none()
         || policy.home.is_some_and(|home| inside(home, real))
-        || (policy.is_raw_tmp)(real)
+        || policy
+            .temp_roots
+            .iter()
+            .any(|temp| below(real, temp).is_some_and(|rest| rest.is_empty()))
 }
 
 fn in_goat_data(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {
@@ -377,6 +411,7 @@ impl Roots {
                     real,
                     thread_folder,
                     workspace,
+                    guarded: Guarded::No,
                     fd,
                 });
             }
@@ -386,9 +421,24 @@ impl Roots {
                 real,
                 thread_folder,
                 workspace,
+                guarded: Guarded::No,
             });
         }
         Self { held }
+    }
+
+    /// The same roots for a sender behind the Vault fence. The fence's guard then opens every file, except in the thread's
+    /// own folder, which the sender can read itself and whose host files are never sent.
+    pub fn behind_fence(mut self, files: &FencedFiles) -> Self {
+        for root in self.held.iter_mut().filter(|root| !root.thread_folder) {
+            root.guarded = match files.work_folder(&root.real) {
+                Ok(folder) => Guarded::By(Box::new(folder)),
+                Err(refusal) => {
+                    Guarded::Refused(FenceRule::of(&refusal).unwrap_or(FenceRule::NotChecked))
+                }
+            };
+        }
+        self
     }
 
     /// Whether no root survived.
@@ -701,8 +751,24 @@ fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, AdmitError> {
     Ok(filled)
 }
 
-#[cfg(unix)]
 fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+    let folder = match &root.guarded {
+        Guarded::No => return open_unguarded(root, rest),
+        Guarded::Refused(rule) => return Err(AdmitError::Fence(*rule)),
+        Guarded::By(folder) => folder,
+    };
+    let relative: PathBuf = rest.iter().collect();
+    folder.read(&relative).map_err(|refusal| match refusal {
+        // Said as for every sender, because no link is followed here.
+        FolderRefusal::Link => AdmitError::Symlink,
+        FolderRefusal::Missing | FolderRefusal::NotAFolder => AdmitError::NotFound,
+        FolderRefusal::NotAFile => AdmitError::NotAFile,
+        refusal => FenceRule::of(&refusal).map_or(AdmitError::Unreadable, AdmitError::Fence),
+    })
+}
+
+#[cfg(unix)]
+fn open_unguarded(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     use crate::files::anchored::{self, EntryKind};
     use std::os::fd::OwnedFd;
     let refusal = |dir: &OwnedFd, segment: &OsStr, error: std::io::Error| match anchored::kind_at(
@@ -730,7 +796,7 @@ fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, Admi
 }
 
 #[cfg(windows)]
-fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+fn open_unguarded(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -802,10 +868,14 @@ fn opened_path(file: &File) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_below(_root: &HeldRoot, _rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+fn open_unguarded(_root: &HeldRoot, _rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
     Err(AdmitError::Unreadable)
 }
 
 #[cfg(test)]
 #[path = "agent_files_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "agent_files_fenced_tests.rs"]
+mod fenced_tests;

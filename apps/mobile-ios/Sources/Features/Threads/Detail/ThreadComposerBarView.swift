@@ -29,6 +29,8 @@ public struct ThreadComposerBarView: View {
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
+    /// What the person chose for the last send. The key warning goes on with it.
+    @State var lastSendAction = ComposerSendAction.primary
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var skillCatalog = ComposerSkillCatalogController()
@@ -93,9 +95,13 @@ public struct ThreadComposerBarView: View {
     private var layoutMode: ComposerCapsuleLayoutMode {
         ComposerCapsuleLayoutMode.resolve(
             isMultilineDraft: viewModel.isMultilineDraft,
-            hasStagedAttachments: !viewModel.composerAttachments.isEmpty,
+            hasStagedAttachments: showsAttachmentStrip,
             hasWrappedCompactLine: wrappedCompactLatchLength != nil
         )
+    }
+
+    private var showsAttachmentStrip: Bool {
+        !viewModel.composerAttachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty
     }
 
     private var threadProviderID: String? {
@@ -121,7 +127,9 @@ public struct ThreadComposerBarView: View {
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? threadProviderID
+            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? threadProviderID,
+            model: model,
+            models: viewModel.availableModels
         )
     }
 
@@ -141,7 +149,7 @@ public struct ThreadComposerBarView: View {
                 set: { if !$0 { viewModel.dismissResumeFailure() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(viewModel.sendErrorMessage ?? "")
         }
@@ -152,7 +160,7 @@ public struct ThreadComposerBarView: View {
                 set: { if !$0 { viewModel.dismissSideChatAlert() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(viewModel.sideChatAlert?.message ?? "")
         }
@@ -193,6 +201,7 @@ public struct ThreadComposerBarView: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(ComposerSecretSupport(viewModel: viewModel) { send(lastSendAction) })
         .modifier(
             ComposerAttachmentPickers(
                 viewModel: viewModel,
@@ -236,24 +245,24 @@ public struct ThreadComposerBarView: View {
     private var attachmentMenuItems: [ComposerAttachmentMenuModel.Item] {
         let model = resolvedModelOption
         let descriptors = model?.optionDescriptors ?? []
-        return ComposerAttachmentMenuModel.items(
-            ComposerAttachmentMenuModel.Context(
-                fileAttachments: viewModel.attachmentCapabilities.fileAttachments,
-                isDraft: false,
-                hasMediaStudio: mediaStudioAction != nil,
-                offersPersistence: ComposerProviderOptions.showsPersistence(descriptors),
-                persistenceEnabled: ComposerProviderOptions.isPersistent(
-                    descriptors: descriptors,
-                    selections: viewModel.composerConfig.optionSelections
-                )
+        var context = ComposerAttachmentMenuModel.Context(
+            fileAttachments: viewModel.attachmentCapabilities.fileAttachments,
+            isDraft: false,
+            hasMediaStudio: mediaStudioAction != nil,
+            offersPersistence: ComposerProviderOptions.showsPersistence(descriptors),
+            persistenceEnabled: ComposerProviderOptions.isPersistent(
+                descriptors: descriptors,
+                selections: viewModel.composerConfig.optionSelections
             )
         )
+        context.offersSecret = !viewModel.isDemoMode
+        return ComposerAttachmentMenuModel.items(context)
     }
 
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
         switch action {
         case .photoLibrary:
-            switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
+            switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.attachmentSlotsInUse) {
             case .present:
                 // Defer presentation by one turn so SwiftUI's Menu UIContextMenuInteraction finishes
                 // dismissing before presenting PHPickerViewController (prevents dropped re-opens on iOS).
@@ -274,6 +283,8 @@ public struct ThreadComposerBarView: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
+        case .secret:
+            ComposerSecretState.shared.addSheetScope = viewModel.draftKey
         case .mediaStudio:
             mediaStudioAction?()
         case .persistence:
@@ -313,12 +324,12 @@ public struct ThreadComposerBarView: View {
                     Image(systemName: "pencil")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("Editing queued message")
+                    Text(GoatL10n.sourceText("Editing queued message"))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button("Cancel") {
+                    Button(GoatL10n.sourceText("Cancel")) {
                         viewModel.cancelEditingQueuedMessage()
                         draftOriginTracker.resetPending()
                         externalMutationRevision &+= 1
@@ -326,7 +337,7 @@ public struct ThreadComposerBarView: View {
                     .font(GoatTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel editing queued message")
+                    .accessibilityLabel(GoatL10n.sourceText("Cancel editing queued message"))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -339,7 +350,7 @@ public struct ThreadComposerBarView: View {
                     .id(viewModel.editingQueuedEntry?.id)
             }
             if viewModel.awaitingQuestionAnswer && !viewModel.isComposerSlotHidden && !viewModel.draftText.isEmpty {
-                Text("Answer the question above before sending feedback.")
+                Text(GoatL10n.sourceText("Answer the question above before sending feedback."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -350,7 +361,7 @@ public struct ThreadComposerBarView: View {
                 isIdle: viewModel.runState.phase == .idle && !viewModel.isStreamingActive && !viewModel.isSending,
                 needsYou: viewModel.hasOpenApproval || viewModel.hasOpenUserInputRequest || viewModel.awaitingQuestionAnswer,
                 isPlanMode: ComposerPlanMode.isEnabled && viewModel.composerConfig.interactionMode == .plan,
-                isDraftEmpty: viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.stagedAttachments.isEmpty
+                isDraftEmpty: viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.attachmentSlotsInUse == 0
             ) { suggestedText in
                 draftOriginTracker.resetPending()
                 viewModel.draftText = suggestedText
@@ -360,8 +371,8 @@ public struct ThreadComposerBarView: View {
                 cursorRequest = end
             }
 
+            // Without an animation: the capsule, the text in it and the messages above take their new places in one frame.
             composerCapsule
-                .animation(.snappy(duration: 0.18), value: layoutMode)
         }
         // The '$', '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
         .composerFloatingMenus {
@@ -433,8 +444,12 @@ public struct ThreadComposerBarView: View {
         let style = capsuleStyle
         let isExpanded = layoutMode == .expandedTwoRow
 
-        let contextChips = ComposerContextSerializer.extractChips(from: viewModel.draftText)
+        // Picked references stand in the text itself. Only what the text leaves out is a chip.
+        let contextChips = ComposerReviewComments.chips(in: viewModel.draftText)
         return VStack(alignment: .leading, spacing: 0) {
+            if let quote = viewModel.shownComposerQuote {
+                GoatComposerQuoteView(quote: quote, onClose: viewModel.canQuoteReply ? { viewModel.removeComposerQuote() } : nil)
+            }
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in
                     draftOriginTracker.resetPending()
@@ -445,20 +460,22 @@ public struct ThreadComposerBarView: View {
                     cursorRequest = clamped
                 }
             }
-            if !viewModel.composerAttachments.isEmpty {
+            ComposerSecretChipStrip(viewModel: viewModel)
+            if showsAttachmentStrip {
                 stagedAttachmentsStrip
             }
 
             ComposerCapsuleLayout(
                 isExpanded: isExpanded,
-                hasStagedAttachments: !viewModel.composerAttachments.isEmpty
+                hasStagedAttachments: showsAttachmentStrip
             ) {
                 attachmentButton
                 plainComposerField
-                modelPickerTrigger(iconOnly: !isExpanded)
+                modelPickerTrigger(isExpanded: isExpanded)
                 HStack(spacing: 0) {
                     ComposerDictationControl(
                         voice: voice,
+                        isOffered: !viewModel.isDemoMode,
                         onStart: startDictation,
                         onConfirm: finishDictation,
                         onCancel: { Task { await dictationStore.cancel() } }
@@ -490,7 +507,7 @@ public struct ThreadComposerBarView: View {
     @ViewBuilder
     private var plainComposerField: some View {
         #if os(iOS)
-        ComposerTextEditor(
+        ComposerQuietEditor(shownText: viewModel.composerText, owner: ObjectIdentifier(viewModel), editor: ComposerTextEditor(
             text: Binding(
                 get: { viewModel.composerText },
                 set: { next in
@@ -524,11 +541,13 @@ public struct ThreadComposerBarView: View {
                 viewModel.stageComposerPastedImages(payloads)
             },
             onPasteText: { viewModel.handlePastedText($0, selectionLength: $1) },
+            mentionRanges: { viewModel.mentionRanges(inShown: $0) },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)
             }
-        )
+        ))
+        .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
@@ -603,7 +622,7 @@ public struct ThreadComposerBarView: View {
         // The recording belongs to this draft from now on; another thread shown here starts with a fresh one.
         if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
         Task {
-            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? "Draft", hostID: voiceRootHostID)
+            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? GoatL10n.sourceText("Draft"), hostID: voiceRootHostID)
         }
     }
 
@@ -620,18 +639,18 @@ public struct ThreadComposerBarView: View {
         )
     }
 
-    private func modelPickerTrigger(iconOnly: Bool) -> some View {
+    private func modelPickerTrigger(isExpanded: Bool) -> some View {
         Button {
             ComposerPickerNavigation.open(for: viewModel, navigator: navigator)
         } label: {
-            ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
+            ComposerRailPhraseView(phrase: railPhrase, isExpanded: isExpanded)
         }
         .buttonStyle(.plain)
         // The picker edits the loaded thread's settings; before load there is nothing to edit.
         .disabled(!isThreadLoaded)
         .opacity(isThreadLoaded ? 1 : 0.5)
         .accessibilityLabel(railPhrase.accessibilityLabel)
-        .accessibilityHint("Opens model, effort and runtime settings")
+        .accessibilityHint(GoatL10n.sourceText("Opens model, effort and runtime settings"))
     }
 
     @ViewBuilder
@@ -640,13 +659,15 @@ public struct ThreadComposerBarView: View {
             DraftAttachmentMediaMIME.isVideo(mimeType: $0.mimeType, fileName: $0.fileName, localURI: $0.localURI)
         }
         if hasVideo {
-            ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+            ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) } onPreview: { viewModel.previewComposerAttachment(id: $0) }
+            .composerAttachmentPreview(viewModel.attachmentPreview)
         } else {
-            ComposerAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+            ComposerAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) } onPreview: { viewModel.previewComposerAttachment(id: $0) }
+            .composerAttachmentPreview(viewModel.attachmentPreview)
         }
     }
 }

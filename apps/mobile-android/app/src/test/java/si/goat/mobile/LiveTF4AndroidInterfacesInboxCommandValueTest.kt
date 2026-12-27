@@ -310,6 +310,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-settled")
+                        .put("appliedSeq", 7)
                         .put("title", "Settled task")
                         .put("projectId", "proj-goat")
                         .put("status", "idle")
@@ -386,7 +387,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue(searchPage is CoreValueResult.Success && searchPage.value.messageMatches.size == 1)
 
         assertEquals(CoreActionResult.Accepted, threadsList.markThreadsRead(listOf("env-hub-1::thr-settled"), 1_750_000_000_000L))
-        assertTrue(bridge.sentRpcs.any { it.method == "mark_read" })
+        assertEquals(7L, JSONObject(bridge.sentRpcs.single { it.method == "mark_read" }.paramsJson).getLong("seq"))
 
         val counts = threadsList.loadShellSummaryCounts()
         assertTrue(counts is CoreValueResult.Success && counts.value.containsKey("env-hub-1"))
@@ -445,6 +446,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val live = attachLiveClient(bridge, dispatcher)
+        runCurrent()
+        val hello = """{"type":"phone_hello","environmentId":"env-hub-1","hello":{"capabilities":[]}}"""
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-1", hello)
         runCurrent()
 
         val cardsSub = bridge.sentSubscriptions.firstOrNull { it.topic == "subscribe_cards" }
@@ -543,6 +547,8 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         )
         runCurrent()
 
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-2", hello)
+        runCurrent()
         val resumedCards = bridge.sentSubscriptions.firstOrNull { it.topic == "subscribe_cards" }
         assertNotNull(resumedCards?.cursor)
         val parsedCardsCursor = JSONObject(resumedCards!!.cursor!!)
@@ -633,6 +639,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         runCurrent()
 
         // Background then foreground with NO reply from zombie socket
+        bridge.answersLinkQuestions = false
         live.didEnterBackground()
         now += 60_000L
         bridge.openedManagedSockets.clear()
@@ -829,7 +836,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
             bridge.sentRpcs.any { it.method == "handoff_take_over" },
         )
 
-        // answerInboxSecret dispatches real answer_secret_request
+        // answerInboxSecret reads the request from its thread, then dispatches real answer_secret_request
+        val asked = """{"seq":1,"type":"request.opened","requestId":"${secretRef.requestId}","kind":"secret","summary":"Key","secret":{"kind":"secret","label":"Key"}}"""
+        bridge.rpcResponder = { call -> true to if (call.method == "read_page") """{"threadId":"${secretRef.threadId}","hasMore":false,"lines":[$asked]}""" else """{"ok":true}""" }
         assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxSecret(secretRef, InboxSecretReply.Save("sk-secret-123")))
         val secretRpc = bridge.sentRpcs.lastOrNull { it.method == "answer_secret_request" }
         assertNotNull(secretRpc)
@@ -1404,12 +1413,12 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue(InboxHandoffAction.DECLINED in signinItem.handoffActions)
         assertFalse(InboxHandoffAction.DECLINED in handoffItem.handoffActions)
         bridge.sentRpcs.clear()
-        val signinRef = InboxRequestRef("dec-signin-1", "env-hub-1", "t-auth", "req-signin-1", "env-hub-1")
+        val signinRef = InboxRequestRef("dec-signin-1", machineId = "env-hub-1", environmentId = "env-hub-1", threadId = "t-auth", requestId = "req-signin-1")
         assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(signinRef, InboxHandoffAction.OPENED))
         assertTrue("OPENED on signin must NOT send handoff_take_over", bridge.sentRpcs.none { it.method == "handoff_take_over" })
         runCurrent()
         assertTrue(live.inboxQueue.value.items.first { it.id == "dec-signin-1" }.handoffOpened)
-        val handoffRef = InboxRequestRef("dec-handoff-1", "env-hub-1", "t-ho", "req-ho-1", "env-hub-1")
+        val handoffRef = InboxRequestRef("dec-handoff-1", machineId = "env-hub-1", environmentId = "env-hub-1", threadId = "t-ho", requestId = "req-ho-1")
         assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(handoffRef, InboxHandoffAction.DECLINED))
         val hoResolve = bridge.sentRpcs.last { it.method == "resolve_request" }
         assertEquals("cancel", JSONObject(hoResolve.paramsJson).getString("outcome"))

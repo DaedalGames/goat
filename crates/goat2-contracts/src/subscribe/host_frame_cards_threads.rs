@@ -1,11 +1,66 @@
 //! `HostFrame` variants, part 2 of 3: projects, providers, inbox, attention, settings, card/thread streams,
-//! mesh/phone hello, browser tab owners, agent cursor, streaming items/text and pages.
+//! mesh/phone hello, browser tab owners, agent cursor, streaming items/text and pages. First the phone push seal key.
 //! Each part appends its variants and passes them on; the last part calls `host_frame_enum!` in `subscribe.rs`.
 
 macro_rules! host_frame_cards_threads {
     ($($variants:tt)*) => {
         host_frame_vcs_runtime! {
             $($variants)*
+            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
+            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
+            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
+            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
+            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
+            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
+            /// phone registered there can leave it to the push.
+            /// `title` (a thread or bot name) and `subtitle` (a side chat or routine name) are at most 120 bytes.
+            /// `preview` is the summary of the reply or answer, the reason a run ended or the exact text of a request,
+            /// at most 240 bytes. An alert without `title` and `preview` hides its text (`hidePreviews`). `detail` is
+            /// the kind of request or cause, for the phone to word. `bodyCut` says that `preview` is not the whole
+            /// request, so nothing on the phone may approve it. All of it travels only on this end-to-end encrypted
+            /// socket and in sealed pushes: the push relay never reads message text.
+            PhoneAlert {
+                event_id: String,
+                kind: crate::PhoneAlertKind,
+                thread_id: crate::ThreadId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                bot_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                request_id: Option<crate::RequestId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                subtitle: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                preview: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                detail: Option<crate::PhoneAlertDetail>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                body_cut: bool,
+                via_push: bool,
+            },
+            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
+            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
+            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
+            PushSealKey {
+                req_id: String,
+                environment_id: String,
+                account_id: String,
+                device_id: String,
+                key_epoch: u32,
+                kid: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                push_seal_key: Option<crate::PushSealKeyMaterial>,
+                confirmed: bool,
+            },
             /// Whole list of live projects in the host's stored order; no host field.
             Projects {
                 sub_id: String,
@@ -27,6 +82,25 @@ macro_rules! host_frame_cards_threads {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 has_more: Option<bool>,
+            },
+            /// This host's external jobs, for `subscribe_external_jobs`: sent on subscribe and after a job's counts,
+            /// title or state change (a burst sends one frame). Every frame replaces the one before it and holds no
+            /// child card.
+            ExternalJobs {
+                sub_id: String,
+                /// Jobs with a running or waiting thread, latest launch first, at most
+                /// [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+                active: Vec<crate::ExternalJob>,
+                /// Every active job, also those `active` has no room for.
+                active_total: u32,
+                /// Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+                past_total: u32,
+                /// Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+                archived_total: u32,
+                /// Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+                /// `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+                /// says nothing about what changed before it: ask again for everything open then.
+                changed_job_ids: Vec<crate::ExternalJobId>,
             },
             Providers {
                 sub_id: String,
@@ -205,6 +279,12 @@ macro_rules! host_frame_cards_threads {
             CardPage {
                 sub_id: String,
                 pages: Vec<crate::ProjectCardPage>,
+                /// Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+                /// nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+                /// subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                update: bool,
                 /// When present, replace metadata only for this remote machine.
                 #[serde(
                     default,
@@ -219,6 +299,53 @@ macro_rules! host_frame_cards_threads {
                     regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
                 )]
                 node_id: Option<String>,
+            },
+            /// Exact thread counts per group of one machine (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).
+            /// A row replaces the row with the same `nodeId` and `groupKey`; `total` 0 removes it. `totals` and
+            /// `groupCount` cover every group, also those without a row here. At most
+            /// [crate::GROUP_ROLLUP_ROWS_MAX] rows.
+            GroupRollups {
+                sub_id: String,
+                /// The linked machine these rows belong to; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::push::read_node",
+                    serialize_with = "crate::push::write_node"
+                )]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                )]
+                node_id: Option<String>,
+                /// The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`.
+                epoch: Epoch,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                /// Drop this machine's rows first. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                reset: bool,
+                #[schemars(length(max = 500))]
+                rows: Vec<crate::GroupRollupSummary>,
+                totals: crate::GroupRollupCounts,
+                group_count: u32,
+                /// Threads whose unread state is not known yet. Omitted when zero.
+                #[serde(default, skip_serializing_if = "crate::subscribe::project_cards::is_zero_u32")]
+                #[ts(as = "Option<u32>", optional)]
+                unread_pending: u32,
+                /// Threads of a machine without this capability that these counts miss. Omitted when zero.
+                #[serde(default, skip_serializing_if = "crate::subscribe::project_cards::is_zero_u32")]
+                #[ts(as = "Option<u32>", optional)]
+                omitted_count: u32,
+                /// The machine is offline: these are its last known counts. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                stale: bool,
             },
             /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
             /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned
@@ -496,6 +623,18 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<u64>")]
                 #[schemars(with = "u64")]
                 native_agents_from: Option<u64>,
+                /// The newest turn that finished, exactly as of `cursor` like the native history
+                /// ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+                /// got a truncated replay, knows it without older lines. Absent when no turn has
+                /// finished, when unknown, and on older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RunId")]
+                last_settled_turn_id: Option<crate::RunId>,
                 /// Which rule chose where this host's fresh replay starts. A client keeping a thread's
                 /// lines across restarts stores the value with them and, when a later `thread_caught_up`
                 /// for a subscription it resumed from a cursor carries another value, drops those lines
@@ -607,6 +746,14 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "String")]
                 owner_epoch: Option<String>,
+                /// True when this replay named every open tab the host knows for the thread, in the
+                /// desktop and in the headless browser, so one of those it did not name is closed. Tabs
+                /// in another browser engine (the person's own Chrome) are never in the replay, and it
+                /// says nothing about them. Missing when the list may be short, and on older hosts,
+                /// whose replay leaves headless tabs out: a client then removes nothing.
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+                #[ts(as = "Option<bool>", optional)]
+                tabs_complete: bool,
             },
             /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
             /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
@@ -727,6 +874,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "InheritedHistory")]
                 inherited_history: Option<InheritedHistory>,
+                /// The log epoch these lines were read from, so a client can tell a saved page of a rewritten
+                /// thread from this one. Absent from older hosts, and when the thread was rewritten during the read.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Epoch")]
+                epoch: Option<Epoch>,
             },
             /// Answer to [ClientFrame::FindInThread]: compact match coordinates in projected display order.
             ThreadFindMatches {
@@ -783,6 +940,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<u64>")]
                 #[schemars(with = "u64")]
                 next_before_seq: Option<u64>,
+                /// The log epoch these lines were read from, as on [HostFrame::Page]. Absent from older hosts, and when
+                /// the thread was rewritten during the read.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Epoch")]
+                epoch: Option<Epoch>,
             },
         }
     };

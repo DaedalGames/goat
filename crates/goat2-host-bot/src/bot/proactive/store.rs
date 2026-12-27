@@ -10,6 +10,7 @@ use goat2_contracts::{
     ProactiveDraftApprovalChallenge, ProactiveDraftPlatform, ProactiveDraftStatus,
     ProactiveProvenance, ProactiveSourceKind, ProactiveTriggerKind, ProactiveUrgencyTier,
 };
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -23,6 +24,8 @@ pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendati
 
 const SCHEMA_VERSION: i32 = 2;
 const MAX_AUDIT_ROWS: i64 = 200;
+/// The `sources` of an activity log row that tells of a changed channel, not of a run.
+const CHANNEL_CHANGE: &str = "[\"channel_change\"]";
 /// An older `auto_vacuum = NONE` file up to this size converts with one VACUUM when the store
 /// is maintained ([ProactiveStore::maintain_storage]; the file normally holds a few hundred KiB).
 const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -155,23 +158,24 @@ impl ProactiveStore {
         }
         let conn = Connection::open(path)
             .map_err(|e| format!("open proactive-activity.sqlite failed: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| format!("set busy_timeout failed: {e}"))?;
+        let journal = Journal::prepare(&conn, "proactive")
+            .map_err(|e| format!("choose journal failed: {e}"))?;
         // Before WAL writes the first page, or SQLite keeps auto_vacuum = NONE.
         sqlite_space::prefer_incremental(&conn)
             .map_err(|e| format!("set auto_vacuum failed: {e}"))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("set WAL failed: {e}"))?;
+        journal
+            .apply(&conn, "FULL")
+            .map_err(|e| format!("set journal failed: {e}"))?;
         conn.pragma_update(
             None,
             "journal_size_limit",
             sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
         )
         .map_err(|e| format!("set journal_size_limit failed: {e}"))?;
-        conn.pragma_update(None, "synchronous", "FULL")
-            .map_err(|e| format!("set synchronous=FULL failed: {e}"))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("set foreign_keys failed: {e}"))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| format!("set busy_timeout failed: {e}"))?;
         Ok(conn)
     }
 
@@ -659,12 +663,40 @@ impl ProactiveStore {
         .map_err(|e| format!("record_audit failed: {e}"))?;
         conn.execute(
             "DELETE FROM proactive_audit_log
-             WHERE id NOT IN (SELECT id FROM proactive_audit_log ORDER BY id DESC LIMIT ?1)",
-            params![MAX_AUDIT_ROWS],
+             WHERE (sources_json = ?2) = (?3 = ?2)
+               AND id NOT IN (
+                   SELECT id FROM proactive_audit_log
+                   WHERE (sources_json = ?2) = (?3 = ?2) ORDER BY id DESC LIMIT ?1
+               )",
+            params![MAX_AUDIT_ROWS, CHANNEL_CHANGE, sources_json],
         )
         .ok();
         // The pruned rows' pages go back to the file system once above the free budget.
         let _ = sqlite_space::reclaim_after_commit(&conn);
+        Ok(())
+    }
+
+    /// Writes who changed which channel. These rows keep their own limit, so the frequent checks
+    /// never push them out, and do not count as a run ([Self::counts_summary]).
+    pub(crate) fn record_channel_changes(
+        &self,
+        bot_id: &str,
+        lines: &[String],
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let source: Vec<String> = serde_json::from_str(CHANNEL_CHANGE).unwrap_or_default();
+        for line in lines {
+            self.record_audit(
+                bot_id,
+                ProactiveBriefingKind::ContextualNudge,
+                ProactiveTriggerKind::Event,
+                ProactiveAuditOutcome::Surfaced,
+                0,
+                &source,
+                line,
+                now_ms,
+            )?;
+        }
         Ok(())
     }
 
@@ -750,8 +782,9 @@ impl ProactiveStore {
             .map_err(|e| format!("count pending drafts failed: {e}"))?;
         let last_audit: Option<(i64, String)> = conn
             .query_row(
-                "SELECT created_at_ms, outcome FROM proactive_audit_log ORDER BY id DESC LIMIT 1",
-                [],
+                "SELECT created_at_ms, outcome FROM proactive_audit_log
+                 WHERE sources_json != ?1 ORDER BY id DESC LIMIT 1",
+                params![CHANNEL_CHANGE],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()

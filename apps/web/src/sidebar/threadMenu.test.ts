@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../components/ui/toast.tsx";
 import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat2/contracts";
-import { resolveSnoozePresets } from "@goat2/client-runtime/state/thread-settled";
+import { resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { parseScopedThreadLinkToken, parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { formatShortTimestamp } from "../timestampFormat.ts";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
@@ -45,6 +45,14 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     __liveSnoozeHostForTests();
   });
 
+  it("keeps Mark done in its place, disabled with the reason, while a run is going (the host refuses it)", () => {
+    for (const over of [{ status: "running" }, { status: "queued" }, { status: "needs_you", activeRunId: "r1" }]) {
+      expect(byId(threadMenuItems(card(over), NOW).items, "settle")).toMatchObject({ disabled: true, detail: "Still running" });
+    }
+    live(threadMenuItems(card(), NOW).items, "settle");
+    live(threadMenuItems(card({ status: "running", settledOverride: "settled" }), NOW).items, "unsettle");
+  });
+
   it("reads snooze with the notifications' rule: a newer question woke the thread, so it offers Snooze, not Wake", () => {
     const asleep = card({ snoozedUntil: "2026-11-30T12:00:00Z", snoozedAt: "2026-11-30T08:30:00Z" });
     expect(byId(threadMenuItems(asleep, NOW).items, "unsnooze")).toBeDefined();
@@ -58,15 +66,37 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
   });
 
+  it("offers to delete the finished threads below in More, only on a thread that has some", () => {
+    expect(byId(threadMenuItems(card(), NOW).items, "delete-finished")).toBeUndefined();
+    const { items } = threadMenuItems(card(), NOW, { threadsBelow: true });
+    const more = byId(items, "more");
+    expect(more?.children?.at(-1)).toMatchObject({ id: "delete-finished", label: "Delete finished threads below…", destructive: true });
+    expect(items.length).toBe(threadMenuItems(card(), NOW).items.length);
+    const deleteFinished = vi.fn();
+    runThreadMenuPick("delete-finished", card(), [], NOW, { deleteFinished } as unknown as ThreadMenuActions);
+    expect(deleteFinished).toHaveBeenCalledOnce();
+  });
+
+  it("offers Move to project for a person's thread only (#7315)", () => {
+    const moveOf = (over: Parameters<typeof card>[0]) => byId(threadMenuItems(card(over), NOW).items, THREAD_MENU_MOVE_ID);
+    expect(moveOf({})?.children?.map((item) => item.id)).toEqual(["move-to-project"]);
+    expect(moveOf({ kind: "bot" })).toBeUndefined();
+    expect(moveOf({ kind: "worker" })).toBeUndefined();
+    expect(moveOf({ sideChatOf: "main" })).toBeUndefined();
+    const moveToProject = vi.fn();
+    runThreadMenuPick("move-to-project", card(), [], NOW, { moveToProject } as unknown as ThreadMenuActions);
+    expect(moveToProject).toHaveBeenCalledOnce();
+  });
+
   it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with Copy thread link at top level and More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
-    // Without Fork or Pop out (Work empty): State (4) | Organise (Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
+    // Without Fork or Pop out (Work empty): State (4) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
     expect(items.map((item) => item.id)).toEqual([
       "pin", "settle", "snooze", "rename",
-      "copy-thread", "copy", "more",
+      THREAD_MENU_MOVE_ID, "copy-thread", "copy", "more",
       "archive", "delete",
     ]);
-    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["copy-thread", "archive"]);
+    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([THREAD_MENU_MOVE_ID, "archive"]);
     expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual([
       "find", "clear-session", "regenerate-title", "mark-unread", "auto-settle", "project-settings",
     ]);
@@ -91,6 +121,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       full = withSectionItem(full, { id: "thread-section:menu", label: "Move to section", icon: "folder", children: [{ id: "thread-section:new", label: "New section" }] });
       full = withSectionItem(full, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
       full = withSectionItem(full, { id: "move-to-top-level", label: "Move to top level", icon: "arrow-up-from-line" });
+      full = withSectionItem(full, { id: "detach-thread", label: "Detach from parent thread", icon: "unlink" });
 
       // State (4) | Work (Fork, Pop out) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete) = 12 rows.
       expect(full).toHaveLength(12);
@@ -104,10 +135,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       expect(byId(full, "copy-thread")?.separatorBefore).toBe(false);
       expect(byId(full, "copy")?.separatorBefore).toBe(false);
       expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
-        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level",
+        "move-to-project", "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level", "detach-thread",
       ]);
       expect(byId(full, "move-under-thread")?.separatorBefore).toBe(true);
       expect(byId(full, "move-to-top-level")?.separatorBefore).toBe(false);
+      expect(byId(full, "detach-thread")?.separatorBefore).toBe(false);
 
       for (const item of full) {
         expect(item.icon, item.id).toBeDefined();

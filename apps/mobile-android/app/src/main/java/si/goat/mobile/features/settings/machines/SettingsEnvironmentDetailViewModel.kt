@@ -37,7 +37,7 @@ data class SettingsEnvironmentDetailUiState(
     /** RN SettingsEnvironmentDetailRouteScreen.tsx:270: environment label or "Environment". */
     val title: String get() = detail?.label?.takeIf { it.isNotBlank() } ?: "Environment"
 
-    val isMissing: Boolean get() = loaded && loadError == null && detail == null
+    val isMissing: Boolean get() = !removed && loaded && loadError == null && detail == null
 
     val hubCandidate: MobileHubCandidateEvaluation?
         get() = detail?.takeIf { !it.isRelayManaged }?.let {
@@ -122,7 +122,7 @@ class SettingsEnvironmentDetailViewModel(
         runAction("hub") {
             when (val result = service.setEnvironmentAsHub(environmentId)) {
                 is M4CResult.Success -> state.update {
-                    it.copy(detail = result.value, notice = "${detail.label} is now your Hub.")
+                    it.copy(detail = result.value, notice = "${detail.label} is now your main computer.")
                 }
                 is M4CResult.Failure -> state.update { it.copy(error = result.error.message) }
             }

@@ -37,6 +37,7 @@ private struct ThreadMcpAppRouteScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
+    @Environment(\.goatOpenWebLink) private var openWebLink
     let ref: GoatThreadRef
     let itemID: String
     let workspace: WorkspaceViewModel
@@ -72,14 +73,12 @@ private struct ThreadMcpAppRouteScreen: View {
         if let server = resolvedReference?.server, !server.isEmpty {
             return server
         }
-        return GoatL10n.isKoreanLocale(effectiveLocale) ? "앱" : "App"
+        return GoatL10n.sourceText("App", locale: effectiveLocale)
     }
 
     var body: some View {
         let vm = detailViewModel
-        let unavailableText = GoatL10n.isKoreanLocale(effectiveLocale)
-            ? "이 앱을 표시할 수 없습니다."
-            : "This app cannot be shown."
+        let unavailableText = GoatL10n.sourceText("This app cannot be shown.", locale: effectiveLocale)
         let closeLabel = GoatL10n.string(.actionClose, locale: effectiveLocale)
 
         VStack(spacing: 0) {
@@ -166,7 +165,8 @@ private struct ThreadMcpAppRouteScreen: View {
                     reference: reference,
                     itemID: itemID,
                     openURL: { url in
-                        await withCheckedContinuation { continuation in
+                        if openWebLink?(url, nil) == true { return true }
+                        return await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
                         }
                     }

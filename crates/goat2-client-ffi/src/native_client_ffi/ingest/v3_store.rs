@@ -7,12 +7,12 @@ use std::sync::atomic::Ordering;
 
 use goat2_client_cache::shell_cards::MAX_SHELL_CARD_LIMIT;
 use goat2_client_cache::{
-    MAX_SHELL_CARDS_PAGE, MAX_SHELL_CARDS_PER_WRITE, PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED,
-    PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
+    CacheWrite, MAX_SHELL_CARDS_PAGE, MAX_SHELL_CARDS_PER_WRITE, PRIORITY_FLAG_NEEDS_YOU,
+    PRIORITY_FLAG_PINNED, PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
 };
 use goat2_client_core::pipeline::types::ParsedShellCard;
 
-use crate::cache::{CacheReadClass, CacheWriteClass, ConversationCache};
+use crate::cache::{CARD_CURSOR_PREFIX, CacheReadClass, CacheWriteClass, ConversationCache};
 use crate::cache_shell_ffi::{
     FfiShellCard, FfiShellCardBucketCount, FfiShellCardCountFilter, FfiShellCardCounts,
     FfiShellCardPageQuery,
@@ -25,9 +25,11 @@ use crate::shell_store_ffi::{
 use super::super::pipeline::MegazordInner;
 use super::super::types::{FfiNativeClientError, FfiRootCardsPageQuery};
 use super::cursor_kv::system_now_i64;
-use super::parser_cards::{extract_card_lineage, extract_card_v3_meta};
+use super::parser_cards::extract_card_v3_meta_and_lineage;
 use super::shell_sync::MAX_SYNC_ENVIRONMENT_CARDS;
 
+/// Cards a launch starts with before a host answers.
+const MAX_OFFLINE_CARDS: u32 = 200;
 /// Conservative per-transaction byte ceiling for v3 shell card batches (safely below
 /// `goat2_client_cache::MAX_PAYLOAD_BYTES_PER_WRITE = 8 MiB`).
 const V3_CHUNK_MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -52,10 +54,11 @@ pub(super) fn parsed_card_to_index_record(
     if card.unread_count > 0 {
         priority_flags |= PRIORITY_FLAG_UNREAD;
     }
-    if extract_card_v3_meta(&card.json_blob).pinned {
+    if card.is_pinned {
         priority_flags |= PRIORITY_FLAG_PINNED;
     }
-    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
+    let parent_thread_id = card.parent_thread_id.clone();
+    let launcher_key = card.launcher_key.clone();
     let is_root = parent_thread_id.is_none();
     FfiShellCardRecord {
         machine_id: card
@@ -222,7 +225,8 @@ pub(super) fn upsert_v3_cards_chunked(
 /// a SQLite v3 `FfiShellCardRecord` preserving lineage (`parent_thread_id`, `launcher_key`,
 /// `is_root`), compound `needs_you`/`running`/`archived`/`pinned`/`pinnedAt` flags, and `payload`.
 pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
-    let json_meta = extract_card_v3_meta(&card.json_blob);
+    let (json_meta, parent_thread_id, launcher_key) =
+        extract_card_v3_meta_and_lineage(&card.json_blob);
     let archived = card.status == "archived" || json_meta.archived;
     let needs_you = !archived
         && (matches!(card.status.as_str(), "needs_you" | "waiting") || json_meta.needs_you);
@@ -240,7 +244,6 @@ pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
     if json_meta.pinned {
         priority_flags |= PRIORITY_FLAG_PINNED;
     }
-    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
     let is_root = parent_thread_id.is_none();
     FfiShellCardRecord {
         machine_id: card.environment_id.clone(),
@@ -447,8 +450,23 @@ impl MegazordInner {
             self.migrate_v2_shell_cards_if_needed();
         }
         if conv_exists || conversations_db_path.exists() {
+            self.trim_offline_cards();
             let _ = self.hydrate_card_indexes_internal();
         }
+    }
+
+    /// Cuts the saved cards to [MAX_OFFLINE_CARDS]. Only at launch, before an app reads a cursor: while the app runs, the
+    /// cards and the cursor move on together, and the lists read these rows.
+    fn trim_offline_cards(&self) {
+        // A cut that fails leaves the longer list and its cursors as they were, which is still a correct list.
+        let _ = self.conversation_cache.commit(
+            self.conversation_cache.generation(),
+            CacheWriteClass::Essential,
+            CacheWrite::TrimShellCards {
+                keep: MAX_OFFLINE_CARDS,
+                clear_kv_prefix: CARD_CURSOR_PREFIX.to_owned(),
+            },
+        );
     }
 
     pub(super) fn ensure_v2_migration_sealed(&self, conv_gen: u64) {

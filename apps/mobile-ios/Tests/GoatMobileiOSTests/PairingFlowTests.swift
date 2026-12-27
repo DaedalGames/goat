@@ -36,14 +36,25 @@ final class PairingFlowTests: XCTestCase {
     // connectionsNewRouteHelpers.ts:54-82, connectHubIntent.ts:6-16.
     func testTitleFollowsIntent() async {
         let empty = await makeVM(client: SpyPairingClient(machines: []))
-        XCTAssertEqual(empty.title, "Pair a machine")
+        XCTAssertEqual(empty.title, "Pair a computer")
         let one = await makeVM(client: SpyPairingClient(machines: [.fixture("hub")]))
-        XCTAssertEqual(one.title, "Change machine")
-        XCTAssertTrue(one.scanHint.hasSuffix("Your current machine is removed from this phone after the new one connects."))
-        let another = await makeVM(route: AddEnvironmentRoute(intent: .addServer))
-        XCTAssertEqual(another.title, "Pair another machine")
+        XCTAssertEqual(one.title, "Pair another computer", "Without an intent the current computer stays")
+        XCTAssertFalse(one.scanHint.contains("removed from this phone"))
+        let change = await makeVM(route: AddEnvironmentRoute(intent: .changeHub), client: SpyPairingClient(machines: [.fixture("hub")]))
+        XCTAssertEqual(change.title, "Change machine")
+        XCTAssertTrue(change.scanHint.hasSuffix("Your current machine is removed from this phone after the new one connects."))
+        let another = await makeVM(route: AddEnvironmentRoute(intent: .addServer), client: SpyPairingClient(machines: [.fixture("hub")]))
+        XCTAssertEqual(another.title, "Pair another computer")
         let route = await makeVM(route: AddEnvironmentRoute(routeFor: "hub"))
         XCTAssertEqual(route.title, "Add route")
+        // A link always asks to add a machine, also when it brings the first one.
+        let first = await makeVM(route: AddEnvironmentRoute(intent: .addServer), client: SpyPairingClient(machines: []))
+        XCTAssertEqual(first.title, "Pair a computer")
+        first.penView = .paired(machineNodeId: nil)
+        first.pairedMachines = [.init(nodeId: "n", label: "Studio", environmentId: "e", relayCount: 1)]
+        XCTAssertEqual(first.title, "Pair a computer", "Also while the face celebrates")
+        first.noteFirstConnection()
+        XCTAssertEqual(first.title, "Pair another computer", "The page was left and opened again")
     }
 
     // ConnectionsNewRouteScreen.tsx:160-162,815-834 and PairingManualSection.tsx:97.
@@ -268,9 +279,10 @@ final class PairingFlowTests: XCTestCase {
 
     // penHubPairing.ts:48-63, connectHubIntent.ts:49-78, confirmHubRemoval.ts:12-28.
     func testChangeMachineRemovesOldHubAfterConfirmOnlyWithDependents() async throws {
+        let change = AddEnvironmentRoute(intent: .changeHub)
         let hubStore = SpyHubStore(storedHubId: "old", dependents: ["laptop"])
         let client = SpyPairingClient(machines: [.fixture("old")], pairedID: "new")
-        let vm = await makeVM(hubStore: hubStore, client: client)
+        let vm = await makeVM(route: change, hubStore: hubStore, client: client)
         XCTAssertEqual(vm.title, "Change machine")
         let task = Task { try await vm.completeHubPairing(pairedEnvironmentId: "new", isCurrent: { true }) }
         while vm.hubRemovalPrompt == nil { await Task.yield() }
@@ -284,14 +296,24 @@ final class PairingFlowTests: XCTestCase {
 
         let silentStore = SpyHubStore(storedHubId: "old", dependents: [])
         let silentClient = SpyPairingClient(machines: [.fixture("old")], pairedID: "new")
-        let silent = await makeVM(hubStore: silentStore, client: silentClient)
+        let silent = await makeVM(route: change, hubStore: silentStore, client: silentClient)
         _ = try await silent.completeHubPairing(pairedEnvironmentId: "new", isCurrent: { true })
         XCTAssertEqual(silentClient.removeCalls, ["old"], "no dependents removes without asking")
 
         let failingClient = SpyPairingClient(machines: [.fixture("old")], pairedID: "new", removeError: .rpcFailure(message: "x"))
-        let failing = await makeVM(hubStore: SpyHubStore(storedHubId: "old", dependents: []), client: failingClient)
+        let failing = await makeVM(route: change, hubStore: SpyHubStore(storedHubId: "old", dependents: []), client: failingClient)
         _ = try await failing.completeHubPairing(pairedEnvironmentId: "new", isCurrent: { true })
         XCTAssertEqual(failing.completionError, "Connected to the new hub, but couldn't remove old. Remove it from Environments.")
+    }
+
+    /// A page opened without an intent adds a computer. It used to remove the saved one, and without dependents it did not even ask.
+    func testAPageWithoutAnIntentKeepsTheSavedComputer() async throws {
+        let client = SpyPairingClient(machines: [.fixture("old")], pairedID: "new")
+        let vm = await makeVM(hubStore: SpyHubStore(storedHubId: "old", dependents: []), client: client)
+        let finished = try await vm.completeHubPairing(pairedEnvironmentId: "new", isCurrent: { true })
+        XCTAssertTrue(finished)
+        XCTAssertNil(vm.hubRemovalPrompt)
+        XCTAssertEqual(client.removeCalls, [])
     }
 
     func testHubIntentNeverRemoves() async {
@@ -299,6 +321,30 @@ final class PairingFlowTests: XCTestCase {
         let vm = await makeVM(route: AddEnvironmentRoute(intent: .hub), client: client)
         await vm.handleScan("https://hub.example.com/#token=abc")
         XCTAssertEqual(client.removeCalls, [])
+    }
+
+    /// The card shows Cancel from the moment the page opens.
+    func testALinkCancelledBeforeItWasReadStaysCancelled() async {
+        for whileReading in [false, true] {
+            for unreadable in [false, true] {
+                let pen = SpyPenPairingService(inviteError: unreadable), hubStore = SpyHubStore()
+                let vm = PairingViewModel(
+                    client: SpyPairingClient(), identity: .preview, route: AddEnvironmentRoute(penDeepLink: penLink),
+                    services: PairingServices(
+                        pen: pen, approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(), clipboard: SpyClipboard(),
+                        hubStore: hubStore, isNetworkOffline: { false }
+                    )
+                )
+                let cancel = { [unowned vm] in
+                    XCTAssertEqual(vm.incomingLink, .loading)
+                    vm.cancelIncomingLink()
+                }
+                if whileReading { pen.onInspect = cancel } else { hubStore.onAsk = cancel }
+                await vm.load()
+                XCTAssertNil(vm.incomingLink, "While reading: \(whileReading), unreadable: \(unreadable)")
+                XCTAssertNil(vm.incomingLinkProblem)
+            }
+        }
     }
 
     // IncomingPenLinkCard.tsx:9-55.

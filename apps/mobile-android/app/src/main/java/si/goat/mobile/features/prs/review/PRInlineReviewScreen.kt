@@ -1,6 +1,5 @@
 package si.goat.mobile.features.prs.review
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,8 +31,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -65,13 +62,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
-import si.goat.mobile.designsystem.theme.sheet
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Inline review. ReviewCommentComposerSheet.tsx:148-388 and useReviewCommentSelectionController.ts:69-132.
@@ -169,7 +168,7 @@ fun PRInlineReviewContent(
             onDismissRequest = onDismissAlert,
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("OK", fontSize = 14.sp, color = colors.foreground)
+                    Text(stringResource(R.string.action_ok), fontSize = 14.sp, color = colors.foreground)
                 }
             },
             title = { Text(alert.title, fontSize = 18.sp, color = colors.foreground) },
@@ -201,6 +200,7 @@ private fun ReviewLineRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val number = ReviewCommentFormat.unifiedLineNumber(line)
     val marker = when (line.change) {
@@ -243,7 +243,7 @@ private fun ReviewLineRow(
             if (cursor < line.content.length) append(line.content.substring(cursor))
         }
     }
-    val description = if (number != null) "Line $number" else "Line ${lineIndex + 1}"
+    val description = if (number != null) tr("Line $number") else tr("Line ${lineIndex + 1}")
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
@@ -286,10 +286,11 @@ private fun ReviewLineRow(
 
 @Composable
 private fun SuppressedNotice(preview: ReviewFilePreview.Suppressed, onLoad: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(preview.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-        Text(preview.message, fontSize = 14.sp, color = colors.foregroundMuted)
+        Text(tr(preview.title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+        Text(tr.message(preview.message), fontSize = 14.sp, color = colors.foregroundMuted)
         val action = preview.actionLabel
         if (action != null) {
             Button(
@@ -298,7 +299,7 @@ private fun SuppressedNotice(preview: ReviewFilePreview.Suppressed, onLoad: () -
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
             ) {
-                Text(action, fontSize = 14.sp)
+                Text(tr(action), fontSize = 14.sp)
             }
         }
     }
@@ -306,10 +307,11 @@ private fun SuppressedNotice(preview: ReviewFilePreview.Suppressed, onLoad: () -
 
 @Composable
 private fun RangeAction(state: ReviewDecisionsUiState, onOpenComposer: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val target = state.target
     if (target != null && target.startIndex != target.endIndex) {
-        val label = "Comment on ${ReviewCommentFormat.rangeLabel(target)}"
+        val label = tr("Comment on ${ReviewCommentFormat.rangeLabel(target)}")
         Button(
             onClick = onOpenComposer,
             modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
@@ -337,17 +339,16 @@ private fun CommentSheet(
     onCommentChange: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
-    ModalBottomSheet(
+    // Fully open: half open, the sheet keeps its field and its Comment button below the keyboard (P0-21).
+    val form = rememberGoatFormSheet(isDirty = state.commentDraft.isNotBlank(), onClose = onDismiss)
+    GoatModalSheet(
         onDismissRequest = onDismiss,
-        containerColor = colors.sheet,
-        contentColor = colors.foreground,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { GoatSheetGrabber() },
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+        sheetState = form.state,
+        properties = form.properties,
     ) {
-        BackHandler { onDismiss() }
+        GoatFormSheetBack(form)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -367,7 +368,7 @@ private fun CommentSheet(
                     modifier = Modifier
                         .size(GoatLayout.MinTouchTarget)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .clickable(role = Role.Button, onClick = form.close)
                         .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -439,7 +440,7 @@ private fun CommentSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = ReviewCommentFormat.selectionLabel(target).uppercase(),
+                        text = tr(ReviewCommentFormat.selectionLabel(target)).uppercase(),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = colors.foregroundMuted,
                     )

@@ -33,8 +33,9 @@ pub use self::computer_use::{
 };
 pub use self::guides::{
     ARTIFACTS_SKILL_MD, CODE_MODE_SKILL_MD, GOAT_DISCIPLINE_SKILL, SCREEN_CODE_SKILL_MD,
-    browser_skill_md, goat_docs_skill,
+    artifacts_skill_md, browser_skill_md, goat_docs_skill,
 };
+pub use crate::skills::cloud_agents::{CLOUD_AGENTS_SKILL_MD, CLOUD_AGENTS_SKILL_SLUG};
 pub use crate::skills::genui::{
     GENUI_SKILL_MD, GENUI_SKILL_SLUG, genui_skill_md, materialize_genui_skill,
 };
@@ -130,11 +131,18 @@ pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
 /// Registered across `canonical_built_in_skill_name`, `is_registered_built_in_skill_name`,
 /// `built_in_skill_names_for_display`, `list_unified`, `skill.list`, `skill.set_enabled`, and
 /// turn resolution (`read_for_turn_with_policy`).
-pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(
-    GENUI_SKILL_SLUG,
-    "GenUI Cards",
-    "Built in. On a turn whose message names $genui, agents get GOAT's zero-egress interactive GenUI card authoring guide. Off keeps it out of turns.",
-)];
+pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[
+    (
+        GENUI_SKILL_SLUG,
+        "GenUI Cards",
+        "Built in. On a turn whose message names $genui, agents get GOAT's zero-egress interactive GenUI card authoring guide. Off keeps it out of turns.",
+    ),
+    (
+        CLOUD_AGENTS_SKILL_SLUG,
+        "Cloud Agents",
+        "Built in. On a turn whose message names $cloud-agents, agents get GOAT's guide to Devin and Grok cloud sessions and their costs. Off keeps it out of turns.",
+    ),
+];
 
 /// True when `name` matches an entry in [EXTRA_NAMED_BUILT_IN_SKILLS] (exact match).
 pub fn is_extra_named_built_in_skill(name: &str) -> bool {
@@ -424,7 +432,7 @@ pub fn code_mode_skill_pointer(skill_path: Option<&Path>) -> String {
 /// Compact browser core section for GOAT 2's live `goat_screen_run` browser API (< 4,000 bytes).
 pub fn browser_skill_core(_listed: impl Fn(&str) -> bool) -> String {
     "<browser>\n\
-Web: `screen.tab()`/`screen.openTab()` in `goat_screen_run` (prefer API/CLI); other browsers only if named or failed twice. `tab.read()` for text, `tab.observe()` for refs. Verdicts: `confirmed`; `unverifiable` (observe, never resend); `refused` (dismiss, re-observe). Claim unclaimed user tabs; secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
+Use `screen.tab()` in `goat_screen_run` for all page renders (local HTML, dev servers, responsive QA, screenshots). Launch Chrome/Chromium/Playwright/Puppeteer only on explicit request or required project tests. Repeat in child briefs. Never use temp HOME on macOS. `tab.read()`/`tab.observe()`. Secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
 </browser>"
         .to_owned()
 }
@@ -482,7 +490,7 @@ pub fn named_built_in_skill_body(
 }
 
 /// Returns the rendered body for any on-demand named built-in skill by kebab-case slug
-/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`).
+/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`, `cloud-agents`).
 pub fn named_built_in_skill_body_by_name(
     name: &str,
     listed: impl Fn(&str) -> bool,
@@ -492,6 +500,9 @@ pub fn named_built_in_skill_body_by_name(
     }
     if name == GENUI_SKILL_SLUG {
         return Some(genui_skill_md());
+    }
+    if name == CLOUD_AGENTS_SKILL_SLUG {
+        return Some(CLOUD_AGENTS_SKILL_MD.to_owned());
     }
     let skill = parse_built_in_skill(name)?;
     if !is_named_built_in_skill(skill) {
@@ -649,8 +660,16 @@ pub fn build_session_skills(
         }
     }
     if has_artifacts {
-        let dir = builtin_root.join("artifacts");
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", ARTIFACTS_SKILL_MD) {
+        // Materialize Code-Mode-on and Code-Mode-off variants to separate non-colliding folders
+        // under `builtin-skills/` so concurrent sessions with different Code Mode settings never
+        // overwrite each other's guide.
+        let dir = if has_code_mode {
+            builtin_root.join("code-mode-variants").join("artifacts")
+        } else {
+            builtin_root.join("artifacts")
+        };
+        let md = artifacts_skill_md(has_code_mode);
+        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             out.set_safe_env("GOAT_ARTIFACTS_SKILL_PATH", path.to_string_lossy());
             out.artifacts_skill_path = Some(path);
         }
@@ -831,6 +850,10 @@ pub fn materialize_capability_delta_in_scope(
         sections.join("\n\n")
     ))
 }
+
+#[cfg(test)]
+#[path = "builtin/phone_contract_tests.rs"]
+mod phone_contract_tests;
 
 #[cfg(test)]
 mod skill_claim_tests;

@@ -223,7 +223,7 @@ public final class PullRequestsViewModel {
             return .error(message)
         }
         if !listErrors.isEmpty {
-            return .error(listErrors.joined(separator: "\n"))
+            return .error(listErrors.map { PullRequestErrorText.known($0) }.joined(separator: "\n"))
         }
         if environments.isEmpty && hasLoadedOnce {
             return .connectEnvironment
@@ -354,7 +354,7 @@ public final class PullRequestsViewModel {
                 return
             }
             guard gen == listGeneration else { return }
-            loadState = .failed(error.localizedDescription)
+            loadState = .failed(PullRequestErrorText.message(error))
         }
     }
 
@@ -396,12 +396,13 @@ public final class PullRequestsViewModel {
             let page = try await client.loadPullRequestList(request: request)
             guard gen == listGeneration else { return }
             applyPageLocally(page, appending: true)
+            if page.nextCursor != nil { loadMoreError = page.errors.first.map { PullRequestErrorText.known($0) } }
             await syncAndFilterOffMainActor(replacingAll: false)
         } catch is CancellationError {
             return
         } catch {
             guard gen == listGeneration else { return }
-            loadMoreError = error.localizedDescription
+            loadMoreError = PullRequestErrorText.message(error)
         }
     }
 
@@ -460,8 +461,8 @@ public final class PullRequestsViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmPendingAction() async {
-        guard let pending = pendingConfirmation else { return }
+    /// Takes the action the dialog showed: the dialog clears `pendingConfirmation` before its button's task runs.
+    public func confirmPendingAction(_ pending: PendingPullRequestListConfirmation) async {
         pendingConfirmation = nil
         await performMutation(entry: pending.entry, action: pending.mutation)
     }
@@ -477,16 +478,16 @@ public final class PullRequestsViewModel {
                   detail.capabilities.canWrite
             else {
                 activeAlert = PullRequestListAlert(
-                    title: "Couldn't update this \(entry.changeRequestSingular)",
-                    message: "Review requests aren't available for this \(entry.changeRequestSingular)."
+                    title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                    message: GoatL10n.sourceText("Review requests aren't available for this \(ForgeText.term(entry.changeRequestSingular)).")
                 )
                 return nil
             }
             return entry.target
         } catch {
             activeAlert = PullRequestListAlert(
-                title: "Couldn't update this \(entry.changeRequestSingular)",
-                message: error.localizedDescription
+                title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                message: PullRequestErrorText.message(error)
             )
             return nil
         }
@@ -500,8 +501,8 @@ public final class PullRequestsViewModel {
             let detail = try await client.loadPullRequestDetailV2(target: entry.target)
             guard detail.capabilities.canWrite else {
                 activeAlert = PullRequestListAlert(
-                    title: "Couldn't update this \(entry.changeRequestSingular)",
-                    message: "This action isn't available for this \(entry.changeRequestSingular)."
+                    title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                    message: GoatL10n.sourceText("This action isn't available for this \(ForgeText.term(entry.changeRequestSingular)).")
                 )
                 return
             }
@@ -510,8 +511,8 @@ public final class PullRequestsViewModel {
             coordinator.bumpRefresh(for: entry.target)
         } catch {
             activeAlert = PullRequestListAlert(
-                title: "Couldn't update this \(entry.changeRequestSingular)",
-                message: error.localizedDescription
+                title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                message: PullRequestErrorText.message(error)
             )
         }
     }

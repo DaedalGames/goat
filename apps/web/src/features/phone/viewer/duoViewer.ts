@@ -1,4 +1,5 @@
 // @effect-diagnostics globalTimers:off - Native display handoff has a bounded acknowledgement window.
+import { prefersReducedMotion } from "../../../lib/reducedMotion.ts";
 import {
   AmbientLight,
   Box3,
@@ -29,7 +30,7 @@ import { createDeviceMotion } from "./deviceMotion.ts";
 import { duoViewSnaps, nearestDuoView, type DuoRestFace } from "./duoSnap.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
 import type { DeviceScreenSize } from "~/lib/deviceStream.types.ts";
-import { duoScreenSettled, type DuoPose } from "@goat2/client-runtime/device/duo-control";
+import { duoScreenSettled, type DuoPose } from "@goat2/client/runtime/device/duoControl";
 
 export interface DuoViewer {
   readonly setScreen: (screen: DeviceScreenSize | null) => void;
@@ -192,8 +193,7 @@ export function createDuoViewer(options: {
   let presentationAngle = 180;
   let targetPresentation = new Quaternion();
   let lastTime = 0;
-  const reduced =
-    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = prefersReducedMotion();
   const applyPose = () => {
     if (!model) return;
     const before = hingeLeaf && appliedAngle !== angle ? model.leafRotation(hingeLeaf) : null;

@@ -1,30 +1,21 @@
 package si.goat.mobile.features.devtools.terminal
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.outlined.Edit
@@ -42,14 +33,6 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,25 +43,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
@@ -96,27 +70,6 @@ import si.goat.mobile.designsystem.components.GoatMenuGroup
 import si.goat.mobile.designsystem.components.GoatMenuItem
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
-
-/**
- * Retains per-destination [ViewModelStore]s across configuration changes and compact/split layout
- * relocations, clearing only on explicit user dismissal or Activity destruction.
- */
-internal class TerminalDestinationStoreHolder : ViewModel() {
-    private val stores = mutableMapOf<String, ViewModelStore>()
-
-    fun storeFor(key: String): ViewModelStore = stores.getOrPut(key) { ViewModelStore() }
-
-    fun clear(key: String) {
-        stores.remove(key)?.clear()
-    }
-
-    override fun onCleared() {
-        stores.values.forEach { it.clear() }
-        stores.clear()
-        super.onCleared()
-    }
-}
 
 /** A thread's terminals. Opened without a thread, it first asks for the machine and folder of a new one. */
 @Composable
@@ -164,6 +117,7 @@ private fun ThreadTerminalScreen(
     var isPasting by remember { mutableStateOf(false) }
     var pasteNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val context = LocalContext.current
+    SideEffect { TerminalStrings.bind(context.resources) }
     val uriHandler = LocalUriHandler.current
     val font = rememberTerminalFontSize(coreClient)
     var attachLines by remember { mutableStateOf<List<String>?>(null) }
@@ -214,34 +168,18 @@ private fun ThreadTerminalScreen(
         }
     }
 
-    if (state.pendingKillSessionId != null) {
-        AlertDialog(
-            onDismissRequest = viewModel::cancelKillSession,
-            containerColor = colors.card,
-            title = { Text("Kill terminal session?", color = colors.foreground) },
-            text = { Text("Closes the remote PTY session and discards its active scrollback.", color = colors.foregroundMuted) },
-            confirmButton = { TextButton(onClick = viewModel::confirmKillSession) { Text(stringResource(R.string.terminal_kill_session), color = colors.danger) } },
-            dismissButton = { TextButton(onClick = viewModel::cancelKillSession) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
-        )
+    state.pendingKillSessionId?.let { closing ->
+        val name = state.sessions.firstOrNull { it.sessionId == closing }?.metadata?.title.orEmpty()
+        TerminalCloseDialog(name, viewModel::confirmKillSession, viewModel::cancelKillSession)
     }
-
-    if (state.pendingRestartSessionId != null) {
-        AlertDialog(
-            onDismissRequest = viewModel::cancelRestartSession,
-            containerColor = colors.card,
-            title = { Text(TerminalStrings.restartTitle, color = colors.foreground) },
-            text = { Text(TerminalStrings.restartBody, color = colors.foregroundMuted) },
-            confirmButton = { TextButton(onClick = viewModel::confirmRestartSession) { Text(TerminalStrings.restart, color = colors.danger) } },
-            dismissButton = { TextButton(onClick = viewModel::cancelRestartSession) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
-        )
-    }
+    if (state.pendingRestartSessionId != null) TerminalRestartDialog(viewModel::confirmRestartSession, viewModel::cancelRestartSession)
 
     val activeSession = state.activeSession
     val hasActiveSession = activeSession != null
     val canOperate = state.access.canOperate
     val canPasteToSession = state.acceptsInput && !state.browseMode
     // Programs that draw the whole screen need an emulator; clients without the terminal's bytes show its lines.
-    val rawOutput = remember(coreClient, activeSession?.sessionId) { activeSession?.let { coreClient.terminalRawOutput(it.sessionId) } }
+    val rawOutput = remember(coreClient, activeSession?.sessionId) { activeSession?.let { coreClient.terminalRawOutput(viewModel.address(it.sessionId)) } }
     val surface = remember { TerminalSurfaceController() }
     // A full-screen program's output is no log of lines, so copying and attaching take what is on screen.
     val fullScreenLines: () -> List<String>? = { if (rawOutput?.showsFullScreenProgram == true) surface.screenLines() else null }
@@ -259,23 +197,23 @@ private fun ThreadTerminalScreen(
         if (isPasting) {
             Unit
         } else if (session == null || !canPasteToSession) {
-            pasteNotice = "Terminal session is not ready for paste." to true
+            pasteNotice = context.getString(R.string.b25_a4_paste_not_ready) to true
         } else if (raw.isEmpty()) {
-            pasteNotice = "Clipboard is empty." to false
+            pasteNotice = context.getString(R.string.b25_a4_clipboard_empty) to false
         } else {
             val encoded = encodeTerminalPlainPaste(raw)
             if (viewModel.holdWhileReconnecting(encoded) != null) return@paste
             isPasting = true
             uiScope.launch {
                 try {
-                    when (val res = sendTerminalChunkedPayload(coreClient, session.sessionId, encoded)) {
+                    when (val res = sendTerminalChunkedPayload(coreClient, viewModel.address(session.sessionId), encoded)) {
                         is CoreValueResult.Success -> pasteNotice = null
                         is CoreValueResult.Failure -> pasteNotice = res.message to true
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
-                    pasteNotice = (error.message ?: "Could not send paste.") to true
+                    pasteNotice = (error.message ?: context.getString(R.string.b25_a4_paste_failed)) to true
                 } finally {
                     isPasting = false
                 }
@@ -283,12 +221,29 @@ private fun ThreadTerminalScreen(
         }
     }
 
-    val openLink: (String) -> Unit = remember(uriHandler) {
-        { url -> if (runCatching { uriHandler.openUri(url) }.isFailure) pasteNotice = TerminalStrings.linkFailed to true }
+    val toggleBrowse: () -> Unit = {
+        if (!state.browseMode) {
+            flushLiveInput()
+            keyboard?.hide()
+        } else {
+            pendingFocusAfterBrowse = true
+        }
+        viewModel.toggleBrowseMode()
+    }
+
+    // Without an entry this screen is not part of a navigation stack, so links go to the browser.
+    val navigator = if (entryKey == null) null else LocalGoatNavigator.current
+    val openLink: (String) -> Unit = { url ->
+        val computer = activeSession?.environmentId?.ifBlank { null } ?: environmentId
+        openTerminalLink(url, coreClient, computer, navigator, context, uriHandler)?.let { pasteNotice = it to true }
+    }
+    var linkToConfirm by remember { mutableStateOf<String?>(null) }
+    linkToConfirm?.let { url ->
+        TerminalLinkDialog(url, onOpen = { linkToConfirm = null; openLink(url) }, onCopy = { linkToConfirm = null; clipboard.setText(AnnotatedString(url)) }, onDismiss = { linkToConfirm = null })
     }
     val openAttachSheet: () -> Unit = {
         val lines = fullScreenLines() ?: terminalAttachableLines(activeSession?.outputLines.orEmpty())
-        if (lines.isEmpty()) pasteNotice = TerminalStrings.attachEmpty to false else attachLines = lines
+        if (lines.isEmpty()) pasteNotice = context.getString(R.string.b25_a4_attach_empty) to false else attachLines = lines
     }
     attachLines?.let { lines ->
         TerminalContextSheet(
@@ -299,9 +254,9 @@ private fun ThreadTerminalScreen(
                 val drafts = threadDraftStoreFor(context, coreClient)
                 val threadKey = viewModel.resolvedThreadKey()
                 if (drafts == null || threadKey == null) {
-                    pasteNotice = TerminalStrings.attachUnavailable to true
+                    pasteNotice = context.getString(R.string.b25_a4_attach_unavailable) to true
                 } else {
-                    attachTerminalOutputToDraft(drafts, threadKey, terminalAttachmentText(activeSession?.metadata?.title ?: TerminalStrings.attachTitle, selected))
+                    attachTerminalOutputToDraft(drafts, threadKey, terminalAttachmentText(activeSession?.metadata?.title ?: context.getString(R.string.b25_a4_attach_title), selected))
                     dismissDestination()
                 }
             },
@@ -316,7 +271,7 @@ private fun ThreadTerminalScreen(
                 when (viewModel.holdWhileReconnecting(payload)) {
                     true -> CoreValueResult.Success(activeSession)
                     false -> CoreValueResult.Failure(queueFullText)
-                    null -> sendTerminalChunkedPayload(coreClient, activeSession.sessionId, payload)
+                    null -> sendTerminalChunkedPayload(coreClient, viewModel.address(activeSession.sessionId), payload)
                 }
             },
         )
@@ -354,7 +309,7 @@ private fun ThreadTerminalScreen(
                             GoatMenuAction(
                                 id = "session:${session.sessionId}",
                                 title = session.metadata.title,
-                                subtitle = "${session.status.label} · $folder",
+                                subtitle = context.getString(session.status.labelRes) + " · $folder",
                                 icon = Icons.Outlined.Terminal,
                                 selected = session.sessionId == activeSession?.sessionId,
                                 onClick = { flushLiveInput(); viewModel.selectSession(session.sessionId) },
@@ -367,7 +322,7 @@ private fun ThreadTerminalScreen(
                 GoatMenuAction(
                     id = "terminal-new",
                     title = openNewTerminalLabel,
-                    subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
+                    subtitle = headerSubtitle?.let { context.getString(R.string.b25_a4_new_shell_in, it) } ?: context.getString(R.string.b25_a4_new_shell),
                     icon = Icons.Rounded.Add,
                     enabled = canOperate,
                     onClick = { flushLiveInput(); viewModel.createSession() },
@@ -376,8 +331,8 @@ private fun ThreadTerminalScreen(
             add(
                 GoatMenuAction(
                     id = "terminal-open-tui",
-                    title = TerminalTuiStrings.openTuiTitle(activeLocale),
-                    subtitle = TerminalTuiStrings.openTuiSubtitle(activeLocale),
+                    title = context.getString(R.string.b25_a4_tui_open),
+                    subtitle = context.getString(R.string.b25_a4_tui_open_detail),
                     icon = Icons.Rounded.Terminal,
                     enabled = canOperate,
                     onClick = { flushLiveInput(); viewModel.openTuiSession() },
@@ -390,23 +345,23 @@ private fun ThreadTerminalScreen(
                     items = listOfNotNull(
                         GoatMenuAction(
                             id = "terminal-paste",
-                            title = "Paste",
+                            title = context.getString(R.string.b25_a4_paste),
                             icon = Icons.Rounded.ContentPaste,
                             enabled = canPasteToSession,
                             onClick = pasteFromClipboard,
                         ),
                         GoatMenuAction(
                             id = "terminal-compose",
-                            title = "Compose command",
-                            subtitle = "Multi-line bracketed paste",
+                            title = context.getString(R.string.b25_a4_compose_command),
+                            subtitle = context.getString(R.string.b25_a4_compose_command_detail),
                             icon = Icons.Outlined.Edit,
                             enabled = canPasteToSession,
                             onClick = { flushLiveInput(); showComposeSheet = true },
                         ),
                         GoatMenuAction(
                             id = "terminal-live-input",
-                            title = TerminalStrings.typeDirectly,
-                            subtitle = TerminalStrings.typeDirectlySubtitle,
+                            title = context.getString(R.string.b25_a4_type_directly),
+                            subtitle = context.getString(R.string.b25_a4_type_directly_detail),
                             icon = Icons.Rounded.Keyboard,
                             enabled = hasActiveSession && canOperate,
                             selected = state.liveInputEnabled,
@@ -414,14 +369,14 @@ private fun ThreadTerminalScreen(
                         ),
                         GoatMenuAction(
                             id = "terminal-attach",
-                            title = TerminalStrings.attachOutput,
+                            title = context.getString(R.string.b25_a4_attach_to_chat),
                             icon = Icons.Rounded.AttachFile,
                             enabled = hasActiveSession && state.access.canRead,
                             onClick = openAttachSheet,
                         ),
                         GoatMenuAction(
                             id = "terminal-copy",
-                            title = "Copy output",
+                            title = context.getString(R.string.b25_a4_copy_output),
                             icon = Icons.Rounded.ContentCopy,
                             enabled = hasActiveSession && state.access.canRead,
                             onClick = {
@@ -440,16 +395,16 @@ private fun ThreadTerminalScreen(
                         ).takeIf { rawOutput == null },
                         GoatMenuAction(
                             id = "terminal-text-smaller",
-                            title = TerminalStrings.textSmaller,
-                            subtitle = TerminalStrings.textSize(font.sizePt),
+                            title = context.getString(R.string.b25_a4_text_smaller),
+                            subtitle = context.getString(R.string.b25_a4_text_size, font.sizePt.toString()),
                             icon = Icons.Rounded.TextDecrease,
                             enabled = font.sizePt > TerminalFontSize.MIN_PT,
                             onClick = { font.step(-1) },
                         ),
                         GoatMenuAction(
                             id = "terminal-text-larger",
-                            title = TerminalStrings.textLarger,
-                            subtitle = TerminalStrings.textSize(font.sizePt),
+                            title = context.getString(R.string.b25_a4_text_larger),
+                            subtitle = context.getString(R.string.b25_a4_text_size, font.sizePt.toString()),
                             icon = Icons.Rounded.TextIncrease,
                             enabled = font.sizePt < TerminalFontSize.MAX_PT,
                             onClick = { font.step(1) },
@@ -467,8 +422,8 @@ private fun ThreadTerminalScreen(
             add(
                 GoatMenuAction(
                     id = "terminal-restart",
-                    title = TerminalStrings.restart,
-                    subtitle = TerminalStrings.restartSubtitle,
+                    title = context.getString(R.string.b25_a4_restart),
+                    subtitle = context.getString(R.string.b25_a4_restart_detail),
                     icon = Icons.Rounded.RestartAlt,
                     enabled = hasActiveSession && canOperate && state.restartingSessionId == null,
                     destructive = true,
@@ -478,8 +433,8 @@ private fun ThreadTerminalScreen(
             add(
                 GoatMenuAction(
                     id = "terminal-close",
-                    title = "Close terminal",
-                    subtitle = "Stops its shell and clears its history",
+                    title = context.getString(R.string.b25_a4_close),
+                    subtitle = context.getString(R.string.b25_a4_close_detail),
                     icon = Icons.Rounded.Close,
                     enabled = hasActiveSession && canOperate,
                     destructive = true,
@@ -503,15 +458,11 @@ private fun ThreadTerminalScreen(
             hasActiveSession = hasActiveSession,
             optionsMenuItems = optionsMenuItems,
             onBack = dismissDestination,
-            onToggleBrowseMode = {
-                if (!state.browseMode) {
-                    flushLiveInput()
-                    keyboard?.hide()
-                } else {
-                    pendingFocusAfterBrowse = true
-                }
-                viewModel.toggleBrowseMode()
+            canClose = canOperate,
+            onClose = {
+                if (canOperate) viewModel.requestKillActiveSession() else pasteNotice = context.getString(R.string.b26_terminal_close_not_allowed_here) to false
             },
+            onToggleBrowseMode = toggleBrowse,
         )
 
         if (!state.access.canRead) {
@@ -522,15 +473,15 @@ private fun ThreadTerminalScreen(
         }
         when (val load = state.loadState) {
             is TerminalLoadState.Idle, is TerminalLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
-                GoatStateCard(Icons.Rounded.Terminal, "Connecting terminal sessions", "Loading remote PTY sessions from active host.", isLoading = true)
+                GoatStateCard(Icons.Rounded.Terminal, stringResource(R.string.b25_a4_connecting), stringResource(R.string.b25_a4_connecting_detail), isLoading = true)
             }
             is TerminalLoadState.Failed -> Column(modifier = Modifier.padding(16.dp)) {
-                GoatStateCard(Icons.Rounded.Warning, "Terminal unavailable", load.message, primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431), onPrimaryClick = viewModel::load)
+                GoatStateCard(Icons.Rounded.Warning, stringResource(R.string.b25_a4_unavailable), load.message, primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431), onPrimaryClick = viewModel::load)
             }
             is TerminalLoadState.Loaded -> {
                 if (state.sessions.isEmpty()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        GoatStateCard(Icons.Rounded.Terminal, "No active terminal sessions", "Start a remote shell session on the active GOAT host.", primaryLabel = "New session".takeIf { canOperate }, onPrimaryClick = { viewModel.createSession() })
+                        GoatStateCard(Icons.Rounded.Terminal, stringResource(R.string.b25_a4_none_title), stringResource(R.string.b25_a4_none_detail), primaryLabel = stringResource(R.string.b25_a4_new_session).takeIf { canOperate }, onPrimaryClick = { viewModel.createSession() })
                     }
                 } else {
                     val active = state.activeSession
@@ -555,49 +506,7 @@ private fun ThreadTerminalScreen(
                             )
                         }
 
-                        // Persistent queue recovery card, strictly separate from transient notifications.
-                        if (state.activeFailedQueuedCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(GoatTokens.CardRadius),
-                                color = colors.dangerSurface,
-                                border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "${state.activeFailedQueueError ?: "Terminal send failed."} (${state.activeFailedQueuedCount} queued input(s) preserved)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.danger,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = viewModel::retryFailedInputs,
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = colors.primary,
-                                                contentColor = colors.onPrimary,
-                                            ),
-                                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                        ) {
-                                            Text(stringResource(R.string.library_rn_1c79d42e902ff431))
-                                        }
-                                        OutlinedButton(
-                                            onClick = viewModel::discardFailedInputs,
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
-                                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                                        ) {
-                                            Text(stringResource(R.string.library_rn_bf5602410d695db3), color = colors.danger)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        TerminalFailedInputsCard(state, viewModel::retryFailedInputs, viewModel::discardFailedInputs)
 
                         // Transient notifications: Dismiss ONLY clears the banner and never discards queued input.
                         val heldNotice = when {
@@ -609,10 +518,8 @@ private fun ThreadTerminalScreen(
                         val activeNoticeIsError = heldNotice != null || (pasteNotice?.second ?: state.bannerIsError)
                         if (activeNotice != null) {
                             GoatFeedbackBanner(
-                                message = activeNotice,
-                                isDanger = activeNoticeIsError,
+                                message = activeNotice, isDanger = activeNoticeIsError, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 onDismiss = { pasteNotice = null; viewModel.dismissBanner() },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
 
@@ -624,7 +531,7 @@ private fun ThreadTerminalScreen(
                         if (active != null) {
                             val activeIds = remember(state.sessions) { state.sessions.mapTo(mutableSetOf()) { it.sessionId } }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                if (rawOutput != null) key(active.sessionId) { TerminalSurface(
+                                TerminalPinchBox(font.sizePt, font::set, Modifier.fillMaxSize()) { if (rawOutput != null) key(active.sessionId) { TerminalSurface(
                                     output = rawOutput,
                                     grid = active.dimensions,
                                     fontSizePt = font.sizePt,
@@ -634,7 +541,11 @@ private fun ThreadTerminalScreen(
                                     onScrolledToBottom = viewModel::consumeScrollToBottom,
                                     onReply = { viewModel.sendTerminalReply(active.sessionId, it) },
                                     onGridMeasured = viewModel::resizeActiveSession,
-                                    onOpenLink = openLink,
+                                    onOpenLink = { if (it.hidden) linkToConfirm = it.url else openLink(it.url) },
+                                    onCopy = { text ->
+                                        clipboard.setText(AnnotatedString(text))
+                                        pasteNotice = context.getString(R.string.b25_a4_program_copied) to false
+                                    },
                                     onRequestKeyboard = showKeyboard,
                                     controller = surface,
                                     modifier = Modifier.fillMaxSize(),
@@ -652,14 +563,14 @@ private fun ThreadTerminalScreen(
                                     onRequestFocus = showKeyboard,
                                     onViewportResized = viewModel::resizeActiveSession,
                                     modifier = Modifier.fillMaxSize(),
-                                )
+                                ) }
                                 if (state.isActiveReconnecting && canOperate) {
                                     TerminalReconnectPill(state.activeHeldInputCount, Modifier.align(Alignment.TopStart).padding(8.dp))
                                 }
                                 state.localGrid?.takeIf { state.showsFitPill && canOperate }?.let { grid ->
                                     TerminalFitPill(
                                         grid = grid,
-                                        label = TerminalStrings.fit(grid.cols, grid.rows),
+                                        label = stringResource(R.string.b25_a4_fit, grid.cols, grid.rows),
                                         onFit = viewModel::fitActiveSession,
                                         modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                                     )
@@ -667,101 +578,23 @@ private fun ThreadTerminalScreen(
                             }
                         }
 
-                        if (!canOperate) {
-                            TerminalReadOnlyBar()
-                        } else if (state.browseMode) {
-                            TerminalBrowseModeBar(
-                                onExitBrowseMode = {
-                                    pendingFocusAfterBrowse = true
-                                    viewModel.exitBrowseMode()
-                                },
-                                onAttachOutput = openAttachSheet,
-                            )
-                        } else {
-                            LaunchedEffect(pendingFocusAfterBrowse) {
-                                if (pendingFocusAfterBrowse) {
-                                    pendingFocusAfterBrowse = false
-                                    runCatching { inputFocusRequester.requestFocus() }
-                                    keyboard?.show()
-                                }
-                            }
-                            // Lightweight inline terminal input receiver feeding directly into the PTY while
-                            // preserving a clean full-bleed canvas (command text renders inline on the prompt
-                            // line inside TerminalViewportCard) and TalkBack / contact-sheet accessibility.
-                            if (state.liveInputEnabled) TerminalLiveInputField(
-                                input = liveInput,
-                                enabled = interactive,
-                                keyboardOptions = TERMINAL_KEYBOARD,
-                                onKeys = { keys ->
-                                    val modified = viewModel.uiState.value.pendingModifier != null
-                                    val wantsPaste = viewModel.sendLiveInput(keys)
-                                    if (modified) liveInput.reset()
-                                    if (wantsPaste) pasteFromClipboard()
-                                },
-                                onPasteShortcut = pasteFromClipboard,
-                                modifier = Modifier.focusRequester(inputFocusRequester),
-                            ) else BasicTextField(
-                                value = state.commandInput,
-                                onValueChange = viewModel::updateCommandInput,
-                                enabled = interactive,
-                                singleLine = true,
-                                textStyle = GoatTokens.MonoStyle.copy(color = Color.Transparent),
-                                cursorBrush = SolidColor(Color.Transparent),
-                                keyboardOptions = TERMINAL_KEYBOARD,
-                                keyboardActions = KeyboardActions(
-                                    onSend = { viewModel.submitCommand() },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(inputFocusRequester)
-                                    .padding(horizontal = 12.dp)
-                                    .semantics {
-                                        contentDescription = if (state.ctrlModifierActive) {
-                                            "Ctrl+ key (type a letter)…"
-                                        } else {
-                                            "Command or Enter…"
-                                        }
-                                    },
-                                decorationBox = { inner ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = if (state.ctrlModifierActive && state.commandInput.isEmpty()) 24.dp else 1.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        if (state.ctrlModifierActive && state.commandInput.isEmpty()) {
-                                            Text(
-                                                text = "Ctrl+ key (type a letter)…",
-                                                style = GoatTokens.MonoStyle,
-                                                color = colors.foregroundMuted,
-                                            )
-                                        }
-                                        Box(modifier = Modifier.alpha(0f)) { inner() }
-                                    }
-                                },
-                            )
-                            TerminalQuickKeysRow(
-                                enabled = interactive,
-                                platform = viewModel.hostPlatform(),
-                                activeModifier = state.pendingModifier,
-                                onToggleModifier = { flushLiveInput(); viewModel.toggleModifier(it) },
-                                onSendKey = { flushLiveInput(); viewModel.sendQuickKey(it) },
-                                onPaste = pasteFromClipboard,
-                                onClear = viewModel::clearScrollback,
-                                onOpenCompose = { flushLiveInput(); showComposeSheet = true },
-                                onDismissKeyboard = { keyboard?.hide() },
-                            )
-                        }
+                        TerminalInputArea(
+                            state = state,
+                            viewModel = viewModel,
+                            liveInput = liveInput,
+                            interactive = interactive,
+                            focusRequester = inputFocusRequester,
+                            focusAfterBrowse = pendingFocusAfterBrowse,
+                            onFocusAfterBrowse = { pendingFocusAfterBrowse = it },
+                            onPaste = pasteFromClipboard,
+                            onFlush = flushLiveInput,
+                            onOpenCompose = { flushLiveInput(); showComposeSheet = true },
+                            onToggleBrowse = toggleBrowse,
+                            onAttachOutput = openAttachSheet,
+                        )
                     }
                 }
             }
         }
     }
 }
-
-/** Full Unicode keyboard (Korean, CJK) without autocorrect: what is typed is what the shell gets. */
-private val TERMINAL_KEYBOARD = KeyboardOptions(
-    keyboardType = KeyboardType.Text,
-    autoCorrectEnabled = false,
-    imeAction = ImeAction.Send,
-)

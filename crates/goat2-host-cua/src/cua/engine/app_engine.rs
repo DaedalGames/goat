@@ -20,12 +20,26 @@ impl AppEngine for CuaAppEngine {
             .await
     }
 
+    async fn note_cell_shown(&self, thread: &ThreadId, value: &Value) {
+        let mut inner = self.inner.lock().await;
+        for (key, bound) in inner.bound.iter_mut() {
+            if key.0 == *thread
+                && let Some(tree) = bound.shown_tree.as_mut()
+            {
+                tree.note_shown(value);
+            }
+        }
+    }
+
     async fn call(
         &self,
         ctx: AppCallCtx,
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if let Some(refusal) = goat2_host_screen::screen::remote_app::fence_refusal(&ctx.thread) {
+            return Err(refusal);
+        }
         let _idle_call = self.idle_reclaim.enter().await;
         self.ensure_idle_reclaim_task();
         let (pre_bundle, pre_window) = self.resolve_audit_target(&ctx, None);
@@ -146,16 +160,29 @@ impl AppEngine for CuaAppEngine {
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
+        let fenced = goat2_host_screen::screen::remote_app::fence_refusals(calls);
+        if fenced.is_some() {
+            return fenced;
+        }
         self.preflight_desktop_batch_calls(calls).await
     }
 
-    async fn call_press_key_batch(
+    async fn call_action_batch(
         &self,
-        calls: &[(AppCallCtx, Value)],
+        calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
+        // One call each gives the reason.
+        if goat2_host_screen::screen::remote_app::fence_refusals(calls).is_some() {
+            return None;
+        }
         let _idle_call = self.idle_reclaim.enter().await;
         self.ensure_idle_reclaim_task();
-        self.call_press_key_batch_inner(calls).await
+        self.call_action_batch_inner(calls).await
+    }
+
+    async fn settle_action_batch(&self, ctx: &AppCallCtx) -> Option<Value> {
+        let _idle_call = self.idle_reclaim.enter().await;
+        self.settle_batch_window(ctx).await
     }
 
     async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {

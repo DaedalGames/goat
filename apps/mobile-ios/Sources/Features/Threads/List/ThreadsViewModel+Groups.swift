@@ -21,6 +21,7 @@ public final class ThreadGroupsStore {
     var groupPrompt: ThreadGroupPrompt?
     var groupTitleDraft = ""
     var parentPickerThread: ThreadSummary?
+    var projectMoveThread: ThreadSummary?
     var isArrangePresented = false
     /// The group whose board is open, the members being stopped, and what the last stop answered.
     var boardGroup: ThreadGroupRecord?
@@ -431,8 +432,8 @@ public final class ThreadGroupsStore {
                 )
                 if outcome.status == "pending" {
                     boardMessage = ThreadOrganizeCopy.text(
-                        "“\(thread.title)” has not answered yet. It stops when it does.",
-                        "“\(thread.title)”이(가) 아직 응답하지 않았습니다. 응답하면 중지됩니다.")
+                        "“\(GoatThreadTitle.display(thread.title))” has not answered yet. It stops when it does.",
+                        "“\(GoatThreadTitle.display(thread.title))”이(가) 아직 응답하지 않았습니다. 응답하면 중지됩니다.")
                 }
             }
             await refresh()

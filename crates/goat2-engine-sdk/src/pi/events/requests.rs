@@ -1,9 +1,8 @@
 //! Retries, errors, approval and question requests, and async subagent snapshots.
 
 use goat2_contracts::{
-    ApprovalDecision, ApprovalOption, ProviderFailure, ProviderRequestKind, ProviderRetry,
-    RequestId, RequestKind, SubagentOrigin, TurnItemBody, TurnItemStatus, UserInputOption,
-    UserInputQuestion,
+    ProviderFailure, ProviderRequestKind, ProviderRetry, RequestId, RequestKind, SubagentOrigin,
+    TurnItemBody, TurnItemStatus, UserInputOption, UserInputQuestion,
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::Value;
@@ -23,7 +22,7 @@ impl Translator {
     /// An mhc permission prompt, recognized by its exact shape only: a `select` titled
     /// `Permission required: <permission>`, then `\n\n` and at least one detail line, offering "Allow once",
     /// "Allow always", at most one wider-scope label, "Deny" and "Deny with feedback".
-    /// Returns the title's first line and the details. Pi and OmO selects are never prompts.
+    /// Returns the title's first line and the details. No other engine is recognized by its title.
     pub(in crate::pi) fn mhc_permission<'a>(&self, event: &'a Value) -> Option<(&'a str, &'a str)> {
         if self.driver != "mhc" || s(event, "method") != Some("select") {
             return None;
@@ -71,6 +70,7 @@ impl Translator {
         retryable: bool,
     ) -> EngineEvent {
         let id = format!("terminal-failure:{turn}");
+        let code = super::super::failure::code_of(&message);
         self.emit(
             turn,
             &id,
@@ -80,8 +80,8 @@ impl Translator {
                 failure: ProviderFailure {
                     class: super::super::failure::class_of(&message).0,
                     message,
-                    code: None,
-                    retryable: Some(retryable),
+                    code: code.map(str::to_owned),
+                    retryable: Some(retryable || code.is_some()),
                     reset_at: None,
                     log: None,
                 },
@@ -92,12 +92,13 @@ impl Translator {
     }
     pub(super) fn error(&mut self, turn: &str, id: &str, message: String) -> EngineEvent {
         use crate::inline_image::SizeError;
+        let schema = super::super::failure::code_of(&message);
         let code = if message == SizeError::Exhausted.to_string() {
             Some("compression_exhausted".to_owned())
         } else if message == SizeError::Payload.to_string() {
             Some("payload_too_large".to_owned())
         } else {
-            None
+            schema.map(str::to_owned)
         };
         self.emit(
             turn,
@@ -108,7 +109,7 @@ impl Translator {
                 failure: ProviderFailure {
                     class: super::super::failure::class_of(&message).0,
                     message,
-                    retryable: code.as_ref().map(|_| false),
+                    retryable: code.as_ref().map(|_| schema.is_some()),
                     code,
                     reset_at: None,
                     log: None,
@@ -122,7 +123,10 @@ impl Translator {
         let Some(method) = s(event, "method") else {
             return;
         };
-        if !matches!(method, "confirm" | "select" | "input" | "editor") {
+        if !matches!(
+            method,
+            "confirm" | "select" | "input" | "editor" | "question"
+        ) {
             return;
         }
         let Some(id) = s(event, "id") else {
@@ -138,46 +142,13 @@ impl Translator {
             .or_else(|| s(event, "placeholder"))
             .filter(|t| !t.trim().is_empty());
         let request_id = RequestId::new(Self::item_id(turn, id).0);
-        if let Some((head, detail)) = self.mhc_permission(event) {
-            // mhc asks for every file tool (edit, write, apply_patch, multiedit) as `edit`.
-            let file = head.strip_prefix(MHC_PERMISSION_TITLE) == Some("edit");
-            // A prompt GOAT never remembers gets no "for session" choice, which would do nothing
-            // (as Codex's `command_options` when session approval is disallowed). The key is the
-            // one the pump caches under.
-            let cacheable = !super::super::session::is_non_cacheable_approval(
-                s(event, "title").unwrap_or(""),
-                s(event, "message").unwrap_or(""),
-            );
-            let option = |decision, label: &str| ApprovalOption {
-                decision,
-                label: label.to_owned(),
-                warning: None,
-            };
-            let body = TurnItemBody::ApprovalRequest {
-                request_id,
-                request_kind: if file {
-                    ProviderRequestKind::FileChange
-                } else {
-                    ProviderRequestKind::Command
-                },
-                prompt: Some(detail.to_owned()),
-                reason: None,
-                options: (!cacheable).then(|| {
-                    vec![
-                        option(ApprovalDecision::Accept, "Allow"),
-                        option(ApprovalDecision::Decline, "Decline"),
-                        option(ApprovalDecision::Cancel, "Cancel"),
-                    ]
-                }),
-            };
-            let opened = self.open_request(
-                turn,
-                id,
-                head,
-                RequestKind::Approval,
-                detail.to_owned(),
-                body,
-            );
+        if let Some(prompt) = self.permission_prompt(event) {
+            let opened = self.open_permission(turn, id, prompt);
+            out.push(opened);
+            return;
+        }
+        if let Some(questions) = super::dialogs::asked_questions(event) {
+            let opened = self.open_questions(turn, id, questions);
             out.push(opened);
             return;
         }
@@ -195,6 +166,7 @@ impl Translator {
                     prompt: Some("Screen tool".to_owned()),
                     reason: detail.map(str::to_owned),
                     options: None,
+                    exact: false,
                 }
             } else {
                 let file = matches!(title, "Allow edit?" | "Allow write?");
@@ -208,6 +180,7 @@ impl Translator {
                     prompt: Some(summary.clone()),
                     reason: None,
                     options: None,
+                    exact: false,
                 }
             }
         } else {
@@ -216,12 +189,18 @@ impl Translator {
                     .get("options")
                     .and_then(Value::as_array)
                     .map(|a| {
+                        let ids = event.get("optionIds");
                         a.iter()
-                            .filter_map(Value::as_str)
-                            .map(|v| UserInputOption {
+                            .enumerate()
+                            .filter_map(|(index, v)| Some((index, v.as_str()?)))
+                            .map(|(index, v)| UserInputOption {
                                 label: if v.is_empty() { "Empty value" } else { v }.into(),
                                 description: if v.is_empty() { "Empty value" } else { v }.into(),
-                                value: Some(v.into()),
+                                value: Some(
+                                    ids.and_then(|ids| ids.get(index)?.as_str())
+                                        .unwrap_or(v)
+                                        .into(),
+                                ),
                                 preview: None,
                             })
                             .collect()
@@ -268,7 +247,7 @@ impl Translator {
         let opened = self.open_request(turn, id, title, kind, summary, body);
         out.push(opened);
     }
-    fn open_request(
+    pub(super) fn open_request(
         &mut self,
         turn: &str,
         id: &str,
@@ -441,7 +420,7 @@ impl Translator {
             let text = if failed
                 && let Some(detail) = s(entry, "errorMessage").or_else(|| s(entry, "stderr"))
             {
-                super::super::failure::safe(Some(detail), "Pi subagent failed.")
+                super::super::failure::safe(self.name(), Some(detail), "subagent failed.")
             } else {
                 String::new()
             };

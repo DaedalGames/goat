@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.preview.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
@@ -22,6 +23,9 @@ interface GoatBotFullService {
 
     suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot>
 
+    /** The chat as this phone saved it, without asking the computer. Null when nothing is saved. */
+    suspend fun loadSavedSnapshot(): GoatBotFullSnapshot? = null
+
     suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot>
 
     suspend fun resetSession(): M4CResult<GoatBotFullSnapshot>
@@ -37,6 +41,10 @@ interface GoatBotFullService {
     /** Submits a freeform custom answer to an open bot question (`S1-03`, `GoatBotMessageParts.tsx:473`). */
     suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> =
         sendMessage(text)
+
+    /** Answers all questions of one request together. The answers go by question id, each with the values of its options or the person's own words. */
+    suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("answerQuestionForm"))
 
     /** Persists the user's visit/read cursor for the active bot conversation (`S1-02`). */
     suspend fun markVisited(threadId: String, visitedAtMillis: Long) {}
@@ -57,9 +65,16 @@ interface GoatBotFullService {
     suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("closeChatTab"))
 
+    /** Gives a chat a title of the person's own. */
+    suspend fun renameChatTab(threadId: String, title: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("rename_thread"))
+
     /** Switches to a specific bot chat tab (supports >32 tabs). */
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
         loadSnapshot()
+
+    /** Shows the chat a thread is, while the bot has that chat open. Else the current chat stays. */
+    suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
 
     /** Proactive bot actions (`proactive_action`; `S3-08`). */
     suspend fun loadProactiveBriefings(limit: Int = 10): M4CResult<GoatBotProactiveState> =
@@ -120,6 +135,14 @@ interface GoatBotFullService {
             M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithAttachments"))
         }
 
+    /** [uploadAttachments] for a message with a [context]: a file is bound to the thread that takes the message. */
+    suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<List<GoatBotDraftAttachment>> =
+        if (context.isRouted) M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("uploadAttachments")) else uploadAttachments(attachments)
+
+    /** Sends a message with its [context]. A service that cannot carry the context refuses, so no recipient is dropped. */
+    suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("sendMessageWithContext"))
+
     /** Wipes bot-scoped memory (`GoatBotScreen.tsx:1358`, `goat2SessionActions.ts:48-70`, `GOAT2_MEMORY_METHODS.resetBotMemory`). */
     suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetBotMemory"))
@@ -157,6 +180,9 @@ interface GoatBotFullService {
 
     /** Emits ticks when live thread events, streaming deltas, bot profiles, or provider catalogs change. */
     fun observeUpdates(): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
+
+    /** What a chat that could not load waits for. A service that says nothing here is not asked again by itself. */
+    fun observeLink(): kotlinx.coroutines.flow.Flow<GoatBotLink> = kotlinx.coroutines.flow.emptyFlow()
 
     /** Rebuilds the snapshot from live in-memory state (thread events, deltas, roster) with zero extra RPCs. */
     suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
@@ -397,7 +423,7 @@ open class PreviewGoatBotFullService(
         val now = clock()
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)
@@ -554,11 +580,17 @@ open class PreviewGoatBotFullService(
         }
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)
     }
+
+    /** Another bot's chat is not on this screen, so a message written to it adds nothing here. */
+    override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext): M4CResult<GoatBotFullSnapshot> =
+        if (context.isRouted) M4CResult.Success(current) else sendMessageWithAttachments(context.text ?: text, attachments)
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = uploadAttachments(attachments)
 
     override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
         current = current.copy(memoryNotes = emptyList())

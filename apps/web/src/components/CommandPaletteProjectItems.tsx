@@ -1,5 +1,5 @@
 import type { EnvironmentId, EnvironmentMachineKind } from "@goat2/contracts";
-import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
+import { isScratchProject } from "@goat2/client/project-paths";
 
 import type { SidebarProjectPickerEntry, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import type { Project } from "../types";
@@ -13,6 +13,8 @@ import {
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { COMMAND_PALETTE_META_ICON_CLASS, CommandPaletteMetaDot } from "./ThreadCommandSubtitle";
+import { webT, useWebT } from "../i18n/index.ts";
+import "../i18n/groups/palette.ts";
 
 export interface CommandPaletteProjectLocation {
   readonly kind: "local" | "remote";
@@ -22,7 +24,7 @@ export interface CommandPaletteProjectLocation {
 
 const UNKNOWN_PROJECT_LOCATION: CommandPaletteProjectLocation = {
   kind: "remote",
-  label: "Remote",
+  label: "",
   machine: "server",
 };
 
@@ -119,12 +121,13 @@ function ProjectLocationDescription(props: {
   readonly workspaceRoot: string;
   readonly current?: boolean;
 }) {
+  const t = useWebT();
   const location = props.location ?? UNKNOWN_PROJECT_LOCATION;
   return (
     <span className="flex min-w-0 items-center gap-1">
       {props.current ? (
         <>
-          <span className="shrink-0">Current</span>
+          <span className="shrink-0">{t("palette.current")}</span>
           <CommandPaletteMetaDot />
         </>
       ) : null}
@@ -136,7 +139,7 @@ function ProjectLocationDescription(props: {
             className={COMMAND_PALETTE_META_ICON_CLASS}
           />
         ) : null}
-        <span className="truncate">{location.label}</span>
+        <span className="truncate">{location.label || t("search.palette.remote")}</span>
       </span>
       <CommandPaletteMetaDot />
       <span className="min-w-0 flex-1 truncate">{props.workspaceRoot}</span>

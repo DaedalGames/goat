@@ -116,48 +116,12 @@ impl ContractPhoneDriver {
     fn set_foreground_bundle(&self, bundle: &str) {
         *self.foreground_bundle.lock().unwrap() = bundle.to_owned();
     }
-}
 
-#[async_trait]
-impl PhoneDriver for ContractPhoneDriver {
-    fn platform(&self) -> Platform {
-        Platform::PhysicalIos
-    }
-
-    fn capabilities(&self) -> DeviceCapabilities {
-        DeviceCapabilities {
-            platform: Platform::PhysicalIos,
-            supports_ax_tree: true,
-            supports_hevc_stream: self.hevc,
-            supports_hid_input: true,
-            supports_lock_state: true,
-            supports_zero_touch_secret: true,
-            implemented: true,
-        }
-    }
-
-    async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        Ok(vec![self.descriptor.clone()])
-    }
-
-    async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError> {
-        if device_id != self.descriptor.device_id {
-            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
-        }
-        Ok(if self.locked.load(Ordering::SeqCst) {
-            LockStateReport::Locked
-        } else {
-            LockStateReport::Unlocked
-        })
-    }
-
-    async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError> {
-        if device_id != self.descriptor.device_id {
-            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
-        }
-        self.observe_count.fetch_add(1, Ordering::SeqCst);
-        let seq = self.snap_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let snapshot_id = SnapshotId::new(format!("snap_contract_{seq}")).unwrap();
+    fn build_observation(
+        &self,
+        device_id: &str,
+        snapshot_id: SnapshotId,
+    ) -> Result<Observation, PhoneError> {
         let locked = self.locked.load(Ordering::SeqCst);
         let fg = self.foreground_bundle.lock().unwrap().clone();
         let lock_unknown = self.lock_unknown.load(Ordering::SeqCst);
@@ -207,6 +171,59 @@ impl PhoneDriver for ContractPhoneDriver {
             });
         }
         Ok(obs)
+    }
+}
+
+#[async_trait]
+impl PhoneDriver for ContractPhoneDriver {
+    fn platform(&self) -> Platform {
+        Platform::PhysicalIos
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        DeviceCapabilities {
+            platform: Platform::PhysicalIos,
+            supports_ax_tree: true,
+            supports_hevc_stream: self.hevc,
+            supports_hid_input: true,
+            supports_lock_state: true,
+            supports_zero_touch_secret: true,
+            implemented: true,
+        }
+    }
+
+    async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        Ok(vec![self.descriptor.clone()])
+    }
+
+    async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        Ok(if self.locked.load(Ordering::SeqCst) {
+            LockStateReport::Locked
+        } else {
+            LockStateReport::Unlocked
+        })
+    }
+
+    async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        self.observe_count.fetch_add(1, Ordering::SeqCst);
+        let seq = self.snap_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot_id = SnapshotId::new(format!("snap_contract_{seq}")).unwrap();
+        self.build_observation(device_id, snapshot_id)
+    }
+
+    async fn peek_observation(&self, device_id: &str) -> Result<Observation, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        let seq = self.snap_seq.load(Ordering::SeqCst);
+        let snapshot_id = SnapshotId::new(format!("snap_contract_peek_{seq}")).unwrap();
+        self.build_observation(device_id, snapshot_id)
     }
 
     async fn send_command(
@@ -839,8 +856,8 @@ fn elements_from_detail_drops_secure_values_even_if_the_driver_sent_one() {
     assert_eq!(elements[1].text.as_deref(), Some("Alice"));
 }
 
-/// The pinned agent-iphone cannot start iOS live video, so the native backend refuses to hand
-/// out a stream endpoint instead of returning one that would stay black.
+/// Live video comes from the socket of the driver's daemon. This backend has only an in-process
+/// driver and no daemon, so it refuses to hand out an endpoint, which would stay black.
 #[tokio::test]
 async fn native_backend_stream_endpoint_is_an_honest_unavailable_error() {
     let driver = ContractPhoneDriver::new(NATIVE_UDID);
@@ -929,7 +946,9 @@ async fn native_stream_checks_device_video_support_before_returning_a_url() {
     for (version, hevc, expected) in [
         ("27.0", true, None),
         ("unknown", true, None),
-        ("26.9.1", true, Some("unsupported_ios_version")),
+        ("26.9.1", true, None),
+        ("iOS 18.6.2", true, None),
+        ("iPadOS 18.6.2", false, Some("sidecar_unavailable")),
         ("27.1", false, Some("sidecar_unavailable")),
     ] {
         let mut driver = ContractPhoneDriver::new(NATIVE_UDID);
@@ -948,11 +967,7 @@ async fn native_stream_checks_device_video_support_before_returning_a_url() {
                     .err()
                     .expect("unsupported device received a stream URL");
                 assert_eq!(err.code(), code);
-                if hevc {
-                    assert!(err.public_message().contains("27.0"));
-                } else {
-                    assert!(err.public_message().contains("screenshot"));
-                }
+                assert!(err.public_message().contains("screenshot"));
             } else {
                 assert_eq!(result.unwrap().url, daemon.endpoint.stream_url(NATIVE_UDID));
             }

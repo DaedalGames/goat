@@ -229,6 +229,7 @@ fn accepted_input(id: &str) -> LogEvent {
         request_hash: None,
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     })
 }
 
@@ -342,6 +343,7 @@ async fn preregistered_second_round_without_input_is_not_started() {
                             item: answer,
                             engine_locator: None,
                             blob: None,
+                            full_item: None,
                         })),
                         report,
                         run_finished("run-1", RunOutcome::Completed),

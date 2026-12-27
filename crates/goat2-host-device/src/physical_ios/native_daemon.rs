@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::vault_fence::HostFolder;
 #[cfg(unix)]
 use goat2_phone::GRACEFUL_SHUTDOWN_GRACE;
 use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
@@ -133,17 +134,34 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("goat2"))
 }
 
-/// Short private runtime directory path (not created yet).
-pub(crate) fn runtime_dir_path() -> PathBuf {
-    let tag = uuid::Uuid::new_v4().simple().to_string();
-    let name = format!("g2p-{}", &tag[..16]);
-    let preferred = std::env::temp_dir().join(&name);
-    let sock_len = preferred.join("d.sock").as_os_str().len();
-    if cfg!(unix) && sock_len > MAX_SOCKET_PATH_BYTES {
-        PathBuf::from("/tmp").join(name)
-    } else {
-        preferred
+/// A folder that nobody else made or can open.
+fn is_own_private_dir(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: infallible query.
+        let is_own = meta.uid() == unsafe { libc::geteuid() };
+        meta.file_type().is_dir() && is_own && meta.mode() & 0o777 == 0o700
     }
+    #[cfg(not(unix))]
+    {
+        meta.file_type().is_dir()
+    }
+}
+
+/// A short private runtime folder, which the first start makes ([NativeDaemon::create_run_dir]).
+pub(crate) fn reserve_runtime_dir() -> std::io::Result<HostFolder> {
+    const PREFIX: &str = "g2p-";
+    let preferred = std::env::temp_dir();
+    // As long as the names that [HostFolder] gives.
+    let socket = preferred.join(format!("{PREFIX}{:016}", 0)).join("d.sock");
+    let is_long = cfg!(unix) && socket.as_os_str().len() > MAX_SOCKET_PATH_BYTES;
+    let parent = if is_long {
+        Path::new("/tmp")
+    } else {
+        &preferred
+    };
+    HostFolder::reserve_in(parent, PREFIX)
 }
 
 struct Running {
@@ -232,8 +250,12 @@ pub struct NativeDaemon {
     stderr_ring: StderrRingBuffer,
     config: DaemonConfig,
     run_dir: PathBuf,
+    /// Keeps [Self::run_dir] hidden from agents behind the Vault fence.
+    folder: Option<HostFolder>,
     socket_path: PathBuf,
     token_path: PathBuf,
+    /// Rate limit of the unexpected-exit warning.
+    exit_warnings: crate::device::warn_limit::WarnLimiter,
     state: Mutex<DaemonState>,
 }
 
@@ -268,7 +290,19 @@ pub(crate) fn start_failure_to_phone_error(err: PhysicalIosError) -> goat2_phone
 
 impl NativeDaemon {
     pub fn new(config: DaemonConfig) -> Self {
-        Self::with_run_dir(config, runtime_dir_path())
+        match reserve_runtime_dir() {
+            Ok(folder) => {
+                let mut daemon = Self::with_run_dir(config, folder.path().to_path_buf());
+                daemon.folder = Some(folder);
+                daemon
+            }
+            // Hidden from agents too. If it cannot be made either, the start says so.
+            Err(error) => {
+                tracing::warn!(%error, "agent-iphone gets its folder in the data folder");
+                let run_dir = config.data_dir.join("cache/agent-iphone");
+                Self::with_run_dir(config, run_dir)
+            }
+        }
     }
 
     pub fn for_data_dir(data_dir: PathBuf) -> Self {
@@ -285,7 +319,9 @@ impl NativeDaemon {
             guard_toggles: std::sync::Arc::default(),
             stderr_ring: StderrRingBuffer::new(),
             run_dir,
+            folder: None,
             config,
+            exit_warnings: Default::default(),
             state: Mutex::new(DaemonState::default()),
         }
     }
@@ -319,6 +355,19 @@ impl NativeDaemon {
         self.stderr_ring.snapshot()
     }
 
+    /// One host log line for a daemon that ended on its own after it was ready. The exit code only:
+    /// the daemon's output can name devices.
+    fn note_unexpected_exit(&self, child: &mut Child) {
+        if let Ok(Some(status)) = child.try_wait()
+            && self.exit_warnings.admit("exited", "agent_iphone")
+        {
+            tracing::warn!(
+                exit_code = crate::device::warn_limit::exit_code(status),
+                "agent-iphone exited after startup"
+            );
+        }
+    }
+
     /// The running daemon's endpoint, without starting one.
     pub(crate) async fn current(&self) -> Option<DaemonWsEndpoint> {
         let mut st = self.state.lock().await;
@@ -329,7 +378,8 @@ impl NativeDaemon {
         if alive {
             return st.running.as_ref().map(|r| r.endpoint.clone());
         }
-        if let Some(dead) = st.running.take() {
+        if let Some(mut dead) = st.running.take() {
+            self.note_unexpected_exit(&mut dead.child);
             end_tree(&dead.child, &dead.tree);
             dead.drain.abort();
             if let Some(sd) = dead.stderr_drain {
@@ -354,7 +404,8 @@ impl NativeDaemon {
             match st.running.take() {
                 // A guard the daemon reads at start changed: restart it.
                 Some(old) if alive => Self::kill(old).await,
-                Some(dead) => {
+                Some(mut dead) => {
+                    self.note_unexpected_exit(&mut dead.child);
                     end_tree(&dead.child, &dead.tree);
                     dead.drain.abort();
                     if let Some(sd) = dead.stderr_drain {
@@ -501,10 +552,15 @@ impl NativeDaemon {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        // Non-recursive create: fails if anything already sits at the random path.
-        builder
-            .create(&self.run_dir)
-            .map_err(|e| unavailable(format!("create agent-iphone runtime dir: {e}")))?;
+        // Non-recursive create: fails if anything already sits at the random path. A Vault fence may have made the folder
+        // itself, because it can hide only what is there.
+        let is_made = self.folder.is_some()
+            && (self.run_dir.symlink_metadata()).is_ok_and(|meta| is_own_private_dir(&meta));
+        if !is_made {
+            builder
+                .create(&self.run_dir)
+                .map_err(|e| unavailable(format!("create agent-iphone runtime dir: {e}")))?;
+        }
         st.dir_created = true;
         Ok(())
     }
@@ -557,6 +613,9 @@ impl NativeDaemon {
         self.remove_runtime_files();
         let (exe, dex) = self.resolve_executable().await?;
 
+        let exe = goat2_host_kit::fenced_start::unchangeable(&exe)
+            .await
+            .map_err(|error| unavailable(format!("agent-iphone is not available: {error}")))?;
         let mut std_cmd = std::process::Command::new(&exe);
         {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;

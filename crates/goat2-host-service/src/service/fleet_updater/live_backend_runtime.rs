@@ -1,6 +1,7 @@
 //! The live backend's OpenCodex Desktop headless update and Claude Code direct retry (#4748, OpenCodex
 //! update --desktop).
 
+use super::live_backend_fence::FencedUpdate;
 use super::*;
 
 impl LiveFleetBackend {
@@ -37,7 +38,7 @@ impl LiveFleetBackend {
             }
             let output = tokio::time::timeout(
                 self.command_timeout,
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
             )
             .await;
             last = match output {
@@ -82,7 +83,7 @@ impl LiveFleetBackend {
             cmd.kill_on_drop(true);
             let output = tokio::time::timeout(
                 self.command_timeout,
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
             )
             .await
             .ok()?
@@ -112,6 +113,7 @@ impl LiveFleetBackend {
         login_path: &str,
         windows: bool,
         wait: Result<Duration, String>,
+        fenced: Option<&FencedUpdate>,
     ) -> Option<Result<ScriptOutput, String>> {
         if !windows {
             let retry = runtime_install::claude_direct_retry(install, login_path)?;
@@ -119,8 +121,18 @@ impl LiveFleetBackend {
                 Ok(wait) => wait,
                 Err(why) => return Some(Err(why)),
             };
+            let script = match fenced.map(|fenced| fenced.around(&retry.script)) {
+                Some(Ok(script)) => script,
+                Some(Err(why)) => return Some(Err(why)),
+                None => retry.script,
+            };
+            let script = match locked_program(install) {
+                Some(program) => under_cli_lock(&script, program, wait),
+                None => script,
+            };
+            let hold = fenced.map(FencedUpdate::hold);
             return Some(
-                self.run_update_script(target, &install.row, &retry.script, wait)
+                self.run_update_script(target, &install.row, &script, wait, hold)
                     .await,
             );
         }
@@ -136,6 +148,13 @@ impl LiveFleetBackend {
             Ok(wait) => wait,
             Err(why) => return Some(Err(why)),
         };
+        let hold: Option<Box<dyn std::any::Any + Send>> = match locked_program(install) {
+            Some(program) => match self.local_cli_lock(program, wait).await {
+                Ok(held) => Some(Box::new(held)),
+                Err(why) => return Some(Err(why)),
+            },
+            None => None,
+        };
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
@@ -148,7 +167,7 @@ impl LiveFleetBackend {
             install, login_path, &config,
         )?;
         let result = self
-            .run_update_child(target, &install.row, Ok(native.command()), wait, None)
+            .run_update_child(target, &install.row, Ok(native.command()), wait, hold)
             .await;
         // Still running after the wait: the folder stays (in the system temp) for the update using it.
         if result.is_ok() {

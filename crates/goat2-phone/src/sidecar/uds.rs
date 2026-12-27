@@ -2,7 +2,8 @@
 //! directory that holds the socket, the effective-UID probe, and the bounded NDJSON round trip
 //! with its non-symlink and `peer_cred()` checks.
 
-use std::path::{Path, PathBuf};
+use goat2_engine_api::vault_fence::HostFolder;
+use std::path::Path;
 #[cfg(unix)]
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -16,61 +17,47 @@ pub(crate) const SIDECAR_SOCKET_FILE: &str = "daemon.sock";
 #[cfg(unix)]
 const UNIX_SUN_PATH_LIMIT: usize = 104;
 
-pub(crate) fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
+pub(crate) fn make_uid_scoped_socket_dir() -> Result<HostFolder, PhoneError> {
     make_uid_scoped_socket_dir_in(&std::env::temp_dir(), SIDECAR_SOCKET_FILE)
+}
+
+/// Whether a socket `name` can lie in `folder`.
+fn has_room_for(folder: &Path, name: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        folder.join(name).as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (folder, name);
+        true
+    }
 }
 
 pub(crate) fn make_uid_scoped_socket_dir_in(
     temp_dir: &Path,
     socket_name: &str,
-) -> Result<PathBuf, PhoneError> {
-    for _ in 0..4 {
-        let uuid_hex = uuid::Uuid::new_v4().simple().to_string();
-        let leaf = format!("g2p-{}", &uuid_hex[..16]);
-        let primary = temp_dir.join(&leaf);
-        #[cfg(unix)]
-        let (parent, candidate) = {
-            use std::os::unix::ffi::OsStrExt;
-            if primary.join(socket_name).as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
-                (temp_dir, primary)
-            } else {
-                let fallback_parent = Path::new("/tmp");
-                let fallback = fallback_parent.join(&leaf);
-                if fallback.join(socket_name).as_os_str().as_bytes().len() >= UNIX_SUN_PATH_LIMIT {
-                    return Err(PhoneError::Transport(format!(
-                        "UDS socket path exceeds {UNIX_SUN_PATH_LIMIT}-byte sun_path limit"
-                    )));
-                }
-                (fallback_parent, fallback)
-            }
-        };
-        #[cfg(not(unix))]
-        let (parent, candidate) = {
-            let _ = socket_name;
-            (temp_dir, primary)
-        };
-        std::fs::create_dir_all(parent)
-            .map_err(|e| PhoneError::Transport(format!("create UDS parent dir: {e}")))?;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(PhoneError::Transport(format!(
-                    "create UDS runtime dir: {e}"
-                )));
-            }
-        }
+) -> Result<HostFolder, PhoneError> {
+    const PREFIX: &str = "g2p-";
+    // As long as the names that [HostFolder] gives.
+    let is_short = has_room_for(&temp_dir.join(format!("{PREFIX}{:016}", 0)), socket_name);
+    let parent = if is_short {
+        temp_dir
+    } else {
+        Path::new("/tmp")
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|e| PhoneError::Transport(format!("create UDS parent dir: {e}")))?;
+    let folder = HostFolder::new_in(parent, PREFIX)
+        .map_err(|e| PhoneError::Transport(format!("create UDS runtime dir: {e}")))?;
+    if has_room_for(folder.path(), socket_name) {
+        Ok(folder)
+    } else {
+        Err(PhoneError::Transport(
+            "UDS socket path exceeds the system's sun_path limit".to_owned(),
+        ))
     }
-    Err(PhoneError::Transport(
-        "create UDS runtime dir: exceeded collision retries".to_owned(),
-    ))
 }
 
 #[cfg(unix)]
@@ -266,7 +253,35 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             reason: err.message,
         };
     }
+    // Only an explicit `dispatched: false` proves that the input was not sent.
+    if code == "foreground_changed" && err.dispatched == Some(false) {
+        return PhoneError::PolicyDenied {
+            code,
+            reason: err.message,
+        };
+    }
+    if err.dispatched == Some(false) && crate::ios_diagnostics::is_ddi_not_mounted_code(&code) {
+        return ddi_not_mounted_error();
+    }
     map_normalized_error(code, err.message)
+}
+
+fn ddi_not_mounted_error() -> PhoneError {
+    PhoneError::PolicyDenied {
+        code: crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE.to_owned(),
+        reason: crate::ios_diagnostics::DDI_NOT_MOUNTED_REASON.to_owned(),
+    }
+}
+
+/// [map_uds_error] for a read other than `observe`: a missing Developer Disk Image keeps its code,
+/// because a read never sends input.
+pub(super) fn map_read_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    match err {
+        Some(e) if crate::ios_diagnostics::is_ddi_not_mounted_code(&e.code) => {
+            ddi_not_mounted_error()
+        }
+        other => map_uds_error(other),
+    }
 }
 
 /// Allowlisted Apple / CoreSimulator error domains permitted to surface in sanitized
@@ -479,6 +494,9 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
             code: crate::ios_diagnostics::DEVELOPER_MODE_DISABLED_CODE.to_owned(),
             reason: crate::ios_diagnostics::DEVELOPER_MODE_REMEDIATION.to_owned(),
         };
+    }
+    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) {
+        return ddi_not_mounted_error();
     }
     match code.as_str() {
         "accessibility_busy"

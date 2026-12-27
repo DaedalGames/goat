@@ -8,6 +8,9 @@
 //! creation: it is returned as `commit_error` so the caller can tell the person while keeping the
 //! registered project.
 
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_like, find_for_work_blocking, log_refusal, never_ran,
+};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -15,6 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
@@ -253,7 +257,17 @@ fn run_git(
     timeout: Duration,
 ) -> Result<GitOutput, GitRunError> {
     let program = git_bin.unwrap_or_else(|| Path::new("git"));
-    let mut cmd = Command::new(program);
+    let not_started = |e: io::Error| {
+        log_refusal("git", &e);
+        if e.kind() == io::ErrorKind::NotFound {
+            GitRunError::MissingExecutable
+        } else {
+            GitRunError::Failed(format!("Failed to start git: {e}"))
+        }
+    };
+    let found = find_for_work_blocking(program, cwd, &[]).map_err(not_started)?;
+    let is_fenced = found.fence.is_some();
+    let mut cmd = Command::new(&found.path);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     for var in REPOSITORY_SELECTORS {
@@ -271,14 +285,33 @@ fn run_git(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            GitRunError::MissingExecutable
-        } else {
-            GitRunError::Failed(format!("Failed to start git: {e}"))
-        }
-    })?;
+    let (child, tree) = match found.fence {
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        None => ProcessTree::spawn_std(&mut cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        }),
+        Some(request) => fenced_like(request, &found.path, false, &cmd)
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking)
+            .map(|child| (child, ProcessTree::default())),
+    }
+    .map_err(not_started)?;
+    let output = finish_git(child, &tree, timeout)?;
+    if never_ran(is_fenced, output.exit_code) {
+        return Err(GitRunError::Failed(format!(
+            "Failed to start git: {NEVER_RAN}"
+        )));
+    }
+    Ok(output)
+}
+
+/// Reads a started git to its end, and stops it at `timeout`. `tree` is its process tree on Windows,
+/// where there are no process groups.
+fn finish_git(
+    mut child: std::process::Child,
+    tree: &ProcessTree,
+    timeout: Duration,
+) -> Result<GitOutput, GitRunError> {
     #[cfg(unix)]
     let group_guard = crate::worktree::git::GroupGuard::new(Some(child.id()));
     let mut stdout_pipe = child.stdout.take();
@@ -306,6 +339,7 @@ fn run_git(
                 if Instant::now() >= deadline {
                     #[cfg(unix)]
                     drop(group_guard);
+                    tree.close();
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = out_reader.join();
@@ -320,6 +354,7 @@ fn run_git(
             Err(e) => {
                 #[cfg(unix)]
                 drop(group_guard);
+                tree.close();
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = out_reader.join();
@@ -331,6 +366,7 @@ fn run_git(
     // Kill any lingering helper processes in the group so pipe readers cannot hang after git exits.
     #[cfg(unix)]
     drop(group_guard);
+    tree.close();
     let stdout = out_reader.join().unwrap_or_default();
     let stderr = err_reader.join().unwrap_or_default();
     Ok(GitOutput {
@@ -453,5 +489,47 @@ pub fn claim_and_scaffold(
             let _ = fs::remove_dir_all(&workspace_root);
             Err(err)
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use goat2_host_testkit::held_git::HeldGit;
+
+    fn start(held: &HeldGit) -> (std::process::Child, ProcessTree) {
+        let mut git = Command::new("git");
+        git.args(held.args())
+            .current_dir(held.dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ProcessTree::spawn_std(&mut git, |git| git.spawn()).unwrap()
+    }
+    #[test]
+    fn a_timed_out_git_returns_and_leaves_nothing_running() {
+        let held = HeldGit::waiting();
+        let (git, tree) = start(&held);
+        let pid = held.started();
+        let began = Instant::now();
+        assert!(finish_git(git, &tree, Duration::from_millis(200)).is_err());
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the limit did not hold"
+        );
+        assert!(held.ends(pid), "git's process outlived its limit");
+    }
+
+    #[test]
+    fn a_process_holding_the_output_does_not_hold_the_project() {
+        let held = HeldGit::leaving(true);
+        let (git, tree) = start(&held);
+        held.started();
+        let began = Instant::now();
+        assert!(finish_git(git, &tree, Duration::from_secs(30)).is_ok());
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the project waited for it"
+        );
     }
 }

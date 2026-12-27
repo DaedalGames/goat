@@ -4,6 +4,10 @@ use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;
+use crate::skills::builtin::{
+    PHONE_USE_SKILL_CORE, SCREEN_CODE_PHONE_RULE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    computer_use_skill_core_for_current_os,
+};
 use goat2_contracts::{
     Actor, CreationSource, InputSource, ProviderOptionSelection, ProviderOptionSelectionValue,
     QueuedInput, ThreadId,
@@ -247,6 +251,7 @@ fn every_section_fits_one_codex_instruction_entry() {
         )),
         artifacts: false,
         artifacts_skill_path: None,
+        images: None,
         memory_block: None,
         worktree_block: None,
         channel_tools: None,
@@ -256,8 +261,23 @@ fn every_section_fits_one_codex_instruction_entry() {
     assert!(browser_skill_core(|_| true).len() < 4000);
     assert!(code_mode_skill_pointer(ctx.code_mode_skill_path.as_deref()).len() < 4000);
     // GOAT Artifacts P1-B: with the artifact store open the <artifacts> section is its own
-    // entry; every entry still fits.
+    // entry; every entry still fits, the image rules of an Antigravity session included.
     let ctx = SessionInstructionsContext {
+        harness: "Antigravity".into(),
+        images: Some(ImageTools {
+            routes: [
+                ("google", "gemini-nano-banana-3"),
+                ("openai", "gpt-image-2.6-sunburst"),
+                ("xai", "grok-imagine-image-2.0"),
+                ("codex_cli", "codex-cli-image"),
+                ("antigravity_cli", "antigravity-cli-image"),
+                ("grok_cli", "grok-cli-image"),
+            ]
+            .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
+            .to_vec(),
+            transparent: true,
+            edits: true,
+        }),
         artifacts: true,
         artifacts_skill_path: Some(PathBuf::from(
             "/tmp/goat2/builtin-skills/artifacts/SKILL.md",
@@ -266,6 +286,7 @@ fn every_section_fits_one_codex_instruction_entry() {
     };
     let composed = compose_session_instructions(&ctx, crate::mcp::listed);
     assert!(composed.contains("\n\n## GOAT artifacts\n<artifacts>\n"));
+    assert!(composed.contains("\n- Images") && composed.contains("`image-generator`"));
     // The <computer_use> L0 core differs by host OS; size the entry that carries it for the
     // longest profile so a run on any one OS catches an overflow on the others.
     let os_headroom = crate::skills::builtin::HostOsProfile::ALL
@@ -564,6 +585,24 @@ fn optional_v1_rule_gating_toggles_cleanly() {
     assert!(lanes_origin_decision.contains("escalate via `decision.request`."));
     assert!(!lanes_origin_decision.contains("request.ask"));
 
+    // Inbox: non-blocking ask guidance gates on `request.ask` and `handoff.withdraw`.
+    let inbox_ask_only = orchestration(|p| p == "request.ask");
+    assert!(inbox_ask_only.contains("- Inbox: `request.ask` `nonBlocking:true`"));
+    assert!(!inbox_ask_only.contains("handoff.withdraw"));
+    assert_rule_lines_name_only_listed_paths(&inbox_ask_only, |p| p == "request.ask");
+
+    let inbox_ask_withdraw = orchestration(|p| matches!(p, "request.ask" | "handoff.withdraw"));
+    assert!(inbox_ask_withdraw.contains("- Inbox: `request.ask` `nonBlocking:true`"));
+    assert!(inbox_ask_withdraw.contains("`handoff.withdraw` if obsolete"));
+    assert_rule_lines_name_only_listed_paths(&inbox_ask_withdraw, |p| {
+        matches!(p, "request.ask" | "handoff.withdraw")
+    });
+
+    let inbox_withdraw_only = orchestration(|p| p == "handoff.withdraw");
+    assert!(!inbox_withdraw_only.contains("- Inbox:"));
+    assert!(!inbox_withdraw_only.contains("handoff.withdraw"));
+    assert_rule_lines_name_only_listed_paths(&inbox_withdraw_only, |p| p == "handoff.withdraw");
+
     // About GOAT: docs variant only when docs.* are listed.
     let about_settings = orchestration(|p| {
         matches!(
@@ -702,6 +741,7 @@ fn compose_session_instructions_gates_capabilities_accurately() {
         code_mode_skill_path: None,
         artifacts: false,
         artifacts_skill_path: None,
+        images: None,
         memory_block: None,
         worktree_block: None,
         channel_tools: None,
@@ -1172,6 +1212,7 @@ fn sender_note_attributes_slack_messages_escapes_literals_and_ignores_leading_sk
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&queued);
     assert_eq!(
@@ -1209,6 +1250,7 @@ fn sender_note_attributes_discord_and_telegram_messages_and_escapes_literals() {
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&discord_guild);
     let framed = with_message_sender_note(&sender, &discord_guild.text);
@@ -1269,6 +1311,7 @@ fn sender_note_attributes_sidecar_messages_and_escapes_literals() {
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&queued);
     assert_eq!(
@@ -1339,6 +1382,7 @@ fn hotfix_compact_instructions_drop_pr_watch_stubs_and_catalog_bloat() {
         code_mode_skill_path: None,
         artifacts: false,
         artifacts_skill_path: None,
+        images: None,
         memory_block: None,
         worktree_block: None,
         channel_tools: None,
@@ -1410,9 +1454,10 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // Moved again 2026-12-15 (C04 board P0-05: the final message reaches the person except in
     // work another bot hands the bot, which is internal; the promoted-wait rule tightened).
     // Moved again 2026-12-22 (the person controls proactive messages by talking to the main bot).
+    // Moved again 2026-12-23 (the main bot manages the Slack and Discord channels it reads itself).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "dcea97fab7bc2298a57fd66643745bc08a8da6f27f19a81082156d0d536476e2",
+        "c3d30b38df01e28292e3e5e8cda486128efca993aa0617dcf53fe393652e7e28",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

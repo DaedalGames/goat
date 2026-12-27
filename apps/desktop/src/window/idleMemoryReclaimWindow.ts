@@ -6,10 +6,13 @@
 // - Samples: main asks the window's preload over goat2:renderer-memory-probe and takes the goat2:renderer-memory-sample
 //   answer only from that window's own top frame, while main trusts the page (main.ts trustedInvoke), for an id it asked
 //   for. An unanswered probe gives up after RECLAIM_PROBE_TIMEOUT_MS (a timer that exists only while a probe is out).
-// - Full reclaim: HeapProfiler.collectGarbage over this page's own webContents.debugger (a V8 full GC, which traces
-//   Oilpan through the unified heap). No --js-flags / --expose-gc switch is ever set, so no other renderer (a guest
+// - Full reclaim: first the page drops its own caches (probe op "flush-caches", apps/web/src/lib/idleMemoryReclaim.ts),
+//   because a GC keeps whatever they still reference. A page that does not answer within RECLAIM_FLUSH_TIMEOUT_MS is
+//   collected as it is. Then HeapProfiler.collectGarbage over this page's own webContents.debugger (a V8 full GC, which
+//   traces Oilpan through the unified heap). No --js-flags / --expose-gc switch is ever set, so no other renderer (a guest
 //   <webview> in a browser partition included) gets a GC hook, and guestPreload.cts has no reclaim channel.
 import {
+  IDLE_RECLAIM,
   createIdleMemoryReclaimer,
   parseMemorySample,
   parseRendererActivity,
@@ -21,11 +24,13 @@ import {
 
 export interface ReclaimProbeRequest {
   readonly id: number;
-  readonly op: "sample" | "clear-web-cache";
+  readonly op: "sample" | "clear-web-cache" | "flush-caches";
 }
 
 /** How long main waits for the preload's sample before it skips the reclaim. */
 export const RECLAIM_PROBE_TIMEOUT_MS = 5_000;
+/** How long main waits for the page to drop its caches before it collects without them. */
+export const RECLAIM_FLUSH_TIMEOUT_MS = 250;
 
 export interface ReclaimDebuggerLike {
   isAttached(): boolean;
@@ -75,7 +80,10 @@ export interface IdleMemoryReclaim<E extends ReclaimIpcEvent> {
   activity(event: E, payload: unknown): void;
   /** goat2:renderer-memory-sample */
   sample(event: E, payload: unknown): void;
-  /** Immediate pressure-driven reclaim across all live attached windows (H-23 watchdog). */
+  /**
+   * Pressure-driven reclaim across all live attached windows (H-23 watchdog); answers how many gave memory back now. A
+   * warning clears a web cache worth clearing. Critical runs each window's full reclaim within that window's cooldown.
+   */
   reclaimOnMemoryPressure(severity: "warning" | "critical"): Promise<number>;
   reclaimerFor(contents: unknown): IdleMemoryReclaimer | null;
 }
@@ -105,7 +113,8 @@ function describeOutcome(outcome: IdleReclaimOutcome): string | null {
 interface Entry {
   readonly contents: ReclaimWebContentsLike;
   readonly reclaimer: IdleMemoryReclaimer;
-  readonly pending: Map<number, (sample: RendererMemorySample | null) => void>;
+  readonly pending: Map<number, (answer: unknown) => void>;
+  flushUnansweredLogged: boolean;
 }
 
 export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: IdleMemoryReclaimOptions<E>): IdleMemoryReclaim<E> {
@@ -114,7 +123,8 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
   if (!options.enabled) options.log("idle reclaim: off (GOAT2_RENDERER_IDLE_RECLAIM=0)");
   let probeSeq = 0;
 
-  const probe = (entry: Entry, op: ReclaimProbeRequest["op"]): Promise<RendererMemorySample | null> =>
+  /** The page's answer to one request; null when it did not come in time. */
+  const ask = (entry: Pick<Entry, "contents" | "pending">, op: ReclaimProbeRequest["op"], timeoutMs: number): Promise<unknown> =>
     new Promise((resolve) => {
       if (entry.contents.isDestroyed()) {
         resolve(null);
@@ -122,11 +132,11 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       }
       probeSeq += 1;
       const id = probeSeq;
-      const timer = clock.setTimer(() => settle(null), RECLAIM_PROBE_TIMEOUT_MS);
-      function settle(sample: RendererMemorySample | null): void {
+      const timer = clock.setTimer(() => settle(null), timeoutMs);
+      function settle(answer: unknown): void {
         clock.clearTimer(timer);
         entry.pending.delete(id);
-        resolve(sample);
+        resolve(answer);
       }
       entry.pending.set(id, settle);
       try {
@@ -135,9 +145,22 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
         settle(null);
       }
     });
+  const probe = async (entry: Entry, op: "sample" | "clear-web-cache"): Promise<RendererMemorySample | null> =>
+    parseMemorySample(await ask(entry, op, RECLAIM_PROBE_TIMEOUT_MS));
 
-  const collectGarbage = async (contents: ReclaimWebContentsLike): Promise<boolean> => {
+  const collectGarbage = async (entry: Entry): Promise<boolean> => {
+    const { contents } = entry;
+    const flushed = await ask(entry, "flush-caches", RECLAIM_FLUSH_TIMEOUT_MS);
+    // The window may have closed before or while the page was asked.
     if (contents.isDestroyed()) return false;
+    if (flushed === null) {
+      if (!entry.flushUnansweredLogged) {
+        entry.flushUnansweredLogged = true;
+        options.log("idle reclaim: cache flush unanswered");
+      }
+    } else {
+      entry.flushUnansweredLogged = false;
+    }
     const debuggerApi = contents.debugger;
     // Another part of the app may hold this page's debugger: use it and leave it attached.
     const owned = !debuggerApi.isAttached();
@@ -177,17 +200,18 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       if (!options.enabled || win.isDestroyed()) return;
       const contents = win.webContents;
       if (entries.has(contents)) return;
-      const pending = new Map<number, (sample: RendererMemorySample | null) => void>();
+      const pending: Entry["pending"] = new Map();
       const entry: Entry = {
         contents,
         pending,
+        flushUnansweredLogged: false,
         reclaimer: createIdleMemoryReclaimer({
           clock,
           initiallyHidden: !win.isVisible() || win.isMinimized(),
           ports: {
             sample: () => probe(entry, "sample"),
             clearWebCache: () => probe(entry, "clear-web-cache"),
-            collectGarbage: () => collectGarbage(contents),
+            collectGarbage: () => collectGarbage(entry),
           },
           onOutcome: (outcome) => {
             const line = describeOutcome(outcome);
@@ -220,18 +244,29 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       const entry = trustedEntry(event);
       if (entry === null || typeof payload !== "object" || payload === null) return;
       const settle = entry.pending.get((payload as { readonly id?: unknown }).id as number);
-      settle?.(parseMemorySample(payload));
+      settle?.(payload);
     },
     async reclaimOnMemoryPressure(severity) {
-      if (!options.enabled) return 0;
+      if (!options.enabled || entries.size === 0) return 0;
       let count = 0;
       for (const entry of [...entries.values()]) {
         if (entry.contents.isDestroyed()) continue;
-        await probe(entry, "clear-web-cache");
         if (severity === "critical") {
-          await collectGarbage(entry.contents);
+          if (await entry.reclaimer.pressure()) count += 1;
+          continue;
         }
-        count += 1;
+        const held = await probe(entry, "sample");
+        if (held === null || entry.contents.isDestroyed()) continue;
+        const flushed = await ask(entry, "flush-caches", RECLAIM_FLUSH_TIMEOUT_MS);
+        if (entry.contents.isDestroyed()) continue;
+        if (flushed !== null) entry.flushUnansweredLogged = false;
+        let clearedWebCache = false;
+        if (held.webCacheReclaimableBytes >= IDLE_RECLAIM.webCacheBytes) {
+          const cleared = await probe(entry, "clear-web-cache");
+          if (entry.contents.isDestroyed()) continue;
+          clearedWebCache = cleared !== null;
+        }
+        if (flushed !== null || clearedWebCache) count += 1;
       }
       return count;
     },

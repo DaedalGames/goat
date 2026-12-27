@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
@@ -44,6 +46,24 @@ internal fun ThreadOlderHistoryRow(state: ThreadOlderHistory, onRetry: () -> Uni
         } else {
             NoticeText(stringResource(R.string.b22t_loading_earlier_failed))
             GoatPillButton(text = stringResource(R.string.b22t_retry), onClick = onRetry)
+        }
+    }
+}
+
+/** Stands where messages are missing until they arrive. A thread offers to try again above its feed, a bot chat here. */
+@Composable
+internal fun ThreadHistoryGapRow(isStuck: Boolean = false, onRetry: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("history_gap"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isStuck) {
+            NoticeText(stringResource(R.string.b22t_loading_earlier_failed))
+            if (onRetry != null) GoatPillButton(text = stringResource(R.string.b22t_retry), onClick = onRetry)
+        } else {
+            CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
+            NoticeText(stringResource(R.string.b33h_loading_between))
         }
     }
 }
@@ -100,5 +120,15 @@ internal fun ThreadCutOffBySteerRow() {
         text = stringResource(R.string.b22t_cut_off_by_steer),
         style = PendingNoteStyle, color = GoatTheme.colors.foregroundMuted,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+    )
+}
+
+/** A thread that is loaded and has nothing to show says so. */
+@Composable
+internal fun BoxScope.ThreadFeedEmptyState(hidesRows: Boolean) {
+    Text(
+        stringResource(if (hidesRows) R.string.b26_feed_tools_hidden else R.string.b26_feed_empty),
+        style = PendingBodyStyle, color = GoatTheme.colors.foregroundMuted, textAlign = TextAlign.Center,
+        modifier = Modifier.align(Alignment.Center).padding(24.dp).testTag("thread_feed_empty"),
     )
 }

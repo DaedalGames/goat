@@ -6,13 +6,21 @@ import SwiftUI
 public protocol GoatBotClientCalls: Sendable {
     func goatBotList() async throws -> [GoatBotFullBot]
     func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
+    func goatBotSavedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot?
     func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
+    func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws
     func goatBotCanReach(botID: String, chatID: String) async -> Bool
+    func goatBotConnectionID(botID: String, chatID: String) -> String?
     func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws
     func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws
+    func goatBotEditQueued(botID: String, chatID: String, inputID: String, text: String) async throws
+    func goatBotAnswerPersonRequest(botID: String, chatID: String, requestID: String, answer: GoatBotPersonAnswer) async throws -> InboxHandoffHuman?
     func goatBotStopTurn(botID: String, chatID: String) async throws
     func goatBotResetSession(botID: String, chatID: String) async throws
     func goatBotResetMemory(botID: String) async throws
@@ -23,7 +31,9 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat
     func goatBotCloseChat(botID: String, chatID: String) async throws
     func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat
+    func goatBotRenameChatTab(botID: String, chatID: String, title: String) async throws
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws
+    func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws
     func goatBotSnoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws
     func goatBotMuteBriefingItem(botID: String, briefingID: String, causeKey: String) async throws
     func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot
@@ -46,8 +56,12 @@ private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotA
 public extension GoatBotClientCalls {
     func goatBotList() async throws -> [GoatBotFullBot] { throw unattached("listBots") }
     func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot { throw unattached("loadChat") }
+    func goatBotSavedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? { nil }
     func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try await goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before)
     }
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { $0.finish(throwing: unattached("chatEvents")) }
@@ -58,10 +72,24 @@ public extension GoatBotClientCalls {
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
         try await goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
     }
+    func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await goatBotSend(
+            botID: botID, chatID: chatID, text: quote?.fallbackText(text) ?? text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
     func goatBotCanReach(botID: String, chatID: String) async -> Bool { true }
+    func goatBotConnectionID(botID: String, chatID: String) -> String? { nil }
     func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws { throw unattached("steerQueued") }
     func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
         throw unattached("cancelQueued")
+    }
+    func goatBotEditQueued(botID: String, chatID: String, inputID: String, text: String) async throws { throw unattached("editQueued") }
+    func goatBotAnswerPersonRequest(
+        botID: String, chatID: String, requestID: String, answer: GoatBotPersonAnswer
+    ) async throws -> InboxHandoffHuman? {
+        throw unattached("answerPersonRequest")
     }
     func goatBotStopTurn(botID: String, chatID: String) async throws { throw unattached("stopTurn") }
     func goatBotResetSession(botID: String, chatID: String) async throws { throw unattached("resetSession") }
@@ -79,7 +107,9 @@ public extension GoatBotClientCalls {
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat { throw unattached("openChat") }
     func goatBotCloseChat(botID: String, chatID: String) async throws { throw unattached("closeChat") }
     func goatBotReopenChat(botID: String, chatID: String?) async throws -> GoatBotChat { throw unattached("reopenChat") }
+    func goatBotRenameChatTab(botID: String, chatID: String, title: String) async throws { throw unattached("renameChatTab") }
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws { throw unattached("dismissBriefing") }
+    func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws { throw unattached("markBriefingRead") }
     func goatBotSnoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws {
         throw unattached("snoozeBriefingItem")
     }
@@ -132,12 +162,19 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
 
     init(calls: any GoatBotClientCalls) { self.calls = calls }
 
+    public var focusSurface: (any ThreadFocusSurfaceClient)? { calls as? any ThreadFocusSurfaceClient }
     public func listBots() async throws -> [GoatBotFullBot] { try await calls.goatBotList() }
+    public func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? {
+        await calls.goatBotSavedChat(botID: botID, chatID: chatID)
+    }
     public func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
         try await calls.goatBotLoadChat(botID: botID, chatID: chatID)
     }
     public func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         try await calls.goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before)
+    }
+    public func loadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try await calls.goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before, limit: limit)
     }
     public func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         calls.goatBotChatEvents(botID: botID, chatID: chatID)
@@ -150,9 +187,25 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     ) async throws {
         try await calls.goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode)
     }
+    public func send(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await calls.goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode, quote: quote
+        )
+    }
     public func canReach(botID: String, chatID: String) async -> Bool { await calls.goatBotCanReach(botID: botID, chatID: chatID) }
+    public func connectionID(botID: String, chatID: String) -> String? { calls.goatBotConnectionID(botID: botID, chatID: chatID) }
     public func steerQueued(botID: String, chatID: String, inputID: String) async throws {
         try await calls.goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
+    }
+    public func editQueued(botID: String, chatID: String, inputID: String, text: String) async throws {
+        try await calls.goatBotEditQueued(botID: botID, chatID: chatID, inputID: inputID, text: text)
+    }
+    public func answerPersonRequest(
+        botID: String, chatID: String, requestID: String, answer: GoatBotPersonAnswer
+    ) async throws -> InboxHandoffHuman? {
+        try await calls.goatBotAnswerPersonRequest(botID: botID, chatID: chatID, requestID: requestID, answer: answer)
     }
     public func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
         try await calls.goatBotCancelQueued(botID: botID, chatID: chatID, inputID: inputID)
@@ -179,8 +232,14 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     public func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
         try await calls.goatBotReopenChat(botID: botID, chatID: chatID)
     }
+    public func renameChatTab(botID: String, chatID: String, title: String) async throws {
+        try await calls.goatBotRenameChatTab(botID: botID, chatID: chatID, title: title)
+    }
     public func dismissBriefing(botID: String, briefingID: String) async throws {
         try await calls.goatBotDismissBriefing(botID: botID, briefingID: briefingID)
+    }
+    public func markBriefingRead(botID: String, briefingID: String) async throws {
+        try await calls.goatBotMarkBriefingRead(botID: botID, briefingID: briefingID)
     }
     public func snoozeBriefingItem(botID: String, briefingID: String, causeKey: String, duration: GoatBotSnoozeDuration) async throws {
         try await calls.goatBotSnoozeBriefingItem(botID: botID, briefingID: briefingID, causeKey: causeKey, duration: duration)
@@ -220,3 +279,5 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
         calls.goatBotIsSyncing(machineID: machineID)
     }
 }
+
+extension ClientGoatBotFullService: GoatBotChatTabRenaming {}

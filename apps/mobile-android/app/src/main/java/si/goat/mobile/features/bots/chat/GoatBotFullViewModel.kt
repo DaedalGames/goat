@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
-import si.goat.mobile.features.threads.detail.ComposerContextDisplay
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,21 +9,23 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.features.bots.LiveGoatBotSendAndProactive
 import si.goat.mobile.features.bots.proactive.BotProactiveController
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
-import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.M4CResult
@@ -35,6 +38,7 @@ class GoatBotFullViewModel(
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val locale: Locale = Locale.getDefault(),
     private val queueCalls: GoatBotQueueCalls? = null,
+    draftStore: ThreadDraftStore = ThreadDraftStore(persistence = null),
 ) : ViewModel() {
     private val writeMutex = Mutex()
     private val loadGeneration = AtomicLong(0L)
@@ -42,6 +46,8 @@ class GoatBotFullViewModel(
     private val modelSelectGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
     private var updatesJob: Job? = null
+    private var catchUpJob: Job? = null
+    private var wasAwayWhileBusy = false
     private var autoRecoveryReloads = 0
     private val discardedEntryIds = HashSet<String>()
     private var cachedEntriesRef: List<GoatBotEntry>? = null
@@ -57,11 +63,16 @@ class GoatBotFullViewModel(
     val streamingEntry: StateFlow<GoatBotEntry.Bot?> = _streamingEntry.asStateFlow()
 
     internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
+    private val drafts = GoatBotDrafts(draftStore, viewModelScope, ::edit)
     private val filesController = GoatBotFilesController(service, viewModelScope, { _uiState.value }, ::edit)
     private val homeTasksController = GoatBotHomeTaskController(service, viewModelScope, { _uiState.value }, ::edit)
+    private val waitingMessages = GoatBotWaitingMessages(
+        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, drafts, ::pullRefresh,
+    )
+    private val loadRetry = GoatBotLoadRetry(viewModelScope, { _uiState.value }, { writeMutex.isLocked }) { loadInternal(isAutoRecovery = true) }
     private val historyRefreshController = GoatBotHistoryRefreshController(
         service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
-        replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job },
+        replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job; loadRetry.follow(job, isAsked = true) },
         ensureLiveUpdates = ::ensureLiveUpdatesStarted,
     )
 
@@ -70,6 +81,7 @@ class GoatBotFullViewModel(
         _uiState.value = initial
         _transcriptState.value = initial.toTranscriptState()
         _streamingEntry.value = initial.extractStreamingEntry()
+        loadRetry.follow(service.observeLink())
     }
 
     fun load() = loadInternal(isAutoRecovery = false)
@@ -80,23 +92,27 @@ class GoatBotFullViewModel(
         if (!isAutoRecovery) autoRecoveryReloads = 0
         val generation = loadGeneration.incrementAndGet()
         val keepSnapshot = _uiState.value.snapshot != null
+        val oldError = _uiState.value.actionErrorMessage.takeIf { isAutoRecovery }
         edit {
             it.copy(
-                loadState = if (keepSnapshot) it.loadState else GoatBotLoadState.Loading,
-                actionErrorMessage = null,
+                loadState = if (keepSnapshot || isAutoRecovery) it.loadState else GoatBotLoadState.Loading,
+                // A retry nobody asked for takes a message away only once it helped.
+                actionErrorMessage = it.actionErrorMessage.takeIf { isAutoRecovery }, olderHistoryFailed = it.olderHistoryFailed && isAutoRecovery,
             )
         }
         loadJob?.cancel()
-        loadJob = viewModelScope.launch {
+        // Known as the running load before its first update arrives.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            if (!keepSnapshot) {
+                val saved = service.loadSavedSnapshot()
+                if (saved != null && generation == loadGeneration.get()) edit { it.copy(loadState = GoatBotLoadState.Loaded(saved)) }
+            }
             when (val result = service.loadSnapshot()) {
                 is M4CResult.Failure -> {
                     if (generation != loadGeneration.get()) return@launch
                     edit { state ->
-                        if (state.snapshot != null) {
-                            state.copy(actionErrorMessage = result.error.message)
-                        } else {
-                            state.copy(loadState = GoatBotLoadState.Failed(result.error.message))
-                        }
+                        if (state.snapshot != null) state.copy(actionErrorMessage = result.error.message)
+                        else state.copy(loadState = GoatBotLoadState.Failed(result.error.message))
                     }
                     ensureLiveUpdatesStarted()
                 }
@@ -106,11 +122,22 @@ class GoatBotFullViewModel(
                         autoRecoveryReloads = 0
                     }
                     snapshotEpoch.incrementAndGet()
-                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = true) }
+                    // An empty chat says so in its place. Above older messages it is a notice.
+                    val notice = result.value.takeIf { it.historyFailed && it.entries.isNotEmpty() }?.let { GoatBotEmptyCopy.historyFailure(it.botName) }
+                    edit { s ->
+                        val loaded = s.copy(loadState = GoatBotLoadState.Loaded(result.value), olderHistoryFailed = s.olderHistoryFailed && !isAutoRecovery)
+                        reconcileBotFilesWithSnapshot(
+                            loaded.copy(actionErrorMessage = notice ?: s.actionErrorMessage.takeUnless { it == oldError }), s.snapshot, result.value, explicitReload = true,
+                        )
+                    }
                     ensureLiveUpdatesStarted()
                 }
             }
         }
+        loadJob = job
+        loadRetry.follow(job, isAsked = !isAutoRecovery)
+        ensureLiveUpdatesStarted()
+        job.start()
     }
 
     suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
@@ -118,81 +145,100 @@ class GoatBotFullViewModel(
     private fun ensureLiveUpdatesStarted() {
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
-            service.observeUpdates().collect {
-                if (writeMutex.isLocked || loadJob?.isActive == true) return@collect
-                // Observe without bumping loadGeneration so passive live ticks never discard
-                // in-flight load() or loadOlderHistory() RPCs.
-                val observedLoadGen = loadGeneration.get()
-                val observedEpoch = snapshotEpoch.get()
-                val refreshed = service.refreshFromLocalState()
-                if (writeMutex.isLocked || loadJob?.isActive == true ||
-                    observedLoadGen != loadGeneration.get() ||
-                    observedEpoch != snapshotEpoch.get()
-                ) {
-                    return@collect
-                }
-                val current = _uiState.value
-                val prevSnap = current.snapshot
-                val nextSnap = (refreshed as? M4CResult.Success)?.value
-                val currentlyHealthy = prevSnap != null &&
-                    prevSnap.isOnline &&
-                    prevSnap.availability == GoatBotAvailability.READY &&
-                    !prevSnap.activeThreadId.isNullOrBlank()
-                val becameRecoverable = nextSnap != null &&
-                    nextSnap.isOnline &&
-                    nextSnap.availability == GoatBotAvailability.READY && (
-                        current.loadState is GoatBotLoadState.Failed ||
-                            prevSnap == null ||
-                            !prevSnap.isOnline ||
-                            prevSnap.availability != GoatBotAvailability.READY ||
-                            (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
-                        )
-                if (!currentlyHealthy && becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
-                    autoRecoveryReloads += 1
-                    loadInternal(isAutoRecovery = true)
-                    return@collect
-                }
-                if (nextSnap != null) {
-                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
-                }
+            // Each update rebuilds the whole chat from what is there now, so updates that came during one need one more, not one each.
+            service.observeUpdates().conflate().collect { showLiveUpdate() }
+        }
+    }
+
+    private fun isBusy(): Boolean = writeMutex.isLocked || loadJob?.isActive == true
+
+    private suspend fun showLiveUpdate() {
+        // Observe without bumping loadGeneration so passive live ticks never discard
+        // in-flight load() or loadOlderHistory() RPCs.
+        var refreshed: M4CResult<GoatBotFullSnapshot>
+        do {
+            // What was applied meanwhile can lack this update, and this one can lack what was applied.
+            val observedEpoch = snapshotEpoch.get()
+            refreshed = service.refreshFromLocalState()
+        } while (observedEpoch != snapshotEpoch.get())
+        val nextSnap = (refreshed as? M4CResult.Success)?.value ?: return
+        val current = _uiState.value
+        val prevSnap = current.snapshot
+        if (isBusy()) {
+            val isWriting = writeMutex.isLocked
+            if (!nextSnap.isReachable) wasAwayWhileBusy = true
+            edit { it.withConversationOf(nextSnap, isWriting) }
+            if (wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+            return
+        }
+        val becameRecoverable = nextSnap.isReachable && (
+            wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable ||
+                (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
+            )
+        if (becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
+            wasAwayWhileBusy = false
+            autoRecoveryReloads += 1
+            loadInternal(isAutoRecovery = true)
+            return
+        }
+        edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
+    }
+
+    /** A connection that was lost or found during a load or a change is looked at again after it. */
+    private fun catchUpOnceIdle() {
+        if (catchUpJob?.isActive == true) return
+        catchUpJob = viewModelScope.launch {
+            while (isBusy()) {
+                loadJob?.join()
+                writeMutex.withLock { }
             }
+            showLiveUpdate()
         }
     }
 
     fun updateComposer(text: String) {
-        _uiState.update { prev ->
-            if (prev.composerText == text) return@update prev
-            val snap = prev.snapshot
-            val ready = snap?.isOnline == true && snap.refusedBy == null && snap.availability == GoatBotAvailability.READY
-            val hasDraft = text.isNotBlank() || prev.attachments.isNotEmpty()
-            prev.copy(
-                composerText = text,
-                canSubmit = (ready || snap?.keepsUnsent(text, prev.attachments.size) == true) && GoatBotComposerRules.canSubmit(text, prev.attachments.size, true),
-                showsStopAction = !hasDraft && !snap?.activeRunId.isNullOrBlank(),
-            )
-        }
+        val before = _uiState.value
+        _uiState.update { it.typed(text) }
+        drafts.save(before, _uiState.value)
     }
 
-    fun send() {
+    /** A dictation may end when another chat is open. Its words belong to the chat it began in. */
+    fun updateComposerOf(draftKey: String?, text: String) {
+        if (!drafts.saveElsewhere(draftKey, _uiState.value, text)) updateComposer(text)
+    }
+
+    /** An edited message stays with the bot it waits for, so it takes no recipient. */
+    fun setComposerTarget(target: GoatBotComposerTarget?) = edit { if (it.editingQueuedId != null) it else it.copy(composerTarget = target) }
+
+    /** [context] goes with this message alone and may write it to another bot. */
+    fun send(context: GoatBotSendContext? = null) {
         val state = _uiState.value
-        if (state.isSending || !state.canSubmit) return
+        if (state.isSending || state.isSwitchingChat || !state.canSubmit || waitingMessages.saveEdit()) return
         val text = state.composerText
         val staged = state.attachments
-        val clearing = staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
+        val isRouted = context?.isRouted == true
+        val quote = state.composerQuote
+        val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(quoteContext(quote)) {
             try {
                 writeMutex.withLock {
-                    GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice)
-                    val result = when {
+                    if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
+                    val result = drafts.sending(state.snapshot?.draftKey, text, staged) { when {
+                        // Another chat may have opened while this one waited for its turn to send.
+                        isAnotherChat(state.snapshot, _uiState.value.snapshot) -> M4CResult.Failure(M4CServiceError.ValidationFailed(LiveGoatBotSendAndProactive.CHAT_CHANGED))
                         clearing -> service.resetSession()
+                        context != null -> when (val uploaded = if (staged.isEmpty()) M4CResult.Success(staged) else service.uploadAttachments(staged, context)) {
+                            is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
+                            is M4CResult.Success -> service.sendMessageWithContext(outgoing, uploaded.value, context)
+                        }
                         staged.isNotEmpty() -> when (val uploaded = service.uploadAttachments(staged)) {
                             is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
                             is M4CResult.Success -> service.sendMessageWithAttachments(outgoing, uploaded.value)
                         }
                         else -> service.sendMessage(outgoing)
-                    }
+                    } }
                     when (result) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> {
@@ -201,7 +247,8 @@ class GoatBotFullViewModel(
                                 submittedText = text,
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
-                            edit { it.copy(sendGeneration = it.sendGeneration + 1) }
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
+                            drafts.dropQuote(state.snapshot?.draftKey, quote)
                         }
                     }
                 }
@@ -271,35 +318,24 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun answerQuestion(messageId: String, optionIndex: Int) {
-        val state = _uiState.value
-        val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || optionIndex !in question.options.indices) return
-        edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.answerQuestion(messageId, optionIndex)) {
-                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> applySnapshot(result.value)
-                    }
-                }
-            } finally {
-                edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
-            }
-        }
-    }
+    fun answerQuestion(messageId: String, optionIndex: Int) =
+        answer(messageId, { optionIndex in it.options.indices }) { service.answerQuestion(messageId, optionIndex) }
 
-    fun answerQuestionFreeform(messageId: String, text: String) {
+    fun answerQuestionFreeform(messageId: String, text: String) =
+        answer(messageId, { text.isNotBlank() }) { service.answerQuestionFreeform(messageId, text.trim()) }
+
+    fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) =
+        answer(messageId, { it.form != null }) { service.answerQuestionForm(messageId, answers) }
+
+    private fun answer(messageId: String, isValid: (GoatBotEntry.Bot) -> Boolean, send: suspend () -> M4CResult<GoatBotFullSnapshot>) {
         val state = _uiState.value
-        val trimmed = text.trim()
         val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (trimmed.isEmpty() || messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen) return
+        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || !isValid(question)) return
         edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    when (val result = service.answerQuestionFreeform(messageId, trimmed)) {
+                    when (val result = send()) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> applySnapshot(result.value)
                     }
@@ -484,10 +520,22 @@ class GoatBotFullViewModel(
         runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
+    /** Shows the chat a thread that was tapped is. */
+    fun openChat(threadId: String) {
+        val state = _uiState.value
+        if (!state.isSwitchingChat && state.snapshot?.activeThreadId == threadId) return
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openChat(threadId) })
+    }
+
     fun closeChatTab(threadId: String) {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
         runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.closeChatTab(threadId) })
+    }
+
+    fun renameChatTab(threadId: String, title: String) {
+        if (_uiState.value.isSwitchingChat) return
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.renameChatTab(threadId, title) })
     }
 
     /** Sends a follow-up prompt triggered by a GenUI card inside GOAT Bot chat (`S5-05`). */
@@ -503,75 +551,16 @@ class GoatBotFullViewModel(
 
     fun selectFollowUpMode(mode: ComposerDispatchMode) = edit { it.copy(followUpChoice = mode) }
 
-    /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */
-    fun retryMessage(entryId: String) {
-        val state = _uiState.value
-        if (state.isSending || state.snapshot?.isOnline != true) return
-        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
-            ?.firstOrNull { it.id == entryId } ?: return
-        val trimmed = target.text.trim()
-        if (trimmed.isEmpty()) return
-        // A message still in the outbox is tried again under its own request id, so the host cannot take it twice.
-        if (GoatBotQueueCalls.isOnThisPhone(entryId) && queueCalls != null) return onQueue(entryId, queueCalls.retry) { pullRefresh() }
-        edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.sendMessage(trimmed)) {
-                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> {
-                            discardedEntryIds.add(entryId)
-                            applySnapshot(result.value)
-                        }
-                    }
-                }
-            } finally {
-                edit { it.copy(isSending = false) }
-            }
-        }
-    }
+    fun retryMessage(entryId: String) = waitingMessages.retry(entryId)
 
-    /** Moves a failed/queued user message back into the composer for editing (`GoatBotUserBubble` Edit parity). */
-    fun editFailedMessage(entryId: String) {
-        val state = _uiState.value
-        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
-            ?.firstOrNull { it.id == entryId && it.canReturnToComposer } ?: return
-        if (state.composerText.isNotBlank() || state.attachments.isNotEmpty()) {
-            edit { it.copy(draftOccupiedAlertVisible = true) }
-            return
-        }
-        withdraw(target) {
-            discardedEntryIds.add(entryId)
-            edit { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), actionErrorMessage = null) }
-        }
-    }
+    fun editFailedMessage(entryId: String) = waitingMessages.edit(entryId)
 
-    /** Discards a failed/queued user message from the transcript (`GoatBotUserBubble` Discard parity). */
-    fun discardMessage(entryId: String) {
-        val target = _uiState.value.snapshot?.entries?.firstOrNull { it.id == entryId } as? GoatBotEntry.User
-        withdraw(target) { if (discardedEntryIds.add(entryId)) edit { it } }
-    }
+    fun cancelQueuedEdit() = waitingMessages.cancelEdit()
 
-    /** Takes a waiting message out of its queue before [then]. It stays on screen when that fails, because it will go out. */
-    private fun withdraw(target: GoatBotEntry.User?, then: () -> Unit) {
-        val waits = target != null && (target.delivery == GoatBotDelivery.QUEUED || GoatBotQueueCalls.isOnThisPhone(target.id))
-        if (waits && queueCalls != null) onQueue(target!!.id, queueCalls.cancel, then) else then()
-    }
+    fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
-    private fun onQueue(entryId: String, call: suspend (threadId: String, entryId: String) -> CoreActionResult, then: () -> Unit) {
-        val snap = _uiState.value.snapshot ?: return
-        val threadId = HostScopedThreadId.format(snap.environmentId, snap.activeThreadId ?: return)
-        viewModelScope.launch {
-            val failure = GoatBotQueueCalls.failure(call(threadId, entryId))
-            if (failure == null) then() else showActionError(failure)
-        }
-    }
-
-    /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
-    fun quoteMessage(text: String) {
-        val merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(_uiState.value.composerText, text)
-        if (merged != _uiState.value.composerText) edit { it.copy(composerText = merged, actionErrorMessage = null) }
-    }
+    /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.copy(composerQuote = quote) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 
@@ -628,7 +617,8 @@ class GoatBotFullViewModel(
             if (showOccupiedAlert) edit { it.copy(draftOccupiedAlertVisible = true) }
             return false
         }
-        edit { it.copy(composerText = draft, draftOccupiedAlertVisible = false) }
+        // The draft is for this chat's bot, so it takes no recipient picked before.
+        edit { it.copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
         return true
     }
 
@@ -751,9 +741,11 @@ class GoatBotFullViewModel(
     }
 
     private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) {
+        var before = _uiState.value
         var nextState: GoatBotFullUiState? = null
-        _uiState.update { prev -> render(block(prev)).also { nextState = it } }
+        _uiState.update { prev -> render(drafts.follow(prev, block(prev).withoutEditOfAnotherChat())).also { before = prev; nextState = it } }
         nextState?.let {
+            drafts.save(before, it)
             _transcriptState.value = it.toTranscriptState()
             _streamingEntry.value = it.extractStreamingEntry()
         }

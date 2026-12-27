@@ -15,8 +15,10 @@
 //! - [`setup_script`]: runs the project's `runOnWorktreeCreate` script in the new worktree.
 
 pub mod admin;
+pub(crate) mod admin_entry;
 pub mod agent_rules;
 pub mod attach;
+pub mod blocking;
 pub mod build_artifacts;
 pub mod carry;
 pub mod cleanup_core;
@@ -28,6 +30,7 @@ pub mod default_branch;
 pub mod directory;
 pub mod disk_usage;
 pub mod folder_access;
+pub mod folder_work;
 /// Bounded folder probes; the gate lives in goat2-engine-api (layer 0) so every host crate shares
 /// one per-folder bound.
 pub use goat2_engine_api::fs_gate;
@@ -60,6 +63,7 @@ pub mod setup_script;
 pub mod snapshot;
 pub mod space;
 pub mod storage;
+pub mod stored_launch;
 pub mod symlinks;
 pub mod thread_cwd;
 pub mod work_tree_check;
@@ -76,5 +80,7 @@ mod index_refresh_tests;
 // #5650: worktree listing with a git before 2.36 (no `worktree list -z`).
 #[cfg(all(test, unix))]
 mod list_legacy_tests;
+#[cfg(all(test, unix))]
+mod off_worker_tests;
 #[cfg(all(test, unix))]
 mod tests;

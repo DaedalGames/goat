@@ -1,17 +1,17 @@
-import { cardProjectLabel } from "@goat2/contracts-rs";
-import { webT } from "../i18n/index.ts";
+import { botMentionAliases } from "@goat2/client/bot-address";
+import { webT, type WebLocale } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
+  BotFace,
+  BotProfile,
   GlobalSkillEntry,
   MachineRef,
   ServerProviderEntry,
   ServerProviderModel,
   ThreadCard,
 } from "@goat2/contracts-rs";
-import { threadKeyParts } from "../host/threadIdentity.ts";
 import type { PaletteThreadSearchMatch } from "../palette/search.ts";
-import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
@@ -37,6 +37,7 @@ import {
   rankSkillsTwoZone,
 } from "./skillRanking.ts";
 import { resolveModelShortName } from "./modelShortName";
+import { threadCandidatesFor, threadMentionIndex, type ThreadMention } from "./threadMentionIndex.ts";
 import type { ServerProviderSkill } from "@goat2/contracts";
 import type { Goat2BrowserTab } from "../previewStateStore.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
@@ -52,6 +53,19 @@ export interface UnifiedCapabilityItem {
   readonly category: "Capabilities" | "Recent";
   readonly capability: "browser" | "computer-use" | "phone";
   readonly label: "Browser" | "Computer" | "Phone";
+  readonly description: string;
+}
+
+export interface UnifiedBotItem {
+  readonly id: string;
+  readonly kind: "bot";
+  readonly category: "Bots" | "Recent";
+  readonly botId: string;
+  /** The bot's session thread. */
+  readonly threadId: string;
+  readonly main: boolean;
+  readonly face: BotFace;
+  readonly label: string;
   readonly description: string;
 }
 
@@ -161,6 +175,7 @@ export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
 };
 
 export type UnifiedMentionItem =
+  | UnifiedBotItem
   | UnifiedCapabilityItem
   | UnifiedPathItem
   | UnifiedTabItem
@@ -173,10 +188,11 @@ export type UnifiedMentionItem =
   | UnifiedAtSkillItem;
 
 type CandidatePayload =
+  | { readonly itemType: "bot"; readonly item: UnifiedBotItem }
   | { readonly itemType: "capability"; readonly item: UnifiedCapabilityItem }
   | { readonly itemType: "path"; readonly item: UnifiedPathItem }
   | { readonly itemType: "tab"; readonly item: UnifiedTabItem }
-  | { readonly itemType: "thread"; readonly item: UnifiedThreadItem }
+  | ThreadMention
   | { readonly itemType: "model"; readonly item: UnifiedModelItem }
   | { readonly itemType: "skill"; readonly item: UnifiedAtSkillItem }
   | CuApp;
@@ -221,6 +237,8 @@ const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
 ];
 
 export interface BuildUnifiedAtMentionItemsInput {
+  /** The language of the item descriptions (the page locale when absent). */
+  readonly locale?: WebLocale | undefined;
   readonly rawQuery: string;
   readonly cwd: string | null;
   readonly threadId: string | null;
@@ -228,6 +246,8 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly pathSearchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  /** The bots a message here can reach (host/botIdentity.ts reachableBots). */
+  readonly bots?: ReadonlyArray<BotProfile> | undefined;
   readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
   readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -267,13 +287,13 @@ function isCuAppPayload(value: unknown): value is CuApp {
   );
 }
 
-function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppItem {
+function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent", locale: WebLocale | undefined): UnifiedAppItem {
   const displayName = app.localizedName?.trim() || app.name;
   const secondaryParts: string[] = [];
   if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
     secondaryParts.push(app.name);
   }
-  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed"));
+  secondaryParts.push(webT(app.running ? "common.machinesCardRunning" : "providers.badge.installed", undefined, locale));
   return {
     id: `app:${app.bundleId}`,
     kind: "app",
@@ -310,6 +330,106 @@ function windowItemFromPayload(
     running: payload.app.running,
     label: payload.window.title,
     description: appName,
+  };
+}
+
+const skillMentions = new WeakMap<RankingCandidate<ComposerSkillEntry>, RankingCandidate<CandidatePayload>>();
+
+function skillMentionCandidate(
+  skill: ComposerSkillEntry,
+  zone: "available" | "other",
+  includePath: boolean,
+): RankingCandidate<CandidatePayload> {
+  const id = skillItemIdForCatalogEntry(skill);
+  const base = skillEntryToCandidate(skill, id, { includePath, activeHarnessSkill: zone === "available" });
+  let candidate = skillMentions.get(base);
+  if (!candidate) {
+    const displayName = skill.displayName?.trim() || skill.name;
+    const shadowed = Array.from(
+      new Set([...(skill.shadowed ?? []), ...(skill.alsoIn ?? [])].filter((s) => s !== skill.source)),
+    );
+    const item: UnifiedAtSkillItem = {
+      id,
+      kind: "skill",
+      pickBehavior: skill.pickBehavior ?? "skill-chip",
+      category: "Skills",
+      name: skill.name,
+      displayName,
+      sourceKind: catalogSourceToProviderKind(skill.source),
+      catalogSource: skill.source,
+      zone,
+      ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
+      ...(shadowed.length > 0 ? { shadowed } : {}),
+      label: displayName,
+      description: skill.description?.trim() ?? "",
+    };
+    candidate = { ...base, data: { itemType: "skill", item } };
+    skillMentions.set(base, candidate);
+  }
+  return candidate;
+}
+
+interface FallbackSkills {
+  readonly providerSkills: ReadonlyArray<ServerProviderSkill> | null | undefined;
+  readonly settingsKey: string;
+  readonly candidates: ReadonlyArray<RankingCandidate<CandidatePayload>>;
+}
+
+const fallbackSkillLists = new WeakMap<ReadonlyArray<GlobalSkillEntry>, FallbackSkills>();
+
+/** The skills "@" offers without a catalog (an older host), kept while the lists they come from are the same. */
+function fallbackSkillCandidates(input: BuildUnifiedAtMentionItemsInput): ReadonlyArray<RankingCandidate<CandidatePayload>> {
+  const settingsKey = JSON.stringify([input.providerDriver, input.disabledGlobalSkills, input.disabledBuiltInSkills, input.deliveredBuiltInSkills]);
+  const kept = fallbackSkillLists.get(input.globalSkills);
+  if (kept && kept.providerSkills === input.providerSkills && kept.settingsKey === settingsKey) return kept.candidates;
+  const candidates: RankingCandidate<CandidatePayload>[] = [];
+  const fallbackSkills = buildSkillTriggerItems({
+    globalSkills: input.globalSkills,
+    disabledGlobalSkills: input.disabledGlobalSkills,
+    disabledBuiltInSkills: input.disabledBuiltInSkills,
+    providerDriver: input.providerDriver,
+    providerSkills: input.providerSkills,
+    deliveredBuiltInSkills: input.deliveredBuiltInSkills,
+    query: "",
+  });
+  for (const skill of fallbackSkills) {
+    const aliases = skill.name !== skill.displayName ? [skill.name] : [];
+    if (skill.name.startsWith("goat:")) {
+      aliases.push(skill.name.slice("goat:".length));
+    }
+    candidates.push({
+      id: skill.id,
+      kind: "skill",
+      primary: skill.displayName,
+      aliases,
+      secondary: skill.description
+        ? [{ text: skill.description, weight: SECONDARY_WEIGHT_DESCRIPTION, kind: "description" }]
+        : undefined,
+      label: skill.displayName,
+      data: { itemType: "skill", item: { ...skill, category: "Skills" } },
+    });
+  }
+  fallbackSkillLists.set(input.globalSkills, { providerSkills: input.providerSkills, settingsKey, candidates });
+  return candidates;
+}
+
+function threadItemOf(
+  mention: ThreadMention,
+  category: UnifiedThreadItem["category"],
+  locale: WebLocale | undefined,
+): UnifiedThreadItem {
+  const { machine } = mention;
+  return {
+    id: mention.id,
+    kind: "thread",
+    category,
+    threadId: mention.threadId,
+    ...(machine ? { host: machine.nodeId, machine } : {}),
+    title: mention.title,
+    label: mention.title,
+    description: machine
+      ? webT("composer.threadMachine", { machine: machine.name.trim() || machine.nodeId }, locale)
+      : mention.project || webT("composer.thread", undefined, locale),
   };
 }
 
@@ -380,62 +500,10 @@ export function buildUnifiedAtMentionItems(
           })();
 
     for (const { skill, zone } of skillEntries) {
-      const id = skillItemIdForCatalogEntry(skill);
-      const displayName = skill.displayName?.trim() || skill.name;
-      const baseCand = skillEntryToCandidate(skill, id, {
-        includePath: includeSkillPath,
-        activeHarnessSkill: zone === "available",
-      });
-      const shadowed = Array.from(
-        new Set([...(skill.shadowed ?? []), ...(skill.alsoIn ?? [])].filter((s) => s !== skill.source)),
-      );
-      const skillItem: UnifiedAtSkillItem = {
-        id,
-        kind: "skill",
-        pickBehavior: skill.pickBehavior ?? "skill-chip",
-        category: "Skills",
-        name: skill.name,
-        displayName,
-        sourceKind: catalogSourceToProviderKind(skill.source),
-        catalogSource: skill.source,
-        zone,
-        ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
-        ...(shadowed.length > 0 ? { shadowed } : {}),
-        label: displayName,
-        description: skill.description?.trim() ?? "",
-      };
-      candidates.push({
-        ...baseCand,
-        data: { itemType: "skill", item: skillItem },
-      });
+      candidates.push(skillMentionCandidate(skill, zone, includeSkillPath));
     }
   } else {
-    const fallbackSkills = buildSkillTriggerItems({
-      globalSkills: input.globalSkills,
-      disabledGlobalSkills: input.disabledGlobalSkills,
-      disabledBuiltInSkills: input.disabledBuiltInSkills,
-      providerDriver: input.providerDriver,
-      providerSkills: input.providerSkills,
-      deliveredBuiltInSkills: input.deliveredBuiltInSkills,
-      query: "",
-    });
-    for (const skill of fallbackSkills) {
-      const aliases = skill.name !== skill.displayName ? [skill.name] : [];
-      if (skill.name.startsWith("goat:")) {
-        aliases.push(skill.name.slice("goat:".length));
-      }
-      candidates.push({
-        id: skill.id,
-        kind: "skill",
-        primary: skill.displayName,
-        aliases,
-        secondary: skill.description
-          ? [{ text: skill.description, weight: SECONDARY_WEIGHT_DESCRIPTION, kind: "description" }]
-          : undefined,
-        label: skill.displayName,
-        data: { itemType: "skill", item: { ...skill, category: "Skills" } },
-      });
-    }
+    for (const candidate of fallbackSkillCandidates(input)) candidates.push(candidate);
   }
 
   // 2. Workspace files & folders
@@ -489,82 +557,58 @@ export function buildUnifiedAtMentionItems(
     }
   }
 
-  const threadKey = (host: string | undefined, id: string) => host ? `${host}:${id}` : `local:${id}`;
-  const activeParts = input.threadId ? threadKeyParts(input.threadId) : null;
-  const activeRawThreadId = activeParts?.threadId ?? input.threadId;
-  const activeHost =
-    activeParts?.nodeId ?? (input.threadId ? input.cards?.[input.threadId]?.machine?.nodeId : undefined);
-  const machineNameByHost = new Map<string, string>();
-  for (const card of Object.values(input.cards ?? {})) {
-    if (card.machine?.name.trim()) machineNameByHost.set(card.machine.nodeId, card.machine.name.trim());
-  }
-  // 4. Threads (excluding active thread, bots, archived, side chats)
-  if (input.cards) {
-    const activeProjectId =
-      input.threadId && input.cards[input.threadId]
-        ? input.cards[input.threadId]?.projectId ?? null
-        : null;
-    for (const card of Object.values(input.cards)) {
-      if (card.id === activeRawThreadId && card.machine?.nodeId === activeHost) continue;
-      if (card.kind === "bot" || card.kind === "worker" || card.parent != null) continue;
-      if (card.archivedAt) continue;
-      if (card.sideChatOf) continue;
-      const title = card.title?.trim() || card.id;
-      const cardCwd = effectiveThreadCwd(card);
-      const cwdBase = cardProjectLabel(card);
-      const threadItem: UnifiedThreadItem = {
-        id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
-        kind: "thread",
-        category: "Threads",
-        threadId: card.id,
-        ...(card.machine ? { host: card.machine.nodeId, machine: card.machine } : {}),
-        title,
-        label: title,
-        description: card.machine ? webT("composer.threadMachine", { machine: card.machine.name.trim() || card.machine.nodeId }) : cwdBase || webT("composer.thread"),
-      };
-      const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
-      const inCurrentProject = Boolean(
-        (activeProjectId && card.projectId === activeProjectId) ||
-          (input.cwd && (cardCwd === input.cwd || card.workspace?.root === input.cwd)),
-      );
-      candidates.push({
-        id: threadItem.id,
-        kind: "thread",
-        primary: title,
-        aliases: cwdBase ? [cwdBase] : undefined,
-        secondary: [{ text: card.id, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
-        label: title,
-        state: { threadInCurrentProject: inCurrentProject },
-        usage: Number.isFinite(updatedMs) ? { lastUsedAt: updatedMs } : undefined,
-        data: { itemType: "thread", item: threadItem },
-      });
-    }
+  for (const bot of input.bots ?? []) {
+    const name = bot.name.trim() || bot.botId;
+    const purpose = bot.purpose.trim();
+    candidates.push({
+      id: `bot:${bot.botId}`,
+      kind: "bot",
+      primary: name,
+      // "@GOAT에게" still finds GOAT.
+      aliases: botMentionAliases(parsed.query, name, bot.botId),
+      ...(purpose ? { secondary: [{ text: purpose, weight: SECONDARY_WEIGHT_DESCRIPTION }] } : {}),
+      label: name,
+      data: {
+        itemType: "bot",
+        item: {
+          id: `bot:${bot.botId}`,
+          kind: "bot",
+          category: "Bots",
+          botId: bot.botId,
+          threadId: bot.sessionThreadId,
+          main: bot.role === "main",
+          face: bot.face,
+          label: name,
+          description: purpose,
+        },
+      },
+    });
   }
 
+  // 4. Threads (excluding active thread, bots, archived, side chats)
+  const threads = threadMentionIndex(input.cards, input.threadId, input.cwd);
+  candidates.push(...threadCandidatesFor(threads, parsed, input.getUsage, input.now));
+
   // Cards remain authoritative for duplicates and their existing ranking and exclusions.
-  const seenThreads = new Set(Object.values(input.cards ?? {}).map((card) => threadKey(card.machine?.nodeId, card.id)));
+  const seenMatches = new Set<string>();
   for (const match of input.searchedThreads ?? []) {
-    const key = threadKey(match.host, match.threadId);
-    if (seenThreads.has(key) || (match.threadId === activeRawThreadId && match.host === activeHost) || match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
-    seenThreads.add(key);
+    if (match.archived || match.kind === "bot" || match.kind === "worker" || match.sideChat === true || match.source !== "title") continue;
+    if (match.threadId === threads.activeRawThreadId && match.host === threads.activeHost) continue;
+    const id = match.host ? `thread:${match.host}:${match.threadId}` : `thread:${match.threadId}`;
+    if (seenMatches.has(id) || threads.holds(match.host, match.threadId)) continue;
+    seenMatches.add(id);
     const title = match.title.trim() || match.threadId;
-    const hostLabel = match.host ? match.hostName?.trim() || machineNameByHost.get(match.host) || match.host : undefined;
-    const threadItem: UnifiedThreadItem = {
-      id: match.host ? `thread:${match.host}:${match.threadId}` : `thread:${match.threadId}`, kind: "thread", category: "Threads",
-      threadId: match.threadId,
-      ...(match.host ? { host: match.host, machine: { nodeId: match.host, name: hostLabel || match.host } } : {}),
-      title, label: title,
-      description: hostLabel ? webT("composer.threadMachine", { machine: hostLabel }) : webT("composer.thread"),
-    };
+    const machine = match.host
+      ? { nodeId: match.host, name: match.hostName?.trim() || threads.machineNames.get(match.host) || match.host }
+      : null;
     const updatedMs = Date.parse(match.updatedAt);
-    const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;
     candidates.push({
-      id: threadItem.id, kind: "thread", primary: title,
+      id, kind: "thread", primary: title,
       secondary: [{ text: match.threadId, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
       label: title,
-      state: { threadInCurrentProject: Boolean(activeProjectId && match.projectId === activeProjectId) },
+      state: { threadInCurrentProject: Boolean(threads.activeProjectId && match.projectId === threads.activeProjectId) },
       usage: Number.isFinite(updatedMs) ? { lastUsedAt: updatedMs } : undefined,
-      data: { itemType: "thread", item: threadItem },
+      data: { itemType: "thread", id, threadId: match.threadId, machine, title, project: null },
     });
   }
 
@@ -656,10 +700,13 @@ export function buildUnifiedAtMentionItems(
       const payload = entry.ranked.candidate.data;
       if (!payload) continue;
       if (isCuAppPayload(payload)) {
-        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps"));
+        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps", input.locale));
         continue;
       }
       switch (payload.itemType) {
+        case "bot":
+          out.push({ ...payload.item, category: isRecent ? "Recent" : "Bots" });
+          break;
         case "capability":
           out.push({
             ...payload.item,
@@ -679,10 +726,7 @@ export function buildUnifiedAtMentionItems(
           });
           break;
         case "thread":
-          out.push({
-            ...payload.item,
-            category: isRecent ? "Recent" : "Threads",
-          });
+          out.push(threadItemOf(payload, isRecent ? "Recent" : "Threads", input.locale));
           break;
         case "model":
           out.push({

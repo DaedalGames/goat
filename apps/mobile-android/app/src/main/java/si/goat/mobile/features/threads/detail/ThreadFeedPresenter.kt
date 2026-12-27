@@ -25,9 +25,12 @@ object ThreadFeedPresenter {
         ThreadFeedLifecycle.IDLE,
     )
 
-    fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
-        val grouped = groupAdjacentActivities(source.entries)
-        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries)
+    fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> = rows(source, disclosure, ThreadWorkGroupNames())
+
+    internal fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure, names: ThreadWorkGroupNames): List<ThreadFeedRow> {
+        val grouped = groupAdjacentActivities(source.entries).named(names)
+        val crossThreads = CrossThreadFeed.of(source.entries)
+        val turnThreadTargetsByRun = crossThreads.targetsByRun
         val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
             list.mapTo(HashSet(list.size)) { it.threadId }
         }
@@ -62,7 +65,7 @@ object ThreadFeedPresenter {
             }?.runId
         }.toMutableSet()
         source.latestRun?.takeIf { it.status == ThreadFeedRunStatus.FAILED }?.let { failedRuns.add(it.runId) }
-        val working = source.activeWorkStartedAt != null && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
+        val working = source.isWorking && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
         val result = mutableListOf<ThreadFeedRow>()
         var workingInserted = false
         var workingReady = activeRun != null && grouped.none { entry ->
@@ -139,7 +142,11 @@ object ThreadFeedPresenter {
                         result.add(ThreadFeedRow.CutOffBySteer("cut-off:${message.item.id}"))
                     }
                     val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
-                    result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
+                    result.add(ThreadFeedRow.Message(
+                        "message:${message.item.id}", presentedMessage, settled,
+                        sourceTitles = crossThreads.titlesFor(message.item),
+                        cardThreadIds = if (settled) runKey?.let { coveredTargetIdsByRun[it] }.orEmpty() else emptySet(),
+                    ))
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
                     // Attach inline child/launch cards right after each turn's closing assistant answer.
                     if (settled && runKey != null) {
@@ -159,8 +166,7 @@ object ThreadFeedPresenter {
                     val coveredIds = runKey?.let { coveredTargetIdsByRun[it] }.orEmpty()
                     val filteredActivities = entry.group.activities.filterNot { act ->
                         act.kind == ThreadFeedItemKind.THREAD_CREATED &&
-                            act.threadCardTargets.isNotEmpty() &&
-                            act.threadCardTargets.all { it.threadId in coveredIds }
+                            act.crossThreadCall?.targets?.all { it.threadId in coveredIds } == true
                     }
                     if (filteredActivities.isNotEmpty()) {
                         val filteredGroup = if (filteredActivities.size == entry.group.activities.size) {
@@ -240,6 +246,7 @@ object ThreadFeedPresenter {
         source.outbox.mapNotNull { it.delivery }.filter { it.id !in shownIds }.forEach { delivery ->
             result.add(ThreadFeedRow.Message(
                 "message:${delivery.id}", ThreadFeedMessage(delivery, delivery.runId, createdAt = delivery.createdAtEpochMs ?: 0L), false,
+                sourceTitles = crossThreads.titlesFor(delivery),
             ))
         }
         suppressEchoedOutboxItems(result, source.outbox.filterNot { it.isInternalDelivery }).forEach { item ->
@@ -263,6 +270,14 @@ object ThreadFeedPresenter {
             val canRead = row.message.lifecycle == ThreadFeedLifecycle.COMPLETED &&
                 row.message.runId !in failedRuns && responseText.length >= 800
             row.copy(canRead = canRead, responseText = responseText)
+        }
+    }
+
+    private fun List<ThreadFeedGroupedEntry>.named(names: ThreadWorkGroupNames): List<ThreadFeedGroupedEntry> {
+        names.begin()
+        return map { entry ->
+            if (entry !is ThreadFeedGroupedEntry.Group) entry
+            else entry.copy(group = entry.group.copy(id = names.nameOf(entry.group.activities.map { it.id })))
         }
     }
 
@@ -309,11 +324,10 @@ object ThreadFeedPresenter {
             return
         }
         val expanded = id in disclosure.groups
-        val summary = if (live) {
+        val finished = if (live) null else summarizeThreadWork(visible)
+        val summary = finished?.summary ?: run {
             val last = active ?: visible.last()
             last.liveLabel ?: if (last.kind == ThreadFeedItemKind.REASONING) "Thinking" else last.label
-        } else {
-            summarizeThreadWork(visible).summary
         }
         val thought = visible.lastOrNull { it.kind == ThreadFeedItemKind.REASONING && it.isStreaming }
             ?.detail?.lineSequence()?.firstOrNull()?.trim()?.replace(THOUGHT_PREVIEW_TRIM_REGEX, "")
@@ -325,7 +339,7 @@ object ThreadFeedPresenter {
             "work-toggle:$id", id, visible, summary, expanded, live,
             visible.lastOrNull { it.kind.isToolLike }?.outcome == ThreadFeedActivityOutcome.FAILURE,
             thought, lineCounts,
-            threadWorkGlyph(visible),
+            threadWorkGlyph(visible), finished?.parts.orEmpty(),
         ))
         if (expanded) {
             visible.forEach { activity ->

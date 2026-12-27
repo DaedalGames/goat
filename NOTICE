@@ -6,10 +6,10 @@ Third-party notices:
 
 T3 Code — https://github.com/pingdotgg/t3code
   Selected UI and shared runtime modules in apps/web/src/ (listed in apps/web/v1-lift-manifest.json), packages/contracts/, packages/shared/,
-  packages/client-runtime/, packages/pen-protocol/, and other files
+  packages/pen-protocol/, packages/goat2-client/, and other files
   tracked in docs/PROVENANCE.md include MIT-licensed code derived from T3 Code.
   MIT License, Copyright (c) 2026 T3 Tools Inc.
-  Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/LICENSE, and the LICENSE file in each of those packages.
+  Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/LICENSE, and the LICENSE files beside that code.
 
 Orca — https://github.com/stablyai/orca
   Forge, source-control and pull request modules tracked in docs/PROVENANCE.md include MIT-licensed
@@ -21,6 +21,10 @@ Lucide — https://github.com/lucide-icons/lucide
   Icon path data, including GalleryIcon (Lucide `images`) in apps/web/src/media-gen/icons.tsx.
   ISC License, Copyright (c) 2026 Lucide Icons and Contributors.
   Full license text: LICENSES/Lucide-ISC.txt.
+
+Simple Icons — https://github.com/simple-icons/simple-icons
+  Service marks in apps/web/src/settings/connectors/connectorBrandMarks.ts (from simple-icons 16.41.0).
+  CC0-1.0. The marks belong to their owners and only identify the service a connector signs in to.
 
 LobeHub Icons — https://github.com/lobehub/lobe-icons
   The Antigravity mark's outline in packages/provider-icons/src/antigravityMark.ts

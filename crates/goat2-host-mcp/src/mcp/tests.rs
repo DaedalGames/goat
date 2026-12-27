@@ -7,8 +7,10 @@ mod operation;
 mod pr_create;
 mod registry_contract;
 mod slack_tiers;
+mod status_batch;
 mod tasks_protocol;
 mod tool_listing;
+mod vault_fence;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +21,8 @@ struct Fake {
     screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    /// The reads of a thread named "batch-..." that reached the host: caller, thread and host.
+    status_reads: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
     create_result: std::sync::Mutex<Option<SurfaceResult>>,
     deny_create: std::sync::atomic::AtomicBool,
     provider_searches: std::sync::Mutex<Vec<Option<String>>>,
@@ -67,6 +71,8 @@ struct Fake {
     revoked_outside_tokens: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Optional canned response for `thread_replies_read`.
     replies_read_response: std::sync::Mutex<Option<SurfaceResult>>,
+    /// Path and arguments of each result that was screened.
+    screened: std::sync::Mutex<Vec<(String, Value)>>,
     /// Senders created by `thread_replies_watch`, so tests can emit updates and verify drop cleanup.
     replies_watch_senders: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<()>>>,
     /// What the host's Slack connection turns on (default: not connected).
@@ -85,6 +91,8 @@ struct Fake {
     telegram_calls: std::sync::Mutex<Vec<String>>,
     /// Computer use, agent browser access and agent device access are all off on this host.
     screen_surfaces_off: std::sync::atomic::AtomicBool,
+    /// Times the media gate asked for the asset service (each one may probe the media CLIs).
+    media_gate_lookups: AtomicUsize,
     /// Optional task-protocol hooks for `tasks/*` tests.
     task_read_responses: std::sync::Mutex<HashMap<(String, String), SurfaceResult>>,
     task_list_responses: std::sync::Mutex<HashMap<String, SurfaceResult>>,

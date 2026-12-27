@@ -1,6 +1,7 @@
 //! Browser tab calls routed through the desktop relay, with emergency-stop and vault gates.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 pub(in crate::screen) fn clipboard_paste_blocked_error() -> Value {
     json!({
@@ -138,10 +139,11 @@ impl CellState<'_> {
             ..
         } = self;
         let input = &mut **input;
-        if method.effecting()
-            && let Some(halted_id) = *cell_halted_by
-        {
-            actions.lock().unwrap().note_tab(method);
+        let effecting = method.effecting()
+            || (method == screen::tabs::TabMethod::Screenshot
+                && frame.pointer("/args/0/path").is_some());
+        if effecting && let Some(halted_id) = *cell_halted_by {
+            actions.locked().note_tab(method);
             let response = not_run_response(halted_id);
             let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
             reply
@@ -161,7 +163,7 @@ impl CellState<'_> {
                 .as_ref()
                 .is_some_and(|rx| rx.borrow().emergency_stopped)
         }) {
-            actions.lock().unwrap().note_tab(method);
+            actions.locked().note_tab(method);
             let err_obj = json!({
                 "code": "computer_use_emergency_stopped",
                 "message": "Computer use emergency stop is active; nothing was sent.",
@@ -292,10 +294,10 @@ impl CellState<'_> {
         };
         // Only a call that can change the tab can have landed; a read that is
         // stopped mid-wait is never counted.
-        if method.effecting() {
-            landed.lock().unwrap().insert(call_id);
+        if effecting {
+            landed.locked().insert(call_id);
         }
-        actions.lock().unwrap().note_tab(method);
+        actions.locked().note_tab(method);
         let ctx = screen::tabs::TabCallCtx {
             thread,
             run_id,
@@ -359,7 +361,7 @@ impl CellState<'_> {
                 // Dropping the in-flight tab future immediately runs
                 // `TabRelay::PendingGuard` (`HostFrame::ScreenTabCancel`)
                 // and `HeadlessBrowser::PendingGuard` (`cancel`).
-                let may_have_landed = method.effecting();
+                let may_have_landed = effecting;
                 let err_obj = if may_have_landed {
                     json!({
                         "code": "computer_use_emergency_stopped",
@@ -398,7 +400,16 @@ impl CellState<'_> {
             ) => outcome,
         };
         drop(vault_permit);
-        let body = reply_outcome.body;
+        let mut body = reply_outcome.body;
+        if let Some(value) = body.get_mut("result").and_then(|r| r.get_mut("v")) {
+            let mut held = images.lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
+            table.settle_shot(
+                value,
+                &mut held,
+                shot_dedupe::wants_dedupe(frame.get("args")),
+            );
+        }
         if clipboard_chord == Some(TabClipboardChord::Copy)
             && let Some(app_engine) = engine.as_ref()
         {
@@ -418,8 +429,8 @@ impl CellState<'_> {
             origins: reply_outcome.delivered_site_note_origins,
         };
         if !may_have_landed {
-            landed.lock().unwrap().remove(&call_id);
-        } else if method.effecting() && body.get("error").is_some() {
+            landed.locked().remove(&call_id);
+        } else if effecting && body.get("error").is_some() {
             // 3-surface cell halt interlock (G-06): an effecting tab call that fails after
             // effect may have landed halts subsequent effecting calls across App, Tab, and Phone.
             // Successful committed writes and `nothingSent` refusals do not halt.
@@ -464,8 +475,7 @@ impl CellState<'_> {
             )
         {
             bindings
-                .lock()
-                .unwrap()
+                .locked()
                 .tab_ids
                 .insert(minted_id.to_owned(), tid.to_owned());
         }
@@ -474,7 +484,7 @@ impl CellState<'_> {
                 .get("targetRef")
                 .and_then(|t| t.get("id"))
                 .and_then(Value::as_str)?;
-            bindings.lock().unwrap().tab_ids.get(target_id).cloned()
+            bindings.locked().tab_ids.get(target_id).cloned()
         });
         if body.get("error").is_none()
             && let Some(url) = tab_url
@@ -485,8 +495,7 @@ impl CellState<'_> {
                     .favicon_hash_for_tab(&thread_id, tid, url)
             });
             actions
-                .lock()
-                .unwrap()
+                .locked()
                 .note_tab_url(url, tab_id.as_deref(), icon_hash);
         }
         let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});

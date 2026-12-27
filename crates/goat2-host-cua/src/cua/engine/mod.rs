@@ -64,7 +64,6 @@ use super::desktop::input_plan::{
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
-use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
@@ -101,24 +100,32 @@ use super::refusal_routing::{
     project_safe_next_call,
 };
 use super::screen_error::{ScreenRunError, fail};
+use crate::screen::app_basis::answered_from_notifications;
 use crate::screen::app_port::{
     AppAvailabilityDiagnostic, AppAvailabilityReason, AppCallCtx, AppEngine, AppError, AppImage,
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
 };
 
+mod action_batch;
 mod activity_stop;
 mod app_engine;
 mod approve_list;
 mod batch_preflight;
 mod bind;
+mod cached_zoom;
 mod call;
 mod callbacks;
+mod closed_menu;
 mod construct;
 mod cursor_targets;
 mod driver_adapters;
 mod dropdown_select;
 mod errors_redaction;
 mod expected_change;
+mod final_frame;
+mod find_text;
+mod foreground_mark;
+mod foreign_input;
 mod gate;
 mod guards;
 mod hover;
@@ -134,7 +141,6 @@ mod live_providers;
 mod live_targets;
 mod menu_select_wait;
 mod observe;
-mod press_key_batch;
 mod readiness_wedge;
 mod reliability;
 mod reliability_rpc;
@@ -142,21 +148,32 @@ mod remote_proxy_guard;
 mod secret_fill;
 mod session;
 mod settings_overlay;
+mod settle;
+mod shot_ingest;
 mod silent_freeze;
+mod stage_placement;
+mod stale_relocation;
 mod stop;
 mod v0792_capabilities;
 mod wave90b;
 mod window_yield;
 
+#[cfg(test)]
+type WindowTextFake =
+    Arc<dyn Fn(Value) -> Result<Value, crate::cua::helper::ServiceCallError> + Send + Sync>;
+
 use self::activity_stop::{
     ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
     pause_all_cursors_with, record_monitored_human_input,
 };
-use self::driver_adapters::{LaunchVia, ObserveVia, SettleVia, UnlockedWaitVia};
+use self::driver_adapters::{LaunchVia, ObserveVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
+pub use self::foreground_mark::ForegroundWindow;
 pub use self::remote_proxy_guard::{
-    REMOTE_SCREENSHOT_MAX_EDGE, cap_screenshot_jpeg, is_remote_blocked_app, is_remote_blocked_tool,
+    REMOTE_SCREENSHOT_MAX_EDGE, is_remote_blocked_app, is_remote_blocked_tool,
 };
+use self::settle::SettleRequest;
+pub use self::stage_placement::{StageAnswer, StageFrame, StageRequest};
 
 /// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
 /// so the next step never tells its reader (often an agent) to do it.
@@ -257,7 +274,28 @@ pub trait ApprovalDesk: Send + Sync {
     async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
         self.full_access(thread).await && self.person_started(thread, run).await
     }
-    /// Live provenance check for `thread`'s currently active run (used by live preview frames and
+    /// Whether `thread`'s `run` may use `app` without the per-app card (owner 2026-12-26: always in full
+    /// access, whoever started the run). Only the per-app card asks this.
+    async fn full_access_app_run(&self, thread: &ThreadId, run: &RunId, _app: &str) -> bool {
+        self.full_access_run(thread, run).await
+    }
+    /// Whether `thread`'s `run` may control the foreground without the card (owner 2026-12-26: always
+    /// in full access, whoever started the run). Typing a saved secret in the foreground does not ask
+    /// this: it stays with [Self::full_access_run].
+    async fn full_access_foreground_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        self.full_access_run(thread, run).await
+    }
+    /// Open the foreground card for `thread`'s `run`, once. For a run that needs the person's answer
+    /// although `computer_use.request` grants it the foreground (a saved secret).
+    async fn ask_foreground(&self, _: &ThreadId, _: &RunId, _purpose: &str) -> Result<(), ()> {
+        Err(())
+    }
+    /// Live [Self::full_access_app_run] for `thread`'s currently active run and the app a live preview
+    /// or live control shows. `None` as in [Self::active_run_full_access].
+    async fn active_run_full_access_app(&self, thread: &ThreadId, _app: &str) -> Option<bool> {
+        self.active_run_full_access(thread).await
+    }
+    /// Live [Self::full_access_run] for `thread`'s currently active run (used by live preview frames and
     /// live view control so an unauthorized mid-run steer or run switch revokes access immediately
     /// without waiting for another app call). `None` falls back to the engine's cached flag (mock
     /// test desks only).
@@ -491,9 +529,24 @@ struct Inner {
     /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
     /// foreground approval.
     foreground_ended: HashSet<(ThreadId, RunId)>,
+    /// Processes whose windows a run raised, or tried to, with nobody's approval but full access. The
+    /// window may stay in front after the lease, so a saved secret typed there needs the person
+    /// whatever delivery the fill names, in every run.
+    raised_unattended: HashSet<u64>,
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    foreign: foreign_input::ForeignInputs,
+    /// The engine's slot, here so dropping a target ends its hold.
+    foreground_mark: foreground_mark::ForegroundSlot,
+    /// Set while the silent-freeze recovery raises a window: that raise is no foreground hold.
+    quiet_raise: bool,
+    /// The newest admitted input of each thread, for the picture at its run's end.
+    last_input: HashMap<ThreadId, AppCallCtx>,
+    /// The place of the running call in an app.batch that goes one by one, if it is in one: such a
+    /// step is never escalated to the foreground, and only the first may be sent again after a
+    /// stale refusal.
+    batch_step: Option<u64>,
     /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
     last_driver_resolve_ms: Option<u64>,
     /// Per-thread stale/dropped target reasons for actionable rebind guidance (`DF-205`).
@@ -517,6 +570,8 @@ struct Inner {
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
+    /// Whether the timer that forgets old screenshot fingerprints runs.
+    shot_sweep: bool,
 }
 
 impl Inner {
@@ -540,6 +595,7 @@ impl Inner {
             self.ephemeral_frames.purge_window(thread, bound.window_id);
             self.foreground_window_leases
                 .retain(|(t, _, wid)| !(t == thread && *wid == bound.window_id));
+            self.foreground_mark.clear_window(thread, bound.window_id);
             self.stale_targets
                 .entry(thread.clone())
                 .or_default()
@@ -680,6 +736,9 @@ pub struct CuaAppEngine {
     secure_input_rises: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
+    /// Test-only: stands in for a helper that reads window text.
+    #[cfg(test)]
+    window_text_override: std::sync::RwLock<Option<WindowTextFake>>,
     #[cfg(test)]
     secure_input_pid_override: Arc<std::sync::atomic::AtomicU32>,
     #[cfg(test)]
@@ -717,6 +776,8 @@ pub struct CuaAppEngine {
     /// Single background timer waking at the latest active session/lease expiry to publish
     /// `CuaActivityState { active: false, .. }` automatically when idle.
     activity_expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// The window held in front, for the desktop shell.
+    foreground_mark: foreground_mark::ForegroundSlot,
     /// Number of currently active computer-use driver calls (guard for the fd 3 Esc listener).
     in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
     /// Reference-counted active threads for in-flight computer-use calls.
@@ -739,6 +800,15 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Seconds since the last hardware key press, click or scroll, or None where it is not known.
+    person_idle: fn() -> Option<f64>,
+    /// Presses closed menu items through the macOS helper.
+    closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
+    /// Moves the held window through the macOS helper, and what it moved.
+    stage_rpc: Arc<dyn stage_placement::StageRpc>,
+    stage: stage_placement::StageState,
+    /// Ids of finished runs for the worker that takes their last picture.
+    ended_runs: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

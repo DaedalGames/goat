@@ -59,7 +59,11 @@ mod client_frame_host_settings;
 #[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
+mod client_frame_secret_intake;
+#[macro_use]
 mod client_frame_threads_git;
+#[macro_use]
+mod client_frame_thread_reads;
 #[macro_use]
 mod client_frame_forge_search;
 #[macro_use]
@@ -77,7 +81,11 @@ mod client_frame_pull_request_writes;
 #[macro_use]
 mod client_frame_queue_precompact;
 #[macro_use]
+mod client_frame_cloud_agent;
+#[macro_use]
 mod client_frame_board;
+#[macro_use]
+mod client_frame_artifacts;
 mod client_frame_impl;
 
 macro_rules! client_frame_enum {
@@ -216,12 +224,14 @@ macro_rules! closed_frame {
     };
 }
 
+mod closed_artifacts;
 mod closed_forge;
 mod closed_frames;
 mod closed_frames_remote_ops;
 mod closed_git;
 mod closed_projects_threads;
 mod closed_workspace;
+use closed_artifacts::*;
 pub use closed_forge::valid_pr_url;
 use closed_forge::*;
 use closed_frames::*;

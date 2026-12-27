@@ -540,6 +540,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 3 days ago (in 7d, 30d, all; NOT today): Claude claude-sonnet-5-5
@@ -557,6 +559,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 15 days ago (in 30d, all; NOT today/7d): Gemini gemini-4-neon
@@ -574,6 +578,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 60 days ago (in all ONLY): Grok grok-4.7
@@ -589,6 +595,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     let snap = ledger.snapshot_at(now);
@@ -843,6 +851,8 @@ fn custom_local_day_start_boundary_for_today_window() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // Current time: 2026-11-30T10:00:00+09:00 == 2026-11-30T01:00:00Z.
@@ -1002,6 +1012,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(in_45d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
         UsageEvent {
             provider: UsageProvider::Claude,
@@ -1011,6 +1023,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(at_90d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
         UsageEvent {
             provider: UsageProvider::Gemini,
@@ -1020,6 +1034,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(before_90d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
     ];
 
@@ -2663,6 +2679,18 @@ fn pi_and_omo_session_dirs_follow_their_environment_variables() {
     );
     assert_eq!(agent.effective_omo_dir(), PathBuf::from("/srv/omo"));
 
+    // OMO's own session variable, then the engine's, then the agent folder.
+    let engine = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("OMO_CODING_AGENT_DIR", "/opt/omo-agent"),
+        ("SENPI_CODING_AGENT_SESSION_DIR", "~/engine-sessions"),
+    ]));
+    assert_eq!(engine.effective_omo_dir(), home.join("engine-sessions"));
+    let both = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("SENPI_CODING_AGENT_SESSION_DIR", "~/engine-sessions"),
+        ("OMO_CODING_AGENT_SESSION_DIR", "/srv/omo"),
+    ]));
+    assert_eq!(both.effective_omo_dir(), PathBuf::from("/srv/omo"));
+
     // A relative path depends on the agent's working directory: ignored.
     let relative = UsageLedgerConfig::new(&home, None)
         .with_env(env(&[("PI_CODING_AGENT_SESSION_DIR", "rel/sessions")]));
@@ -2678,6 +2706,53 @@ fn pi_and_omo_session_dirs_follow_their_environment_variables() {
     .unwrap();
     let settings = UsageLedgerConfig::new(&home, None).with_env(env(&[]));
     assert_eq!(settings.effective_omo_dir(), home.join("omo-elsewhere"));
+}
+
+/// Older OMO versions kept sessions in ~/.omo/sessions. They count beside the current folder, and once when both
+/// names lead to the same files.
+#[test]
+fn omo_sessions_in_the_older_flat_folder_count_once() {
+    let line = |id: &str| {
+        format!(
+            r#"{{"type":"usage","id":"{id}","timestamp":"2026-11-30T09:01:00.000Z","provider":"openai","model":"gpt-6.1-terra","usage":{{"input":40,"output":20}}}}"#
+        ) + "
+"
+    };
+    let events = |home: &Path, vars: &'static [(&'static str, &'static str)]| {
+        let config = UsageLedgerConfig::new(home, None).with_env(|key| {
+            let found = vars.iter().find(|(name, _)| *name == key);
+            found.map(|(_, value)| (*value).to_owned())
+        });
+        let mut ledger = UsageLedger::in_memory(config);
+        let files = ledger.scan_without_save().files_discovered;
+        let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
+        let mut rows = snap.today.by_provider.iter();
+        let omo = rows.find(|row| row.provider == UsageProvider::Omo);
+        (files, omo.map_or(0, |row| row.aggregate.event_count))
+    };
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let current = home.join(".omo/agent/sessions");
+    let flat = home.join(".omo/sessions");
+    fs::create_dir_all(&current).unwrap();
+    fs::write(current.join("new.jsonl"), line("new")).unwrap();
+    assert_eq!(events(&home, &[]), (1, 1), "no older folder");
+
+    fs::create_dir_all(&flat).unwrap();
+    fs::write(flat.join("old.jsonl"), line("old")).unwrap();
+    assert_eq!(events(&home, &[]), (2, 2));
+    // The older folder, or the one above it, named as the current one.
+    let named = &[("OMO_CODING_AGENT_SESSION_DIR", "~/.omo/sessions")];
+    assert_eq!(events(&home, named), (1, 1));
+    let above = &[("OMO_CODING_AGENT_SESSION_DIR", "~/.omo")];
+    assert_eq!(events(&home, above), (2, 2));
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&flat).unwrap();
+        std::os::unix::fs::symlink(&current, &flat).unwrap();
+        assert_eq!(events(&home, &[]), (1, 1), "a link to the current folder");
+    }
 }
 
 #[test]
@@ -2916,6 +2991,8 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
             reasoning_tokens: 0,
         },
         reported_cost_usd: Some(0.05),
+        accepted: true,
+        credential_header_id: None,
     });
     let snap_before_reopen = ledger.snapshot_at(direct_ts);
     drop(ledger);
@@ -3203,5 +3280,17 @@ fn deleted_sqlite_db_archive_survives_unix_inode_reuse_and_preserves_wal_updates
         patched_ledger.snapshot_local().all.totals.total_tokens,
         200 + 400,
         "archived deleted-DB usage totals (200) must survive alongside newly created DB totals (400)"
+    );
+}
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "usage.sqlite3",
+        |dir| {
+            super::ledger_db::LedgerDb::open(&dir.join("usage.json")).unwrap();
+        },
     );
 }

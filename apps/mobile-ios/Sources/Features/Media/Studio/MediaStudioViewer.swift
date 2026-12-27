@@ -38,6 +38,7 @@ public struct MediaStudioViewer: View {
     @State private var shareFileToPresent: MediaDownloadedFile?
     @State private var isShareErrorPresented = false
     @State private var isDeleteConfirmPresented = false
+    @State private var reporter = ProblemReporter()
     @State private var resolvedURLs: [String: URL] = [:]
     @State private var lastResolvedGeneration: UInt64 = 0
     @State private var isResolvingURLs = false
@@ -93,6 +94,7 @@ public struct MediaStudioViewer: View {
                     stage(viewportSize: geometry.size)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .offset(y: gesture.dragDismissOffset)
+                        .mediaDismissPan(isEnabled: !items.isEmpty && !gesture.isZoomed, action: dismissDrag)
                 }
                 if isInfoPresented, let current = currentItem { infoDrawer(for: current).transition(.opacity) }
                 if let current = currentItem { bottomToolbar(for: current).opacity(chromeOpacity) }
@@ -107,19 +109,14 @@ public struct MediaStudioViewer: View {
             if gesture.endPinchNeedsReset() { withAnimation(settleAnimation) { gesture.resetZoom() } }
         }
         .onChange(of: isDragGestureActive) { _, active in
-            guard !active else { return }
-            if gesture.isVerticalDismissDragging {
-                gesture.isVerticalDismissDragging = false
-                withAnimation(settleAnimation) { gesture.dragDismissOffset = 0 }
-            }
-            gesture.isHorizontalPagingDrag = false
-            if gesture.isPanning { gesture.isPanning = false; gesture.basePan = gesture.panOffset }
+            if !active { gesture.endPan() }
         }
         .onDisappear { copyResetTask?.cancel(); shareTask?.cancel() }
         .task(id: resolutionKey) {
             await resolveCurrentItemURLs()
         }
         .accessibilityAction(.escape) { onClose() }
+        .problemReports(reporter)
         .sheet(item: $shareFileToPresent) { file in
             MediaStudioShareSheet(file: file)
         }
@@ -136,6 +133,12 @@ public struct MediaStudioViewer: View {
         HStack {
             viewerButton(label: MediaL10n.close(locale: effectiveLocale), icon: "xmark", action: onClose)
             Spacer(minLength: 8)
+            if let current = currentItem {
+                viewerButton(label: AppStoreComplianceL10n.report(effectiveLocale), icon: "flag") {
+                    let provider = MediaStudioLogic.formatProviderName(current.provider, capabilities: capabilities)
+                    Task { await reporter.start(.media(current, provider: provider), locale: effectiveLocale) }
+                }
+            }
             viewerButton(label: MediaL10n.info(locale: effectiveLocale), icon: "info.circle", selected: isInfoPresented) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { isInfoPresented.toggle() }
             }
@@ -209,7 +212,6 @@ public struct MediaStudioViewer: View {
         let shown = (item.id == currentItem?.id && showingBefore) ? (sourceItem ?? item) : item
         if shown.kind == .video {
             videoStage(item: shown, isCurrent: isCurrent)
-                .simultaneousGesture(dragGesture(allowPan: false, viewportSize: viewportSize, fittedSize: nil))
         } else {
             let fittedSize = shown.previewImageData
                 .flatMap { GoatImageCache.imagePixelSize(in: $0) }
@@ -225,7 +227,10 @@ public struct MediaStudioViewer: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(pinchGesture(viewportSize: viewportSize, fittedSize: fittedSize))
-            .simultaneousGesture(dragGesture(allowPan: true, viewportSize: viewportSize, fittedSize: fittedSize))
+            .simultaneousGesture(
+                panGesture(viewportSize: viewportSize, fittedSize: fittedSize),
+                including: MediaViewerPan.imagePanMask(isZoomed: gesture.isZoomed)
+            )
             .onTapGesture(count: 2) {
                 let next = ImageLightboxPhysics.toggledDoubleTapScale(current: gesture.zoomScale)
                 withAnimation(settleAnimation) { gesture.setZoom(next) }
@@ -271,19 +276,22 @@ public struct MediaStudioViewer: View {
             }
     }
 
-    private func dragGesture(allowPan: Bool, viewportSize: CGSize, fittedSize: CGSize?) -> some Gesture {
+    private func panGesture(viewportSize: CGSize, fittedSize: CGSize?) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .updating($isDragGestureActive) { _, active, _ in active = true }
-            .onChanged { value in
-                gesture.updateDrag(value.translation, allowPan: allowPan, viewportSize: viewportSize, fittedSize: fittedSize)
-            }
-            .onEnded { value in
-                switch gesture.endDrag(translation: value.translation.height, predictedEnd: value.predictedEndTranslation.height) {
-                case .dismiss: onClose()
-                case .snapBack: withAnimation(settleAnimation) { gesture.dragDismissOffset = 0 }
-                case .none: break
-                }
-            }
+            .onChanged { value in gesture.updatePan(value.translation, viewportSize: viewportSize, fittedSize: fittedSize) }
+            .onEnded { _ in gesture.endPan() }
+    }
+
+    private func dismissDrag(_ drag: MediaDismissDrag) {
+        switch drag {
+        case .changed(let translation):
+            gesture.updateDismissDrag(translation)
+        case .ended(let translation, let predictedEnd) where gesture.closes(translation: translation, predictedEnd: predictedEnd):
+            onClose()
+        case .ended, .cancelled:
+            withAnimation(settleAnimation) { gesture.dragDismissOffset = 0 }
+        }
     }
 
     private func infoDrawer(for item: MediaLibraryItem) -> some View {
@@ -353,7 +361,7 @@ public struct MediaStudioViewer: View {
                         return MediaDownloadedFile(localFileURL: dest, fileName: name, mimeType: mime)
                     }.value
                 } else {
-                    throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+                    throw MediaStudioClientError.invalidInput(reason: MediaL10n.mediaUnavailable())
                 }
                 guard !Task.isCancelled, file.localFileURL.isFileURL else {
                     if !Task.isCancelled { isShareErrorPresented = true }
@@ -388,12 +396,7 @@ public struct MediaStudioViewer: View {
     }
 
     private func copyPrompt(_ prompt: String) {
-        #if canImport(UIKit) && !os(macOS)
-        UIPasteboard.general.string = prompt
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prompt, forType: .string)
-        #endif
+        GoatSecurePasteboard.copy(prompt, sensitivity: .auto())
         copied = true
         copyResetTask?.cancel()
         copyResetTask = Task {

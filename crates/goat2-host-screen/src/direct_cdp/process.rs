@@ -3,15 +3,15 @@
 //! The browser runs with a cleared environment ([ALLOWED_ENV_VARS]), a private
 //! throwaway profile folder, every connection forced through the egress policy proxy, local DNS
 //! turned off (`--host-resolver-rules`), and no non-proxied WebRTC UDP. DevTools listens on an
-//! ephemeral loopback port (`--remote-debugging-port=0`) whose URL is read from stderr. A pipe
-//! transport (no listening port at all) needs fds 3/4 set up without a `pre_exec` hook (the
-//! production-pre-exec ratchet: on macOS a hook forces fork) and is a follow-up through
-//! `posix_spawn` file actions under the spawn lock. [BrowserProcess] kills the process group
+//! ephemeral loopback port (`--remote-debugging-port=0`) whose URL is read from stderr. While a Vault fence is installed it
+//! listens on no port, because agents could connect to it. It then talks over the pipes of `--remote-debugging-pipe`, which
+//! a shell puts in place before it becomes the browser (no `pre_exec` hook). [BrowserProcess] kills the process group
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
 use super::profile_lock::{ProfileLock, probe_devtools_active_port};
 use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents};
+use goat2_engine_api::vault_fence::HostFolder;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -25,6 +25,8 @@ pub(crate) struct LaunchSpec {
     pub(crate) executable: PathBuf,
     /// The browser-wide egress proxy (`socks5://127.0.0.1:<port>`); contexts get their own.
     pub(crate) proxy_url: String,
+    /// Talk over pipes, so that nothing else can connect ([wants_pipe]).
+    pub(crate) by_pipe: bool,
     /// False only when the operator turned the renderer sandbox off (GOAT2_BROWSER_HELPER_SANDBOX=0).
     pub(crate) sandbox: bool,
 }
@@ -90,15 +92,95 @@ pub(crate) fn sandbox_disabled(get: &dyn Fn(&str) -> Option<std::ffi::OsString>)
     .any(|key| get(key).as_deref() == Some(std::ffi::OsStr::new("0")))
 }
 
+/// Whether the browser has to do without a debugging port, which a fenced agent could connect to.
+pub(crate) fn wants_pipe() -> bool {
+    cfg!(unix) && goat2_engine_api::vault_fence::installed().is_some()
+}
+
+/// The process groups of the browsers that listen on a port. Their leaders are not reaped while they are on this list, so the
+/// numbers stay theirs.
+#[cfg(unix)]
+static WITH_A_PORT: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(unix)]
+fn with_a_port() -> std::sync::MutexGuard<'static, Vec<i32>> {
+    WITH_A_PORT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// End every browser that listens on a port, when the Vault fence goes on. The next tab gets one with pipes.
+#[cfg(unix)]
+fn end_browsers_with_a_port() {
+    for group in with_a_port().iter() {
+        // SAFETY: the unreaped leader still pins this process group id, see [WITH_A_PORT].
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Moves the shell's own input and output to where the browser reads and writes its messages, and becomes the browser. So the
+/// process id, the group and the end are the browser's.
+#[cfg(unix)]
+const BECOME_THE_BROWSER: &str = r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#;
+
+/// The command for a launch, without its environment and pipes.
+fn browser_command(spec: &LaunchSpec) -> Command {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
+    #[cfg(unix)]
+    if spec.by_pipe {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", BECOME_THE_BROWSER])
+            .arg(&spec.executable);
+        return command;
+    }
+    let mut command = Command::new(&spec.executable);
+    command.no_console_window();
+    command
+}
+
+/// The GPU arguments that give headless pages WebGL: Metal on macOS, SwiftShader (on the CPU) elsewhere, where a host
+/// may have no GPU. Chromium only draws WebGL without one, also as the way out when Metal does not start, when
+/// `--enable-unsafe-swiftshader` allows it.
+fn webgl_args(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &[
+            "--use-gl=angle",
+            "--use-angle=metal",
+            "--enable-unsafe-swiftshader",
+        ],
+        _ => &[
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+        ],
+    }
+}
+
 /// The browser arguments for a launch (without the executable).
 pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi::OsString> {
     let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
     user_data_dir.push(profile_dir.as_os_str());
-    let mut args: Vec<std::ffi::OsString> = vec![
-        "--remote-debugging-port=0".into(),
-        "--remote-debugging-address=127.0.0.1".into(),
+    let mut args: Vec<std::ffi::OsString> = if spec.by_pipe {
+        vec!["--remote-debugging-pipe".into()]
+    } else {
+        vec![
+            "--remote-debugging-port=0".into(),
+            "--remote-debugging-address=127.0.0.1".into(),
+        ]
+    };
+    args.extend([
         user_data_dir,
-        "--headless".into(),
+        // The full browser without a window. Chrome before 128 ran its old headless mode for a bare
+        // --headless; chrome-headless-shell takes any value.
+        "--headless=new".into(),
+        // Several tabs share one invisible window, and only one of them counts as visible. The others
+        // must go on painting and running their timers, or a capture of them would wait or come out blank.
+        "--disable-renderer-backgrounding".into(),
+        "--disable-backgrounding-occluded-windows".into(),
+        "--disable-background-timer-throttling".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         // Playwright's default (as the retired Node helper's browser had it): no crash handler process, which
@@ -115,8 +197,8 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--use-mock-keychain".into(),
         "--mute-audio".into(),
         "--hide-scrollbars".into(),
+        "--window-size=1440,900".into(),
         "--disable-dev-shm-usage".into(),
-        "--disable-gpu".into(),
         // Full Chrome blocks scripted popups by default. Each target attaches paused
         // for guard installation and tab-limit enforcement before it runs (popup.rs).
         "--disable-popup-blocking".into(),
@@ -124,7 +206,8 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--proxy-bypass-list=<-loopback>".into(),
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(),
-    ];
+    ]);
+    args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
     if !spec.sandbox {
         args.push("--no-sandbox".into());
     }
@@ -151,15 +234,20 @@ pub(crate) fn resolve_browser(
     explicit: Option<&Path>,
     cache_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    use goat2_host_kit::chromium::is_trusted;
     if let Some(path) = explicit {
-        return goat2_host_kit::chromium::is_runnable(path).then(|| path.to_path_buf());
+        return is_trusted(path).then(|| path.to_path_buf());
     }
     cache_dir
         .and_then(|root| {
             goat2_host_kit::chromium::current_shell_platform()
                 .and_then(|platform| goat2_host_kit::chromium::cached_shell(root, platform))
         })
-        .or_else(crate::screen::headless_browser::playwright_chromium_in_env)
+        .filter(|path| is_trusted(path))
+        .or_else(|| {
+            crate::screen::headless_browser::playwright_chromium_in_env()
+                .filter(|path| is_trusted(path))
+        })
         .or_else(goat2_host_kit::chromium::system_browser)
 }
 
@@ -170,7 +258,8 @@ pub(crate) struct BrowserProcess {
     pid: Option<u32>,
     reaped: bool,
     profile_lock: Option<ProfileLock>,
-    profile_dir: PathBuf,
+    /// None once its removal began.
+    profile_dir: Option<HostFolder>,
 }
 
 /// How long a profile folder removal is retried after the kill (async shutdown and drop thread).
@@ -186,9 +275,9 @@ fn remove_profile_dir_once(dir: &Path) -> bool {
 }
 
 /// Retries removing `dir` until it is gone or the budget ends (blocking; a thread of its own).
-fn remove_profile_dir_blocking(dir: &Path) {
+fn remove_profile_dir_blocking(folder: &HostFolder) {
     let removal_by = std::time::Instant::now() + PROFILE_REMOVAL_BUDGET;
-    while !remove_profile_dir_once(dir) {
+    while !remove_profile_dir_once(folder.path()) {
         if std::time::Instant::now() >= removal_by {
             // The folder holds browsing data: say it stayed (never where, the path names the user).
             tracing::warn!("direct CDP: a browser profile folder could not be removed");
@@ -206,22 +295,11 @@ impl std::fmt::Debug for BrowserProcess {
     }
 }
 
-fn new_profile_dir() -> std::io::Result<PathBuf> {
-    use rand::RngCore;
-    let dir = std::env::temp_dir().join(format!("goat2-cdp-{:016x}", rand::rng().next_u64()));
-    // Only Unix narrows the mode; elsewhere the builder is used as made.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    Ok(dir)
-}
-
 impl BrowserProcess {
+    fn profile_path(&self) -> &Path {
+        (self.profile_dir.as_ref()).map_or(Path::new(""), HostFolder::path)
+    }
+
     /// Starts the browser and opens its DevTools connection before `deadline`.
     #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) async fn launch(
@@ -237,23 +315,22 @@ impl BrowserProcess {
         deadline: Instant,
         ws_guard: WsInstanceGuard,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
-        let profile_dir = new_profile_dir().map_err(|_| LaunchError::Spawn)?;
-        let profile_lock = match ProfileLock::acquire(&profile_dir, Duration::from_secs(60)) {
+        let profile_dir = HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?;
+        let profile_lock = match ProfileLock::acquire(profile_dir.path(), Duration::from_secs(60)) {
             Ok(lock) => lock,
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&profile_dir);
-                return Err(LaunchError::Spawn);
-            }
+            Err(_) => return Err(LaunchError::Spawn),
         };
-        let mut command = Command::new(&spec.executable);
-        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+        let mut command = browser_command(spec);
         command
-            .args(launch_args(spec, &profile_dir))
+            .args(launch_args(spec, profile_dir.path()))
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if spec.by_pipe {
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        }
         for key in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
@@ -266,10 +343,7 @@ impl BrowserProcess {
         });
         let (child, tree) = match spawned {
             Ok(spawned) => spawned,
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&profile_dir);
-                return Err(LaunchError::Spawn);
-            }
+            Err(_) => return Err(LaunchError::Spawn),
         };
         let mut process = Self {
             pid: child.id(),
@@ -277,10 +351,39 @@ impl BrowserProcess {
             tree,
             reaped: false,
             profile_lock: Some(profile_lock),
-            profile_dir,
+            profile_dir: Some(profile_dir),
         };
+        #[cfg(unix)]
+        if !spec.by_pipe {
+            goat2_engine_api::vault_fence::on_install(end_browsers_with_a_port);
+            with_a_port().extend(process.pid.and_then(|pid| i32::try_from(pid).ok()));
+            // The fence went on meanwhile, perhaps before this one was on the list.
+            if wants_pipe() {
+                return Err(LaunchError::Spawn);
+            }
+        }
         let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
         let mut lines = BufReader::new(stderr).lines();
+        #[cfg(unix)]
+        if spec.by_pipe {
+            let (Some(to), Some(from)) = (process.child.stdin.take(), process.child.stdout.take())
+            else {
+                return Err(LaunchError::Spawn);
+            };
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            let (connection, events) = CdpConnection::over_pipe_guarded(from, to, ws_guard);
+            let version =
+                connection.call(None, "Browser.getVersion", serde_json::json!({}), deadline);
+            return match version.await {
+                Ok(_) => {
+                    process.touch_profile_heartbeat();
+                    Ok((process, connection, events))
+                }
+                Err(CdpError::Timeout) => Err(LaunchError::Timeout),
+                Err(CdpError::Closed) => Err(LaunchError::Exited),
+                Err(error) => Err(error.into()),
+            };
+        }
         let found = tokio::time::timeout_at(deadline, async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(url) = parse_devtools_ws_url(&line) {
@@ -295,7 +398,7 @@ impl BrowserProcess {
             Ok(Some(url)) => (url, deadline),
             Ok(None) => {
                 if let Some(active_url) =
-                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
                         .await
                 {
                     (
@@ -308,7 +411,7 @@ impl BrowserProcess {
             }
             Err(_) => {
                 if let Some(active_url) =
-                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
                         .await
                 {
                     (
@@ -356,6 +459,9 @@ impl BrowserProcess {
             }
         }
         self.tree.kill(&mut self.child);
+        // Before it can be reaped.
+        #[cfg(unix)]
+        with_a_port().retain(|group| u32::try_from(*group).ok() != self.pid);
         if let Ok(Some(_)) = self.child.try_wait() {
             self.reaped = true;
         }
@@ -374,8 +480,9 @@ impl BrowserProcess {
         // Release lockfile before profile directory removal.
         drop(self.profile_lock.take());
         // Taken, so the drop that follows has nothing left to remove.
-        let dir = std::mem::take(&mut self.profile_dir);
-        let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&dir)).await;
+        if let Some(folder) = self.profile_dir.take() {
+            let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&folder)).await;
+        }
     }
 }
 
@@ -383,18 +490,14 @@ impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
         drop(self.profile_lock.take());
-        if self.profile_dir.as_os_str().is_empty() {
+        let Some(folder) = self.profile_dir.take() else {
             return;
-        }
-        // Off the async runtime: Windows keeps the files locked until the killed tree has exited.
-        let dir = std::mem::take(&mut self.profile_dir);
-        let fallback = dir.clone();
-        let spawned = std::thread::Builder::new()
+        };
+        // Off the async runtime: Windows keeps the files locked until the killed tree has exited. Without a thread the folder
+        // itself tries once.
+        let _ = std::thread::Builder::new()
             .name("goat2-cdp-profile-removal".to_owned())
-            .spawn(move || remove_profile_dir_blocking(&dir));
-        if spawned.is_err() && !remove_profile_dir_once(&fallback) {
-            tracing::warn!("direct CDP: a browser profile folder could not be removed");
-        }
+            .spawn(move || remove_profile_dir_blocking(&folder));
     }
 }
 

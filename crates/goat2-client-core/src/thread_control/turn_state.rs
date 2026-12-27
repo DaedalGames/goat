@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/followUpMode.ts
 //! Controls of the running turn: Stop and Force stop, steering, the mode a follow-up is sent with
 //! and the "Starting Codex" label. One rule for the iOS and Android apps, matching
 //! apps/web/src/threads/thread-mode/useThreadRunControls.ts,
@@ -329,6 +330,7 @@ pub fn provider_starting_label(driver: Option<&str>, display_name: Option<&str>)
         "fx" => Some("fx"),
         "muse" => Some("Muse Code"),
         "pi" => Some("Pi"),
+        "omo" => Some("OmO"),
         "opencode" => Some("OpenCode"),
         "acpRegistry" => display_name.and_then(trim_non_empty),
         _ => None,

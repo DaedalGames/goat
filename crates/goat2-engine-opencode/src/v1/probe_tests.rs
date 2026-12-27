@@ -27,11 +27,89 @@ async fn external_inventory_maps_models_and_catalog() {
         goat2_contracts::ServerProviderState::Ready
     );
     assert_eq!(result.probe.models[0].slug, "openai/x");
+    assert_eq!(
+        result.probe.auth.uses_gemini_api, None,
+        "a model without its API package"
+    );
     assert!(result.probe.models[0].capabilities.is_some());
     assert!(
         matches!(result.catalog, ProbeCatalogUpdate::Listed(ref catalog) if catalog.skills.len() == 1 && catalog.slash_commands.len() == 2)
     );
     assert_eq!(result.usage, UsageReport::Unchanged);
+    assert_eq!(result.probe.message, None);
+}
+
+/// A server without a provider is installed and answers, so the person has to be told what is missing.
+#[tokio::test]
+async fn an_inventory_without_a_usable_provider_says_to_connect_one() {
+    let model = json!({"x": {"id": "x", "name": "X"}});
+    for inventory in [
+        json!({"all": [{"id": "openai", "models": model}], "connected": []}),
+        json!({"all": [{"id": "openai", "models": {}}], "connected": ["openai"]}),
+        json!({"all": []}),
+    ] {
+        let app = Router::new()
+            .route(
+                "/global/health",
+                get(|| async { Json(json!({"healthy": true, "version": "1.19.6"})) }),
+            )
+            .route("/provider", get(|| async { Json(inventory) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let params = ProbeParams {
+            instance_id: "opencode".into(),
+            cwd: None,
+            launch: None,
+            external: Some(crate::seam::ExternalServer {
+                url,
+                password: String::new(),
+            }),
+        };
+        let probe = probe(params).await.unwrap().probe;
+        assert_eq!(probe.status, goat2_contracts::ServerProviderState::Warning);
+        assert_eq!(probe.message.as_deref(), Some(CONNECT_PROVIDER_EXTERNAL));
+    }
+    assert!(CONNECT_PROVIDER.contains("opencode auth login"));
+    assert!(CONNECT_PROVIDER_EXTERNAL.contains("opencode auth login"));
+}
+
+#[test]
+fn a_gemini_api_is_found_in_connected_providers_only() {
+    let provider = |id: &str, npm: &str| json!({"id":id,"models":{"m":{"id":"m","name":"M","api":{"id":"m","npm":npm,"url":""}}}});
+    let all = json!([
+        provider("openai", "@ai-sdk/openai"),
+        provider("work", "@ai-sdk/google")
+    ]);
+    for (connected, expected) in [
+        (json!(["openai"]), Some(false)),
+        (json!(["openai", "work"]), Some(true)),
+        (json!(["openai", "missing"]), None),
+        (json!(["work", "missing"]), Some(true)),
+        (json!([]), None),
+    ] {
+        assert_eq!(
+            uses_gemini_api(&json!({"all": all, "connected": connected})),
+            expected,
+            "{connected}"
+        );
+    }
+    assert_eq!(uses_gemini_api(&json!({"all": all})), None);
+}
+
+#[test]
+fn a_gemini_key_from_a_config_file_is_not_the_stored_one() {
+    let stored = |source: &str, options: Value, connected: Value| {
+        let model = json!({"id":"m","name":"M","api":{"id":"m","npm":"@ai-sdk/google","url":""}});
+        uses_stored_gemini_key(&json!({"connected": connected, "all": [
+            {"id":"google","source":source,"options":options,"models":{"m":model}}
+        ]}))
+    };
+    assert!(stored("api", json!({}), json!(["google"])));
+    assert!(stored("env", json!({}), json!(["google"])));
+    assert!(!stored("config", json!({}), json!(["google"])));
+    assert!(!stored("api", json!({"apiKey": "k"}), json!(["google"])));
+    assert!(!stored("api", json!({}), json!(["google", "missing"])));
 }
 
 #[test]

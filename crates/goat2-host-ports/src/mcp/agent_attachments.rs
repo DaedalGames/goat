@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{ChatAttachment, ThreadId};
+use goat2_host_kit::fenced_files::FencedCaller;
 use tokio::io::AsyncReadExt;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -127,14 +128,26 @@ pub fn hold_roots(host: &impl AttachmentHost, candidates: &[RootCandidate]) -> R
         .flat_map(|p| [real(&p), Some(p)])
         .flatten()
         .collect();
-    let is_raw_tmp = |p: &Path| temp_roots.iter().any(|root| root == p);
     let policy = BoundaryPolicy {
         home: home_real.as_deref(),
         data_dirs: &data_dirs,
         managed_worktrees: &worktrees,
-        is_raw_tmp: &is_raw_tmp,
+        temp_roots: &temp_roots,
     };
     Roots::hold(candidates, &policy)
+}
+
+/// [hold_roots] for a sender that may run behind the Vault fence.
+fn hold_roots_for(
+    host: &impl AttachmentHost,
+    candidates: &[RootCandidate],
+    fenced: Option<&FencedCaller>,
+) -> Result<Roots, AdmitError> {
+    let roots = hold_roots(host, candidates);
+    Ok(match fenced {
+        None => roots,
+        Some(caller) => roots.behind_fence(&caller.files().map_err(AdmitError::Fence)?),
+    })
 }
 
 /// The refusal for a path that cannot be sent.
@@ -145,9 +158,11 @@ pub fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
         | AdmitError::Empty
         | AdmitError::TooLarge { .. } => ErrorCode::InvalidRequest,
         AdmitError::NotFound => ErrorCode::NotFound,
-        AdmitError::Outside | AdmitError::Symlink | AdmitError::Secret | AdmitError::HostFile => {
-            ErrorCode::PermissionDenied
-        }
+        AdmitError::Outside
+        | AdmitError::Symlink
+        | AdmitError::Secret
+        | AdmitError::HostFile
+        | AdmitError::Fence(_) => ErrorCode::PermissionDenied,
         AdmitError::Unreadable => ErrorCode::FailedPrecondition,
     };
     refusal(
@@ -184,11 +199,13 @@ pub async fn admit_for_caller(
             false,
         ));
     }
+    let fenced = FencedCaller::of(caller.thread_id.as_str());
     let candidates = thread_root_candidates(host, &caller.thread_id).await;
     let owned = host.clone();
     let paths = paths.to_vec();
     tokio::task::spawn_blocking(move || {
-        let roots = hold_roots(&owned, &candidates);
+        let roots = hold_roots_for(&owned, &candidates, fenced.as_ref());
+        let roots = roots.map_err(|e| admit_refusal(&paths[0], e))?;
         paths
             .iter()
             .map(|raw| admit(raw, &roots, None).map_err(|e| admit_refusal(raw, e)))
@@ -213,12 +230,67 @@ pub async fn admit_in_thread(
     raw: &str,
     max_bytes: u64,
 ) -> Result<AdmittedFile, SurfaceResult> {
+    let fenced = FencedCaller::of(thread.as_str());
     let candidates = thread_root_candidates(host, thread).await;
     let owned = host.clone();
     let raw = raw.to_owned();
     tokio::task::spawn_blocking(move || {
-        let roots = hold_roots(&owned, &candidates);
-        admit(&raw, &roots, Some(max_bytes)).map_err(|e| admit_refusal(&raw, e))
+        hold_roots_for(&owned, &candidates, fenced.as_ref())
+            .and_then(|roots| admit(&raw, &roots, Some(max_bytes)))
+            .map_err(|e| admit_refusal(&raw, e))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(refusal(
+            ErrorCode::Internal,
+            "internal",
+            "the file could not be checked",
+            true,
+        ))
+    })
+}
+
+/// Admits and reads one UTF-8 text file (at most `ARTIFACT_MAX_TEXT_BYTES`) from `thread`'s
+/// workspace, thread folder or scratch folder. Shared by `artifact.create(path)`,
+/// `artifact.update(path)`, and `artifact.promote` so all three enforce identical fail-closed
+/// boundary, symlink, secret-path, size, digest and UTF-8 checks.
+pub async fn read_admitted_artifact_file<H: AttachmentHost + 'static>(
+    host: &H,
+    thread: &ThreadId,
+    raw: &str,
+    enforce_fence: bool,
+) -> Result<(String, String), SurfaceResult> {
+    use std::io::Read as _;
+
+    use goat2_contracts::ARTIFACT_MAX_TEXT_BYTES;
+    use sha2::{Digest as _, Sha256};
+
+    use crate::mcp::artifact_answers::{hex, invalid, unreadable};
+
+    let fenced = enforce_fence
+        .then(|| FencedCaller::of(thread.as_str()))
+        .flatten();
+    let candidates = thread_root_candidates(host, thread).await;
+    let owned = host.clone();
+    let raw = raw.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let roots = hold_roots_for(&owned, &candidates, fenced.as_ref())
+            .map_err(|e| admit_refusal(&raw, e))?;
+        let mut admitted = admit(&raw, &roots, Some(ARTIFACT_MAX_TEXT_BYTES))
+            .map_err(|e| admit_refusal(&raw, e))?;
+        let mut bytes = Vec::with_capacity(admitted.size_bytes as usize);
+        (&mut admitted.file)
+            .take(ARTIFACT_MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unreadable())?;
+        if bytes.len() as u64 != admitted.size_bytes
+            || hex(&Sha256::digest(&bytes)) != admitted.sha256
+        {
+            return Err(unreadable());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| invalid("the file is not UTF-8 text; only text files become artifacts"))?;
+        Ok((admitted.name, text))
     })
     .await
     .unwrap_or_else(|_| {

@@ -133,7 +133,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     if let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) {
                         settings.enableCua = enabled
                     }
-                    readiness = Self.parseReadiness(perms)
+                    readiness = SettingsComputerUseReadinessInfo(permissions: perms)
                 }
 
                 // Only fall back to `rescan_global_skills` when `HostSettings` did not hydrate and the
@@ -183,13 +183,13 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         // Fail closed on transport/cutover errors and only send canonical GOAT 2 `update_settings` keys.
         guard !ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2).isEmpty else {
             throw GoatCoreError.rpcFailure(
-                message: "This host setting is only supported on GOAT desktop or web."
+                message: GoatL10n.sourceText("This host setting is only supported on GOAT desktop or web.")
             )
         }
         let live = try await mobileLiveClient(client)
         guard live.frames.botSettings.snapshot(for: environmentID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(
-                message: "This phone does not have permission to change settings on this computer."
+                message: GoatL10n.sourceText("This phone does not have permission to change settings on this computer.")
             )
         }
         // Fail closed if writing full-replacement `blockedBrowserHosts` without prior HostSettings
@@ -204,14 +204,14 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 timeout: liveReadTimeout
             ) else {
                 throw GoatCoreError.rpcFailure(
-                    message: "Could not load current host settings before updating blocked browser hosts. Try again."
+                    message: GoatL10n.sourceText("Could not load current host settings before updating blocked browser hosts. Try again.")
                 )
             }
             cache.set(liveSnap.settings, for: environmentID, hydrated: true)
             if !liveSnap.settings.blockedBrowserHosts.isEmpty
                 || liveSnap.settings.blockedBrowserHosts != unhydratedBaseline {
                 throw GoatCoreError.rpcFailure(
-                    message: "Loaded existing blocked browser hosts from this computer. Refresh and try again."
+                    message: GoatL10n.sourceText("Loaded existing blocked browser hosts from this computer. Refresh and try again.")
                 )
             }
         }
@@ -238,7 +238,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
     public func removeComputerUseAllowedApp(environmentID: String, app: String) async throws -> [String] {
         let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "App name cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("App name cannot be empty."))
         }
         if isPreviewClient {
             var next = cache.get(environmentID) ?? ServerControlsSettings()
@@ -250,7 +250,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         // `crates/goat2-host-ws/src/ws/phone_policy.rs` enforces `RevokeComputerUseApp` as `LocalUiOnly`
         // on paired phone sockets; refuse honestly instead of spamming RPCs or faking local removal.
         throw GoatCoreError.rpcFailure(
-            message: "Removing always-allowed Computer Use apps is only available from GOAT on desktop."
+            message: GoatL10n.sourceText("Removing always-allowed Computer Use apps is only available from GOAT on desktop.")
         )
     }
 
@@ -260,7 +260,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             return ComputerUseControlSnapshot(emergencyStopped: false)
         }
         guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Computer Use control is unavailable on this client.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Computer Use control is unavailable on this client."))
         }
         let snap = try await sec.resumeComputerUse(environmentID: environmentID)
         cache.setEmergencyStopped(snap.stopped, for: environmentID)
@@ -272,7 +272,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
 
     public func checkFleetUpdates(environmentID: String) async throws -> FleetUpdateCheckSnapshot {
         guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Fleet update check is unavailable on this client.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Fleet update check is unavailable on this client."))
         }
         return try await sec.fleetUpdateCheck(
             environmentID: environmentID,
@@ -280,49 +280,5 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             force: true,
             hosts: ["local"]
         )
-    }
-
-    private static func parseReadiness(_ perms: [String: Any]) -> SettingsComputerUseReadinessInfo {
-        let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) ?? true
-        let state = (perms["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let screenRecording = (perms["screenRecording"] as? String)
-            ?? (perms["screenRecordingGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let accessibility = (perms["accessibility"] as? String)
-            ?? (perms["accessibilityGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let driverState = (perms["driverState"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var steps: [String] = []
-        if let next = (perms["nextStep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty {
-            steps.append(next)
-        }
-        if let screenRecording, screenRecording.lowercased() != "granted" {
-            steps.append("Screen Recording: \(screenRecording)")
-        }
-        if let accessibility, accessibility.lowercased() != "granted" {
-            steps.append("Accessibility: \(accessibility)")
-        }
-        if driverState == "not_installed" {
-            steps.append("Install the Computer Use driver on GOAT desktop.")
-        } else if driverState == "missing" {
-            steps.append("Computer Use driver is unavailable on this computer.")
-        }
-        let summary: String
-        if !enabled {
-            summary = "Computer Use is turned off on this computer."
-        } else if state != nil && state != "ready" {
-            switch state {
-            case "driver_unavailable": summary = "Computer Use driver is unavailable on this computer."
-            case "helper_unreachable": summary = "Computer Use helper is unreachable on this computer."
-            case "identity_unverified": summary = "Computer Use helper signing identity could not be verified."
-            case "permission_missing": summary = "Computer Use needs permissions on this computer."
-            default: summary = "Computer Use is not ready on this computer."
-            }
-        } else if driverState == "missing" || driverState == "not_installed" {
-            summary = "Computer Use driver is not ready on this computer."
-        } else if steps.isEmpty {
-            summary = "Computer Use is ready on this computer."
-        } else {
-            summary = "Computer Use needs permissions on this computer."
-        }
-        return SettingsComputerUseReadinessInfo(summary: summary, steps: steps)
     }
 }

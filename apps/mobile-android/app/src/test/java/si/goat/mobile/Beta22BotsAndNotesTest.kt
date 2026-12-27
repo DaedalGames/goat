@@ -63,6 +63,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotChatRow
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
@@ -98,6 +99,7 @@ import si.goat.mobile.features.notes.NotesOutboxRegistry
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.ThreadCardStateStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -425,7 +427,7 @@ class Beta22BotsAndNotesTest {
         show {
             GoatBotTranscript(
                 transcript = transcript.collectAsState().value, streamingFlow = stream, botName = "GOAT Bot", focusedEntryId = null,
-                onLoadOlderHistory = {}, loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> },
+                onLoadOlderHistory = {}, loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onAnswerForm = { _, _ -> },
                 onRespond = { _, _ -> }, onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {},
                 onRecordVisit = {}, stepsOpenState = steps, conversationKey = "c",
             )
@@ -668,6 +670,19 @@ class Beta22BotsAndNotesTest {
         assertTrue("The first message steers: ${bridge.sentRpcs.map { it.method }}", bridge.sentRpcs.any { "inp-1" in it.paramsJson })
     }
 
+    @Test
+    fun ts04_theBotRowOffersSteerOnlyWhenTheTurnTakesIt() {
+        lines.put(line(2, "run.started").put("runId", "run-1"))
+        lines.put(line(3, "input.accepted").put("inputId", "inp-1").put("text", "Later please").put("mode", "followup"))
+        openChat()
+        assertTrue("Steer, Later please" in texts())
+        ThreadCardStateStore.recordCard("env-1::thr-bot", JSONObject().put("id", "thr-bot").put("canPromoteToSteer", false))
+        idle(20)
+        assertTrue("The queue still shows: ${texts()}", shows("Messages waiting for this turn: 1"))
+        assertFalse("Steer, Later please" in texts())
+        ThreadCardStateStore.remove("env-1::thr-bot")
+    }
+
     private fun disconnect() {
         bridge.emitChange(
             NativeClientChange(
@@ -690,7 +705,8 @@ class Beta22BotsAndNotesTest {
         assertEquals("", viewModel.uiState.value.composerText)
         val row = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.User>().single()
         assertEquals(GoatBotDelivery.QUEUED, row.delivery)
-        assertTrue(shows("Unsent messages: 1"))
+        assertTrue("Its row says that it waits", viewModel.uiState.value.rows.filterIsInstance<GoatBotChatRow.Item>().single().showReceipt)
+        assertFalse("Nothing says it a second time", shows("Unsent messages"))
         // The app dies. Only the native outbox is left, and the next process reads it.
         controller!!.pause().stop().destroy()
         controller = null
@@ -834,7 +850,7 @@ class Beta22BotsAndNotesTest {
         fun row(id: String, delivery: GoatBotDelivery, files: List<GoatBotUserAttachment> = emptyList()) =
             GoatBotEntry.User(id, "Hi", 1L, delivery, attachments = files).canReturnToComposer
         assertTrue(row("outbox-1", GoatBotDelivery.QUEUED) && row("m1", GoatBotDelivery.FAILED))
-        assertFalse("The phone does not know the files of a message the host holds", row("inp-1", GoatBotDelivery.QUEUED))
+        assertTrue("The host changes the text of a message it holds and keeps its files", row("inp-1", GoatBotDelivery.QUEUED, listOf(file)))
         assertFalse(row("outbox-1", GoatBotDelivery.QUEUED, listOf(file)) || row("m1", GoatBotDelivery.FAILED, listOf(file)))
     }
 

@@ -76,7 +76,9 @@ import si.goat.mobile.features.threads.detail.ThreadWorktreeProblem
 import si.goat.mobile.features.threads.detail.grantedApps
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.features.threads.detail.mergeLiveComposerSuggestions
-import si.goat.mobile.features.threads.detail.shouldRecoverFeedScrollAnchor
+import si.goat.mobile.features.threads.detail.FeedPlace
+import si.goat.mobile.features.threads.detail.FeedRowOnScreen
+import si.goat.mobile.features.threads.detail.feedPlaceAfter
 import si.goat.mobile.features.threads.detail.steerIntentBadge
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withStartingRow
@@ -324,12 +326,10 @@ class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun a09_severalRowsAtOnceKeepTheBottomInView() {
-        fun recovers(index: Int, before: Int, after: Int) = shouldRecoverFeedScrollAnchor(
-            previousRowCount = before, currentRowCount = after, firstVisibleItemIndex = index, totalItemsCount = after,
-            visibleItemsCount = 5, isScrollInProgress = false, wasPinnedToBottom = true, previousBottomKey = "a", currentBottomKey = "b",
-        )
-        assertTrue(recovers(index = 3, before = 10, after = 13))
-        assertFalse("Someone reading above stays there", recovers(index = 8, before = 10, after = 13))
+        val before = (10 downTo 1).map { "m$it" }
+        val after = listOf("n3", "n2", "n1") + before
+        assertEquals(FeedPlace.End, feedPlaceAfter(before, after, FeedPlace.End, listOf(FeedRowOnScreen("m10", 0, 0))))
+        assertEquals("Someone reading above stays there", FeedPlace(11, 0), feedPlaceAfter(before, after, FeedPlace(8, 0), listOf(FeedRowOnScreen("m2", 8, 0))))
     }
 
     // ---- Agents, composer ----
@@ -414,19 +414,19 @@ class Beta22ThreadSteerSyncBranchesTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun b11_endingComputerUseAsksFirstAndUsesTheCallAPhoneMayMake() {
+    fun b11_emergencyStopOnTheStatusPillIsOneTapAndUsesTheCallAPhoneMayMake() {
         assertEquals(listOf("Safari"), grantedApps(JSONObject("""{"computerUseApps":{"threadId":"t","apps":[{"app":"Safari"}]}}""")))
         val client = HostClient(thread = snapshot(streaming = true), answer = { method ->
             if (method == "list_computer_use_apps") """{"computerUseApps":{"threadId":"t","apps":[{"app":"Safari"}]}}""" else null
         })
         mounted(client) {
-            click("End computer use")
-            assertTrue("The first tap only asks", client.calls.none { it.first == "stop_computer_use" })
-            click("End computer use")
+            // Owner 2026-12-26: one tap, as on iOS. The pill and its sheet say it stops computer use on the whole computer.
+            click("Emergency stop")
             val (_, params) = client.calls.single { it.first == "stop_computer_use" }
             assertFalse("The host refuses unknown fields", params.has("threadId"))
             assertTrue("The host refuses this one from a phone", client.calls.none { it.first == "revoke_computer_use_app" })
-            assertNull(find("End computer use"))
+            assertNull(find("Emergency stop"))
+            assertNotNull("The pill says it stopped", findContaining("Computer use stopped"))
         }
     }
 

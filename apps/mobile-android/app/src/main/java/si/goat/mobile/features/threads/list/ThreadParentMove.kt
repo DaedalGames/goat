@@ -11,6 +11,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val MAX_PARENT_DEPTH = 256
 
@@ -33,7 +34,7 @@ internal fun threadsHiddenUnderBots(
     threads = threads,
     metaMap = metadataByThreadId,
     knownBotSessions = ThreadsBotVisibility.knownBotSessionKeys(bots),
-    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, null, emptyMap()),
+    folded = ThreadsBotVisibility.collectRunningBotCodingThreads(threads, metadataByThreadId, null, emptyMap()),
     showBotThreads = showBotThreads,
 )
 
@@ -89,14 +90,24 @@ internal suspend fun setThreadParentOnHost(
     thread: ThreadSummary,
     parentThreadId: String?,
     access: ThreadHostAccessSnapshot,
+): CoreActionResult = sendToOwningMachine(
+    rpc, thread, "set_thread_parent",
+    JSONObject().put("threadId", rawThreadIdOf(thread.id)).put("parentThreadId", parentThreadId?.let(::rawThreadIdOf) ?: JSONObject.NULL),
+    access,
+)
+
+/** Sends a command about [thread] to its computer, directly or through the paired hosts that relay it. */
+internal suspend fun sendToOwningMachine(
+    rpc: LiveViewHostRpc,
+    thread: ThreadSummary,
+    method: String,
+    params: JSONObject,
+    access: ThreadHostAccessSnapshot,
 ): CoreActionResult {
-    val params = JSONObject()
-        .put("threadId", rawThreadIdOf(thread.id))
-        .put("parentThreadId", parentThreadId?.let(::rawThreadIdOf) ?: JSONObject.NULL)
     val routes = access.routesTo(thread.environmentId)
     var result: CoreActionResult? = null
     if (routes.isEmpty() || thread.environmentId in access.byEnvironment) {
-        result = rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, "set_thread_parent", params)
+        result = rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, method, params)
     }
     // One connection to the machine may be down while another paired host still reaches it.
     for (route in routes) {
@@ -104,7 +115,7 @@ internal suspend fun setThreadParentOnHost(
         val machine = JSONObject()
             .put("nodeId", route.machineNodeId)
             .put("name", route.machineName ?: route.machineNodeId)
-        result = rpc.sendThreadCommand(route.transportEnvironmentId, "set_thread_parent", JSONObject(params.toString()).put("machine", machine))
+        result = rpc.sendThreadCommand(route.transportEnvironmentId, method, JSONObject(params.toString()).put("machine", machine))
     }
     return checkNotNull(result)
 }
@@ -130,6 +141,7 @@ internal fun ThreadParentPicker(
     onDismiss: () -> Unit,
     onPick: (source: ThreadListV2Entry.ThreadRow, parentThreadId: String) -> Unit,
 ) {
+    val tr = appCopy()
     if (source == null) return
     val options = remember(source.thread, threads, metadataByThreadId, showBotThreads) {
         ThreadParentRules(threads, metadataByThreadId, bots(), showBotThreads).candidatesFor(source.thread)
@@ -137,10 +149,10 @@ internal fun ThreadParentPicker(
     }
     val ko = rememberGroupsKorean()
     ThreadPickerDialog(
-        title = if (ko) "다른 스레드 아래로 이동" else "Move under thread",
+        title = if (ko) "다른 스레드 아래로 이동" else tr("Move under thread"),
         detail = source.thread.title,
         options = options,
-        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else "No threads it can move under.",
+        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else tr("No threads it can move under."),
         onDismiss = onDismiss,
         onPick = { onPick(source, it) },
     )

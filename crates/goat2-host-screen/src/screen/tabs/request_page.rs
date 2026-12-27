@@ -18,85 +18,20 @@ pub(super) fn page_request(
 ) -> Result<ScreenTabRequest, (Value, bool)> {
     Ok(match method {
         TabMethod::Screenshot => {
-            let region = match args.get("region") {
-                None => None,
-                Some(v) => {
-                    let Some(obj) = v.as_object() else {
-                        return Err((
-                            invalid_arg(
-                                "region must be an object with x, y, width, and height; nothing was sent.",
-                                "Pass region: { x, y, width, height } with positive width and height.",
-                            ),
-                            false,
-                        ));
-                    };
-                    let (Ok(Some(x)), Ok(Some(y)), Ok(Some(width)), Ok(Some(height))) = (
-                        parse_u32_opt(obj.get("x")),
-                        parse_u32_opt(obj.get("y")),
-                        parse_u32_opt(obj.get("width")),
-                        parse_u32_opt(obj.get("height")),
-                    ) else {
-                        return Err((
-                            invalid_arg(
-                                "region requires non-negative integer x, y and positive integer width, height; nothing was sent.",
-                                "Pass region: { x, y, width, height } with x >= 0, y >= 0, width > 0, and height > 0.",
-                            ),
-                            false,
-                        ));
-                    };
-                    if width == 0 || height == 0 {
-                        return Err((
-                            invalid_arg(
-                                "region width and height must be positive; nothing was sent.",
-                                "Pass region: { x, y, width, height } with width > 0 and height > 0.",
-                            ),
-                            false,
-                        ));
-                    }
-                    Some(ScreenTabScreenshotRegion {
-                        x,
-                        y,
-                        width,
-                        height,
-                    })
-                }
-            };
-            let format = match args.get("format") {
-                None => None,
-                Some(v) => match v.as_str() {
-                    Some("png") => Some(ScreenTabImageFormat::Png),
-                    Some("jpeg") => Some(ScreenTabImageFormat::Jpeg),
-                    _ => {
-                        return Err((
-                            invalid_arg(
-                                "format must be \"png\" or \"jpeg\"; nothing was sent.",
-                                "Omit format or pass \"png\" or \"jpeg\".",
-                            ),
-                            false,
-                        ));
-                    }
-                },
-            };
-            let quality = match args.get("quality") {
-                None => None,
-                Some(v) => match v.as_u64().filter(|n| (1..=100).contains(n)) {
-                    Some(q) => Some(q as u8),
-                    None => {
-                        return Err((
-                            invalid_arg(
-                                "quality must be an integer from 1 to 100; nothing was sent.",
-                                "Pass quality between 1 and 100.",
-                            ),
-                            false,
-                        ));
-                    }
-                },
-            };
+            let shot = parse_shot(args).map_err(|refusal| (refusal, false))?;
             ScreenTabRequest::Screenshot {
                 tab_ref: tab_ref.clone(),
-                region,
-                format,
-                quality,
+                region: shot.region,
+                full_page: args.get("fullPage").and_then(Value::as_bool),
+                native_pixels: (args.get("path").is_some()
+                    || shot.detail == crate::screen::image_ingest::ImageDetail::High)
+                    .then_some(true),
+                format: if args.get("path").is_some() {
+                    Some(goat2_contracts::screen_relay::ScreenTabImageFormat::Png)
+                } else {
+                    shot.format
+                },
+                quality: shot.quality,
             }
         }
         TabMethod::Claim => ScreenTabRequest::Claim {
@@ -410,15 +345,7 @@ pub(super) fn page_request(
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {
-            Ok(request) => {
-                match &request {
-                    ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
-                        note_reset(tabs, tab_ref)
-                    }
-                    _ => note_emulated(tabs, tab_ref),
-                }
-                request
-            }
+            Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
         TabMethod::ClearStorage => match clear_storage_request(args, tab_ref) {
@@ -438,6 +365,10 @@ pub(super) fn page_request(
             Err(refusal) => return Err((refusal, false)),
         },
         TabMethod::WaitForFunction => match wait_for_function_request(args, tab_ref) {
+            Ok(request) => request,
+            Err(refusal) => return Err((refusal, false)),
+        },
+        TabMethod::DomSettle => match dom_settle_request(args, tab_ref) {
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
@@ -565,6 +496,21 @@ pub(super) fn page_request(
                     ctx.upload_roots,
                 ) {
                     Ok(staged) => staged,
+                    Err(_)
+                        if super::super::upload_guard::is_outside_upload_folders(
+                            raw_path,
+                            ctx.upload_roots,
+                        ) =>
+                    {
+                        return Err((
+                            refused(
+                                "upload_path_not_allowed",
+                                "This file is outside the folders this thread may upload from: its project folder, its scratch folder and its agent download folder. The home folder itself and personal folders such as Downloads, Desktop and Documents never count as a project folder, even when the thread was opened there. Nothing was sent.",
+                                "If the file is in one of these folders and its path goes through a link (such as /tmp on macOS), pass its real path. Otherwise ask the person to open the thread on the project folder that holds the file, or to upload the file themselves.",
+                            ),
+                            false,
+                        ));
+                    }
                     Err(_) => {
                         return Err((
                             invalid_arg(

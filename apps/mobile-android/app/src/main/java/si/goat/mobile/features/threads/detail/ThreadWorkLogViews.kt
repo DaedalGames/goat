@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -56,6 +60,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -134,12 +139,13 @@ internal fun ThreadRunFoldRow(
     onRevert: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = ThreadWorkLogMetrics.TurnFoldHeight)
             .workLogPressable(onTap = onToggle, onLongPress = null)
-            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+            .semantics { stateDescription = copy(if (expanded) "Expanded" else "Collapsed") },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -149,7 +155,7 @@ internal fun ThreadRunFoldRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = label,
+                text = copy(label),
                 style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -161,7 +167,7 @@ internal fun ThreadRunFoldRow(
         if (lineCounts != null) ThreadLineCounts(lineCounts)
         if (onRevert != null) {
             Text(
-                text = "Revert",
+                text = copy("Revert"),
                 style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
                 color = colors.foregroundMuted,
                 modifier = Modifier
@@ -206,7 +212,7 @@ internal fun ThreadWorkingRow(
         "Working for " + formatThreadWorkDuration((now - startedAt).coerceAtLeast(0).toDouble())
     }
     Text(
-        text = text,
+        text = threadCopy()(text),
         style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
         color = colors.foregroundMuted,
         maxLines = 1,
@@ -218,10 +224,11 @@ internal fun ThreadWorkingRow(
 @Composable
 internal fun ThreadLineCounts(counts: ThreadFeedLineCounts) {
     val colors = GoatTheme.colors
+    val spoken = threadCopy()("${counts.additions} lines added, ${counts.deletions} removed")
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.semantics {
-            contentDescription = "${counts.additions} lines added, ${counts.deletions} removed"
+            contentDescription = spoken
         },
     ) {
         val style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium)
@@ -303,15 +310,16 @@ private fun Modifier.shimmerDrawPhase(shiftState: State<Float>): Modifier =
 @Composable
 internal fun ThreadThinkingRow(label: String) {
     val colors = GoatTheme.colors
+    val shown = threadCopy()(label)
     ThreadWorkLabelLine(
         glyph = ThreadWorkGlyph.THOUGHT,
         glyphColor = colors.foregroundTertiary,
-        label = label,
+        label = shown,
         labelColor = colors.foregroundMuted,
         live = true,
         modifier = Modifier
             .heightIn(min = ThreadWorkLogMetrics.RowMinHeight)
-            .semantics { contentDescription = label },
+            .semantics { contentDescription = shown },
     )
 }
 
@@ -319,7 +327,7 @@ internal fun ThreadThinkingRow(label: String) {
 @Composable
 internal fun ThreadCopiedNote() {
     Text(
-        text = "Copied",
+        text = threadCopy()("Copied"),
         style = ThreadWorkLogMetrics.NoteStyle.copy(fontWeight = FontWeight.Medium),
         color = GoatTheme.colors.statusOnline,
         modifier = Modifier.padding(end = 4.dp),
@@ -331,7 +339,7 @@ internal fun ThreadCopiedNote() {
  * escape sequences and scrolls in its own capped area, following new lines while the command is [running].
  */
 @Composable
-internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?, commandOutput: String? = null, running: Boolean = false) {
+internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: String?, commandOutput: String? = null, running: Boolean = false, exitCode: Int? = null, isProse: Boolean = false) {
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -342,7 +350,13 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
         if (!answer.isNullOrBlank()) {
             Text(answer, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground)
         }
-        listOfNotNull(callText, detail).filter { it.isNotBlank() }.forEach { block ->
+        val clipboard = LocalClipboardManager.current
+        if (isProse && !detail.isNullOrBlank()) {
+            MarkdownMessageBody(
+                detail, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = true,
+            )
+        }
+        listOfNotNull(callText, detail.takeUnless { isProse }).filter { it.isNotBlank() }.forEach { block ->
             Text(
                 text = block,
                 style = ThreadWorkLogMetrics.DetailStyle,
@@ -354,5 +368,8 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
             )
         }
         if (commandOutput != null) ThreadCommandOutputBlock(commandOutput, running)
+        if (exitCode != null) {
+            Text(stringResource(R.string.b25_exit_code, exitCode), style = ThreadWorkLogMetrics.NoteStyle, color = if (exitCode == 0) colors.foregroundMuted else colors.danger)
+        }
     }
 }

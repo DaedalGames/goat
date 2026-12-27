@@ -23,6 +23,8 @@ import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { ConnectorBrandChip } from "../connectors/ConnectorBrandChip.tsx";
 import { useConnectorsSnapshot } from "../connectors/connectorsStore.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { BotCard, FieldLabel, InlineError, Note, fieldStyle, useCardCommand } from "./ui.tsx";
 
 /** v1 BotToolNameList (botProfile.ts:27-29); the host checks the same (goat2-host-core bot/tools.rs MAX_NAMES). */
@@ -38,6 +40,7 @@ const ALL_TOOLS: BotTools = { mcpServers: "all", skills: "all" };
  * never sends back another client's older value. */
 interface KindDraft { readonly all: boolean; readonly except: boolean; readonly text: string; readonly base: BotToolAllowlist }
 type Draft = Readonly<Partial<Record<Kind, KindDraft | undefined>>>;
+const NO_DRAFT: Draft = {};
 
 /** v1 ToolAllowlist onChange: one name per line, trimmed, empty lines dropped, each name once. */
 export function toolNames(text: string): string[] {
@@ -157,7 +160,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   const installedConnectors = botConnectorScopesSupported ? (connectorsSnap.data?.connectors ?? []) : [];
   const saved = bot.tools ?? ALL_TOOLS;
   const savedConnectors = bot.connectors;
-  const [draft, setDraft] = useState<Draft>({});
+  const machineId = useRemoteBots()?.machine.nodeId;
+  const [keptDraft, setDraft] = useKeptText<Draft>(keptPlace("bot-tools", machineId, bot.botId));
+  const draft = keptDraft ?? NO_DRAFT;
   const [connectorsDraft, setConnectorsDraft] = useState<BotConnectorBindings | null>(null);
   const live: Draft = { mcpServers: liveKind(draft.mcpServers, saved.mcpServers), skills: liveKind(draft.skills, saved.skills) };
   const shown: Readonly<Record<Kind, KindDraft>> = {
@@ -175,6 +180,10 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
     connectorsDraft !== null && !sameConnectorBindings(connectorsDraft, savedConnectors);
   const edited = KINDS.some((k) => live[k] !== undefined) || connectorsDraft !== null;
   const dirty = toolsDirty || connectorsDirty;
+  const newer = !cmd.busy && KINDS.some((k) => {
+    const mine = live[k];
+    return mine !== undefined && !sameList(mine.base, saved[k]) && !sameList(listOf(mine), saved[k]);
+  });
   const problem = toolsProblem(next);
   const stops =
     (toolsDirty && narrows(saved, next)) ||
@@ -240,7 +249,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
       ...(connectorsDirty && connectorsDraft ? { connectors: connectorsDraft } : {}),
     });
     if (r?.ok) {
-      setDraft({});
+      setDraft(unlessChanged(keptDraft));
       setConnectorsDraft(null);
     }
   };
@@ -266,9 +275,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
         {problem ? <InlineError>{problem === "too_many"
           ? tr("settings.bot.tools.tooMany", { max: TOOL_NAMES_MAX })
           : tr("settings.bot.tools.tooLong", { max: TOOL_NAME_CHARS_MAX })}</InlineError>
-          : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft({}); setConnectorsDraft(null); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
+          : cmd.error ? <InlineError>{cmd.error}</InlineError> : newer ? <Note>{tr("common.keptTextChanged")}</Note> : null}
+        <Button onClick={() => { setDraft(undefined); setConnectorsDraft(null); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr(newer ? "common.keptTextUseNew" : "settings.bot.discard")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr(newer ? "common.keptTextReplace" : "settings.bot.save")}</Button>
       </>}>
       {!dirty && limited(saved) ? <div data-tools-limited="" style={text(13, INK, 500)}>{tr("settings.bot.tools.limitedNote", { name: bot.name })}</div> : null}
       {installedConnectors.length > 0 ? (
@@ -276,9 +285,8 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           <div style={text(12, MUTED, 600)}>{tr("settings.connectors.botScopesTitle")}</div>
           <div
             style={{
-              borderRadius: 10,
-              border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-              backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
+              borderRadius: "var(--radius-control)",
+              backgroundColor: "var(--surface-code-well)",
               overflow: "hidden",
             }}
           >
@@ -335,14 +343,8 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                     <div
                       role="radiogroup"
                       aria-label={conn.displayName}
-                      style={{
-                        display: "inline-flex",
-                        flexShrink: 0,
-                        gap: 2,
-                        padding: 2,
-                        borderRadius: 8,
-                        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track, #EFF1F5))",
-                      }}
+                      className="goat2-segmented"
+                      style={{ flexShrink: 0 }}
                     >
                       {ACCESS_LEVELS.map((opt, optIdx) => {
                         const active = level === opt;
@@ -357,26 +359,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                             data-bot-connector-access={`${conn.id}:${opt}`}
                             onKeyDown={(ev) => onRadioKeyDown(ev, optIdx)}
                             onClick={() => updateConnectorGrant(conn.id, { access: opt })}
-                            style={{
-                              height: 24,
-                              maxWidth: 112,
-                              padding: "0 9px",
-                              borderRadius: 6,
-                              fontSize: 12,
-                              fontWeight: active ? 600 : 500,
-                              border: "none",
-                              backgroundColor: active
-                                ? "var(--fg-primary, var(--goat2-ink, #15171B))"
-                                : "transparent",
-                              color: active
-                                ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
-                                : "var(--fg-muted, var(--goat2-muted, #363E49))",
-                              cursor: !editable || cmd.busy ? "default" : "pointer",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              flexShrink: 0,
-                            }}
+                            className="goat2-segment"
                           >
                             {accessLabel(opt)}
                           </button>
@@ -402,7 +385,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           height: 24,
                           maxWidth: 136,
                           padding: "0 9px",
-                          borderRadius: 999,
+                          borderRadius: "var(--radius-control)",
                           fontSize: 12,
                           fontWeight: grant?.allowedAccounts === undefined ? 600 : 500,
                           border:
@@ -411,11 +394,11 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                           backgroundColor:
                             grant?.allowedAccounts === undefined
-                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                              ? "var(--raised-row-selected)"
                               : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                           color:
                             grant?.allowedAccounts === undefined
-                              ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
+                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
                               : "var(--fg-muted, var(--goat2-muted, #363E49))",
                           cursor: !editable || cmd.busy ? "default" : "pointer",
                           whiteSpace: "nowrap",
@@ -451,14 +434,14 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               height: 24,
                               maxWidth: 168,
                               padding: "0 9px",
-                              borderRadius: 999,
+                              borderRadius: "var(--radius-control)",
                               fontSize: 12,
                               fontWeight: selected ? 600 : 500,
                               border: selected
                                 ? "1px solid transparent"
                                 : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                               backgroundColor: selected
-                                ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
+                                ? "var(--raised-row-selected)"
                                 : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                               color: selected
                                 ? "var(--fg-primary, var(--goat2-ink, #15171B))"
@@ -504,29 +487,13 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {skillModes(kind) ? (
                   <div role="radiogroup" aria-label={tr("settings.bot.tools.skillsMode")} data-tools-skill-mode=""
-                    style={{ display: "flex", gap: 6, paddingBottom: 4 }}>
+                    className="goat2-segmented" style={{ alignSelf: "flex-start" }}>
                     {([false, true] as const).map((except) => {
                       const selected = shown.skills.except === except;
                       return (
                         <button key={String(except)} type="button" role="radio" aria-checked={selected}
                           disabled={!editable || cmd.busy} onClick={() => edit("skills", { except })}
-                          style={{
-                            height: 24,
-                            padding: "0 10px",
-                            borderRadius: 999,
-                            fontSize: 12,
-                            fontWeight: selected ? 600 : 500,
-                            border: selected
-                              ? "1px solid transparent"
-                              : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
-                            backgroundColor: selected
-                              ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
-                              : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-                            color: selected
-                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
-                              : "var(--fg-muted, var(--goat2-muted, #363E49))",
-                            cursor: !editable || cmd.busy ? "default" : "pointer",
-                          }}>
+                          className="goat2-segment">
                           {except ? tr("settings.bot.tools.skillsAllBut") : tr("settings.bot.tools.skillsOnly")}
                         </button>
                       );

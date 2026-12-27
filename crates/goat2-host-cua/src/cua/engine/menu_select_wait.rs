@@ -387,22 +387,32 @@ impl CuaAppEngine {
             .bound
             .get(&key)
             .ok_or_else(super::errors_redaction::not_bound)?;
+        inner
+            .foreign
+            .check(&ctx.thread, bound, "select_text", args_map)?;
         crate::cua::desktop::browser_surface::guard(bound, "select_text", args_map, &resolve)?;
         let forwarded =
             crate::cua::desktop::selection_extras::select_text_args(args_map, bound, resolve)
                 .map_err(|e| app_error(&e))?;
-        let forwarded = Value::Object(forwarded);
+        self.send_select_text(inner, ctx, &key, Value::Object(forwarded), &app)
+            .await
+    }
+
+    /// Sends one prepared select_text and reads its answer.
+    pub(super) async fn send_select_text(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        forwarded: Value,
+        app: &str,
+    ) -> Result<AppReply, AppError> {
         let envelope = self
-            .send_input_raw(
-                inner,
-                ctx,
-                &key,
-                "select_text",
-                forwarded.clone(),
-                &app,
-                None,
-            )
+            .send_input_raw(inner, ctx, key, "select_text", forwarded.clone(), app, None)
             .await?;
+        if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         if crate::cua::desktop::selection_extras::tool_unavailable(
             &envelope,
             "select_text",

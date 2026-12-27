@@ -150,29 +150,48 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
     })
 }
 
+pub mod account_edit;
+pub mod account_health;
+pub mod account_moves;
+mod account_select;
+pub mod account_start;
 mod auth;
 pub mod binary_identity;
 pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod cli_scan;
+pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
+mod fence_arguments;
+mod fence_change;
+pub mod fence_choices;
+mod fence_install;
+#[cfg(all(test, unix))]
+mod fence_support_tests;
+mod host_skills;
 pub mod install_recipes;
+mod installer_output;
 mod instances;
 mod launch;
 mod lifecycle;
 pub mod mcp_list;
 mod refresh;
+mod registry_agents;
 pub mod routes;
+mod saved;
 mod secrets_wal;
+mod session_catalogs;
 pub mod settings;
+mod sign_in_check;
+mod stored_keys;
+pub mod transfer_facts;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;
 mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
-use workspace::{WorkspaceInventory, merge_workspace};
-
 use auth::{idle_auth, valid_sign_in_url};
 use instances::{
     is_secret_config_storage_key, merged_config, partition_instance_secrets, prepare_home, save,
@@ -180,15 +199,16 @@ use instances::{
 use launch::plan_mode_support;
 pub use lifecycle::SetupRefusal;
 use refresh::{is_timed_out_marker, row_skills, unknown_auth};
+pub use registry_agents::{InstalledCommand, RegistryAgents};
 use usage::{forget_usage, wire_usage_in};
+use workspace::{WorkspaceInventory, merge_workspace};
 
+use crate::skills::provider::merge_provider_skills;
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;
 pub use launch::{is_plan_mode_key, launch_args_is_plan_mode};
 pub use refresh::{invalidate_probes, list_settled, status_only};
 pub use usage::UsageProducer;
-
-use crate::skills::provider::merge_provider_skills;
 
 /// Known input price (USD per million tokens) and context window (tokens) of a model id, from the
 /// pinned offline pricing table and the documented context limits; `None` where unknown. Memory
@@ -203,48 +223,6 @@ pub fn model_price_and_context(model: &str) -> (Option<f64>, Option<u64>) {
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 #[doc(hidden)]
 pub const ACP_REGISTRY: &str = "acpRegistry";
-
-/// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
-pub trait RegistryAgents: Send + Sync {
-    fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory>;
-    /// Whether `agent_id` is a well-formed registry agent id.
-    fn valid_agent_id(&self, agent_id: &str) -> bool;
-    /// The instance's sign-in waiting for the person's consent (v1 `auth.action`).
-    fn url_auth_action(&self, instance_id: &str) -> Option<AcpRegistryUrlAuthAction>;
-    /// The setup flags of instance `instance_id` of agent `agent_id` (v1 builds one driver per
-    /// instance, so two instances of one agent never share them).
-    fn setup(&self, agent_id: &str, instance_id: &str) -> goat2_contracts::ProviderSetup;
-    /// Forget the instance's setup flags (a turned-off instance cannot sign in, v1
-    /// driverSnapshots.ts:71-78).
-    fn clear_setup(&self, agent_id: &str, instance_id: &str);
-    /// The factory for one `acpRegistry` instance (registry agent, local preset, or custom local
-    /// command). Defaults to looking up by `acp_agent_id`.
-    fn factory_for_instance(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
-        let agent_id = instance.acp_agent_id.as_deref().filter(|a| !a.is_empty())?;
-        Some(self.factory(agent_id))
-    }
-    /// Record or update an `acpRegistry` instance's settings (source, commandPath, commandArgs,
-    /// authMethodId, distribution, readMiniMaxCodeQuota).
-    fn sync_instance(&self, _instance: &ProviderInstance) {}
-    /// Setup flags for one `acpRegistry` instance (works for both registry and local commands).
-    fn setup_for_instance(&self, instance: &ProviderInstance) -> goat2_contracts::ProviderSetup {
-        self.setup(
-            instance.acp_agent_id.as_deref().unwrap_or_default(),
-            &instance.instance_id,
-        )
-    }
-    /// Forget setup flags for one `acpRegistry` instance.
-    fn clear_setup_for_instance(&self, instance: &ProviderInstance) {
-        self.clear_setup(
-            instance.acp_agent_id.as_deref().unwrap_or_default(),
-            &instance.instance_id,
-        );
-    }
-    /// Forget cached per-instance registry settings, setup, and quota state on delete.
-    fn remove_instance(&self, instance: &ProviderInstance) {
-        self.clear_setup_for_instance(instance);
-    }
-}
 
 /// v1 settings `providerInstances` entry.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +257,10 @@ pub struct ProviderInstance {
     /// this field, which [Providers::open] reads once ([untouched_default]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_enabled: Option<bool>,
+    /// A Devin account added while another existed: its data folder is in its private home. Set when the
+    /// instance is added and never changed ([cloud_accounts::needs_own_data_home]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_data_home: bool,
 }
 
 /// Names only: config values can be paths with a person's user name.
@@ -295,6 +277,7 @@ impl std::fmt::Debug for ProviderInstance {
             .field("environment", &self.environment)
             .field("sign_in_environment", &self.sign_in_environment)
             .field("auto_enabled", &self.auto_enabled)
+            .field("own_data_home", &self.own_data_home)
             .finish()
     }
 }
@@ -399,6 +382,8 @@ pub enum ProviderRefusal {
     DriverUnavailable(String),
     /// The driver does not offer this (EngineError::Unsupported).
     NotAvailable(String),
+    /// Whoever sent it may not do this, or not now.
+    NotAllowed(String),
     Invalid(String),
     Internal(String),
 }
@@ -449,6 +434,8 @@ pub struct State {
     /// that named that email, kept until the account may change ([forget_usage]) or a probe names
     /// another email, so a later probe that omits or adds the workspace never re-keys the row.
     usage_scopes: HashMap<String, usage_account::Scope>,
+    /// Cooldowns and closed sign-ins per account ([account_health]), kept across a restart.
+    health: account_health::CooldownBook,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     #[doc(hidden)]
@@ -475,6 +462,7 @@ pub struct State {
     /// Sign-in flows `(instance_id, flow_id)` currently executing `auth_complete` (enforces
     /// single-completion admission across manual paste and automatic loopback relay).
     auth_completing: std::collections::HashSet<(String, String)>,
+    sign_in_checks: sign_in_check::SignInChecks,
     /// Instances whose external account switch/sign-out still has sessions that failed to stop
     /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
     pending_session_recycle: std::collections::HashSet<String>,
@@ -483,6 +471,7 @@ pub struct State {
     secrets_recovery_blocked: bool,
     /// Durable per-instance model catalog cache on disk (`provider-catalog-cache.json`).
     catalog_cache: catalog_cache::ProviderCatalogCache,
+    session_catalogs: session_catalogs::SessionCatalogs,
 }
 
 #[derive(Clone)]
@@ -522,6 +511,8 @@ pub struct Providers {
     /// Installs this host runs with a vendor's installer for drivers that do not install
     /// themselves ([install_recipes]).
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Set once the host stops with nobody watching: no install starts after that. Held while one starts.
+    installs_closed: tokio::sync::Mutex<bool>,
     /// Serializes per-flow auth-barrier acquisition and release so concurrent responses cannot
     /// bypass an in-progress session stop.
     auth_barrier_gate: tokio::sync::Mutex<()>,
@@ -533,6 +524,8 @@ pub struct Providers {
     managed_path: PathBuf,
     /// Serializes writes to `<dataDir>/provider-catalog-cache.json` across concurrent probe tasks.
     catalog_cache_writer: tokio::sync::Mutex<()>,
+    /// One reload of the host's skills at a time, so an older listing never lands last.
+    host_skills_reload: tokio::sync::Mutex<()>,
     /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
     /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
     lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -543,6 +536,14 @@ pub struct Providers {
     removing: Mutex<std::collections::HashSet<String>>,
     /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
+    /// The revision of [State::health] on disk; held across its save.
+    health_saved: Mutex<u64>,
+    /// Accounts each running search for an open one already visited.
+    walk_cuts: Mutex<account_health::WalkCuts>,
+    /// Moves threads to another account ([account_moves]).
+    account_moves: OnceLock<tokio::sync::mpsc::UnboundedSender<account_moves::AccountMove>>,
+    /// Threads that stopped at a limit and are about to go on with another account.
+    failing_over: Mutex<std::collections::HashMap<goat2_contracts::ThreadId, std::time::Instant>>,
     /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
     codex_hooks: Arc<codex_hooks::CodexHooksState>,
     /// Background catalog auto-refresh loop state and shutdown signal.
@@ -563,7 +564,7 @@ impl Providers {
             let _ = std::fs::rename(&path, &aside);
         };
         let mut instances: Vec<ProviderInstance> = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            Ok(bytes) => saved::parse_instances(&bytes).unwrap_or_else(|err| {
                 set_aside(&err);
                 Vec::new()
             }),
@@ -583,13 +584,7 @@ impl Providers {
                 instance.auto_enabled = Some(true);
             }
         }
-        // A built-in slot the file does not list yet: GOAT decides whether it is on (on until the
-        // first check says the provider is not installed here).
-        for driver in factories.keys() {
-            if !instances.iter().any(|i| &i.instance_id == driver) {
-                instances.push(ProviderInstance::default_slot(driver));
-            }
-        }
+        saved::add_default_slots(&mut instances, factories.keys().map(String::as_str));
         // Variable values. Reconcile any interrupted two-phase WAL before loading secrets so an
         // uncommitted write never leaves `provider-secrets.json` ahead of `provider-instances.json`.
         let secrets_path = data_dir.join(SECRETS_FILE);
@@ -600,7 +595,7 @@ impl Providers {
             BTreeMap::new()
         } else {
             match std::fs::read(&secrets_path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                Ok(bytes) => saved::parse_secrets(&bytes).unwrap_or_else(|_| {
                     let aside = secrets_path.with_extension(format!(
                         "json.unreadable-{}",
                         crate::util::now_rfc3339().replace(':', "-")
@@ -648,16 +643,22 @@ impl Providers {
             )),
             managed_path: data_dir.join(lifecycle::MANAGED_FILE),
             catalog_cache_writer: tokio::sync::Mutex::new(()),
+            host_skills_reload: tokio::sync::Mutex::new(()),
             lifecycle_gates: Mutex::default(),
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
             settings: OnceLock::new(),
+            health_saved: Mutex::new(0),
+            walk_cuts: Mutex::default(),
+            account_moves: OnceLock::new(),
+            failing_over: Mutex::default(),
             codex_hooks: Arc::new(codex_hooks::CodexHooksState::default()),
             auto_refresh: refresh::AutoRefreshControl::default(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),
             state: Mutex::new(State {
+                session_catalogs: session_catalogs::SessionCatalogs::open(data_dir, &instances),
                 instances,
                 probes: HashMap::new(),
                 workspaces: HashMap::new(),
@@ -673,6 +674,7 @@ impl Providers {
                 routed_usage: HashMap::new(),
                 usage_epochs: HashMap::new(),
                 usage_scopes: HashMap::new(),
+                health: account_select::load(data_dir),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -682,6 +684,7 @@ impl Providers {
                 auth_barriers: HashMap::new(),
                 auth_flow_barriers: std::collections::HashSet::new(),
                 auth_completing: std::collections::HashSet::new(),
+                sign_in_checks: sign_in_check::SignInChecks::default(),
                 pending_session_recycle: std::collections::HashSet::new(),
                 secrets_recovery_blocked,
                 catalog_cache: catalog_cache::ProviderCatalogCache::open(data_dir),
@@ -694,6 +697,7 @@ impl Providers {
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
             recipe_installs: Arc::default(),
+            installs_closed: Default::default(),
             auth_barrier_gate: tokio::sync::Mutex::new(()),
             install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }
@@ -919,37 +923,6 @@ impl Providers {
             .map(|e| e.instance_id.to_string())
     }
 
-    /// The factory a thread's engine starts with (the factory registry: provider instance ->
-    /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
-    /// that is off or unknown).
-    pub fn factory_for_start(
-        &self,
-        instance_id: &str,
-    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
-        let instance = {
-            let state = self.state.lock().expect("providers");
-            state
-                .instances
-                .iter()
-                .find(|i| i.instance_id == instance_id && valid_instance_id(&i.instance_id))
-                .cloned()
-        };
-        let Some(instance) = instance else {
-            return Err(format!("provider {instance_id} is not set up in this host"));
-        };
-        if !instance.enabled {
-            return Err(format!("provider {instance_id} is turned off in settings"));
-        }
-        if let Err(violation) = self.check_instance_allowed(&instance) {
-            return Err(violation.message);
-        }
-        let factory = self
-            .factory_of(&instance)
-            .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
-        // Folder work outside the providers lock.
-        Ok((factory, self.target_of(&instance)?, instance.driver))
-    }
-
     /// Refuse an instance id no listed instance has (before any probe starts).
     pub fn check_listed(&self, instance_id: &str) -> Result<(), ProviderRefusal> {
         let state = self.state.lock().expect("providers");
@@ -982,15 +955,4 @@ mod model_elsewhere_tests;
 mod deadline_tests;
 
 #[cfg(test)]
-mod price_context_tests {
-    use super::model_price_and_context;
-
-    #[test]
-    fn known_ids_carry_price_and_context_and_unknown_ids_carry_none() {
-        let (price, _) = model_price_and_context("claude-sonnet-4-5@20250929");
-        assert!(price.is_some_and(|usd| usd > 0.0), "dated alias is priced");
-        let (_, ctx) = model_price_and_context("claude-opus-5-5");
-        assert_eq!(ctx, Some(1_000_000));
-        assert_eq!(model_price_and_context("no-such-model-xyz"), (None, None));
-    }
-}
+mod price_context_tests;

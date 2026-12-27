@@ -22,6 +22,8 @@ pub struct RebuiltInput {
     pub project_id: Option<goat2_contracts::ProjectId>,
     /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    /// `input.accepted.quotedMessage`, compared by [same_words].
+    pub quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
 }
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
 /// `rebuilt` when recovered from `input.accepted`).
@@ -49,10 +51,11 @@ impl DedupeEntry {
                     attachments,
                     context_records,
                     model_override,
+                    quoted_message,
                     ..
                 } => {
                     (*thread_id == rebuilt.thread_id || addresses_a_bot(context_records))
-                        && *text == rebuilt.text
+                        && same_words(quoted_message.as_deref(), text, rebuilt)
                         && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
@@ -82,6 +85,29 @@ impl DedupeEntry {
             };
         }
         true
+    }
+}
+
+/// A resent send_input's text and quote against the logged ones. The first attempt can have gone out
+/// before this host knew quotes (or through a machine that did not), with the quote written into the
+/// text: the same message in its older form is this send, not another one.
+fn same_words(
+    quote: Option<&goat2_contracts::QuotedMessage>,
+    text: &str,
+    logged: &RebuiltInput,
+) -> bool {
+    match (quote, logged.quoted_message.as_deref()) {
+        (Some(quote), None) => goat2_contracts::fallback_text(quote, text) == logged.text,
+        (None, Some(quote)) => text == goat2_contracts::fallback_text(quote, &logged.text),
+        // The host fills in the thread a rerouted quote came from.
+        (Some(quote), Some(kept)) => {
+            text == logged.text
+                && goat2_contracts::QuotedMessage {
+                    source_thread_id: kept.source_thread_id.clone(),
+                    ..quote.clone()
+                } == *kept
+        }
+        (None, None) => text == logged.text,
     }
 }
 
@@ -303,4 +329,127 @@ fn same_logged_records(
         .flatten()
         .filter(|r| r.bot_target().is_none())
         .eq(logged)
+}
+
+pub fn args_of(frame: &Command) -> Value {
+    let mut value = serde_json::to_value(frame).unwrap_or(Value::Null);
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("reqId");
+    }
+    value
+}
+
+/// What the dedupe cache keeps of a command's arguments. A sign-in answer (an API key, terminal
+/// input) and a set_provider_instance with environment values carry secrets: only a keyed
+/// digest is kept, enough to tell a retry from a different request.
+pub fn dedupe_args(frame: &Command) -> Value {
+    // Defense-in-depth (docs/structure/71 I-3): secret commands bypass the dedupe cache altogether
+    // and must never even be serialized into a temporary JSON value here.
+    if matches!(
+        frame,
+        Command::AnswerSecretRequest { .. }
+            | Command::OpenSecretIntake { .. }
+            | Command::AnswerSecretEnvelope { .. }
+            | Command::RemoteVault { .. }
+            | Command::MachineCheck { .. }
+            | Command::SecretProviders { .. }
+            | Command::ListSecrets { .. }
+            | Command::CreateSecret { .. }
+            | Command::RotateSecret { .. }
+            | Command::RevokeSecret { .. }
+            | Command::SlackChannel { .. }
+            | Command::BotChannel { .. }
+            | Command::ProactiveAction { .. }
+    ) {
+        return Value::Null;
+    }
+    let args = args_of(frame);
+    let secret = match frame {
+        // A sign-in answer, or the address a browser came back to (it holds the sign-in code).
+        Command::ProviderAuthRespond { .. } | Command::ProviderAuthComplete { .. } => true,
+        // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
+        Command::WorkspaceWriteFile { .. } => true,
+        // Environment values and secret config keys (e.g. Antigravity apiKey, OpenCode
+        // serverPassword) are write-only secrets.
+        Command::SetProviderInstance {
+            driver,
+            environment,
+            config,
+            ..
+        } => {
+            environment.iter().any(|e| e.value.is_some())
+                || config.0.iter().any(|(k, v)| {
+                    v.is_some()
+                        && (goat2_host_engines::providers::settings::is_secret_config_key(
+                            driver, k,
+                        ) || matches!(
+                            k.as_str(),
+                            goat2_host_engines::providers::settings::API_KEY
+                                | goat2_host_engines::providers::settings::SERVER_PASSWORD
+                        ))
+                })
+        }
+        // External MCP server upserts carry write-only env/header secrets: digest only.
+        Command::UpsertMcpServer { .. } => true,
+        // SSH host prepare may carry a Pen 2 join code secret: digest only.
+        Command::SshHostPrepare {
+            join_code: Some(_), ..
+        } => true,
+        // Machine join invite carries a single-use Pen 2 join token secret: digest only.
+        Command::MachineJoinInvite { .. } => true,
+        _ => false,
+    };
+    if secret { digest_of(&args) } else { args }
+}
+
+/// SHA-256 over a random per-process key and the arguments: a short answer (such as y) cannot be
+/// recovered from the cache by trying candidates.
+pub fn digest_of(args: &Value) -> Value {
+    use rand::RngCore;
+    use sha2::Digest;
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    let key = KEY.get_or_init(|| {
+        let mut key = [0u8; 32];
+        rand::rng().fill_bytes(&mut key);
+        key
+    });
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(key);
+    hasher.update(serde_json::to_vec(args).unwrap_or_default());
+    Value::String(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// A file save's reply without its path, for the dedupe cache.
+#[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
+pub fn without_saved_path(reply: &CommandReply) -> CommandReply {
+    super::command_receipts::without_folder_path(reply.clone()).map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut() {
+            written.relative_path.clear();
+        }
+        value
+    })
+}
+
+/// A cached file save's reply with its path rebuilt from the retry's arguments (the same arguments,
+/// so the same path); any other reply unchanged.
+#[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
+pub fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
+    let Command::WorkspaceWriteFile { relative_path, .. } = frame else {
+        let args = serde_json::to_value(frame).unwrap_or_default();
+        return super::command_receipts::with_folder_path(reply, &args);
+    };
+    reply.map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut()
+            && written.relative_path.is_empty()
+        {
+            written.relative_path = crate::files::file_io::relative_display(relative_path);
+        }
+        value
+    })
 }

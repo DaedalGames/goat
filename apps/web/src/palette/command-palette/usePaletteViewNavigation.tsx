@@ -6,7 +6,7 @@ import {
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
-} from "@goat2/client-runtime/operations/projects";
+} from "@goat2/client/runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { type EnvironmentId } from "@goat2/contracts";
 import { FolderGitIcon as FolderGit2Icon, FolderPlusIcon, MonitorIcon } from "../../components/solar";
@@ -50,6 +50,7 @@ import type { NoticePaletteView } from "./types";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
+import "../../i18n/groups/palette.ts";
 
 /** View stack navigation and the add-project / new-project flow entry points. */
 type PaletteViewNavigationInput = Pick<
@@ -357,8 +358,8 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Environment unavailable",
-          description: `${environment?.label ?? "The selected environment"} is not connected.`,
+          title: webT("palette.environmentUnavailable"),
+          description: webT("palette.environmentNotConnected", { environment: environment?.label ?? webT("palette.selectedEnvironment") }),
         }),
       );
       return;
@@ -397,7 +398,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     title: option.label,
     description: option.isConnected
       ? (fleetMachineStatusSummary(option.environmentId, option.isPrimary) ??
-          webT("settings.machines.status.online"))
+          webT("common.machinesStatusOnline"))
       : option.status,
     disabled: !option.isConnected,
     icon: <EnvironmentMachineIcon kind={option.machine} className={ITEM_ICON_CLASS} />,

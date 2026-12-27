@@ -398,8 +398,8 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4402 | relay protocol error: bad frame, bad acknowledgement, bad challenge | relay, node |
 | 4403 | uplink authentication failed or timed out; a client or tunnel socket's entitlement refused (see below) | relay |
 | 4404 | offline: no uplink for that node, the uplink went away, a session failure without a code, no program for a service, a local connection that cannot be made | relay, node |
-| 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner | relay, node |
-| 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session on another path (section "Phone slots") | relay, node |
+| 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner, a phone that stayed silent after the program closed its session (section "Phone slots") | relay, node |
+| 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session (section "Phone slots") | relay, node |
 | 4429 | busy: a relay or node cap (pending, active, sockets, session caps, phone slots, account slots, service deliveries, metering account table) | relay, node |
 | 4430 | the account's monthly metered allowance is used up (section "Relay metering") | relay |
 | 4507 | a mesh sync's records could not be kept (the state folder cannot be written) | node |
@@ -469,7 +469,7 @@ The card signature is `Ed25519-sign(member, P + "-mesh/1 card" || SHA-256(cardBo
 | Type | Members after the head | Rules | Effect in the view |
 |---|---|---|---|
 | `found` | `card` | card `mesh` and `inviter` are `"-"`; card `signPub` is `by` | the signer becomes the first member |
-| `admit` | `card`, optionally `via`, `email`, `assertion` | card `mesh` is this mesh; card `inviter` is `nodeId(by)`. With `via`: `via` is `"google"`, `email` 1 to 254 bytes, `assertion` a valid hash, all three present | the card's key becomes a member, admitted by the signer |
+| `admit` | `card`, optionally `via`, `email`, `assertion` | card `mesh` is this mesh; card `inviter` is `nodeId(by)`. With `via`: `via` is `"google"`, `email` 1 to 254 bytes (`"-"` for an account without one), `assertion` a valid hash, all three present | the card's key becomes a member, admitted by the signer |
 | `revoke` | `subjects`, `compromised` | 1 to 16 distinct keys (b64); `compromised` boolean, required | the subjects stop being members (section "View") |
 | `name` | `subject`, `name` | a key and a valid node name | the subject member's name |
 | `hostkeys` | `keys`, optionally `user` | 0 to 8 lines (`keys` present, may be empty), each 1 to 1024 bytes, no CR, LF or NUL, at least two space-separated fields, the first starting with `ssh-`, `ecdsa-` or `sk-`; `user` matches `[a-z_][a-z0-9_.-]{0,31}` | the signer's SSH host keys and login name |
@@ -511,7 +511,7 @@ Replay walks the records in canonical order, skipping forks, records that break 
 
 - **found**: takes effect only if its mesh id is this mesh's and the view has no member yet. The card's key becomes a member (name from the card, `since` = `at`) and the card nonce is used.
 - Every other record takes effect only if its signer is a current member at that point.
-- **admit**: the card's key becomes a member unless it is revoked, its card nonce was already used, it is already a member, or its `noisePub` or nodeId equals a current member's. A Google admit also records `via` and `email` on the member. The signer is remembered as the admitter.
+- **admit**: the card's key becomes a member unless it is revoked, its card nonce was already used, it is already a member, or its `noisePub` or nodeId equals a current member's. A Google admit also records `via` and `email` on the member (no email when it is `"-"`). The signer is remembered as the admitter.
 - **revoke**: each subject stops being a member and is listed as revoked (keeping its last member entry; a key that never was a member is listed with its nodeId alone). With `compromised: true` the revocation cascades: every key the subject admitted during replay is revoked too, recursively, and all of these keys are marked compromised.
 - **name**: renames the subject if it is a current member.
 - **hostkeys**: replaces the signer's host keys and login user (absent `user` clears it).
@@ -643,9 +643,9 @@ A mesh may be bound to one Google account at one login service. Then a machine t
 
 **Version gate.** A node signs an `account` or `lock` record only after it has synced with every member and every other member's last announced version is `"1.1"` or `"2.0"`; otherwise it refuses and names the members that have not announced it. (Version 1.0 nodes reject these record types.) A `lock` record that does not change the view's lock state after signing is reported as having had no effect.
 
-**Admits via Google.** An account admit carries `"via":"google"`, the account's `email`, and `assertion`: the hash (b64 SHA-256) of the login assertion's body. Its `prev` has at most 8 entries.
+**Admits via Google.** An account admit carries `"via":"google"`, the account's `email`, and `assertion`: the hash (b64 SHA-256) of the login assertion's body. Its `prev` has at most 8 entries. An account may share no email (Sign in with Apple lets a person hide it): the assertion's `email` is then empty and the signer writes `"email":"-"`, because every version of a node refuses an admit whose `email` is empty. A reader shows such a member without an email. A node that does not know the rule accepts the record and shows `-`.
 
-**Pending requests.** A member queues an account join on a locked mesh (`pending.json`): up to 32 requests, the oldest dropped first, each kept for 24 hours, one per `signPub` (a new request replaces the old). A request's id is the first 9 characters of the joiner's fingerprint (8 hex digits and the space between them). `approve` takes the full fingerprint (40 hex digits, spaces ignored) or an 8-digit id that matches exactly one request, and signs the admit if the mesh is still bound to the same `sub`, `loginUrl` and key id that the request was checked against and the key is not revoked. `deny` drops the request and refuses that `signPub` for 24 hours.
+**Pending requests.** A member queues an account join on a locked mesh (`pending.json`): up to 32 requests, the oldest dropped first, each kept for 24 hours, one per `signPub` (a new request replaces the old). A request's id is the first 9 characters of the joiner's fingerprint (8 hex digits and the space between them). `approve` takes the full fingerprint (40 hex digits, spaces ignored) or an 8-digit id that matches exactly one request, and signs the admit if the mesh is still bound to the same `sub`, `loginUrl` and key id that the request was checked against and the key is not revoked. `deny` drops the request and refuses that `signPub` for 15 minutes, for 2 hours when the previous denial was less than 24 hours ago, and for 24 hours from the third such denial on. `pending.json` keeps the end of each denial under `denied` (by `signPub`, the only thing that refuses a key) and its details under `denyMeta` (`id`, `fingerprint`, `name`, `noisePub`, `strikes`, `lastDeniedAt`, `until`); a file without `denyMeta` is one of an older node, whose denials count as one. `account.denied` lists the denials in force without any key and `account.undeny` ends one and forgets its count; both refuse a remote caller.
 
 **Forgetting revoked machines.** When the view revokes keys (other than the node's own), the node asks the binding's login service to forget their nodeIds (section "Login service"), retrying failures with a backoff from 30 s doubling to 1 hour. Success, 400 without `"stale"` in the body, 404 and 409 are final; 400 with `"stale"`, 401, 403, 429, 5xx and network errors are retried. A 403 marks the forget as refused (the service does not list this node under the account), which `ls` reports as `unforgotten`. A leaving node forgets itself directly before deleting its keys.
 
@@ -658,16 +658,20 @@ An account join is a kind `0x04` session with `{"v":1,"stream":"account","name":
 **Member side**, each read bounded by 10 s (then 4408):
 
 1. Joiner: `{"t":"assertion","assertion":<assertion>}`.
-2. The member refuses with `notMember` if it is not a member itself. It checks the assertion against the view's binding (section "Login service"), that it is not for a revoked key and not for a key denied in the last 24 hours, and that its `noisePub` is the session's key.
+2. The member refuses with `notMember` if it is not a member itself. It checks the assertion against the view's binding (section "Login service"), that it is not for a revoked key and not for a denied key (section "Lock mode", pending requests), and that its `noisePub` is the session's key. The refusal of a denied key carries the denial's end as `"deniedUntilMs"` when the assertion verified and names the session's key.
 3. Member: `{"t":"offer",...}` as in an invite join. Joiner: `{"t":"card",...}`. The card must answer the offer and carry the assertion's `signPub` and `noisePub`.
 4. The member syncs with the other reachable members (bounded by 5 s), then decides on the fresh view: the assertion checks again, the key is not revoked and not already a member.
-5. If the mesh is locked (now, or by the time it signs), it queues the request and answers `{"t":"queued","id":<request id>,"member":<its own name>}`, then closes with 1000. Otherwise it signs the Google admit, pushes it to the other members, and sends its record set and `{"t":"done","mesh":<meshId>}` as in an invite join.
+5. If the mesh is locked (now, or by the time it signs), it queues the request and answers `{"t":"queued","id":<request id>,"member":<its own name>}`, then closes with 1000. A repeated request of the same keys gets the QR challenge it already holds while that has at least 30 s left; past the member's limit of 5 challenges in 5 minutes the request is queued without one. Otherwise it signs the Google admit, pushes it to the other members, and sends its record set and `{"t":"done","mesh":<meshId>}` as in an invite join.
 
 Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet". A joiner that a member refuses as `already a member` (a member approved it and an earlier sign-in ended before it fetched the set) is done joining: it fetches the set the same way, from that member first and then from every other listed machine, every 5 s for up to 30 minutes, and finishes as after a join (issue #4252).
 
+**Check-pending.** A queued joiner may ask the member that queued it what became of its request: kind `0x04`, then `{"t":"check-pending"}`. A member that is a current member answers from the session's Noise key alone with `{"t":"pending-status","status":"queued"|"denied","deniedUntilMs"?,"qrStale"?}` and closes with 1000; `qrStale` says that the request's QR challenge was burned or belongs to an earlier sign-in of the member, so the joiner asks for a new one (`refresh-qr`). A member that holds nothing of that key refuses. The question does not count as an assertion for the session limit above. A member older than it refuses with `expected an assertion`, and the joiner keeps to the mesh sync.
+
+**What ends a join.** Only a `refused` line, an answer that breaks this exchange or names another mesh, records that do not verify, or a synced view without the joiner. A session that ends any other way (offline, timeout, a bare 4401) says nothing about the joiner, which tries again until its assertion expires. Entries the registry lists with `deviceKind` `phone` are never dialed.
+
 **Check.** A joiner that a listed machine refuses (4401) during its first syncs may ask that machine to check the records it holds: kind `0x04`, then `{"t":"check","assertion":<assertion>}`, then a mesh sync as initiator. The member checks the assertion as above (but serves even when it is not a member itself), sends its hello with `have` and the same `pen` announcement as a sync (`"2.0"` in a shared-epoch mesh, else `"1.1"`), merges the joiner's records into a scratch copy of its own set, and on the joiner's `done` answers with its records and `done` only if the scratch view makes the joiner a member through admitters that its own view does not revoke (walking from the joiner toward the founder, it accepts at the first key its own view counts as a member and refuses at the first key its own view revoked); otherwise it refuses (4401). It stores nothing the joiner sent.
 
-**Finishing.** After an account join the joiner syncs with every member of the set it received and with every machine the registry lists that this set does not count as a member. Any refusal (4401) that a check does not resolve aborts the join, as does a sync after which the joiner is no longer a member.
+**Finishing.** After an account join the joiner syncs with every member of the set it received and with every machine the registry lists that this set does not count as a member. Any refusal (4401) that a check does not resolve stops that attempt, and a sync after which the joiner is no longer a member ends the join. A node that tries again remembers every machine that refused it: the join finishes only once each of them took part, so a machine that refuses and then goes offline still holds it back.
 
 ### Login service
 
@@ -678,9 +682,10 @@ Pen 2 defaults to `https://auth.trygoat.ai` (`login.DefaultURL`), and `GOAT2_PEN
 | Call | Request | Answers |
 |---|---|---|
 | `GET /v1/keys` | | 200 `{"keys":[{kid,pub}...]}` |
-| `POST /v1/device/start` | `{"signPub","noisePub","name","proof"}` | 200 `{"deviceCode","userCode","verificationUri","interval","expiresIn"}`; an `interval` below 1 is taken as 2 s |
+| `POST /v1/device/start` | `{"signPub","noisePub","name","proof"}`, with `"intent":"fleet_reset"` only for a fleet reset | 200 `{"deviceCode","userCode","verificationUri","interval","expiresIn"}`; an `interval` below 1 is taken as 2 s |
 | `POST /v1/device/token` | `{"deviceCode","proof"}` | 200 token (below); 428 pending; 429 slow down (the poll interval grows by 5 s); 410 expired; 403 denied |
 | `POST /v1/mesh/register` | `{"assertion","meshId","proof"}` | 200; 409 with `{"error":"assertion_used"}` (this assertion already registered); any other 409 (the account is registered with another mesh) |
+| `POST /v1/account/fleet/reset` | `{"assertion","oldMeshId","newMeshId","name","ts","proof","confirmPhrase":"RESET FLEET","recoveryCode"?}` | 200 `{"ok":true,"meshId","nodeId","displacedCount","entitlement"}`; refusals under "Fleet reset" |
 | `POST /v1/mesh/forget` | `{"nodeId","by","ts","proof"}` | 200; 4xx and 5xx as under "Forgetting revoked machines" |
 | `POST /v1/mesh/vouch` | `{"accountId","meshId","memberSignPub","memberNoisePub","name","by","ts","proof"}` | 200 with `nodeId`, `meshId`, `alreadyRegistered`, `activeHosts`, `maxHosts`; 409 `DEVICE_LIMIT_REACHED` carries `limit` and `activeHosts`, and 409 `member_forgotten` carries `retryAfterSec`; 403 gives the denial code |
 
@@ -693,6 +698,7 @@ Proofs are Ed25519 signatures by the node's signing key, b64:
 | start | `"pen-login/1 start" || signPub || noisePub || name` (keys as 32 raw bytes) |
 | poll | `"pen-login/1 poll" || deviceCodeBytes`: the device code's b64 decoded (its text if it does not decode) |
 | register | `"pen-login/1 register" || SHA-256(assertionBody) || meshId` (the asserted node signs) |
+| fleet reset | `"pen-login/1 fleet-reset" || SHA-256(assertionBody) || accountId || 0x00 || oldMeshId || 0x00 || newMeshId || u64 big-endian ts`, ts in ms; `accountId` is the assertion's, `oldMeshId` is empty when the account has no mesh (vector `fleet-reset.json`) |
 | forget | `"pen-login/1 forget" || nodeId || u64 big-endian ts`, ts in ms; `by` is the signer's `signPub`; the service accepts ts within 2 minutes of its clock |
 
 The **token** answer is `{"assertion":<assertion>,"account":{"sub","email"},"loginKey":{kid,pub},"mesh":{"meshId","members":[{"nodeId","signPub","noisePub","name"}...]}}`, with `mesh` `null` when no mesh is registered for the account. The client verifies the assertion under `loginKey` and checks that it names its own keys, that `iss` is the service URL it called, and that `sub` is `account.sub`.
@@ -710,7 +716,13 @@ A **member's check** against its binding: `kid` is the binding key's and the sig
 
 **Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers. Login and account-join client relay sockets prefer a relay-allowed entitlement from sign-in or storage, falling back to the onboarding entitlement; a qualifying pre-registration entitlement grants the limited onboarding capability described above. A joined node keeps the onboarding token until registration or refresh supplies a relay-allowed token, holding uplinks in the meantime.
 
-**One mesh per account.** The service keeps the mesh an account first registers and answers a register for another mesh with 409; it has no page or call that resets that registration (issue #6233: `/device` only takes a user code, and no reset path exists). So no client links to a reset page: a mesh of several machines that meets an account registered with another mesh is never replaced, and the client names both ways on, leaving that mesh to join the account's, or keeping it by asking GOAT support privately (`login.FleetResetHelpURL`) to reset the account's fleet registration and then signing in again, which binds the kept mesh as under "Sign-in". `logintest.Server.Reset` stands for that operator reset.
+**One mesh per account.** The service keeps the mesh an account first registers and answers a register for another mesh with 409; only the fleet reset below changes that registration, and a service that does not offer it has no other way (issue #6233). No client links to a reset page: a mesh of several machines that meets an account registered with another mesh is never replaced, and the client names both ways on, leaving that mesh to join the account's, or keeping it by asking GOAT support privately (`login.FleetResetHelpURL`) to reset the account's fleet registration and then signing in again, which binds the kept mesh as under "Sign-in". `logintest.Server.Reset` stands for that operator reset.
+
+**Fleet reset** (issue #7089). A token answer with `"capabilities":{"fleetReset":true}` says that the person may make another mesh the account's, for when the machines of the old one are gone. It takes a sign-in of its own (`intent` `fleet_reset`, confirmed on the verification page), which can do nothing else: the node refuses to finish it as an ordinary sign-in or the reverse, before it asks for the code, also after a restart (`login-starts.json`). The node cancels an account join under way, marks itself as joining so that nothing replaces or binds its mesh meanwhile, syncs with every member, then checks that it is a member and that the mesh is unbound or bound to the same account, and only then asks. After the 200 it binds its mesh. A sign-out, a deletion or a newer sign-in at any point ends the attempt and nothing more is written.
+
+Refusals (`error`): 403 `reset_intent_required`, `recovery_code_required`, `invalid_recovery_code`, `assertion_stale`; 409 `mesh_mismatch`, and `reset_applied_sign_in_again` when the reset happened but this machine could not be registered, which an ordinary sign-in does; 429 `fleet_reset_rate_limited`, `recovery_code_rate_limited`. After a refusal over a recovery code or a rate limit the same sign-in may be used again while it is valid. The node adds `fleet_reset_waiting` (the person has not confirmed the sign-in within 100 s; the same request goes on waiting), `fleet_reset_blocked` (it cannot do it now, nothing changed), `fleet_reset_sign_in` (start again), `fleet_reset_bind_pending` (the service did it, the binding here is still to come: repeat the request) and `fleet_reset_answer_lost` (it may have happened: start the reset again, which binds when it did).
+
+The machines of the old mesh keep their mesh and lose the account. `POST /v1/entitlement/refresh` answers them 403 `{"error":"fleet_reset_displaced","displacedAtMs","actorNodeName"}`, which the account status shows as `fleetResetDisplaced` until a refresh works or the person signs in or out. `POST /v1/device/token` answers a sign-in started before the reset 410 with `"error":"fleet_reset_superseded"`.
 
 ## Bound invites
 
@@ -782,7 +794,7 @@ The node also keeps two files for ssh: `known_hosts`, rewritten from every view,
 | `push` | | `{"results":[{"nodeId","name","result"}...]}` |
 | `revoke` | `subject` (a member's `signPub`), `compromised`? | `{"results":[...]}` |
 | `leave` | | `{"results":[...]}`, then the node stops |
-| `join` | `token`, `name`? | Ls |
+| `join` | `token`, `name`? | Ls, with `"requiresPostJoinSignIn":true` unless this node is signed in to the joined mesh's account. An account join that was still under way ends in the step that adopts the mesh; when its sign-in is for the mesh's account, still valid, and the service named no other mesh for the account, the join finishes that sign-in |
 | `name` | `name` | Status |
 | `owner` | `ownerName` | Status with `owner`: signs an `owner` record with the new name (Pen 2 meshes only), keeping the current record's `accountId` and `avatar`; the same name again signs nothing; an invalid name is refused |
 | `reconnect` | | Status: rereads the relay list and reconnects when it changed or an uplink was replaced |
@@ -793,6 +805,10 @@ The node also keeps two files for ssh: `known_hosts`, rewritten from every view,
 | `pending` | | `{"pending":[Pending...]}` |
 | `approve` | `subject` (fingerprint or id) | `{"member":<member>,"results":[...]}` |
 | `deny` | `subject` | `{"denied":Pending}` |
+| `account.denied` | | `{"denied":[{"id","fingerprint","name","deniedUntilMs","strikes"}...]}` |
+| `account.undeny` | `subject` (fingerprint or id) | `{"cleared":<bool>}` |
+| `account.login` | `provider`?, `loginUrl`?, `intent`? (`login`, `fleet_reset`), `wait`? | the started sign-in; `"intent":"fleet_reset"` in the answer says that this node keeps it apart from ordinary ones. `wait` is refused with `fleet_reset` |
+| `account.fleet.reset.complete` | `provider`, `deviceCode`, `confirmPhrase`, `recoveryCode`?, `loginUrl`?, `interval`?, `expiresIn`? | the account after the reset (section "Login service", fleet reset); an error carries `code` beside `error` |
 | `adopt` | | Ls: replaces a one-member mesh with the set `goat2-pen login` joined |
 | `relays` | `relays` | Status |
 | `dashboard`, `dashboard-stop` | | the local dashboard's link; `{"stopped":<bool>}` |
@@ -972,9 +988,18 @@ Every kind `0x01` handshake admitted through a client list (`service` and `addrs
 | Slots per node | 12 |
 | Slots per initiator key | 4 |
 
-A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node.
+A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node, besides the extra slots below while a session is being replaced.
 
-**A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold all 4 of its slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds only its own key's 4 slots full (the path and node caps have room) is still admitted, with one extra slot, when the key holds a registered `service` session. A key has at most one such slot at a time. Message 1 can be replayed, so nothing is closed before the key confirmation: once the handshake is confirmed, the node closes the key's oldest registered `service` session with 4409 and serves the new one; if none is left by then, the new session is closed 4429. Only the key's own sessions are ever closed, never another key's, a pairing or an `addrs` session.
+**A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds a cap full is still admitted, with one extra slot, when a registered `service` session of the same key can make way for it:
+
+- Only the key's own 4 slots are full: its session that has been silent longest, or its oldest one when none is silent.
+- The path or the node is full: only a silent one, and on a full path only one on that path.
+
+A key has at most one extra slot at a time, and extra slots count for every later handshake. Message 1 can be replayed, so nothing is closed before the key confirmation. Once the handshake is confirmed, the node closes the chosen session with 4409, the extra slot takes its place in the same step that returns that session's slot, and the new session is served. When the caps have room by then, nothing is closed and the extra slot becomes an ordinary one. When no session can make way any more, the new session is closed 4429. Only the key's own sessions are ever closed, never another key's, a pairing or an `addrs` session.
+
+**Silent sessions.** A session is silent when it brought the node no record of any type for 45 s (a phone answers the host's 30 s ping on its `goat2` socket), or for 10 s while the program has closed its side or the node has not been able to read on from the program for 10 s (it is sending, or the phone returns no credit). Silence alone closes nothing. A stream that is alive but quiet for 45 s can be chosen too, though only by a new session of its own phone that has no free slot. A phone whose slots are all taken by sessions it left less than 45 s ago can still be refused with 4429 on a full path.
+
+**A program that closed.** When the program has closed its side and the phone then sends no record for 30 s, counted from the later of that close and the phone's last record, the node closes the session with 4408 and its slot returns. A phone that still reads the rest returns credit and keeps its session. Without this rule a phone that is gone would hold the slot until its path gave up (90 s on a relay).
 
 ### Exact dial and the ready line
 
@@ -1114,6 +1139,7 @@ Each build carries the list of relays its clients may dial (`pen/internal/relays
 | `owner.json` | Pen 2 (`v: 2`) signed owner records, `(lamport, updatedAt, signerNodeId)` tie-breaking, singleton compaction, and `accountId` / `avatar` accept and reject cases |
 | `token.json` | version 1 and 2 invite tokens, valid and invalid |
 | `login.json` | login proofs, an assertion and check cases |
+| `fleet-reset.json` | the fleet reset message and proof, with and without an old mesh |
 | `service.json` | the three local delivery lines for member, client and pairing callers, and refusal cases |
 | `servicepair.json` | service invite id, psk, pairing transcript, SAS and codes |
 | `http1-rules.json`, `http1-malformed.json`, `websocket-rules.json`, `websocket-malformed.json` | rules and malformed inputs for HTTP/1.1 and WebSocket client decoders written for clients that implement their own (the Go code uses library implementations) |

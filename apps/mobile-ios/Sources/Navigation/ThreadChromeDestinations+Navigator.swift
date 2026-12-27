@@ -135,7 +135,6 @@ extension ThreadChromeDestinations {
                 LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openBrowserPreview()
             } : nil,
             openAgents: onResolvedMachine(ref, navigator: navigator) { .threadAgents($0) },
-            openQueue: onResolvedMachine(ref, navigator: navigator) { .threadQueue($0) },
             openBackgroundWork: onResolvedMachine(ref, navigator: navigator) { .threadBackgroundWork($0) }
         )
         return destinations
@@ -169,6 +168,8 @@ extension ThreadChromeDestinations {
             )
             let targetRoute = GoatRoute.thread(.existing(parentRef))
             if navigator.path.last == targetRoute { return }
+            let placement: BotChatPlacement = isViewingThread(ref, in: navigator) ? .replacingTop : .linked
+            if navigator.openBotChat(insteadOf: targetRoute, placement) != nil { return }
             if navigator.path.count >= 2, navigator.path[navigator.path.count - 2] == targetRoute {
                 navigator.path.removeLast()
                 return
@@ -197,7 +198,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     onAlert?(ThreadChromeAlert(
-                        title: "Side chat not started",
+                        title: GoatL10n.sourceText("Side chat not started"),
                         message: error.localizedDescription
                     ))
                 }
@@ -248,7 +249,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     onAlert?(ThreadChromeAlert(
-                        title: "Could not archive side chat",
+                        title: GoatL10n.sourceText("Could not archive side chat"),
                         message: error.localizedDescription
                     ))
                 }
@@ -362,8 +363,8 @@ extension ThreadChromeDestinations {
                         ?? matchingEnvCandidates.first
                     guard let bot = preferred, let chat = bot.chats.first else {
                         reportError(
-                            title: stop ? "Could not stop following" : "No bot available",
-                            message: "No connected bot is available on this computer."
+                            title: stop ? GoatL10n.sourceText("Could not stop following") : GoatL10n.sourceText("No bot available"),
+                            message: GoatL10n.sourceText("No connected bot is available on this computer.")
                         )
                         return
                     }
@@ -379,7 +380,7 @@ extension ThreadChromeDestinations {
                         clientKey: "thread-follow-\(UUID().uuidString.lowercased())"
                     )
                     ThreadGitActionFeedbackStore.shared.recordSuccess(
-                        title: stop ? "Asked \(bot.name) to stop following" : "Asked \(bot.name) to follow",
+                        title: stop ? GoatL10n.sourceText("Asked \(bot.name) to stop following") : GoatL10n.sourceText("Asked \(bot.name) to follow"),
                         description: nil,
                         for: ref
                     )
@@ -387,7 +388,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     reportError(
-                        title: stop ? "Could not stop following" : "Could not follow thread",
+                        title: stop ? GoatL10n.sourceText("Could not stop following") : GoatL10n.sourceText("Could not follow thread"),
                         message: error.localizedDescription
                     )
                 }
@@ -400,7 +401,7 @@ extension ThreadChromeDestinations {
         )
     }
 
-    private static func resolvedClientThreadID(
+    static func resolvedClientThreadID(
         ref: GoatThreadRef,
         client: any GoatCoreClientProtocol
     ) -> String {

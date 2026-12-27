@@ -29,6 +29,16 @@ public enum WorktreeSetupStageID: String, CaseIterable, Sendable, Equatable, Has
         }
     }
 
+    func localizedLabel(locale: Locale) -> String {
+        switch self {
+        case .fetch: GoatL10n.sourceText("Fetch base branch", locale: locale)
+        case .checkout: GoatL10n.sourceText("Check out files", locale: locale)
+        case .submodules: GoatL10n.sourceText("Init submodules", locale: locale)
+        case .setupScript: GoatL10n.sourceText("Run setup script", locale: locale)
+        case .agent: GoatL10n.sourceText("Start agent", locale: locale)
+        }
+    }
+
     public static func fromWire(_ raw: String) -> WorktreeSetupStageID? {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return Self.allCases.first { $0.rawValue == normalized }
@@ -351,6 +361,14 @@ public enum WorktreeSetupLogic {
         return live
     }
 
+    /// The first setup starts with the message that opened the thread. A repeated one has no time in the log.
+    private static func firstSetupStart(_ detail: ThreadDetailSnapshot) -> Date? {
+        let failedBefore = (detail.feed?.entries ?? []).contains { entry in
+            if case .activity(let activity) = entry { activity.extras?.preparation != nil } else { false }
+        }
+        return failedBefore ? nil : detail.messages.first { $0.role == .user }?.createdAt
+    }
+
     /// Derives a `WorktreeSetupSnapshot` from a loaded `ThreadDetailSnapshot` when the run is `.preparing`
     /// or a `workspace_preparation` item has been projected into the feed.
     public static func deriveSnapshot(from detail: ThreadDetailSnapshot) -> WorktreeSetupSnapshot? {
@@ -369,7 +387,7 @@ public enum WorktreeSetupLogic {
             return WorktreeSetupSnapshot(
                 threadID: threadID,
                 phase: .running,
-                startedAt: latestRun?.startedAt ?? detail.feed?.activeWorkStartedAt,
+                startedAt: latestRun?.startedAt ?? detail.feed?.activeWorkStartedAt ?? firstSetupStart(detail),
                 endedAt: nil,
                 branch: nil,
                 baseRef: nil,
@@ -410,7 +428,7 @@ public enum WorktreeSetupLogic {
                 .suffix(4)
             let summaryText = activity.label.trimmingCharacters(in: .whitespacesAndNewlines)
             let errorMessage: String? = isFailed
-                ? (summaryText.isEmpty ? (activity.detail ?? "Workspace preparation failed") : summaryText)
+                ? (summaryText.isEmpty ? (activity.detail ?? GoatL10n.sourceText("Workspace preparation failed")) : summaryText)
                 : nil
             return WorktreeSetupSnapshot(
                 threadID: threadID,
@@ -420,7 +438,7 @@ public enum WorktreeSetupLogic {
                 branch: nil,
                 baseRef: nil,
                 worktreePath: detail.workspaceRoot,
-                setupScript: WorktreeSetupScriptInfo(name: summaryText.isEmpty ? "Setup script" : summaryText),
+                setupScript: WorktreeSetupScriptInfo(name: summaryText.isEmpty ? GoatL10n.sourceText("Setup script") : summaryText),
                 stages: [
                     WorktreeSetupStage(id: .fetch, status: .done),
                     WorktreeSetupStage(id: .checkout, status: .done),
@@ -430,7 +448,7 @@ public enum WorktreeSetupLogic {
                         status: isRunning ? .running : .failed,
                         startedAt: activity.createdAt,
                         endedAt: isRunning ? nil : activity.createdAt,
-                        detail: isFailed ? "failed" : nil,
+                        detail: isFailed ? GoatL10n.sourceText("failed") : nil,
                         tail: Array(tailLines)
                     ),
                 ],
@@ -488,6 +506,7 @@ public enum WorktreeSetupLogic {
     }
 
     private static func isWorkspacePreparationActivity(_ activity: ThreadFeedActivity) -> Bool {
+        if activity.extras?.preparation != nil { return true }
         let idLower = activity.id.lowercased()
         if idLower.contains("workspace_preparation") || idLower.contains("worktree_setup") || idLower.contains("worktree-setup") {
             return true

@@ -85,12 +85,6 @@ class ThreadsRosterAndEmptyRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a2-threads")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { runCatching { remove.invoke(global, it, true) } }
-    }
 
     private fun clearPersistedFilters() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -101,7 +95,7 @@ class ThreadsRosterAndEmptyRenderTest {
 
     @After
     fun tearDown() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         clearPersistedFilters()
         ShadowTrace.reset()
     }
@@ -176,7 +170,7 @@ class ThreadsRosterAndEmptyRenderTest {
         fun close() {
             scope.cancel()
             controller.pause().stop().destroy()
-            removeWindowsExcept(keep = null)
+            removeWindowsExceptIgnoringErrors(ui, keep = null)
         }
     }
 
@@ -218,7 +212,7 @@ class ThreadsRosterAndEmptyRenderTest {
             }
         }
         closedEmptyHost.pump(20)
-        ui.assertShows("Connect your hub")
+        ui.assertShows("Connect your computer")
         assertFalse(
             "Unregistered SettingsEnvironmentNew must hide Scan QR code",
             ui.describeClickables().contains("Scan QR code"),
@@ -248,7 +242,7 @@ class ThreadsRosterAndEmptyRenderTest {
         ui.assertShows("Client not supported")
         assertFalse(
             "Unregistered SettingsEnvironmentNew must hide Change hub",
-            ui.describeClickables().contains("Change hub"),
+            ui.describeClickables().contains("Change computer"),
         )
         closedUnsupportedHost.close()
 
@@ -316,7 +310,7 @@ class ThreadsRosterAndEmptyRenderTest {
             }
         }
         openChangeHubHost.pump(15)
-        openChangeHubHost.click("Change hub")
+        openChangeHubHost.click("Change computer")
         ui.assertShows("Pairing destination")
         assertEquals("change-hub", lastPairingIntent)
         openNav.popToWorkspace()
@@ -370,12 +364,12 @@ class ThreadsRosterAndEmptyRenderTest {
             }
         }
         bannerHost.pump(15)
-        ui.assertShows("Hub (Mac Studio) is offline")
+        ui.assertShows("Main computer (Mac Studio) is offline")
         bannerHost.click("Use cc-03 Linux Server")
         assertEquals("srv-1", switchedMachineId)
-        bannerHost.click("Set cc-03 Linux Server as Hub")
-        ui.assertShows("Set cc-03 Linux Server as Hub?")
-        bannerHost.click("Set as Hub")
+        bannerHost.click("Set cc-03 Linux Server as main computer")
+        ui.assertShows("Set cc-03 Linux Server as main computer?")
+        bannerHost.click("Set as main computer")
         assertEquals("srv-1", promotedHubId)
         bannerHost.close()
     }
@@ -410,7 +404,7 @@ class ThreadsRosterAndEmptyRenderTest {
         ui.assertShows("Exited")
         ui.assertShows("Mac Studio (Office)")
         ui.assertShows("cc-03 (Linux Builder)")
-        ui.assertShows("Cloud Hub EU")
+        ui.assertShows("Cloud EU")
         writeShot("05-terminals-populated")
 
         // Verify filter chip switches rows cleanly.
@@ -431,7 +425,7 @@ class ThreadsRosterAndEmptyRenderTest {
         writeShot("12-empty-filtered-search")
 
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         ShadowTrace.reset()
     }
 
@@ -464,7 +458,7 @@ class ThreadsRosterAndEmptyRenderTest {
         }
 
         // 07: Connect your hub (Unbound / no saved connections).
-        captureShell("07-empty-connect-hub", UnboundGoatCoreClient(), "Connect your hub")
+        captureShell("07-empty-connect-hub", UnboundGoatCoreClient(), "Connect your computer")
 
         // 08: Environment unavailable (error connection with saved hosts, no threads).
         val unavailableClient = snapshotClient(

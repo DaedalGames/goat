@@ -13,6 +13,15 @@ pub(super) enum OrganizeTarget<'a> {
         parent: Option<&'a ThreadId>,
         ceiling: RuntimeMode,
     },
+    Detach {
+        id: ThreadId,
+        ceiling: RuntimeMode,
+    },
+    Project {
+        id: ThreadId,
+        project: Option<&'a goat2_contracts::ProjectId>,
+        ceiling: RuntimeMode,
+    },
 }
 
 impl McpSurface {
@@ -148,7 +157,7 @@ impl McpSurface {
             In::Reparent {
                 parent_thread_id, ..
             } => Some(parent_thread_id),
-            In::Unparent { .. } => None,
+            In::Unparent { .. } | In::Detach { .. } | In::SetProject { .. } => None,
             _ => return Ok(OrganizeTarget::Thread { id: source.id, own }),
         };
         let ceiling = match outside_ceiling {
@@ -165,6 +174,17 @@ impl McpSurface {
         };
         if let Some(id) = parent {
             Self::check_thread_ceiling(&ceiling, &self.readable_local_thread(id)?)?;
+        }
+        if let In::SetProject { project_id, .. } = args {
+            return Ok(OrganizeTarget::Project {
+                id: source.id,
+                project: project_id.as_ref(),
+                ceiling,
+            });
+        }
+        if matches!(args, In::Detach { .. }) {
+            let id = source.id;
+            return Ok(OrganizeTarget::Detach { id, ceiling });
         }
         Ok(OrganizeTarget::DisplayParent {
             id: source.id,

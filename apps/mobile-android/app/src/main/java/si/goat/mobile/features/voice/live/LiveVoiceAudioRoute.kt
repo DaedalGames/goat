@@ -21,7 +21,19 @@ interface LiveVoiceAudioBridge {
     fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean
     suspend fun startCaptureSuspended(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean =
         startCapture(sampleRateHz, onPcmChunk)
+
+    /**
+     * Puts the phone in call mode without a recorder of its own, for a call whose sound the WebView carries. There is always
+     * one owner of the microphone.
+     */
+    suspend fun startCallAudio() = Unit
+
+    /** Sets the output of that call again, because the WebView picks one too. It never asks for the audio. */
+    suspend fun routeCallAudio() = Unit
     fun setCaptureMuted(muted: Boolean)
+
+    /** Asks for the audio that another app took. A muted call wants it too, because its replies are heard. */
+    fun reclaimAudio() = Unit
     fun stopCapture()
     fun configurePlayback(sampleRateHz: Int) = Unit
     suspend fun configurePlaybackSuspended(sampleRateHz: Int) = configurePlayback(sampleRateHz)
@@ -52,6 +64,9 @@ interface LiveVoiceAudioRouteListener {
 
     /** Another app has the audio, a phone call for example, and does not give it back. The microphone was muted. */
     fun onAudioTaken() = Unit
+
+    /** Another app needs the audio for a moment. A call whose sound the WebView carries has to go quiet by itself. */
+    fun onAudioPaused(paused: Boolean) = Unit
 }
 
 /** Puts the phone in call mode and picks the call's output. */

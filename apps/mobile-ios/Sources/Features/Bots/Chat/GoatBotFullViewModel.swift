@@ -30,6 +30,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var feedItems: [GoatBotFeedItem] = []
     /// Full chat list items including the `"New"` unread divider item (RN `GoatBotChatItem`).
     public internal(set) var chatListItems: [GoatBotChatListItem] = []
+    /// The replies with the ellipsis under them. Every reply on screen reads this, so it is only written when it changes.
+    var replyFooters = GoatBotReplyFooters()
     /// Only replies containing cards need a segmented presentation during streaming.
     var cardReplies: [String: [GoatBotReplyPart]] = [:]
     /// Ordinary replies use the existing block cache once streaming finishes.
@@ -37,15 +39,36 @@ public final class GoatBotFullViewModel {
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
     public internal(set) var liveStatus: GoatBotLivePhase?
-    public internal(set) var turnRunning = false
+    public internal(set) var turnRunning = false {
+        didSet {
+            if oldValue, !turnRunning { face.turnEndedAt = Date() }
+            if turnRunning, lastRunEnd != nil { lastRunEnd = nil }
+        }
+    }
+    /// Nil until the computer says how the turn ended, which can be after the turn is over here.
+    var lastRunEnd: GoatBotRunEnd?
+    @ObservationIgnored let face = GoatBotChatFace()
     public internal(set) var stopPending = false
     public var composerText = "" {
-        didSet { syncDismissedTrigger() }
+        didSet {
+            syncDismissedTrigger()
+            if composerText != oldValue { saveDraft() }
+        }
     }
+    /// The message the next one quotes. It is part of the draft.
+    public internal(set) var composerQuote: GoatQuotedMessage? {
+        didSet { if composerQuote != oldValue { saveDraft() } }
+    }
+    let quoteReveal = GoatQuoteReveal()
+    /// The full-screen viewer a tap on a staged attachment opens.
+    let attachmentPreview = ComposerAttachmentPreviewModel()
+    @ObservationIgnored let draftState = GoatBotDraftState()
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?
-    public internal(set) var attachments: [ComposerAttachmentItem] = []
-    public internal(set) var attachmentAlert: GoatBotAlertMessage?
+    /// The files of unsent messages. The route hands over the app's store, which outlives the screen.
+    @ObservationIgnored var unsentFiles = GoatBotUnsentFiles()
+    /// The chat that was open in each earlier generation.
+    @ObservationIgnored var attachmentHomes: [Int: GoatBotAttachmentHome] = [:]
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
     public internal(set) var resetBusy = false
@@ -60,6 +83,11 @@ public final class GoatBotFullViewModel {
     // MARK: Approvals
 
     public internal(set) var approvals: [GoatBotApproval] = []
+    let requestState = GoatBotPersonRequestState()
+    var queuedEdit: GoatBotQueuedEdit?
+    /// The messages on screen are the phone's own copy; the computer has not answered yet.
+    var isShowingSavedMessages = false
+    @ObservationIgnored var composerMentions = ComposerMentionText()
     public internal(set) var approvalsInFlight: Set<String> = []
     public internal(set) var closedApprovalIDs: Set<String> = []
     public internal(set) var approvalErrors: [String: String] = [:]
@@ -81,6 +109,10 @@ public final class GoatBotFullViewModel {
     public internal(set) var settledProposalStatusByID: [String: GoatBotProposalStatus] = [:]
     public internal(set) var deferredProposalIDs: Set<String> = []
     public internal(set) var proposalErrors: [String: String] = [:]
+    /// Long replies and proposals the reader opened, by row and proposal ID. A row that changes stacks is made anew and has to know.
+    var openedDetailIDs: Set<String> = []
+    /// Replies whose row got another ID with the last page.
+    @ObservationIgnored var savedReplyIDs: [String: String] = [:]
 
     // MARK: Bot Home Files (listBotArtifacts)
 
@@ -112,15 +144,21 @@ public final class GoatBotFullViewModel {
     public internal(set) var expandedWorkActivityIDs: Set<String> = []
 
     public internal(set) var parity = GoatBotParityStore()
+    let artifactStates = GoatBotArtifactStates()
     // MARK: Live Voice v2 (S1-04)
 
     public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?
     public var liveVoiceClient: (any GoatCoreLiveVoiceProviding)?
+    /// Demo Mode has no computer, no voice provider and no models. Calls, dictation and the model picker are not offered then.
+    var isDemo = false
     public var onPresentLiveVoice: (@MainActor (LiveVoiceV2Target) -> Void)?
 
     // MARK: Proactive briefing
 
     public internal(set) var briefing: GoatBotBriefing?
+    let hiddenBriefingItems: GoatBriefingHiddenItems
+    /// Marked read by opening one of its items. It stays, so the other items can still be opened.
+    @ObservationIgnored var openedBriefing: GoatBotBriefing?
     public internal(set) var briefingBusy = false
     public internal(set) var briefingError: String?
     public var briefingShowsAllItems = false
@@ -164,15 +202,23 @@ public final class GoatBotFullViewModel {
     /// Pagination state from the latest snapshot.
     public internal(set) var hasMoreHistory = false
     public internal(set) var oldestSeq: UInt64?
+    /// The last line of the log that the messages on screen reach without a hole.
+    var newestSeq: UInt64?
+    /// The newest read on screen (`GoatBotChatSnapshot.readOrder`).
+    @ObservationIgnored var shownReadOrder: UInt64 = 0
+    /// The chat opened before the list of bots came, so its name and tabs are only what the link knew.
+    var isRosterMissing = false
     public internal(set) var isLoadingOlderHistory = false
     public internal(set) var olderHistoryError: String?
     var hasLoadedOlderPages = false
-    public var hasOlderHistory: Bool { hasMoreHistory && oldestSeq != nil }
+    /// Not while only the saved messages show: the computer has not answered, so it cannot be asked for more.
+    public var hasOlderHistory: Bool { hasMoreHistory && oldestSeq != nil && !isShowingSavedMessages }
     public var nextBeforeSeq: UInt64? { oldestSeq }
     /// When `true` (production `GoatBotRouteScreen`), `open(bot:)` defers `reloadHome()` until the Home sheet opens.
     public var deferHomeLoad = false
     /// Set by `cancelAllTasks()` when the view disappears so returning triggers a catch-up refresh.
     var needsResumeRefresh = false
+    @ObservationIgnored var wasInBackground = false
 
     // MARK: Internals
 
@@ -194,6 +240,9 @@ public final class GoatBotFullViewModel {
     var syncObserverTask: Task<Void, Never>? { didSet { taskBox.set("syncObserver", syncObserverTask) } }
     var syncTimeoutTask: Task<Void, Never>? { didSet { taskBox.set("syncTimeout", syncTimeoutTask) } }
     var visitTask: Task<Void, Never>? { didSet { taskBox.set("visit", visitTask) } }
+    @ObservationIgnored var connectionTask: Task<Void, Never>? { didSet { taskBox.set("connection", connectionTask) } }
+    /// The connection the chat's pictures are read on. It stays while the computer is away, so a new value means a new connection.
+    public internal(set) var attachmentConnection: String?
     var isScreenFocused = false
     var isScreenReading = false
     var serverLastVisitedAt: Date?
@@ -208,6 +257,7 @@ public final class GoatBotFullViewModel {
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
     /// Loads the chat again after a load or its live stream failed.
     @ObservationIgnored let recovery = GoatBotChatRecovery()
+    @ObservationIgnored let chatSurface = GoatBotChatSurface()
     /// The route hands over the app's own outbox; any other model keeps its messages to itself.
     @ObservationIgnored var outbox: GoatBotOutbox
     @ObservationIgnored var outboxObservation: GoatBotOutboxObservation?
@@ -215,6 +265,8 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored var followUpPreference: @MainActor () -> FollowUpBehavior = { SettingsPreferences.app.document.resolvedFollowUpBehavior }
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
+    /// The newest line of the log on screen when a message was sent.
+    var optimisticNewestSeqByKey: [String: UInt64] = [:]
     let attachmentStagingDirectory: URL
     let localReadStore: GoatBotLocalReadStore
 
@@ -234,11 +286,13 @@ public final class GoatBotFullViewModel {
         now: @escaping @Sendable () -> Date = { Date() },
         attachmentStagingDirectory: URL = FileManager.default.temporaryDirectory
             .appendingPathComponent("goat-bot-attachments", isDirectory: true),
-        localReadStore: GoatBotLocalReadStore = .shared
+        localReadStore: GoatBotLocalReadStore = .shared,
+        briefingHiddenItems: GoatBriefingHiddenItems = GoatBriefingHiddenItems()
     ) {
         outbox = GoatBotOutbox()
         self.attachmentStagingDirectory = attachmentStagingDirectory
         self.localReadStore = localReadStore
+        self.hiddenBriefingItems = briefingHiddenItems
         self.service = service
         self.clock = clock
         self.navigation = navigation
@@ -259,11 +313,11 @@ public final class GoatBotFullViewModel {
     /// share or change names (useMobileBotRoster.ts:534,555-577).
     public var requestedMachineID: String?
 
-    /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
+    /// P6G3-05: the route named a bot, or a machine, the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
-        guard let requestedBotID, bot == nil, loadPhase == .loaded, !awaitingSync else { return false }
+        guard requestedBotID != nil || requestedMachineID != nil, bot == nil, loadPhase == .loaded, !awaitingSync else { return false }
         // The named machine decides: the same id on another machine is a different bot.
-        return !bots.contains { isRequested($0, id: requestedBotID) }
+        return selectTargetBot(from: bots) == nil
     }
 
     /// P6G3-03, P8A1-08: the header, chat tabs and composer belong to an open bot. While the roster loads, when it lists
@@ -284,7 +338,7 @@ public final class GoatBotFullViewModel {
         await start(allowAlreadyLoading: false)
     }
 
-    private func start(allowAlreadyLoading: Bool) async {
+    func start(allowAlreadyLoading: Bool) async {
         guard loadPhase == .idle || (allowAlreadyLoading && loadPhase == .loading) else { return }
         loadPhase = .loading
         let seededBot = bot
@@ -318,9 +372,16 @@ public final class GoatBotFullViewModel {
                     if rows.isEmpty && loadPhase == .loading { loadPhase = .idle }
                     return
                 }
+                if syncing, canSpeculativeLoad {
+                    // The chat is open and loads by itself. Only the list of bots is not there yet.
+                    bots = seededBot.map { [$0] } ?? listed
+                    return followRoster(changes)
+                }
+                rememberAttachmentHome()
                 bot = nil
                 chats = []
                 chatID = nil
+                claimSurface()
                 loadTask?.cancel()
                 streamTask?.cancel()
                 if syncing {
@@ -337,6 +398,7 @@ public final class GoatBotFullViewModel {
                 return
             }
             clearSyncRecovery()
+            isRosterMissing = false
             // If seeded bot and primary chat already match, reconcile metadata in place without clearing rows or double-loading.
             if let seededBotID, let seededChatID,
                matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
@@ -360,10 +422,13 @@ public final class GoatBotFullViewModel {
                 }
                 return
             }
-            if seededBotID == nil || rows.isEmpty {
-                loadPhase = .failed(Self.message(for: error))
+            if canSpeculativeLoad {
+                // The open chat says itself when it cannot be loaded.
+                if GoatBotRefusal.isRefusal(error) { GoatCoreLog.warning("A computer refused the list of bots: \(error.localizedDescription)") }
+                followRoster(changes)
             } else {
-                banner = Self.message(for: error)
+                loadPhase = .failed(Self.message(for: error))
+                armSyncRecovery(boundedWait: false, changes: changes)
             }
         }
     }
@@ -376,6 +441,7 @@ public final class GoatBotFullViewModel {
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
     func open(bot target: GoatBotFullBot) {
+        rememberAttachmentHome()
         bot = target
         chats = target.chats
         activeModelState = target.modelState
@@ -420,6 +486,7 @@ public final class GoatBotFullViewModel {
     }
 
     func switchChat(to id: String?, clearRows: Bool) {
+        rememberAttachmentHome()
         generation += 1
         recovery.reset()
         loadTask?.cancel()
@@ -427,11 +494,13 @@ public final class GoatBotFullViewModel {
         loadTask = nil
         streamTask = nil
         chatID = id
+        claimSurface()
         if clearRows {
             replaceRows([])
         }
         hasMoreHistory = false
         oldestSeq = nil
+        newestSeq = nil
         isLoadingOlderHistory = false
         olderHistoryError = nil
         hasLoadedOlderPages = false
@@ -439,6 +508,9 @@ public final class GoatBotFullViewModel {
         approvalsInFlight = []
         closedApprovalIDs = []
         approvalErrors = [:]
+        requestState.reset()
+        queuedEdit = nil
+        isShowingSavedMessages = false
         questions = []
         questionDrafts = [:]
         questionsInFlight = []
@@ -450,6 +522,7 @@ public final class GoatBotFullViewModel {
         proposalsInFlight = []
         settledProposalStatusByID = [:]
         deferredProposalIDs = []
+        openedDetailIDs = []
         proposalErrors = [:]
         activityPlacement = .empty
         parity.resetForChatSwitch()
@@ -457,23 +530,26 @@ public final class GoatBotFullViewModel {
         resetUnreadStateForChatSwitch()
         liveStatus = nil
         turnRunning = false
+        lastRunEnd = nil
+        face.turnEndedAt = nil
         stopPending = false
         snapshotActiveWork = []
         banner = nil
         briefing = nil
+        openedBriefing = nil
         briefingError = nil
         briefingBusy = false
         expandedWhyKeys = []
         snoozeOpenKey = nil
         briefingShowsAllItems = false
         pendingCloseChatID = nil
-        // RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66); staged copies go with it.
-        composerText = ""
+        // Every chat has its own words, and its own files (GoatBotUnsentFiles).
+        showStoredDraft()
+        quoteReveal.reset()
         takeDictatedDraft()
-        discardStagedAttachments()
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]
-        attachmentAlert = nil
+        optimisticNewestSeqByKey = [:]
         alert = nil
         pendingMemoryReset = false
         isModelPickerPresented = false
@@ -486,108 +562,4 @@ public final class GoatBotFullViewModel {
         let captured = generation
         loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
     }
-
-    /// Retries after a failed first load or a banner. With no bot open the first bot list failed, so the retry lists
-    /// the bots again (RN Try again re-runs the roster or ensure step, GoatBotRouteScreen.tsx:266-283,
-    /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
-    public func retry() {
-        banner = nil
-        // The person asked, so a failure is news again.
-        recovery.reset()
-        guard bot != nil else {
-            clearSyncRecovery()
-            startTask?.cancel()
-            loadTask?.cancel()
-            // Keep `.loading` visible across `refreshWorkspace()` so the feed shows a spinner
-            // instead of a blank screen and never sticks at `.idle` if cancelled mid-refresh.
-            loadPhase = .loading
-            let refreshWorkspace = onRetryWorkspaceRefresh
-            startTask = Task { [weak self] in
-                if let refreshWorkspace {
-                    await refreshWorkspace()
-                }
-                guard let self else { return }
-                guard !Task.isCancelled else {
-                    if self.bot == nil && self.rows.isEmpty && self.loadPhase == .loading {
-                        self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
-                    }
-                    return
-                }
-                await self.start(allowAlreadyLoading: true)
-            }
-            return
-        }
-        let captured = generation
-        streamTask?.cancel()
-        loadTask?.cancel()
-        if rows.isEmpty { loadPhase = .loading }
-        loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
-    }
-
-    public func dismissBanner() { banner = nil }
-
-    func apply(snapshot: GoatBotChatSnapshot, startedModelSwitchSeq: UInt64? = nil) {
-        let mergedRows = Self.reconcileSnapshotRows(
-            existing: rows,
-            incoming: snapshot.rows,
-            hasMoreHistory: snapshot.hasMoreHistory,
-            turnRunning: snapshot.turnRunning,
-            hasLoadedOlderPages: hasLoadedOlderPages,
-            baselineCounts: optimisticBaselineUserCountByKey
-        )
-        replaceRows(mergedRows)
-        if let snapModel = snapshot.modelState,
-           !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),
-           activeModelState != snapModel {
-            activeModelState = snapModel
-            recordAcceptedSnapshotModelState()
-        }
-        let incomingIDs = Set(snapshot.rows.map(\.id))
-        let preservedEarlierRows = mergedRows.contains { row in
-            row.id != "streaming-tail"
-                && !(row.kind == .user && row.id.hasPrefix("local-"))
-                && !incomingIDs.contains(row.id)
-        }
-        if (hasLoadedOlderPages || preservedEarlierRows), !snapshot.rows.isEmpty {
-            if let currentOldest = oldestSeq, let snapOldest = snapshot.oldestSeq {
-                let nextOldest = min(currentOldest, snapOldest)
-                if oldestSeq != nextOldest { oldestSeq = nextOldest }
-            } else if oldestSeq == nil && hasMoreHistory && oldestSeq != snapshot.oldestSeq {
-                oldestSeq = snapshot.oldestSeq
-            }
-        } else if !(mergedRows.count > 0 && snapshot.rows.isEmpty && (snapshot.hasMoreHistory || snapshot.turnRunning)) {
-            if hasMoreHistory != snapshot.hasMoreHistory { hasMoreHistory = snapshot.hasMoreHistory }
-            if oldestSeq != snapshot.oldestSeq { oldestSeq = snapshot.oldestSeq }
-        }
-        if olderHistoryError != nil { olderHistoryError = nil }
-        if approvals != snapshot.approvals { approvals = snapshot.approvals }
-        let nextInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }
-        if approvalsInFlight != nextInFlight { approvalsInFlight = nextInFlight }
-        let nextClosed = closedApprovalIDs.filter { id in snapshot.approvals.contains { $0.requestID == id } }
-        if closedApprovalIDs != nextClosed { closedApprovalIDs = nextClosed }
-        let nextErrors = approvalErrors.filter { id, _ in snapshot.approvals.contains { $0.requestID == id } }
-        if approvalErrors != nextErrors { approvalErrors = nextErrors }
-        applyQuestions(snapshot.questions)
-        if canResolveProposals != snapshot.canResolveProposals {
-            canResolveProposals = snapshot.canResolveProposals
-        }
-        applyProposals(snapshot.proposals)
-        if activityPlacement != snapshot.activityPlacement {
-            activityPlacement = snapshot.activityPlacement
-        }
-        if liveStatus != snapshot.liveStatus { liveStatus = snapshot.liveStatus }
-        if turnRunning != snapshot.turnRunning { turnRunning = snapshot.turnRunning }
-        syncRunningProviderState(turnRunning: snapshot.turnRunning, snapshotProviderInstanceID: snapshot.activeTurnProviderInstanceID)
-        if !snapshot.turnRunning, stopPending { stopPending = false }
-        if snapshotActiveWork != snapshot.activeWork { snapshotActiveWork = snapshot.activeWork }
-        let nextBriefing = (bot?.isMain == true && chatID == chats.first?.id) ? snapshot.briefing : nil
-        if briefing != nextBriefing { briefing = nextBriefing }
-        if loadPhase == .loaded {
-            syncUnreadStateAfterRowChange(
-                snapshotLastVisitedAt: snapshot.lastVisitedAt,
-                snapshotHasUnread: snapshot.hasUnreadAtOpen
-            )
-        }
-    }
 }
-

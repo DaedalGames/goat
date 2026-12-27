@@ -3,6 +3,9 @@ import type { ClientFrame, HostFrame, ProjectCardRequest, ThreadCard } from "@go
 import type { ProjectPageAnswer } from "../projectPages.ts";
 import type { TimerPort } from "../ports.ts";
 
+/** A read the host never answered in time. Its cards may have been taken out of the held set. */
+export class ProjectReadTimeout extends Error {}
+
 interface Read {
   cards: ThreadCard[];
   finish: (result: ProjectPageAnswer | Error, unsubscribe: boolean) => void;
@@ -15,7 +18,10 @@ export class ProjectReads {
   private readonly timers: TimerPort;
   private readonly nextId: () => string;
 
-  constructor(send: (frame: ClientFrame) => void, timers: TimerPort, nextId: () => string) {
+  private readonly rows: (frame: Extract<HostFrame, { type: "group_rollups" }>) => void;
+
+  constructor(send: (frame: ClientFrame) => void, timers: TimerPort, nextId: () => string, rows: (frame: Extract<HostFrame, { type: "group_rollups" }>) => void) {
+    this.rows = rows;
     this.send = send;
     this.timers = timers;
     this.nextId = nextId;
@@ -31,7 +37,7 @@ export class ProjectReads {
         else resolve(result);
         if (unsubscribe) this.send({ type: "unsubscribe", subId });
       };
-      const timer = this.timers.setTimeout(() => finish(new Error("Project page timed out"), true), timeout);
+      const timer = this.timers.setTimeout(() => finish(new ProjectReadTimeout("Project page timed out"), true), timeout);
       this.reads.set(subId, { cards: [], finish });
       try {
         this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true, projectPage });
@@ -52,6 +58,10 @@ export class ProjectReads {
       case "cards_changed":
         read.cards.push(...frame.cards);
         break;
+      case "group_rollups":
+        // the rows under the page's cards
+        this.rows(frame);
+        break;
       case "card_page":
         read.finish({ cards: read.cards, pages: frame.pages }, true);
         break;
@@ -59,6 +69,18 @@ export class ProjectReads {
         read.finish(new Error(frame.type === "error" ? frame.message : "Unexpected project page frame"), true);
     }
     return true;
+  }
+
+  /** A live frame for this card is newer than an answer still arriving. */
+  dropCard(id: string, nodeId?: string) {
+    for (const read of this.reads.values()) {
+      if (read.cards.length) read.cards = read.cards.filter(card => card.id !== id || card.machine?.nodeId !== nodeId);
+    }
+  }
+
+  /** A machine, or without one every machine, starts over: the cards received so far belong to its old copy. */
+  dropMachine(nodeId?: string) {
+    for (const read of this.reads.values()) read.cards = nodeId === undefined ? [] : read.cards.filter(card => card.machine?.nodeId !== nodeId);
   }
 
   cancel(unsubscribe: boolean) {

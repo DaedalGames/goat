@@ -1,9 +1,10 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/phoneViewer.ts,
 // moved unchanged from the former web copy of packages/client-runtime (src/device/phoneViewer.ts) except its relative imports,
-// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// which now name @goat2/client or a sibling seam module.
 // Web only: GPU snapshot upload through the web frame renderer (frame.ts presentCanvasRgbaSnapshot, passed in by the shell as
-// presentRgbaSnapshot since Part 13 P13-2 made this an L3 feature), which packages/client-runtime has no counterpart for.
-// Lifted files load it through the phone feature barrel (~/features/phone, loadPhoneViewer); packages/client-runtime keeps no copy.
+// presentRgbaSnapshot since Part 13 P13-2 made this an L3 feature).
+// Lifted files load it through the phone feature barrel (~/features/phone, loadPhoneViewer).
+import { prefersReducedMotion } from "../../../lib/reducedMotion.ts";
 import {
   AmbientLight,
   Box3,
@@ -198,8 +199,7 @@ export function createPhoneViewer(options: {
   });
   motion.setPose(rest, performance.now(), true);
   const framing = createDeviceFraming();
-  const reducedMotion = () =>
-    globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const reducedMotion = prefersReducedMotion;
   let viewport = { width: 0, height: 0, pixelRatio: 1 };
   let drawingBuffer = { width: 0, height: 0, pixelRatio: 0 };
   let lastScreenRect: ProjectedScreenRect | null | undefined;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IssueComment, IssueDetail, IssueRef, MachineRef } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { uiTimeLocale } from "../timestampFormat.ts";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
@@ -9,12 +10,13 @@ import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import { IssueDetailActions } from "./IssueWriteControls.tsx";
-import { issueExecutor } from "./issueWritePort.ts";
+import { issueExecutor, useIssueWrite } from "./issueWritePort.ts";
 
 // Twenty bounded comments per page; only three pages are retained.
 const MAX_COMMENT_PAGES = 3;
 function IssueComments({ port, cwd, issue, threadId, machine }: { port: ForgePort; cwd: string; issue: IssueRef; threadId: string | null; machine?: MachineRef | undefined }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [pages, setPages] = useState<Array<{ page: number; items: IssueComment[] }>>([]);
   const [latest, setLatest] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -50,7 +52,7 @@ function IssueComments({ port, cwd, issue, threadId, machine }: { port: ForgePor
       {first !== undefined && first > 1 ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(first - 1, "older")}>{t("pullRequestPanel.issueOlderComments")}</Button> : null}
       {loading ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p> : null}
       {!loading && !failure && pages.length > 0 && items.length === 0 ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueNoComments")}</p> : null}
-      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString()}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} />{comment.truncated ? <TruncatedNotice url={comment.url} /> : null}</article>)}
+      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString(uiTimeLocale(locale))}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} />{comment.truncated ? <TruncatedNotice url={comment.url} /> : null}</article>)}
       {last !== undefined && latest !== null && last < latest ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(last + 1, "newer")}>{t("pullRequestPanel.issueNewerComments")}</Button> : null}
     </>}
   </section>;
@@ -69,6 +71,7 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
   paneControls?: ReactNode; headerInset?: "panel" | "page" | undefined;
 }) {
   const t = useWebT();
+  const issueWrite = useIssueWrite(port);
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -96,7 +99,7 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
         <section className="space-y-2"><h3 className="text-xs text-muted-foreground">{t("pullRequest.description")}</h3>{detail.body.trim() ? <ChatMarkdown text={detail.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue:${issue.host}/${issue.repository}#${issue.number}`} /> : <p className="text-xs text-muted-foreground">{t("pullRequest.noDescription")}</p>}{detail.bodyTruncated ? <TruncatedNotice url={detail.url} /> : null}</section>
         <IssueComments key={retry} port={port} cwd={cwd} issue={issue} threadId={threadId} machine={machine} />
         {uncertainKey === actionKey ? <div className="space-y-2"><p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueUnknown")}</p><Button size="xs" variant="outline" onClick={() => { setUncertainKey(null); setRetry((value) => value + 1); }}>{t("pullRequestPanel.issueChecked")}</Button></div> : null}
-        {port.supportsIssueWrite?.() && port.issueWrite ? <IssueDetailActions key={`${actionKey}:${uncertainKey === actionKey ? "uncertain" : "ready"}`} target={{ cwd, host: issue.host, repository: issue.repository, number: issue.number, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }} state={detail.state} {...(detail.bodyTruncated ? {} : { issue: { title: detail.title, body: detail.body, labels: detail.labels.map((item) => item.name), assignees: detail.assignees.map((item) => item.login) } })} allowMetadata={detail.labels.length < 100 && detail.assignees.length < 100} execute={issueExecutor(port)} blocked={uncertainKey === actionKey || pendingKey === actionKey} onPendingChange={(pending) => setPendingKey((current) => pending ? actionKey : current === actionKey ? null : current)} onUncertain={() => setUncertainKey(actionKey)} onChanged={() => setRetry((value) => value + 1)} /> : null}
+        {issueWrite.shown ? <IssueDetailActions online={issueWrite.online} key={`${actionKey}:${uncertainKey === actionKey ? "uncertain" : "ready"}`} target={{ cwd, host: issue.host, repository: issue.repository, number: issue.number, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }} state={detail.state} {...(detail.bodyTruncated ? {} : { issue: { title: detail.title, body: detail.body, labels: detail.labels.map((item) => item.name), assignees: detail.assignees.map((item) => item.login) } })} allowMetadata={detail.labels.length < 100 && detail.assignees.length < 100} execute={issueExecutor(port)} blocked={uncertainKey === actionKey || pendingKey === actionKey} onPendingChange={(pending) => setPendingKey((current) => pending ? actionKey : current === actionKey ? null : current)} onUncertain={() => setUncertainKey(actionKey)} onChanged={() => setRetry((value) => value + 1)} /> : null}
       </div>}
   </div>;
 }

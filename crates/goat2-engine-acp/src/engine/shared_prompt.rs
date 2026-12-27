@@ -1,6 +1,11 @@
 //! Prompt blocks, `session/prompt`, settings and config writes.
 
 use super::*;
+use goat2_engine_api::tagged_section::{defuse_tag, tagged_section};
+
+/// Marks the session's instructions in the first prompt of an agent without a system prompt slot, so
+/// they end where the message begins. No other text of a prompt can carry the tag.
+const INSTRUCTIONS_TAG: &str = "goat_session_instructions";
 
 fn read_inline_media(
     attachment: &ChatAttachment,
@@ -66,7 +71,7 @@ impl Shared {
         let resolve =
             |a: &ChatAttachment| self.resolver.as_ref().and_then(|r| r(&self.thread_id, a));
         let slash_commands = self.flavor.defuses_untrusted_slash_commands().then(|| {
-            let state = self.state.lock().expect("state");
+            let state = self.state();
             slash_defuse::collect_command_names(
                 state.available_commands.as_deref(),
                 self.flavor.untrusted_slash_command_fallbacks(),
@@ -118,6 +123,7 @@ impl Shared {
                 format!("{text}\n\n{context}")
             };
         }
+        text = defuse_tag(&text, INSTRUCTIONS_TAG).into_owned();
         let mut blocks = Vec::new();
         // Slash commands must stay first: v1 acpAppContext.ts:63-64 skips the context for them and
         // does not commit it, so the next prompt still carries it (final review finding 10).
@@ -131,7 +137,8 @@ impl Shared {
                 Some(commands) => slash_defuse::defuse_text(&preamble, commands),
                 None => preamble,
             };
-            blocks.push(ContentBlock::Text(TextContent::new(preamble)));
+            let section = tagged_section(INSTRUCTIONS_TAG, &preamble);
+            blocks.push(ContentBlock::Text(TextContent::new(section)));
             sent_preamble = true;
         }
         if let Some(clarification) = resume_clarification.filter(|c| !c.trim().is_empty())
@@ -169,7 +176,7 @@ impl Shared {
             })
             .collect();
         let (config_options, models) = {
-            let state = self.state.lock().expect("state");
+            let state = self.state();
             (state.config_options.clone(), state.setup.models.clone())
         };
         if let Some(result) = self.flavor.prompt_attachment_blocks(
@@ -310,6 +317,7 @@ impl Shared {
     /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
     /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
     /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
+    /// `replay_id` is the message's [AcpFlavor::prompt_replay_id].
     pub(super) async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
@@ -317,6 +325,7 @@ impl Shared {
         blocks: Vec<ContentBlock>,
         gate: Option<Arc<dyn SendGate>>,
         run_id: Option<goat2_contracts::RunId>,
+        replay_id: Option<String>,
     ) -> Result<(), PromptNotSent> {
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
@@ -332,7 +341,7 @@ impl Shared {
             .watch_prompt_outcome(&self.session_id(), &self.agent_env);
         let prepared = conn.prepare_request(message);
         let rpc_id = serde_json::to_string(prepared.raw_id()).unwrap_or_default();
-        if let Some(turn) = self.state.lock().expect("state").turn.as_mut()
+        if let Some(turn) = self.state().turn.as_mut()
             && turn.turn_id == turn_id
         {
             turn.register_prompt_rpc_id(rpc_id.clone(), prompt_seq);
@@ -344,7 +353,7 @@ impl Shared {
                 let Some(shared) = shared.upgrade() else {
                     return false;
                 };
-                let state = shared.state.lock().expect("state");
+                let state = shared.state();
                 if shared.closing.load(Ordering::SeqCst)
                     || shared.exited.load(Ordering::SeqCst)
                     || state.starting_stopped
@@ -408,7 +417,7 @@ impl Shared {
         // Mark the steer sent BEFORE spawning the settlement task so a fast RPC response can
         // never settle and cancel the steer while `steer.sent` is still `false`.
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             if let Some(turn) = state.turn.as_mut()
                 && turn.turn_id == turn_id
             {
@@ -447,15 +456,12 @@ impl Shared {
                             }
                         }
                         None => {
-                            let is_current = shared
-                                .state
-                                .lock()
-                                .expect("state")
-                                .turn
-                                .as_ref()
-                                .is_some_and(|t| {
-                                    t.turn_id == task_turn_id && t.prompt_seq == prompt_seq
-                                });
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_answered(id);
+                            }
+                            let is_current = shared.state().turn.as_ref().is_some_and(|t| {
+                                t.turn_id == task_turn_id && t.prompt_seq == prompt_seq
+                            });
                             if is_current {
                                 shared
                                     .capture_transcript_usage_before_settle(
@@ -478,7 +484,12 @@ impl Shared {
                     if let Some(msg) = sign_in_message.clone() {
                         shared.auth_required(None, Some(msg));
                     }
+                    let refused_sign_in = sign_in_message.is_some();
                     let formatted = sign_in_message
+                        .or_else(|| {
+                            let id = replay_id.as_deref()?;
+                            shared.flavor.replayed_prompt_message(&prompt_error, id)
+                        })
                         .or_else(|| {
                             shared
                                 .flavor
@@ -500,6 +511,15 @@ impl Shared {
                     let usage_limit = shared
                         .flavor
                         .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
+                    if let Some(signal) = crate::usage_limit::prompt_account_signal(
+                        shared.flavor.driver(),
+                        &prompt_error,
+                        refused_sign_in,
+                        usage_limit.as_ref(),
+                        goat2_engine_api::now_ms(),
+                    ) {
+                        emit(&shared, EngineEvent::AccountSignal { signal });
+                    }
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
                     let retire = shared
@@ -517,6 +537,9 @@ impl Shared {
                             if !session_id.is_empty() {
                                 shared.flavor.retire_session(&session_id);
                             }
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_retired(&prompt_error, id);
+                            }
                         }
                         if restart {
                             shared.terminate("restart after a prompt error".into());
@@ -525,7 +548,7 @@ impl Shared {
                 }
             }
         });
-        let mut state = self.state.lock().expect("state");
+        let mut state = self.state();
         if let Some(turn) = state.turn.as_mut()
             && turn.turn_id == turn_id
             && turn.active_prompts.contains(&prompt_seq)
@@ -539,7 +562,7 @@ impl Shared {
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {
         let (mode_changed, interaction_changed, first_mode_write, model_changed) = {
-            let state = self.state.lock().expect("state");
+            let state = self.state();
             (
                 state.runtime_mode != Some(settings.runtime_mode.clone()),
                 state.interaction_mode != Some(settings.interaction_mode.clone()),
@@ -549,7 +572,7 @@ impl Shared {
         };
         if mode_changed || interaction_changed {
             let (modes, config_options, choices, current_mode, before_full_access, before_plan) = {
-                let state = self.state.lock().expect("state");
+                let state = self.state();
                 let (choices, current) = crate::registry::modes::mode_choices(
                     state.modes.as_ref(),
                     &state.config_options,
@@ -616,24 +639,23 @@ impl Shared {
                     )
                     .await
                     .map_err(|e| format!("session/set_mode {mode_id}: {e}"))?;
-                    if let Some(modes) = self.state.lock().expect("state").modes.as_mut() {
+                    if let Some(modes) = self.state().modes.as_mut() {
                         modes.current_mode_id = mode_id.clone();
                     }
                     Some(mode_id)
                 }
                 ModeWrite::Config(write) => {
                     self.write_config(&write).await?;
-                    if let (Some(modes), Some(mode_id)) = (
-                        self.state.lock().expect("state").modes.as_mut(),
-                        write.value.as_str(),
-                    ) {
+                    if let (Some(modes), Some(mode_id)) =
+                        (self.state().modes.as_mut(), write.value.as_str())
+                    {
                         modes.current_mode_id = mode_id.to_owned();
                     }
                     write.value.as_str().map(str::to_owned)
                 }
             };
             self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             state.full_access_write = match (
                 plan_requested,
                 &settings.runtime_mode,
@@ -657,7 +679,7 @@ impl Shared {
         }
         if model_changed {
             let setup = {
-                let state = self.state.lock().expect("state");
+                let state = self.state();
                 let mut setup = state.setup.clone();
                 setup.config_options = state.config_options.clone();
                 setup
@@ -667,7 +689,7 @@ impl Shared {
                 .flavor
                 .model_write_for(&settings.model_selection, &setup, &init);
             self.apply_model_write(write).await?;
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             // Another model has another window: the agent's last reported size no longer holds
             // until it reports again (the model table answers meanwhile).
             if state
@@ -686,7 +708,7 @@ impl Shared {
     /// `session/set_model`, keeping session state, model selection, and flavor observers in sync.
     fn apply_refreshed_config_options(&self, options: &[Value]) {
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             state.config_options = options.to_vec();
             if let Some(current_model) = crate::wire::find_model_config_option(options)
                 .and_then(|o| text_field(o, "currentValue"))
@@ -735,7 +757,7 @@ impl Shared {
                         .request("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
-                    if let Some(models) = self.state.lock().expect("state").setup.models.as_mut() {
+                    if let Some(models) = self.state().setup.models.as_mut() {
                         models.current_model_id = model_id;
                     }
                     if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
@@ -759,9 +781,7 @@ impl Shared {
                 }
                 ModelWrite::OptionalConfigByCategory { category, value } => {
                     let option = self
-                        .state
-                        .lock()
-                        .expect("state")
+                        .state()
                         .config_options
                         .iter()
                         .find(|o| {
@@ -798,7 +818,7 @@ impl Shared {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let options = self.state.lock().expect("state").config_options.clone();
+        let options = self.state().config_options.clone();
         let option = options
             .iter()
             .find(|o| crate::wire::config_option_id(o) == Some(write.config_id.as_str()));

@@ -129,85 +129,6 @@ public enum AdaptiveAgentActivityDriverFactory {
     }
 }
 
-/// Projects `WorkspaceSnapshot` into `LocalAgentActivityInput` for Live Activity & Apple Watch sync.
-public enum WorkspaceAgentActivityProjector {
-    public static func makeInput(
-        from snapshot: WorkspaceSnapshot,
-        liveActivitiesEnabled: Bool?,
-        now: Date = Date()
-    ) -> LocalAgentActivityInput {
-        let connectedIDs = snapshot.machines
-            .filter { $0.status == .online || $0.status == .degraded }
-            .map(\.id)
-        var projectTitlesByKey: [String: String] = [:]
-        var shells: [LocalActivityShell] = []
-        shells.reserveCapacity(snapshot.threads.count)
-        for thread in snapshot.threads {
-            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
-            let projectTitle = thread.projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedProject = (projectTitle?.isEmpty == false) ? projectTitle! : thread.projectName
-            projectTitlesByKey["\(thread.machineID)\u{0}\(thread.projectID)"] = resolvedProject
-            let runStatus: String? = switch thread.status {
-            case .working, .waiting: "running"
-            case .failed, .limited: "failed"
-            case .approval, .input, .request, .ready: nil
-            }
-            let updatedAt = thread.updatedAt ?? now
-            shells.append(
-                LocalActivityShell(
-                    environmentID: thread.machineID,
-                    id: rawID,
-                    projectID: thread.projectID,
-                    title: thread.title,
-                    archivedAt: thread.isArchived ? updatedAt : nil,
-                    sideChatOf: thread.sideChatOfThreadID,
-                    hasPendingApprovals: thread.status == .approval,
-                    hasPendingUserInput: thread.status == .input,
-                    latestRun: runStatus.map { LocalActivityRun(status: $0, completedAt: $0 == "failed" ? updatedAt : nil) },
-                    updatedAt: updatedAt
-                )
-            )
-        }
-        var feedByEnv: [String: [LocalDecisionFeedItem]] = [:]
-        for item in snapshot.inboxItems {
-            let entry = LocalDecisionFeedItem(
-                status: "open",
-                routedTo: item.routedToParent ? "parent" : "person",
-                pending: LocalDecisionPending(
-                    threadID: HostScopedThreadID.rawThreadID(from: item.threadID),
-                    requestID: item.id,
-                    hasApproval: item.kind == .approval
-                )
-            )
-            feedByEnv[item.machineID, default: []].append(entry)
-        }
-        return LocalAgentActivityCollector.collect(
-            shells: shells,
-            connectedEnvironmentIDs: connectedIDs,
-            projectTitle: { envID, projectID in projectTitlesByKey["\(envID)\u{0}\(projectID)"] ?? "" },
-            decisionFeed: { envID in feedByEnv[envID] ?? [] },
-            liveActivitiesEnabled: liveActivitiesEnabled,
-            now: now
-        )
-    }
-
-    public static func resolveLiveActivitiesEnabled(
-        preferencesStorage: any SettingsPreferenceStorage = UserDefaultsPreferenceStorage(),
-        rustPreferences: RustPreferencesStore = .shared,
-        isHydrated: Bool = true
-    ) -> Bool? {
-        guard isHydrated else { return nil }
-        let rustEnabled = (try? rustPreferences.snapshot().liveActivitiesEnabled) ?? true
-        guard rustEnabled else { return false }
-        if let data = preferencesStorage.loadData(),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let enabled = object["liveActivitiesEnabled"] as? Bool {
-            return enabled
-        }
-        return true
-    }
-}
-
 /// Lifecycle owner wired into `GoatAppBootstrap` that lazily starts `LocalAgentActivityCoordinator`
 /// strictly post-cutover, binds `ActivityKitLiveActivityDriver` & `WatchConnectivitySessionDriver`
 /// behind capability/simulator guards, flushes on background, refreshes on foreground/workspace
@@ -224,7 +145,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     }
 
     @MainActor
-    private final class MainActorState {
+    final class MainActorState {
         var didAttemptStart = false
         var stopped = false
         var coordinator: LocalAgentActivityCoordinator?
@@ -234,6 +155,9 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         var lastSnapshot: WorkspaceSnapshot?
         var refreshTask: Task<Void, Never>?
         var refreshPending = false
+        var publishCount = 0
+        /// The last tap on the card, until the app is opened.
+        var lastAction: LiveActivityAction?
 
         nonisolated init() {}
 
@@ -261,11 +185,18 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     private let liveActivityDriverFactory: @MainActor () -> any LiveActivityDriving
     private let watchDriverFactory: @MainActor () -> (any WatchSessionDriving)?
     private let schedulerFactory: @MainActor () -> any GoatTimerScheduling
-    private let nowProvider: @MainActor () -> Date
+    let nowProvider: @MainActor () -> Date
     private let tokenProvider: @MainActor () -> String
-    private let liveActivitiesEnabledProvider: @MainActor () -> Bool?
-    private let clientProvider: @Sendable () -> (any GoatCoreClientProtocol)?
-    private let mainActorState = MainActorState()
+    let liveActivitiesEnabledProvider: @MainActor () -> Bool?
+    let clientProvider: @Sendable () -> (any GoatCoreClientProtocol)?
+    /// Tests set these two before the runtime starts.
+    var actionServiceProvider: @Sendable () async -> (any LiveActivityActionServing)?
+    var showsRequestTextProvider: @MainActor () -> Bool = {
+        SettingsPreferences.app.isHydrated && SettingsNotificationPrivacySync.mode(.app) == .fullPreview
+    }
+    var isDeviceUnlockedProvider: @Sendable () -> Bool = { WatchApprovalSecurityPolicy.defaultIsDeviceUnlocked() }
+    let actionLedger = LiveActivityActionLedger()
+    let mainActorState = MainActorState()
 
     private var started = false
     private var stopped = false
@@ -287,6 +218,10 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         clientProvider: @escaping @Sendable () -> (any GoatCoreClientProtocol)?
     ) {
         self.capabilities = capabilities
+        self.actionServiceProvider = {
+            guard let client = clientProvider() else { return nil }
+            return await LiveGoatCoreClient.resolveLiveClient(from: client)
+        }
         self.lowPowerModeProvider = lowPowerModeProvider
         self.notificationCenter = notificationCenter
         self.liveActivityDriverFactory = liveActivityDriverFactory ?? {
@@ -394,7 +329,8 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
                 isLowPowerMode: { lowPower() }
             )
         }
-        let clientProvider = self.clientProvider
+        let actionServiceProvider = self.actionServiceProvider
+        let isUnlocked = self.isDeviceUnlockedProvider
         let coord = LocalAgentActivityCoordinator(
             liveActivity: liveBridge,
             watch: watchBridge,
@@ -402,21 +338,14 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
             hasLiveActivity: { !liveDriver.currentActivityIDs().isEmpty },
             now: now,
             newToken: tokenProvider,
+            isDeviceUnlocked: isUnlocked,
             respondToApproval: { ref, hostDecision in
-                guard let client = clientProvider() else {
-                    // Retryable transient error (never WatchApprovalClosedError, which permanently suppresses retries).
-                    throw GoatCoreError.rpcFailure(message: "Client not ready to deliver Watch approval.")
-                }
-                let action: InboxDecisionAction = (hostDecision == "accept") ? .approve : .deny
-                do {
-                    try await client.resolveDecision(decisionID: ref.requestID, action: action)
-                } catch {
-                    let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-                    if text.contains("not found") || text.contains("already") || text.contains("closed") || text.contains("settled") {
-                        throw WatchApprovalClosedError()
-                    }
-                    throw error
-                }
+                try await WatchApprovalSecurityPolicy.executeLiveWatchDecision(
+                    ref: ref,
+                    hostDecision: hostDecision,
+                    actionServiceProvider: actionServiceProvider,
+                    isDeviceUnlocked: isUnlocked
+                )
             }
         )
         mainActorState.liveActivityBridge = liveBridge
@@ -426,31 +355,18 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     }
 
     @MainActor
-    public func publish(snapshot: WorkspaceSnapshot) async {
-        startOnMainActorIfNeeded()
-        guard let coordinator = mainActorState.coordinator else { return }
-        mainActorState.lastSnapshot = snapshot
-        let input = WorkspaceAgentActivityProjector.makeInput(
-            from: snapshot,
-            liveActivitiesEnabled: liveActivitiesEnabledProvider(),
-            now: nowProvider()
-        )
-        await coordinator.publish(input)
-    }
-
-    @MainActor
     public func handleSceneDidBecomeActiveAsync() async {
         startOnMainActorIfNeeded()
         guard let coordinator = mainActorState.coordinator else { return }
+        mainActorState.lastAction = nil
+        mainActorState.publishCount += 1
         if let client = clientProvider(), let fresh = try? await client.loadWorkspaceSnapshot() {
             guard !mainActorState.stopped else { return }
             mainActorState.lastSnapshot = fresh
         }
         guard let snapshot = mainActorState.lastSnapshot, !mainActorState.stopped else { return }
         let input = WorkspaceAgentActivityProjector.makeInput(
-            from: snapshot,
-            liveActivitiesEnabled: liveActivitiesEnabledProvider(),
-            now: nowProvider()
+            from: snapshot, liveActivitiesEnabled: liveActivitiesEnabledProvider(), now: nowProvider(), card: await cardContext()
         )
         await coordinator.appDidBecomeActive(input)
     }
@@ -554,6 +470,7 @@ public final class LocalAgentActivityCoordinator {
     private let hasLiveActivity: @MainActor () -> Bool
     private let now: @MainActor () -> Date
     private let newToken: @MainActor () -> String
+    private let isDeviceUnlocked: @Sendable () -> Bool
     private let respondToApproval: @MainActor (LocalApprovalRef, String) async throws -> Void
 
     private var stopped = false
@@ -569,6 +486,7 @@ public final class LocalAgentActivityCoordinator {
         hasLiveActivity: @escaping @MainActor () -> Bool,
         now: @escaping @MainActor () -> Date,
         newToken: @escaping @MainActor () -> String,
+        isDeviceUnlocked: @escaping @Sendable () -> Bool = { WatchApprovalSecurityPolicy.defaultIsDeviceUnlocked() },
         respondToApproval: @escaping @MainActor (LocalApprovalRef, String) async throws -> Void
     ) {
         self.liveActivity = liveActivity
@@ -577,6 +495,7 @@ public final class LocalAgentActivityCoordinator {
         self.hasLiveActivity = hasLiveActivity
         self.now = now
         self.newToken = newToken
+        self.isDeviceUnlocked = isDeviceUnlocked
         self.respondToApproval = respondToApproval
         self.cardShown = liveActivitySupported() && hasLiveActivity()
         self.approvalReplies = nil
@@ -644,6 +563,9 @@ public final class LocalAgentActivityCoordinator {
     public func handleWatchDecision(_ reply: WatchApprovalReply) async throws {
         if stopped {
             throw WatchApprovalNotWaitingError()
+        }
+        if reply.decision == .approve && !isDeviceUnlocked() {
+            throw WatchApprovalLockedError()
         }
         guard let ref = issuer.action(matching: reply) else {
             throw WatchApprovalNotWaitingError()

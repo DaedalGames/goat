@@ -14,9 +14,10 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::bot::BotSessionCapabilities as Caps;
 use goat2_contracts::{
     Actor, ClientFrame, ComposerContextRecord, CreationSource, DeliveredAs, DeliveryOutcome,
-    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, LaunchLineage,
-    LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello, ModelSelection,
-    ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId, ThreadKind,
+    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemId,
+    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello,
+    ModelSelection, ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId,
+    ThreadKind,
 };
 use goat2_host_peer::access::PeerAccess;
 use goat2_host_peer::peer::{MESH_CAPABILITIES, PeerRole};
@@ -223,6 +224,7 @@ pub(super) fn create_remote_launched(
                     created_at: "2026-12-14T00:00:00Z".into(),
                     completion_seq: None,
                     personal_origin,
+                    inside_origin: false,
                 },
             );
     }
@@ -309,6 +311,7 @@ pub(super) async fn send_person_turn(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await
@@ -369,6 +372,7 @@ fn input_accepted(
         request_hash: None,
         starts_run: true,
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -435,15 +439,15 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         &launched,
         "owner-mention-turn",
         "Check this thread on mbp-hub and reply to it",
-        Some(vec![ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: remote_target.as_str().to_owned(),
-            title: Some("Hub Thread".into()),
-            machine: Some(MachineRef {
+        Some(vec![ComposerContextRecord::thread(
+            "thread_1",
+            remote_target.as_str().to_owned(),
+            Some("Hub Thread"),
+            Some(MachineRef {
                 node_id: HUB_NODE.into(),
                 name: "mbp-hub".into(),
             }),
-        }]),
+        )]),
     )
     .await;
     let caller = active_caller(&win, &launched, run_id, ThreadKind::User);
@@ -499,6 +503,14 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         send_remote.is_ok(),
         "remote thread.send failed: {send_remote:?}"
     );
+    if let SurfaceResult::Ok { value, .. } = &send_remote {
+        // The peer's receipt names no title, kind or bot. The preview is this machine's own text.
+        assert_eq!(
+            value["messagePreview"],
+            "Status update from Windows Full Access person turn"
+        );
+        assert_eq!(value.get("targetKind"), None);
+    }
 
     // 4. Local thread.send succeeds (passes BOTH thread_send.rs AND recipient accept.rs!).
     let send_local = win
@@ -585,6 +597,14 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
     for (path, args) in [
         ("skill.list", json!({ "scope": "global" })),
         ("secret.list", json!({})),
+        (
+            "secret.locate_peer_vault",
+            json!({"origin": "https://a.example"}),
+        ),
+        (
+            "secret.fetch",
+            json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
+        ),
     ] {
         let res = crate::mcp::control_extended::handle_host(&win, &caller, path, args)
             .await
@@ -915,4 +935,79 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
 
     win.shutdown().await;
     hub.shutdown().await;
+}
+
+/// The report of a task another machine started is read there, so the link of the artifact it made names
+/// this machine. The task still reaches no other thread's artifacts here, and a launch nobody vouched for
+/// is not told the machine's id.
+#[tokio::test]
+async fn a_remote_tasks_artifact_link_names_the_machine_that_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), WIN_NODE).await;
+    let call = async |thread: &ThreadId, path: &str, args: serde_json::Value| {
+        let caller = active_caller(&host, thread, RunId::new("run_art"), ThreadKind::Worker);
+        crate::mcp::artifacts::handle_host(&host, &caller, path, args)
+            .await
+            .unwrap()
+    };
+    let note = json!({"title":"Report","kind":"markdown","text":"x","clientRequestId":"make"});
+    let made = async |thread: &ThreadId| match call(thread, "artifact.create", note.clone()).await {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    for (id, vouched) in [("thr_vouched", true), ("thr_unvouched", false)] {
+        let task = create_remote_launched(
+            &host,
+            id,
+            ThreadKind::Worker,
+            RuntimeMode::FullAccess,
+            None,
+            RemoteWorkKind::Task,
+            vouched,
+            true,
+        );
+        let value = made(&task).await;
+        let artifact = value["artifact"]["artifactId"].as_str().unwrap();
+        let machine = if vouched {
+            format!("?host={WIN_NODE}")
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            value["link"],
+            format!("[Report](goat-artifact://v1/{artifact}{machine})"),
+            "{id}"
+        );
+        // A worker of the task hands its link up through the same report.
+        let worker = create_thread(
+            &host,
+            Some(ThreadId::new(format!("{id}_worker"))),
+            NewThread {
+                kind: ThreadKind::Worker,
+                title: id.into(),
+                bot_id: None,
+                parent: Some(ParentRef::new(task.clone(), ItemId::new("item_start"))),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine_config(
+                    &model(),
+                    RuntimeMode::FullAccess,
+                    host.options().default_cwd.clone(),
+                ),
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let link = made(&worker).await["link"].as_str().unwrap().to_owned();
+        assert_eq!(link.contains("?host="), vouched, "{id}: {link}");
+        let local = create_local_thread(&host, &format!("{id}_local"), RuntimeMode::FullAccess);
+        let private = made(&local).await["artifact"]["artifactId"].clone();
+        match call(&task, "artifact.read", json!({"artifactId":private})).await {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "capability_denied"),
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+    host.shutdown().await;
 }

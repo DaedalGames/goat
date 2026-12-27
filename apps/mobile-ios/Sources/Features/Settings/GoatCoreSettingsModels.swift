@@ -1,24 +1,24 @@
 import Foundation
 import SwiftUI
 
-/// Lock-screen notification privacy level. Defaults strictly to `safe_generic`.
+/// How much a lock-screen alert shows. The default is the full text.
 public enum NotificationPrivacyMode: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
     case safeGeneric = "safe_generic", senderAndTitle = "sender_and_title", fullPreview = "full_preview"
     public var id: String { rawValue }
 
     public var displayTitle: String {
         switch self {
-        case .safeGeneric: "Safe generic (Recommended)"
-        case .senderAndTitle: "Bot & thread title"
-        case .fullPreview: "Full message preview"
+        case .safeGeneric: GoatL10n.sourceText("Safe generic")
+        case .senderAndTitle: GoatL10n.sourceText("Bot & thread title")
+        case .fullPreview: GoatL10n.sourceText("Full message preview")
         }
     }
 
     public var explanation: String {
         switch self {
-        case .safeGeneric: "Shows \"GOAT needs your attention\" on the lock screen without exposing prompts or repository details."
-        case .senderAndTitle: "Shows bot name and thread title while hiding tool commands and message body."
-        case .fullPreview: "Shows message excerpts and approval summaries on the lock screen."
+        case .safeGeneric: GoatL10n.sourceText("Shows \"GOAT needs your attention\" on the lock screen without exposing prompts or repository details.")
+        case .senderAndTitle: GoatL10n.sourceText("Shows bot name and thread title while hiding tool commands and message body.")
+        case .fullPreview: GoatL10n.sourceText("Shows message excerpts and approval summaries on the lock screen.")
         }
     }
 }
@@ -71,7 +71,7 @@ public struct LibrarySettingsSnapshot: Sendable, Equatable {
     public let storage: StorageCacheBreakdown
     public let diagnostics: DiagnosticsSnapshot
 
-    public init(notificationPrivacy: NotificationPrivacyMode = .safeGeneric, appearance: AppearancePreference = .system, storage: StorageCacheBreakdown, diagnostics: DiagnosticsSnapshot) {
+    public init(notificationPrivacy: NotificationPrivacyMode = .fullPreview, appearance: AppearancePreference = .system, storage: StorageCacheBreakdown, diagnostics: DiagnosticsSnapshot) {
         self.notificationPrivacy = notificationPrivacy; self.appearance = appearance; self.storage = storage; self.diagnostics = diagnostics
     }
 }

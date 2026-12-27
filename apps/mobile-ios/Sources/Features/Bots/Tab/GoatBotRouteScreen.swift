@@ -11,9 +11,12 @@ final class GoatBotRouteState {
     enum PendingDismissAction: Equatable {
         case pushOverChat(GoatRoute)
         case openThread(String)
+        case issue(GoatBotIssueDestination)
     }
 
     var isHomePresented = false
+    /// The issue a link in the chat opened.
+    var issue: GoatBotIssueDestination?
     /// Action requested from inside the Bot Home sheet, executed ONLY after the sheet cleanly finishes
     /// dismissing so SwiftUI/UIKit never hits a sheet-dismissal-vs-NavigationStack-push touch freeze.
     var pendingActionOnDismiss: PendingDismissAction?
@@ -41,6 +44,13 @@ final class GoatBotRouteState {
         isHomePresented = false
     }
 
+    /// An issue covers the chat, so Home goes first.
+    func open(_ issue: GoatBotIssueDestination) {
+        guard isHomePresented else { return self.issue = issue }
+        pendingActionOnDismiss = .issue(issue)
+        isHomePresented = false
+    }
+
     /// RN sheetGone: executes any queued Home sheet action once the sheet has cleanly dismissed.
     func homeDismissed(navigator: GoatNavigator?, workspace: WorkspaceViewModel? = nil) {
         guard let action = pendingActionOnDismiss else { return }
@@ -50,6 +60,8 @@ final class GoatBotRouteState {
             navigator?.navigate(page)
         case .openThread(let threadID):
             workspace?.openThread(id: threadID)
+        case .issue(let destination):
+            issue = destination
         }
     }
 }
@@ -104,7 +116,7 @@ public struct GoatBotRouteScreen: View {
         })
     }
 
-    private static func makeViewModel(
+    static func makeViewModel(
         route: GoatRoute,
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState
@@ -115,7 +127,8 @@ public struct GoatBotRouteScreen: View {
         )
         GoatBotOutbox.shared.attach(workspace.client)
         GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
-        model.outbox = .shared
+        // The shared outbox can write to the real database. A demo's messages live as long as its screen.
+        model.outbox = workspace.isDemoMode ? GoatBotOutbox() : .shared
         Self.request(route, on: model)
         model.navigation = Self.navigation(
             workspace: workspace,
@@ -124,6 +137,8 @@ public struct GoatBotRouteScreen: View {
             openURL: Self.openExternal
         )
         model.deferHomeLoad = true
+        model.draftStore = .live
+        model.unsentFiles = .shared
         model.seed(from: workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
@@ -135,6 +150,7 @@ public struct GoatBotRouteScreen: View {
             await workspace?.refresh()
         }
         model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
+        model.isDemo = workspace.isDemoMode
         return model
     }
 
@@ -207,17 +223,20 @@ public struct GoatBotRouteScreen: View {
                       let machine = GoatBotRouteScreen.artifactMachine(artifact, machines: workspace.snapshot?.machines ?? []) else { return }
                 workspace.navigator.navigate(ArtifactViewerDestination.route(for: ArtifactViewerRoute(
                     machineID: machine.id,
-                    machineLabel: artifact.machineLabel,
+                    machineLabel: GoatBotRouteScreen.artifactMachineLabel(artifact, machine: machine),
                     artifactID: artifact.artifactID,
                     version: artifact.version
                 )))
             },
             openThread: { [weak workspace, weak state] threadID in
+                let machineID = GoatBotThreadLinks.machineID(
+                    for: threadID, botMachineID: botMachineID?(), threads: workspace?.snapshot?.threads ?? []
+                )
                 if let state, state.isHomePresented {
-                    state.openThreadAfterDismiss(threadID)
+                    state.openThreadAfterDismiss(machineID.map { HostScopedThreadID.format(environmentID: $0, threadID: threadID) } ?? threadID)
                 } else {
                     dismissKeyboard()
-                    workspace?.openThread(id: threadID)
+                    workspace?.openThread(id: threadID, machineID: machineID)
                 }
             },
             openURL: openURL,
@@ -293,6 +312,38 @@ public struct GoatBotRouteScreen: View {
             },
             pairMachineAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsEnvironmentNew) ?? false }
         )
+        navigation.openForgeLink = { [weak workspace, weak state] url in
+            guard let workspace, let state else { return false }
+            let machine = botMachineID?().flatMap { $0.isEmpty ? nil : $0 }
+            @MainActor func openShared() -> Bool {
+                workspace.openLink(url, context: machine.map { InAppWebLinkContext(environmentID: $0) }, openExternal: openURL)
+            }
+            @MainActor func show(_ route: GoatRoute) {
+                dismissKeyboard()
+                if state.isHomePresented { state.openSettingsOverChat(route) } else { workspace.navigator.navigate(route) }
+            }
+            guard SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp,
+                  let issues = workspace.client as? any ForgeIssuesClientProtocol,
+                  let destination = GoatBotForgeDestination.resolve(url, projects: issues.availableIssueProjects(), preferring: machine)
+            else { return openShared() }
+            switch destination {
+            case .issue(let issue):
+                let project = issue.project
+                if let route = workspace.navigator.issueRoute(
+                    issue.issue, environmentID: project.environmentId, projectID: project.projectId, workspaceRoot: project.workspaceRoot,
+                    url: url, projects: [project]
+                ) {
+                    show(route)
+                } else {
+                    dismissKeyboard()
+                    state.open(issue)
+                }
+            case .route(let route):
+                guard ThreadGitPullRequestRouting.canOpen(route: route, navigator: workspace.navigator) else { return openShared() }
+                show(route)
+            }
+            return true
+        }
         navigation.fileOpener = { [weak workspace] ref in
             guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }
             return { [weak navigator] path, line in
@@ -308,6 +359,16 @@ public struct GoatBotRouteScreen: View {
     static func artifactMachine(_ artifact: GoatBotArtifactRef, machines: [MachineSummary]) -> MachineSummary? {
         guard let id = artifact.machineID else { return nil }
         return machines.first { $0.id == id }
+    }
+
+    /// The machine's name for the viewer's subtitle and version line. The artifact's own label is used only when the machine
+    /// has no name, and never when that label is just the machine id.
+    static func artifactMachineLabel(_ artifact: GoatBotArtifactRef, machine: MachineSummary) -> String {
+        let name = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let label = artifact.machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty, label != machine.id, label != artifact.machineID { return label }
+        return ""
     }
 
     @MainActor
@@ -346,7 +407,10 @@ public struct GoatBotRouteScreen: View {
                 isOnScreen = true
                 models.sync(from: workspace.snapshot)
             }
-            .onDisappear { isOnScreen = false }
+            .onDisappear {
+                isOnScreen = false
+                ComposerDraftLifecycle.handleComposerDisappear(store: viewModel.draftStore)
+            }
             // A page pushed over the chat hides it; it catches up when it shows again.
             .onChange(of: isOnScreen ? workspace.snapshotRevision : 0) { _, _ in
                 guard isOnScreen else { return }
@@ -366,6 +430,7 @@ public struct GoatBotRouteScreen: View {
             }) {
                 NavigationStack {
                     GoatBotRoutinesAndApprovalsView(viewModel: viewModel)
+                        .goatBotChatLinks(viewModel)
                         .navigationTitle(viewModel.bot?.name ?? "")
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
@@ -375,6 +440,11 @@ public struct GoatBotRouteScreen: View {
                 .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $state.issue) { destination in
+                if let issues = workspace.client as? any ForgeIssuesClientProtocol {
+                    GoatBotIssueSheet(destination: destination, client: issues) { state.issue = nil }
+                }
             }
     }
 }

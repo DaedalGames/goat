@@ -58,19 +58,26 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientForwarding, Sendabl
         guard bootstrapState.allowsClientStartup else {
             switch uiState {
             case .waitingForDeviceUnlock:
-                throw GoatCoreError.rpcFailure(
-                    message: "Unlock your iPhone to complete Keychain cutover before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Unlock your iPhone to complete Keychain cutover before \(operation).",
+                    "Unlock your iPhone to complete Keychain cutover migration."
+                ))
             case .postponed(let report):
                 throw GoatCoreError.rpcFailure(message: report.summaryText)
             case .failed(let message):
                 throw GoatCoreError.rpcFailure(message: message)
             default:
-                throw GoatCoreError.rpcFailure(
-                    message: "Keychain cutover migration must complete before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Keychain cutover migration must complete before \(operation).",
+                    "Keychain cutover migration must complete before connecting."
+                ))
             }
         }
+    }
+
+    /// Only the English text names the operation, which is an English phrase in the code.
+    private static func gateMessage(_ english: String, _ translated: GoatL10nSourceText) -> String {
+        GoatSupportedLocale.resolve(from: GoatL10n.activeLocale) == .en ? english : GoatL10n.sourceText(translated)
     }
 }
 
@@ -108,6 +115,7 @@ private final class CutoverGatedProjectsManagerClient: ProjectsManagerClient, Se
     func setSubmoduleMode(groupID: String, mode: ProjectWorktreeSubmoduleMode) async throws { try await requireUnderlying("setSubmoduleMode").setSubmoduleMode(groupID: groupID, mode: mode) }
     func addLocalProject(environmentID: String, path: String) async throws -> ManagedProjectGroup { try await requireUnderlying("addLocalProject").addLocalProject(environmentID: environmentID, path: path) }
     func createNewProject(environmentID: String, name: String) async throws -> NewProjectCreation { try await requireUnderlying("createNewProject").createNewProject(environmentID: environmentID, name: name) }
+    func newProjectPublishTargets(environmentID: String) async throws -> [NewProjectPublishTarget] { try await requireUnderlying("newProjectPublishTargets").newProjectPublishTargets(environmentID: environmentID) }
     func publishRepository(environmentID: String, cwd: String, providerID: String, repository: String) async throws { try await requireUnderlying("publishRepository").publishRepository(environmentID: environmentID, cwd: cwd, providerID: providerID, repository: repository) }
     func waitForProject(environmentID: String, projectID: String, timeoutMs: Int) async -> ManagedProjectGroup? { guard let inner = try? await requireUnderlying("waitForProject") else { return nil }; return await inner.waitForProject(environmentID: environmentID, projectID: projectID, timeoutMs: timeoutMs) }
     func startProjectClone(environmentID: String, projectID: String, title: String, remoteURL: String, destinationPath: String) async throws -> String { try await requireUnderlying("startProjectClone").startProjectClone(environmentID: environmentID, projectID: projectID, title: title, remoteURL: remoteURL, destinationPath: destinationPath) }
@@ -160,10 +168,20 @@ extension GoatCoreClientForwarding {
     public func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { try await forwardingTarget(operation: "sending message").sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration) }
     public func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await forwardingTarget(operation: "stopping run").stopThreadRun(threadID: threadID) }
     public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult { try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode) }
+    public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode, clientRequestID: String) async throws -> ComposerDispatchResult { try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID) }
+    public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode, clientRequestID: String, quote: GoatQuotedMessage?) async throws -> ComposerDispatchResult {
+        // A wrapper that sends in its own way does so in the call without a quote.
+        guard let quote else { return try await dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID) }
+        return try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID, quote: quote)
+    }
     public func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await forwardingTarget(operation: "resuming thread").resumeThread(threadID: threadID) }
     public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await forwardingTarget(operation: "starting a side chat").startSideChat(threadID: threadID, prompt: prompt) }
     public func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await forwardingTarget(operation: "updating composer settings").updateComposerConfiguration(threadID: threadID, configuration: configuration) }
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await forwardingTarget(operation: "queueing message").queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
+    public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?) async throws -> OutboxMessageEntry {
+        guard let quote else { return try await queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
+        return try await forwardingTarget(operation: "queueing message").queueOutboxMessage(threadID: threadID, text: text, attachments: attachments, quote: quote)
+    }
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { try await forwardingTarget(operation: "retrying queued message").retryOutboxMessage(entryID: entryID) }
     public func cancelOutboxMessage(entryID: String) async throws { try await forwardingTarget(operation: "cancelling queued message").cancelOutboxMessage(entryID: entryID) }
     public func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { try await forwardingTarget(operation: "loading library settings").loadLibrarySettings(identity: identity) }
@@ -367,6 +385,7 @@ extension GoatCoreClientForwarding {
     public func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState { try await forwardingTarget(operation: "signing out provider").logoutProviderAuth(environmentID: environmentID, instanceID: instanceID) }
     public func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState { try await forwardingTarget(operation: "removing provider sign-in").removeProviderAuthMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
     public func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment { try await forwardingTarget(operation: "updating provider account").mutateProviderInstance(environmentID: environmentID, mutation: mutation) }
+    public func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws { try await forwardingTarget(operation: "changing account color").setProviderAccountAccent(environmentID: environmentID, instanceID: instanceID, accentColor: accentColor) }
     public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment { try await forwardingTarget(operation: "refreshing provider status").refreshProviderStatus(environmentID: environmentID, instanceID: instanceID, fresh: fresh, refreshModels: refreshModels) }
     public func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> { try await forwardingTarget(operation: "watching provider accounts").subscribeProviderAccounts(environmentID: environmentID) }
 

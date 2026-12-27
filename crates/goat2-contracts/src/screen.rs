@@ -93,6 +93,8 @@ crate::open_enum! {
     ContextReset => "context_reset",
     /// An earlier call in the same cell failed, so this one was never dispatched.
     NotRun => "not_run",
+    /// Another cell kept the desktop, browser or phone, or every cell slot, for the whole bounded wait.
+    ScreenBusy => "screen_busy",
     }
 }
 
@@ -132,6 +134,16 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// GOAT 2: which browser served a GOAT browser tab.
+    pub enum EngineBackend {
+    /// The desktop app's own Browser tab, which the person sees.
+    Desktop => "desktop",
+    /// The headless browser of the host.
+    Headless => "headless",
+    }
+}
+
 /// GOAT 2: one engine tried while choosing, with why it was not used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -163,6 +175,10 @@ pub struct EngineChoice {
     /// The machine the engine runs on.
     pub device: String,
     pub engine: BrowserEngine,
+    /// Which browser served it, for the `builtin` engine. Absent for other engines and on older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backend: Option<EngineBackend>,
     pub reason: String,
     pub attempts: Vec<EngineAttempt>,
 }

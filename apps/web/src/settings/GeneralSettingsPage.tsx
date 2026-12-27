@@ -2,14 +2,14 @@
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
 import { useState, type ReactNode } from "react";
+import { GeneralSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
-  GeneralSettingsScreen,
-  V1Boundary,
   V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
-} from "../surfaces.ts";
+  scrollToSettingsTarget,
+} from "../surfaces.settings.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { describedMachineKind } from "../i18n/machine.ts";
@@ -102,6 +102,11 @@ function tabFromHash(hash?: string): GeneralSettingsTab | null {
   return null;
 }
 
+/** The ref of a section below the shortcuts that the address names. */
+function openHere(section: HTMLElement | null): void {
+  if (section !== null) scrollToSettingsTarget(section.id, { highlight: false });
+}
+
 export function GeneralSettingsMain({
   tab,
   onSelectTab,
@@ -122,13 +127,13 @@ export function GeneralSettingsMain({
   };
 
   useSettingsV1Location(SETTINGS_GENERAL_PATH, hash);
+  const section = (hash ?? "").replace(/^#/, "");
 
   return (
     <div
       data-settings-page="general"
       data-general-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -184,10 +189,10 @@ export function GeneralSettingsMain({
           <section id="keybindings" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <ShortcutsSettingsMain hash={hash} />
           </section>
-          <section id="voice" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="voice" ref={section === "voice" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <VoiceSettingsMain embedded />
           </section>
-          <section id="snapshots" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="snapshots" ref={section === "snapshots" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <SnapShotSettingsMain embedded />
           </section>
         </div>
@@ -196,7 +201,6 @@ export function GeneralSettingsMain({
           key="general"
           data-settings-tab-panel="general"
           style={{
-            backgroundColor: "var(--surface-well, var(--background))",
             display: "flex",
             flex: "1 1 0%",
             flexDirection: "column",

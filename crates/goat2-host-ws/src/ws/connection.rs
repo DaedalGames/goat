@@ -1,6 +1,10 @@
 //! WebSocket connection lifecycle and frame dispatch.
 
+use super::flow_marks::FlowMarks;
+use super::lanes::Lanes;
+use super::writer::{Written, count_written, wire_len, write_queued};
 use super::*;
+use goat2_engine_api::vault_fence::run_as_own_device;
 
 mod dispatch;
 mod dispatch_rest;
@@ -22,6 +26,8 @@ fn refreshes_keep_awake_lease(frame: &ClientFrame) -> bool {
 struct FrameCx<'a> {
     app: &'a App,
     tx: &'a Tx,
+    /// The queue of opened threads' frames (lanes.rs).
+    thread_tx: &'a Tx,
     subs: &'a mut HashMap<String, Sub>,
     push_policy: &'a Arc<push::PushPolicy>,
     preview_sub_counts: &'a PreviewSubCounts,
@@ -35,15 +41,21 @@ struct FrameCx<'a> {
     conn_alive: &'a Arc<AtomicBool>,
     conn_id: u64,
     phone: &'a Option<phone::PhoneSession>,
+    /// The window of this computer, and not a browser that this host cannot place.
+    local_window: bool,
 }
 
 pub(super) async fn connection(
     socket: WebSocket,
+    probe: Option<tcp_drain::Probe>,
     app: App,
     mut phone: Option<phone::PhoneSession>,
+    sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let local_window = matches!(sealed_sender, crate::api::SealedSender::LocalWindow);
     let conn_alive = Arc::new(AtomicBool::new(true));
+    let own_device = sealed_sender.may_pick_saved_item();
     let _ui_conn_guard = UiConnGuard {
         host: app.host.clone(),
         conn_id,
@@ -54,9 +66,17 @@ pub(super) async fn connection(
         .as_ref()
         .filter(|session| session.allows_keep_awake_lease())
         .and_then(|_| app.host.acquire_remote_keep_awake_lease());
-    let (mut sink, mut stream) = socket.split();
-    let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
-    let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
+    let (sink, mut stream) = socket.split();
+    let silence_limit = app.options.ping_interval.saturating_mul(3);
+    let stalled_host = app.host.clone();
+    let mut sink = tcp_drain::DrainGuard::new(
+        sink,
+        probe,
+        silence_limit,
+        Box::new(move |since| Duration::from_millis(stalled_host.stalled_ms_since(since))),
+    );
+    let mut lanes = Lanes::new(app.options.queue_cap_bytes, phone.is_some());
+    let (tx, thread_tx) = (lanes.tx(), lanes.thread_tx());
     let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
         app.host.clone(),
         tx.clone(),
@@ -83,6 +103,10 @@ pub(super) async fn connection(
         app.options.client_ws_zstd,
     )
     .with_adaptive_window(app.options.terminal_adaptive_window);
+    // What a phone has not confirmed reading; at its limit the writer arms below wait (flow_marks.rs).
+    let mut flow = FlowMarks::for_connection(&app.options, phone.is_some());
+    // Set by a newer socket of the same phone (phone_sockets.rs).
+    let mut challenge = phone.as_mut().and_then(phone::PhoneSession::take_challenge);
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -112,7 +136,7 @@ pub(super) async fn connection(
     // In-thread Cmd+F scans on this connection: bounded concurrency + per-thread supersede cancel.
     let find_slots = Arc::new(tokio::sync::Semaphore::new(2));
     let roster_slots = Arc::new(tokio::sync::Semaphore::new(2));
-    let mut find_cancels: HashMap<ThreadId, Arc<AtomicBool>> = HashMap::new();
+    let mut find_cancels = FindCancels::default();
     // Thread searches on this connection: two running, eight waiting, then search_busy (P5-S).
     let search_gate = crate::search::ws::Gate::default();
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
@@ -281,8 +305,10 @@ pub(super) async fn connection(
     );
     loop {
         terminal_rx.set_chunk(transport.vt_chunk());
-        // Tests only ([WriterPause]): every writer arm holds its frames.
-        let held = app.pause.as_ref().is_some_and(|p| p.held());
+        // Tests only ([WriterPause]): every writer arm holds its frames, as they do at the flow limit.
+        let paused = app.pause.as_ref().is_some_and(|p| p.held());
+        let full = flow.full();
+        let held = paused || full;
         // A lowering that landed while this task was busy is applied before anything else is
         // written (the select below is unbiased).
         if let Some(rx) = live_access_rx.as_mut()
@@ -296,6 +322,7 @@ pub(super) async fn connection(
             Some(event) = board_events.recv() => remote_boards.receive(&tx, event),
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
+                if let Some(challenge) = &challenge { challenge.heard(); }
                 if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
                     break;
                 }
@@ -358,6 +385,7 @@ pub(super) async fn connection(
                             if sink.send(Message::Text(text.into())).await.is_err() { break; }
                             continue;
                         }
+                        if let ClientFrame::Pong { at } = &frame { flow.answered(at, Instant::now()); continue; }
                         let send_trace = match &frame {
                             ClientFrame::SendInput { client_request_id, .. } => {
                                 let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
@@ -371,6 +399,15 @@ pub(super) async fn connection(
                         {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
+                        // A test can bring up a 1Password prompt, so this is for the person's own devices, also when it
+                        // is about another machine.
+                        if let ClientFrame::SecretProviders { req_id, .. } = &frame
+                            && !own_device
+                        {
+                            let error = crate::api::command_error(crate::api::Reason::NotAllowed, "open GOAT on this computer or a paired phone to change its accounts");
+                            send(&tx, HostFrame::command_err(req_id.clone(), error));
                             continue;
                         }
                         // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
@@ -410,6 +447,11 @@ pub(super) async fn connection(
                             && let Some(error) = phone::roster::stray_expected_owner(&frame)
                         {
                             send(&tx, HostFrame::command_err(req_id.clone(), error));
+                            continue;
+                        }
+                        // Before a settings frame goes to another machine or to the command path.
+                        if let Some(refused) = remote_settings::vault_fence_refusal(&frame, &*app.host, own_device) {
+                            send(&tx, refused);
                             continue;
                         }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
@@ -639,6 +681,11 @@ pub(super) async fn connection(
                             Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        // External job reads (external_jobs/1): from the job store and the cards, outside the command lock.
+                        let frame = match external_jobs::take_frame(frame) {
+                            Ok(read) => { let (tx, host, ui) = (tx.clone(), app.host.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, external_jobs::serve(&*host, ui.as_deref(), read).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         // Thread boards run outside the command lock. Scope new peer links to the phone.
                         let mut taken = Some(frame);
                         let Some(frame) = with_authority(&mut || remote_boards.route(taken.take()?, &app.host, &tx, &mut board_conn)) else { continue };
@@ -649,7 +696,14 @@ pub(super) async fn connection(
                         // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
                         // outside the command lock (remote-addressed frames were already forwarded above).
                         let frame = match codex_hooks::take_frame(frame) {
-                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
+                            Ok(taken) => {
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    let served = codex_hooks::serve(&*host, taken);
+                                    send(&tx, if own_device { run_as_own_device(served).await } else { served.await })
+                                });
+                                continue;
+                            }
                             Err(frame) => frame,
                         };
                         // Forge & Git status reads (P3-G): answered outside the command lock.
@@ -667,7 +721,9 @@ pub(super) async fn connection(
                                 warm_thread::hold(&dialer, conn_id, machine, matches!(level, goat2_contracts::MachineInterest::Focus | goat2_contracts::MachineInterest::Visible));
                             }
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
-                            let host=app.host.clone(); let tx=tx.clone();
+                            // A sent message is answered beside its thread's frames, not after a card sync.
+                            let reply_lane = if matches!(frame, ClientFrame::SendInput { .. }) { &thread_tx } else { &tx };
+                            let host=app.host.clone(); let tx=reply_lane.clone();
                             // refresh_providers: before the answer, every providers subscription
                             // this connection has at that moment sends the current list from its
                             // own task (the only sender of its frames, so a list never arrives
@@ -689,12 +745,28 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            let job_ui = app.options.orchestration.clone();
+                            // Removing the phone later has to find the answer it sent.
+                            let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
+                            let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
+                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
+                                .then(|| sealed_sender.clone());
+                            let marked = own_device && remote_settings::needs_own_device(&frame);
+                            let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
-                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else if matches!(frame, ClientFrame::MarkGroupRead { .. }) { Box::pin(super::project_pages_rollups::mark_group_read(&host, frame)).await }
+                                        else if external_jobs::is_action(&frame) { Box::pin(external_jobs::command(&*host, job_ui.as_deref(), external_jobs::From { conn_id, conn_alive, phone: from_phone }, frame)).await }
+                                        else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
+                                        else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
+                                        else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
+                                        else if from_phone {
+                                            let command = Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame));
+                                            match answered_by { Some(sender) => sender.scope(command).await, None => command.await }
+                                        }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {
@@ -702,6 +774,10 @@ pub(super) async fn connection(
                                     } else {
                                         Box::pin(execute).await
                                     }
+                                };
+                                // This is the only place that knows it, and nothing that the command spawns has the mark.
+                                let run_cmd = async move {
+                                    if marked { run_as_own_device(Box::pin(run_cmd)).await } else { run_cmd.await }
                                 };
                                 // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
                                 // another machine reads it again right before it leaves this host.
@@ -734,61 +810,26 @@ pub(super) async fn connection(
                             });
                             continue;
                         }
-                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, thread_tx: &thread_tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels.0, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone, local_window }).await;
                     }
                     Message::Close(_) => break,
                     _ => {}
                 }
             }
-            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if held => {
+            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if paused => {
                 if let Some(pause) = &app.pause { pause.note_side(terminal_rx.len() + terminal_ctrl_rx.len()); }
             }
-            out = rx.recv(), if !held => {
-                let Some(out)=out else { break };
+            // Silent for the whole wait at the limit: this client does not answer pings, so it has no limit.
+            () = tokio::time::sleep_until(flow.gives_up_at().into()), if full => flow.give_up(),
+            next = lanes.next(), if !held => {
+                let Some((out, lane)) = next else { break };
                 // Not a frame (never counted in the queue): every frame before it is written.
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
-                let len=out.len();
-                // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                let is_preview = matches!(out.body, Body::PreviewFrame { .. });
-                let (text, write_cancel, write_commit) = match out.body {
-                    // A relay request whose gate refuses is dropped unsent (its cell already ended it).
-                    Body::Relay { mut frame, gate, .. } => {
-                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
-                        match admitted { Some((text, cancel)) => (text, Some(cancel), None), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
-                    }
-                    // A live preview frame slot pops its single newest event right before writing,
-                    // dropping any JPEG whose control-state generation changed since admission and
-                    // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
-                    Body::PreviewFrame { slot } => {
-                        match slot.take_admitted() {
-                            Some(triple) => triple,
-                            None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                        }
-                    }
-                    body => (Outgoing { body, live: None }.into_text(), None, None),
-                };
-                let sent = if !is_preview && write_cancel.is_none() && transport.client_ws_zstd().is_enabled() {
-                    let mode = transport.client_ws_zstd();
-                    match super::client_compression::encode_outbound_off_runtime(text, mode).await {
-                        Some((text, packed)) => {
-                            let msg = match packed {
-                                Some(bytes) => Message::Binary(bytes.into()),
-                                None => Message::Text(text.into()),
-                            };
-                            sink.send(msg).await.map_err(|_| ())
-                        }
-                        None => Err(()),
-                    }
-                } else {
-                    write_frame_with_cancel(&mut sink, text, write_cancel).await
-                };
-                if sent.is_ok()
-                    && let Some(commit) = write_commit
-                {
-                    commit.confirm();
+                match write_queued(&mut sink, lane, &transport, out).await {
+                    Written::Bytes(bytes) => if !count_written(&mut sink, &mut flow, bytes).await { break; },
+                    Written::Dropped => {}
+                    Written::Closed => break,
                 }
-                tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             // With a binary grant terminal output is S2: taken only while the credit window has room,
@@ -845,12 +886,18 @@ pub(super) async fn connection(
                             transport.outbound_vt(within_frame_cap(text))
                         }
                     };
-                    if sink.send(msg).await.is_err() {
+                    let bytes = wire_len(&msg);
+                    if sink.send(msg).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await {
                         break;
                     }
                 }
             }
-            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => {
+                if retired(&live) { continue; }
+                let text = within_frame_cap(value.to_string());
+                let bytes = text.len();
+                if sink.send(Message::Text(text.into())).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await { break; }
+            }
             () = async {
                 if let Some(p) = phone.as_mut() {
                     p.wait_closed().await;
@@ -858,18 +905,16 @@ pub(super) async fn connection(
             }, if phone.is_some() => {
                 break;
             }
+            () = phone::challenged(&mut challenge) => if !phone::send_ping(&mut sink, &challenge, flow.behind()).await { break; },
             state = live_access::changed(&mut live_access_rx) => {
                 drop_unwatchable_previews(&mut subs, &tx, &state);
             }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
-                if silence >= app.options.ping_interval.saturating_mul(3) { break; }
-                send(&tx,HostFrame::Ping {at:util::now_rfc3339()});
+                if silence >= silence_limit { break; }
+                send(&thread_tx,HostFrame::Ping {at:util::now_rfc3339()});
             }
         }
-    }
-    for cancel in find_cancels.into_values() {
-        cancel.store(true, Ordering::Relaxed);
     }
     // Every subscription's task stops with the connection ([Sub]).
     drop(remote_boards);

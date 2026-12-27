@@ -96,7 +96,8 @@ async fn issue_4435_end_foreground_preserves_full_access_reentry_while_gating_no
         .expect_err("endForeground must still revoke explicit foreground grant in non-full-access");
     assert_eq!(non_fa_err.code(), "foreground_not_approved");
 
-    // 5. Full-access unattended (non-person-started) run MUST NOT gain implicit foreground.
+    // 5. A desk that does not answer `full_access_foreground_run` gives an unattended run no
+    //    foreground: the trait's default asks for a person's run.
     desk.full_access
         .store(true, std::sync::atomic::Ordering::SeqCst);
     desk.foreground_allowed
@@ -783,13 +784,9 @@ const D017_PROVEN_SCREENSHOT: &str = r#"
             handled = True
 "#;
 
-/// Takes the screenshot whose proven basis the d017 pixel clicks count in on Linux. macOS maps
-/// pixels to window points without one, so its path stays as it was.
+/// Takes the screenshot whose pixels the clicks count in.
 #[cfg(unix)]
-async fn d017_prove_pixel_basis_off_mac(engine: &CuaAppEngine) {
-    if cfg!(target_os = "macos") {
-        return;
-    }
+async fn d017_place_pixels(engine: &CuaAppEngine) {
     let mut ctx = bound_ctx();
     ctx.call_id = 100;
     let shot = engine
@@ -838,7 +835,7 @@ async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears
     )
     .await
     .expect("bind");
-    d017_prove_pixel_basis_off_mac(&engine).await;
+    d017_place_pixels(&engine).await;
 
     let mut ctx = bound_ctx();
     // 1. Before bring_to_front, modifier click stays background.
@@ -1020,7 +1017,7 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
     )
     .await
     .expect("bind");
-    d017_prove_pixel_basis_off_mac(&engine).await;
+    d017_place_pixels(&engine).await;
 
     let mut ctx = bound_ctx();
     for step in 1..=9 {
@@ -1308,7 +1305,7 @@ async fn bring_to_front_lease_escalates_background_unavailable_once_and_respects
     )
     .await
     .expect("bind");
-    d017_prove_pixel_basis_off_mac(&engine).await;
+    d017_place_pixels(&engine).await;
 
     let obs = engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))

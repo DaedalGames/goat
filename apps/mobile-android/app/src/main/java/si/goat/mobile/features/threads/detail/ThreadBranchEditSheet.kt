@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,14 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -36,13 +34,17 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 
 private val FieldRadius = 12.dp
@@ -55,18 +57,18 @@ private val FieldMaxHeight = 260.dp
 internal fun ThreadBranchEditSheet(controls: ThreadBranchController) {
     val edit = controls.edit ?: return
     val state by controls.state.collectAsStateWithLifecycle()
-    val isSending by rememberUpdatedState(state.isMutating)
+    val form = rememberGoatFormSheet(isDirty = edit.hasEdits, isBusy = state.isMutating, onClose = controls::cancelEdit)
     GoatModalSheet(
         onDismissRequest = controls::cancelEdit,
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !isSending },
-        ),
+        sheetState = form.state,
+        properties = form.properties,
         title = stringResource(R.string.b23_branch_edit),
     ) {
+        GoatFormSheetBack(form)
         ThreadBranchEditContent(
             edit = edit, state = state, canSend = controls.canSend(state, edit), isReplaced = controls.isReplaced(state, edit),
             onDraft = controls::updateDraft,
-            onRestoresFiles = controls::setRestoresFiles, onCancel = controls::cancelEdit, onSend = controls::sendEdit,
+            onRestoresFiles = controls::setRestoresFiles, onCancel = form.close, onSend = controls::sendEdit,
         )
     }
 }
@@ -88,13 +90,18 @@ internal fun ThreadBranchEditContent(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("thread-branch-edit"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        edit.quote?.let {
+            GoatQuoteBlock(it.authorLabel, it.excerpt, GoatQuoteStyle.SENT, Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding))
+        }
         BranchDraftField(edit.draft, enabled = !isSending, onDraft = onDraft)
+        Box(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding)) { si.goat.mobile.features.secrets.SentSecretChips(edit.secretNames) }
         // Stays while it is on, so losing the computer never turns a file restore into a plain send.
         if (edit.checkpointTurn != null && (state.availability.canRestoreFiles || edit.restoresFiles)) {
             GoatSwitchRow(
                 title = stringResource(R.string.b23_branch_restore_files), checked = edit.restoresFiles, onCheckedChange = onRestoresFiles,
                 subtitle = planText(edit), enabled = !isSending,
             )
+            (edit.plan as? ThreadBranchFilePlan.Ready)?.takeIf { edit.restoresFiles && it.files.isNotEmpty() }?.let { ThreadRestoreFileList(it.files) }
         }
         Column(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val refused = (edit.plan as? ThreadBranchFilePlan.Refused)?.let { stringResource(R.string.b23_branch_plan_refused, it.message) }
@@ -138,8 +145,10 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
     val focus = remember { FocusRequester() }
     val label = stringResource(R.string.b23_branch_placeholder)
     LaunchedEffect(focus) { focus.requestFocus() }
+    val parts = remember(draft.text) { ThreadMentionDraft.of(draft.text) }
+    if (parts.hasChips) ThreadMentionChipRow(parts, enabled = enabled, onChange = { onDraft(TextFieldValue(it, TextRange(parts.body.length))) })
     BasicTextField(
-        value = draft, onValueChange = onDraft, enabled = enabled,
+        value = parts.shownIn(draft), onValueChange = { onDraft(parts.withBody(it)) }, enabled = enabled,
         textStyle = GoatType.Body.copy(color = colors.foreground), cursorBrush = SolidColor(colors.foreground),
         visualTransformation = rememberMentionLabels(),
         modifier = Modifier
@@ -152,7 +161,7 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
             .focusRequester(focus),
         decorationBox = { field ->
             Box {
-                if (draft.text.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)
+                if (parts.body.isEmpty()) Text(label, style = GoatType.Body, color = colors.foregroundMuted)
                 field()
             }
         },

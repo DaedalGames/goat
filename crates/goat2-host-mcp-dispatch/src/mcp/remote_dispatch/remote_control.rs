@@ -90,6 +90,8 @@ pub async fn thread_send_remote(
     } else {
         None
     };
+    // The peer's receipt carries ids only; the text is this machine's, so its preview is too.
+    let preview = crate::core::mcp_ops::sent_message_preview(host, &args.text);
     let wire_text = if let Some(ref meta) = verified_reply_to {
         let banner =
             crate::core::external_mailbox::format_external_provenance(&meta.peer_id, &meta.label);
@@ -124,6 +126,10 @@ pub async fn thread_send_remote(
             }
         }
     };
+    // As in `launch_on_remote_peer`: the log before the fence, the lineage again under it.
+    let may_vouch_inside = client.supports_inside_origin
+        && crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None)
+            .await;
     // Re-verify caller liveness, mode, Plan, and cross-thread eligibility right before writing the
     // RPC frame (after handshake and attachment streaming), holding `send_fence_read()` only until
     // the frame is written (A-Gate Sec P1-2, #5975).
@@ -150,6 +156,8 @@ pub async fn thread_send_remote(
         mode: crate::core::actor::agent_send_mode(args.mode),
         client_request_id: args.client_request_id,
         reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
+        inside_origin: may_vouch_inside
+            && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id),
         grant: files.grant,
         attachments: files.attachments,
     };
@@ -200,6 +208,10 @@ pub async fn thread_send_remote(
     let input_id = goat2_contracts::InputId::new(id);
     receipt.insert("messageId".into(), json!(input_id));
     receipt.insert("host".into(), json!(peer_name));
+    match preview {
+        Some(preview) => receipt.insert("messagePreview".into(), json!(preview)),
+        None => receipt.remove("messagePreview"),
+    };
     if let Some(meta) = verified_reply_to {
         receipt.insert("replyTo".into(), json!(meta.peer_id));
         if let Some(after_seq) = receipt.get("baselineSeq").and_then(Value::as_u64) {

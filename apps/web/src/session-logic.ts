@@ -1,5 +1,5 @@
-import type { ThreadStructure, ThreadStructureRuntime } from "@goat2/client-runtime/state/models";
-import { resolveThreadWorkingStartedAt } from "@goat2/client-runtime/state/models";
+import type { ThreadStructure, ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
+import { resolveThreadWorkingStartedAt } from "@goat2/client/runtime/state/models";
 import {
   type AssetResource,
   type OrchestrationV2ExecutionNode,
@@ -16,26 +16,26 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@goat2/contracts";
-import { providerErrorPresentation } from "@goat2/client-runtime/work-log/provider-error";
+import { providerErrorPresentation } from "@goat2/client/work-log";
 import {
   turnItemCreatedAt,
   turnItemWorkLogEntry,
-} from "@goat2/client-runtime/work-log/turn-item-entry";
+} from "@goat2/client/runtime/work-log/turnItemEntry";
 import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { McpAppReference } from "@goat2/shared/mcpApp";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
-} from "@goat2/shared/toolOutput";
-import { workEntryIndicatesToolFailure } from "@goat2/client-runtime/work-log/presentation";
+} from "@goat2/client/runtime/shared/toolOutput";
+import { workEntryIndicatesToolFailure } from "@goat2/client/runtime/work-log/presentation";
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "~/lib/threadRequests.ts";
-import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat2/client-runtime/state/models";
-import { threadRuntimeHasInterruptibleRun } from "@goat2/client-runtime/state/thread-execution";
+import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat2/client/runtime/state/models";
+import { threadRuntimeHasInterruptibleRun } from "@goat2/client/runtime/state/threadExecution";
 import { hideTimelineItem } from "./sessionTimelineVisibility";
 
 import {
@@ -55,7 +55,7 @@ export { formatDuration } from "@goat2/shared/orchestrationTiming";
 export {
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolFailure,
-} from "@goat2/client-runtime/work-log/presentation";
+} from "@goat2/client/runtime/work-log/presentation";
 
 export type WorkLogToolLifecycleStatus =
   | "idle"
@@ -496,7 +496,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         id: item.messageId,
         role: item.type === "user_message" ? "user" : "assistant",
         text: item.text,
+        ...(item.hostMessageId !== undefined ? { hostMessageId: item.hostMessageId } : {}),
         ...(item.type === "user_message" && item.context ? { context: item.context } : {}),
+        ...(item.type === "user_message" && item.quotedMessage ? { quotedMessage: item.quotedMessage } : {}),
         ...((item.attachments?.length ?? 0) > 0
           ? {
               attachments: (item.attachments ?? []).map((attachment) => {

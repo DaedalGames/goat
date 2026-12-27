@@ -13,6 +13,7 @@
 //!   keystroke failure, timeout, or connection loss spends the ref (`Partial` / `Uncertain`).
 
 use super::*;
+use crate::cua::desktop::shot_delivery::capture_point;
 use goat2_contracts::SecretRequestFailureReason as SecretReason;
 use goat2_host_screen::secrets::{LoginDelivery, SecretRef, SecretRequestError, UseError};
 
@@ -147,6 +148,15 @@ fn resolve_element_token(
     obs?.index.resolve_element(&element).map(str::to_owned)
 }
 
+/// The picture a point was read from, when the caller names it.
+fn region_of(args: &Map<String, Value>) -> Option<&str> {
+    args.get("regionId").and_then(Value::as_str)
+}
+
+fn boxed_app(error: Box<crate::cua::screen_error::ScreenRunError>) -> Box<AppError> {
+    Box::new(app_error(&error))
+}
+
 fn resolve_target_spec(
     bound: &BoundWindow,
     obs: Option<&ScreenObservations>,
@@ -194,6 +204,7 @@ fn resolve_target_spec(
             let y = obj.get("y").and_then(Value::as_f64);
             match (x, y) {
                 (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                    let (x, y) = capture_point(bound, region_of(obj), (x, y)).map_err(boxed_app)?;
                     guard_map.insert("x".into(), json!(x));
                     guard_map.insert("y".into(), json!(y));
                     resolved = ResolvedSecretTarget::Point { x, y };
@@ -218,6 +229,8 @@ fn resolve_target_spec(
         let y = fallback_args.get("y").and_then(Value::as_f64);
         match (x, y) {
             (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                let (x, y) =
+                    capture_point(bound, region_of(fallback_args), (x, y)).map_err(boxed_app)?;
                 guard_map.insert("x".into(), json!(x));
                 guard_map.insert("y".into(), json!(y));
                 resolved = ResolvedSecretTarget::Point { x, y };
@@ -450,6 +463,12 @@ impl CuaAppEngine {
             ));
         }
         self.refuse_window_yield(Some(window_id))?;
+        let bound = Self::bound_key(ctx)
+            .and_then(|key| inner.bound.get(&key))
+            .ok_or_else(super::errors_redaction::not_bound)?;
+        inner
+            .foreign
+            .check(&ctx.thread, bound, "type_secret", args_map)?;
         let app_key_str = bundle_id.clone().unwrap_or_else(|| app.clone());
         self.approved(inner, ctx, &app_key_str).await?;
         if let Some(key) = Self::bound_key(ctx) {
@@ -457,20 +476,16 @@ impl CuaAppEngine {
                 .await?;
         }
         let delivery_mode = optional_delivery_mode(args_map);
-        if delivery_mode.as_deref() == Some("foreground") {
+        if delivery_mode.as_deref() == Some("foreground") || inner.raised_unattended.contains(&pid)
+        {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-            let explicit_foreground = !inner.foreground_ended.contains(&run_key)
-                && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
-                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
-            if !(explicit_foreground || full_access_foreground) {
-                return Err(not_sent(
-                    "foreground_not_approved",
-                    "Foreground control is not approved for this run.",
-                    "Request foreground approval with computer_use.request({ foreground: true }) first.",
-                ));
-            }
+            let ended = inner.foreground_ended.contains(&run_key);
+            self.secret_foreground_approved(ctx, &app_key_str, ended)
+                .await?;
         }
+        inner
+            .foreign
+            .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
         for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
             bound.frames_outdated = true;
         }
@@ -481,6 +496,52 @@ impl CuaAppEngine {
             self.promote_live_target(&ctx.thread, pid32, window_id);
         }
         Ok((pid, window_id, app_key_str, delivery_mode))
+    }
+
+    /// A saved secret typed in the foreground, or into a window raised without a person, needs a
+    /// person's full-access run or the person's approval in this run.
+    async fn secret_foreground_approved(
+        &self,
+        ctx: &AppCallCtx,
+        app: &str,
+        ended: bool,
+    ) -> Result<(), AppError> {
+        let (thread, run) = (&ctx.thread, &ctx.run_id);
+        let approved = self.desk.foreground_allowed(thread, run).await;
+        if approved && !ended {
+            return Ok(());
+        }
+        let denied = self.desk.foreground_denied(thread, run).await;
+        if !denied && self.desk.full_access_run(thread, run).await {
+            return Ok(());
+        }
+        if approved || (ended && !denied) {
+            return Err(not_sent(
+                "foreground_not_approved",
+                "This run gave up foreground control with endForeground.",
+                "It does not come back in this run. Ask the person to enter the secret.",
+            ));
+        }
+        // `computer_use.request` grants a full-access run the foreground without a card, so the card
+        // for the secret is opened here.
+        if !denied && self.desk.full_access_foreground_run(thread, run).await {
+            let why = format!("Type a saved secret into {app} in the foreground");
+            let asked = self.desk.ask_foreground(thread, run, &why).await;
+            return Err(not_sent(
+                "foreground_not_approved",
+                "Typing a saved secret in the foreground needs the person's approval in this run.",
+                if asked.is_ok() {
+                    "GOAT opened the approval card. Retry once the person approved it."
+                } else {
+                    "No approval card could be opened. Ask the person to enter the secret."
+                },
+            ));
+        }
+        Err(not_sent(
+            "foreground_not_approved",
+            "Foreground control is not approved for this run.",
+            "Request foreground approval with computer_use.request({ foreground: true }) first.",
+        ))
     }
 
     pub(super) async fn fill_secret(

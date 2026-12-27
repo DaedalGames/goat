@@ -175,7 +175,12 @@ impl MemoryService {
         let svc_clone = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let _ = svc_clone.rebuild_index().await;
+                if svc_clone.is_memory_pressure_active() {
+                    // Under memory pressure, refresh FTS only and leave vectors stale until clear.
+                    let _ = svc_clone.run_blocking(|s| s.rebuild_index()).await;
+                } else {
+                    let _ = svc_clone.rebuild_fts_and_vectors(true).await;
+                }
                 let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
@@ -311,6 +316,7 @@ impl MemoryService {
                 };
                 if !svc.is_enabled()
                     || !svc.is_semantic_enabled()
+                    || svc.is_memory_pressure_active()
                     || svc.rebuild_cancel.load(Ordering::Relaxed)
                     || !svc.model_manager.is_installed_on_disk()
                     || svc.model_manager.status().stale_files == 0
@@ -320,34 +326,17 @@ impl MemoryService {
                 let mm = Arc::clone(&svc.model_manager);
                 let store = Arc::clone(&svc.store);
                 let cancel = Arc::clone(&svc.rebuild_cancel);
-                if !mm.is_vector_ready() {
-                    let mm_prewarm = Arc::clone(&mm);
-                    let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
-                }
-                if !mm.is_vector_ready() || cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
                 let mm_vec = Arc::clone(&mm);
                 let vec_res = tokio::task::spawn_blocking(move || {
                     rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
                 })
                 .await;
                 match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Committed {
-                        chunks,
-                        cleared_stale,
-                    })) => {
-                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
-                    }
-                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
-                        let stale = mm.status().stale_files;
-                        mm.update_index_counts(chunks, stale);
-                    }
                     Ok(Ok(VectorRebuildOutcome::Superseded)) => {
                         // Another edit landed while embedding; schedule one follow-up pass.
                         vec_dirty.notify_one();
                     }
-                    Ok(Ok(VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(err)) => {
                         mm.record_semantic_failure(&err);
                         tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");
@@ -470,7 +459,9 @@ impl MemoryService {
         // Startup prewarm / non-blocking auto-download for local semantic search.
         if self.is_enabled() && self.is_semantic_enabled() {
             if self.model_manager.is_installed_on_disk() {
-                self.spawn_prewarm_and_sync_vectors();
+                if !self.is_memory_pressure_active() {
+                    self.spawn_prewarm_and_sync_vectors();
+                }
             } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
                 let _ = self.spawn_background_download(false);
             }

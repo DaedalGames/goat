@@ -97,7 +97,12 @@ pub(super) async fn describe(host: &Host, mesh: &Mesh) -> Result<Description> {
     let h = state(host).await?;
     let view = n.metrics_view();
     let rank = if h.ready() && h.owner == mesh.me {
-        Some(rank::activity(host, h.roster).await?)
+        // Only a computer that has not joined yet competes with its history.
+        Some(if h.assignment.is_none() {
+            replacement::offered_rank(host, h.roster).await?
+        } else {
+            rank::activity(host, h.roster).await?
+        })
     } else {
         None
     };
@@ -235,6 +240,13 @@ async fn current_rank(host: &Host, mesh: &Mesh, h: &HubState) -> Result<Rank> {
     }
 }
 
+fn refused(host: &Host) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+    let refused = &host.bot_services().auto_hub.refused;
+    refused
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(super) async fn accept(
     host: &Host,
     mesh: &Mesh,
@@ -269,7 +281,14 @@ pub(super) async fn accept(
             {
                 return Err("solo identity or history changed".into());
             }
-            let adopt = !h.pinned && rank > current_rank(host, mesh, &h).await?;
+            // A grant this record holds is finished whatever happened since: its answer may have
+            // been lost, and the bots here can have been used in the meantime. Staging compares the
+            // two histories again and keeps the newer one.
+            let granted = h
+                .grant
+                .as_ref()
+                .is_some_and(|g| g.machine == peer && h.reservations.get(peer) == Some(&g.node));
+            let adopt = granted || !h.pinned && rank > current_rank(host, mesh, &h).await?;
             if !h.reservations.contains_key(peer) {
                 propose(
                     &n,
@@ -286,6 +305,12 @@ pub(super) async fn accept(
                 .reservations
                 .get(peer)
                 .ok_or("reservation was not applied")?;
+            let mut refused = refused(host);
+            if adopt {
+                refused.remove(peer);
+            } else {
+                refused.insert(peer.to_owned());
+            }
             json(Invitation {
                 generation: h.generation,
                 node,
@@ -295,10 +320,15 @@ pub(super) async fn accept(
         }
         Request::Grant { grant, .. } => {
             let remote: Description = mesh.ask(host, peer, Request::Describe).await?;
+            let committed = h.grant.as_ref() == Some(&grant.grant);
+            if !committed && refused(host).contains(peer) {
+                return Err("adoption was refused".into());
+            }
             if remote.cluster != grant.source.id
                 || h.pinned
-                || remote.rank.ok_or("missing adoption activity")?
-                    <= current_rank(host, mesh, &h).await?
+                || !committed
+                    && remote.rank.ok_or("missing adoption activity")?
+                        <= current_rank(host, mesh, &h).await?
                 || grant.machine != peer
                 || h.reservations.get(peer) != Some(&grant.node)
             {
@@ -377,7 +407,7 @@ pub(super) fn retired(host: &Host, record: &Assignment) -> Result<Value> {
 // always follows the atomic adoption snapshot in transfer/adoption.rs. Check the
 // whole slot, not just this invitation's generation or operation. Never create or
 // repair a missing table while deciding whether the source can write again.
-async fn unsealed(host: &Host) -> Result<bool> {
+pub(super) async fn unsealed(host: &Host) -> Result<bool> {
     let root = host.options().data_dir.clone();
     tokio::task::spawn_blocking(move || {
         use rusqlite::{Connection, OpenFlags};
@@ -400,10 +430,30 @@ async fn unsealed(host: &Host) -> Result<bool> {
                 .iter()
                 .all(|suffix| absent(&format!("hub-transfer.sqlite{suffix}"))));
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        // Verify regular, non-linked status on the spool and all sidecars before opening.
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let path = root.join(format!("hub-transfer.sqlite{suffix}"));
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => {
+                    #[cfg(unix)]
+                    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                        return Err("Cannot verify Hub adoption history: linked hub spool".into());
+                    }
+                }
+                Ok(_) => {
+                    return Err("Cannot verify Hub adoption history: invalid hub spool".into());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("Cannot verify Hub adoption history: {e}")),
+            }
+        }
+        // WAL-mode databases without a `-shm` sidecar (e.g. after clean shutdown or crash)
+        // cannot be opened with SQLITE_OPEN_READ_ONLY. Open READ_WRITE without CREATE and
+        // enforce `PRAGMA query_only=ON` so corrupted files stay untouched while WAL recovery runs.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         Connection::open_with_flags(root.join("hub-transfer.sqlite"), flags)
             .and_then(|db| {
-                db.execute_batch("PRAGMA trusted_schema=OFF")?;
+                db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
                 db.query_row(
                     "SELECT NOT EXISTS (SELECT 1 FROM streams WHERE slot IN ('adoption','verified'))
                          AND NOT EXISTS (SELECT 1 FROM blocks WHERE slot IN ('adoption','verified'))",
@@ -490,9 +540,9 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
         {
             return Err("refusing to retire an established Fleet".into());
         }
-        let rank = rank::activity(host, h.roster.clone()).await?;
-        let invite: Invitation = mesh
-            .ask(
+        let rank = replacement::offered_rank(host, h.roster.clone()).await?;
+        let (invite, leader): (Invitation, _) = mesh
+            .ask_with_features(
                 host,
                 leader_id,
                 Request::Reserve {
@@ -516,7 +566,7 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
         host.bot_services().auto_hub.join_started.get_or_init(|| ());
         barrier::freeze(host).await?;
         if transfer::active_roster(host, &h).is_err()
-            || rank::activity(host, h.roster.clone()).await? != rank
+            || replacement::offered_rank(host, h.roster.clone()).await? != rank
             || state(host).await? != h
         {
             return Err("activity changed during adoption".into());
@@ -558,8 +608,9 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
                 return Err("adoption proof mismatch".into());
             }
             transfer::verify_grant(host, &grant).await?;
-        } else if !fresh && !unsealed(host).await? {
-            // A changed rank cannot turn a lost Grant reply into a plain retirement.
+        } else if !fresh && !leader.adoption_receipt && !unsealed(host).await? {
+            // A changed rank cannot turn a lost Grant reply into a plain retirement. A newer
+            // leader would have asked for the adoption again if its record held the grant.
             return Err("Previous Hub adoption is unresolved".into());
         }
         let _exclusive = host.bot_services().pool_join.lock().await;

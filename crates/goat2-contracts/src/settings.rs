@@ -1,13 +1,14 @@
 //! Host settings a person changes from the UI (docs/structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::attention::GoatBotAlerts;
+use crate::browser_capture_redaction::BrowserCaptureRedaction;
 use crate::memory::{MemoryDreamModelConfig, MemoryEpisodicRetention};
 use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
 use crate::skills_mcp::{AgentToolListing, McpServerConfig};
@@ -252,11 +253,39 @@ impl HostSettings {
         self.direct_mode = Some(mode);
         self.lan_connections = Some(mode == DirectMode::Lan);
     }
+
+    /// What happens to running and limit-stopped threads when a driver's default account changes: the person's
+    /// choice, else they move to the new account (goat-si/goat#7245).
+    pub fn effective_running_session_switch_policy(&self) -> crate::RunningSessionSwitchPolicy {
+        self.running_session_switch_policy.unwrap_or_default()
+    }
+}
+
+/// The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.
+/// Bundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`
+/// `protectedPhoneApps`); it is no part of any settings patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhoneProtectedApps {
+    /// Always protected, also while `blockSensitiveApps` is off.
+    #[serde(default)]
+    pub added: BTreeSet<String>,
+    /// Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password
+    /// managers, authenticators, wallets and sign-in prompts of the system can not be allowed. A
+    /// device driven by the native iPhone helper keeps the helper's own whole list.
+    #[serde(default)]
+    pub excluded: BTreeSet<String>,
+}
+
+impl PhoneProtectedApps {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.excluded.is_empty()
+    }
 }
 
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
 /// here is opt-in and defaults to `false`, so agent device control works hands-free by default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSettings {
     /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
@@ -266,6 +295,10 @@ pub struct DeviceSettings {
     /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
+    /// The person's own changes to the list of protected apps. Absent while there are none.
+    #[serde(default, skip_serializing_if = "PhoneProtectedApps::is_empty")]
+    #[ts(as = "Option<PhoneProtectedApps>", optional)]
+    pub protected_apps: PhoneProtectedApps,
 }
 
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -407,6 +440,18 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub keep_awake_display: bool,
+    /// How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search
+    /// index comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:
+    /// only the local UI's `update_settings` changes it.
+    #[serde(
+        rename = "artifactStorageLimitGiB",
+        default = "default_artifact_storage_limit_gib",
+        skip_serializing_if = "is_default_artifact_storage_limit",
+        deserialize_with = "artifact_storage_limit_gib"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 1024))]
+    pub artifact_storage_limit_gib: u32,
     /// Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
     /// and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
     /// a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -431,11 +476,11 @@ pub struct HostSettings {
     #[schemars(with = "DirectMode")]
     pub direct_mode: Option<DirectMode>,
     /// Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
-    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
-    /// Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
+    /// written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
     /// change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
     /// by the local UI's `update_settings`; no agent surface and no phone sets it.
-    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_go")]
+    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_rust")]
     #[ts(as = "Option<crate::PenImplChoice>", optional)]
     pub pen_impl: crate::PenImplChoice,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
@@ -451,6 +496,16 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_server_updates: bool,
+    /// The daily time at which automatic updates stop waiting for running threads and stop them
+    /// (#7237). None, the default, always waits. A person's setting.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::update_window::deserialize_file"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::AutomaticUpdateWindow")]
+    pub automatic_update_window: Option<crate::AutomaticUpdateWindow>,
     /// Whether computer use is enabled on this host (default true; persisted in settings.json).
     /// When false, computer use requests fail closed without launching or touching desktop apps.
     /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
@@ -475,6 +530,16 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub final_confirm: bool,
+    /// Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the
+    /// Keychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced
+    /// agent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell
+    /// startup files and login items, and synthetic keyboard and pointer input. A session can then not
+    /// be handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and
+    /// GOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this
+    /// computer's window or on a paired phone. Left out of the JSON while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub vault_fence_enabled: bool,
     /// Whether the composer offers a predicted next prompt after a run completes (default true;
     /// persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
     /// when on, the host asks a Claude session for its native suggestion and, for a run a person
@@ -513,6 +578,16 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub blocked_browser_hosts: Vec<String>,
+    /// Where browser captures hide passwords, secrets and other sensitive content (default: everywhere except pages this
+    /// computer serves to itself). A person's setting. A secret GOAT filled and the blocked hosts stay guarded in every
+    /// mode. A value from a newer build screens every site.
+    #[serde(
+        default,
+        deserialize_with = "crate::browser_capture_redaction::deserialize_lenient"
+    )]
+    #[ts(as = "Option<BrowserCaptureRedaction>", optional)]
+    #[schemars(with = "BrowserCaptureRedaction")]
+    pub browser_capture_redaction: BrowserCaptureRedaction,
     /// Whether the agent cursor overlay is shown during screen automation (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -644,6 +719,63 @@ pub struct HostSettings {
     #[ts(as = "Option<Vec<String>>", optional)]
     #[schemars(length(max = 128))]
     pub allowed_model_providers: Vec<String>,
+    /// The account (provider instance id) each driver uses when a new session names none. A person's setting.
+    /// This and the account settings below are left out of the JSON at their defaults.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::defaults_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, String>>", optional)]
+    pub driver_default_accounts: BTreeMap<String, String>,
+    /// Per driver, the order its other accounts are tried in when the default cannot take work.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::lists_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
+    pub provider_account_order: BTreeMap<String, Vec<String>>,
+    /// Per driver, the accounts a person paused: never chosen for a session that names no account.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::lists_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
+    pub paused_accounts: BTreeMap<String, Vec<String>>,
+    /// Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first
+    /// of them and is refused until the limit ends; signed-out and paused accounts are passed over either way.
+    /// Default true (owner 2026-12-23).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_account_switching: bool,
+    /// Never choose an account that signs in with an API key in place of a closed one, since it bills per
+    /// use. Default true.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub exclude_api_keys_from_auto_switch: bool,
+    /// Let Codex go on with paid credits after the plan's own limits are used up. Default false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub codex_allow_extra_credits: bool,
+    /// What running sessions do when a person switches their driver's account; absent while not chosen, which
+    /// means restart ([Self::effective_running_session_switch_policy]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::account_settings::policy_file"
+    )]
+    #[ts(optional)]
+    pub running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+    /// Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.
+    #[serde(
+        default,
+        rename = "claudeOAuthUsageChecks",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub claude_oauth_usage_checks: bool,
     /// The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
     /// ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -661,6 +793,32 @@ fn default_true() -> bool {
 
 fn is_true(v: &bool) -> bool {
     *v
+}
+
+fn default_artifact_storage_limit_gib() -> u32 {
+    crate::ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB
+}
+
+fn is_default_artifact_storage_limit(gib: &u32) -> bool {
+    *gib == crate::ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB
+}
+
+fn artifact_storage_limit_gib<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let gib = u32::deserialize(d)?;
+    if (1..=crate::ARTIFACT_MAX_STORAGE_LIMIT_GIB).contains(&gib) {
+        Ok(gib)
+    } else {
+        Err(serde::de::Error::custom(
+            "the artifact storage limit is 1 to 1024 GiB",
+        ))
+    }
+}
+
+/// [artifact_storage_limit_gib] for a present key of `update_settings`.
+pub(crate) fn present_artifact_storage_limit_gib<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    artifact_storage_limit_gib(d).map(Some)
 }
 
 fn default_automatic_git_fetch_interval() -> u32 {
@@ -773,22 +931,26 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             keep_awake_display: false,
+            artifact_storage_limit_gib: default_artifact_storage_limit_gib(),
             hub_standby_replication: false,
             hub_standby_machines: Vec::new(),
             lan_connections: None,
             public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: crate::PenImplChoice::Go,
+            pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
+            automatic_update_window: None,
             computer_use_enabled: true,
             enable_computer_screen_capture: true,
             cua_strict_input_guards: false,
             final_confirm: false,
+            vault_fence_enabled: false,
             prompt_suggestions: true,
             default_execution_machine: crate::execution_machine::default_execution_machine(),
             enable_agent_browser_access: true,
             blocked_browser_hosts: Vec::new(),
+            browser_capture_redaction: BrowserCaptureRedaction::SkipLocalhost,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
@@ -812,6 +974,14 @@ impl Default for HostSettings {
             notifications: crate::HostNotificationSettings::default(),
             proactive_bot: crate::ProactiveBotSettings::default(),
             allowed_model_providers: Vec::new(),
+            driver_default_accounts: BTreeMap::new(),
+            provider_account_order: BTreeMap::new(),
+            paused_accounts: BTreeMap::new(),
+            automatic_account_switching: true,
+            exclude_api_keys_from_auto_switch: true,
+            codex_allow_extra_credits: false,
+            running_session_switch_policy: None,
+            claude_oauth_usage_checks: false,
         }
     }
 }
@@ -883,6 +1053,12 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: bool,
         #[serde(default)]
         keep_awake_display: bool,
+        #[serde(
+            rename = "artifactStorageLimitGiB",
+            default = "default_artifact_storage_limit_gib",
+            deserialize_with = "artifact_storage_limit_gib"
+        )]
+        artifact_storage_limit_gib: u32,
         #[serde(default)]
         hub_standby_replication: bool,
         #[serde(default, deserialize_with = "hub_standby_machines::deserialize_file")]
@@ -897,6 +1073,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
         automatic_server_updates: bool,
+        #[serde(default, deserialize_with = "crate::update_window::deserialize_file")]
+        automatic_update_window: Option<crate::AutomaticUpdateWindow>,
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
@@ -905,6 +1083,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cua_strict_input_guards: bool,
         #[serde(default)]
         final_confirm: bool,
+        #[serde(default)]
+        vault_fence_enabled: bool,
         #[serde(default = "default_true")]
         prompt_suggestions: bool,
         #[serde(
@@ -919,6 +1099,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "crate::blocked_browser_hosts::deserialize"
         )]
         blocked_browser_hosts: Vec<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::browser_capture_redaction::deserialize_lenient"
+        )]
+        browser_capture_redaction: BrowserCaptureRedaction,
         #[serde(default = "default_true")]
         show_agent_cursor: bool,
         #[serde(default)]
@@ -976,6 +1161,22 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "crate::allowed_model_providers::deserialize"
         )]
         allowed_model_providers: Vec<String>,
+        #[serde(default, deserialize_with = "crate::account_settings::defaults_file")]
+        driver_default_accounts: BTreeMap<String, String>,
+        #[serde(default, deserialize_with = "crate::account_settings::lists_file")]
+        provider_account_order: BTreeMap<String, Vec<String>>,
+        #[serde(default, deserialize_with = "crate::account_settings::lists_file")]
+        paused_accounts: BTreeMap<String, Vec<String>>,
+        #[serde(default = "default_true")]
+        automatic_account_switching: bool,
+        #[serde(default = "default_true")]
+        exclude_api_keys_from_auto_switch: bool,
+        #[serde(default)]
+        codex_allow_extra_credits: bool,
+        #[serde(default, deserialize_with = "crate::account_settings::policy_file")]
+        running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+        #[serde(default, rename = "claudeOAuthUsageChecks")]
+        claude_oauth_usage_checks: bool,
         #[serde(
             default,
             deserialize_with = "crate::public_webhook_base_url::deserialize_file"
@@ -1008,6 +1209,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         keep_awake_display: f.keep_awake_display,
+        artifact_storage_limit_gib: f.artifact_storage_limit_gib,
         hub_standby_replication: f.hub_standby_replication,
         hub_standby_machines: f.hub_standby_machines,
         lan_connections: f.lan_connections,
@@ -1015,14 +1217,17 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         pen_impl: f.pen_impl,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
+        automatic_update_window: f.automatic_update_window,
         computer_use_enabled: f.computer_use_enabled,
         enable_computer_screen_capture: f.enable_computer_screen_capture,
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
+        vault_fence_enabled: f.vault_fence_enabled,
         prompt_suggestions: f.prompt_suggestions,
         default_execution_machine: f.default_execution_machine,
         enable_agent_browser_access: f.enable_agent_browser_access,
         blocked_browser_hosts: f.blocked_browser_hosts,
+        browser_capture_redaction: f.browser_capture_redaction,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,
         cursor_window_border: f.cursor_window_border,
@@ -1043,9 +1248,17 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         provider_order: f.provider_order,
         model_favorites: f.model_favorites,
         remote_live_access: f.remote_live_access,
-        notifications: f.notifications.normalized(),
+        notifications: f.notifications.loaded(),
         proactive_bot: f.proactive_bot.normalized(),
         allowed_model_providers: f.allowed_model_providers,
+        driver_default_accounts: f.driver_default_accounts,
+        provider_account_order: f.provider_account_order,
+        paused_accounts: f.paused_accounts,
+        automatic_account_switching: f.automatic_account_switching,
+        exclude_api_keys_from_auto_switch: f.exclude_api_keys_from_auto_switch,
+        codex_allow_extra_credits: f.codex_allow_extra_credits,
+        running_session_switch_policy: f.running_session_switch_policy,
+        claude_oauth_usage_checks: f.claude_oauth_usage_checks,
         public_webhook_base_url: f.public_webhook_base_url,
     })
 }

@@ -119,6 +119,8 @@ pub struct PhoneServices {
     /// injected in tests). Used for phone Connectors OAuth redirect URI resolution and scoped
     /// phone device preview proxying; never exposes `HttpGuard` or CORS onto the phone router.
     pub host_bound_port: Option<u16>,
+    /// The device service that Android companion apps connect to over this router.
+    pub devices: Option<Arc<goat2_host_device::DeviceService>>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -158,6 +160,7 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         "usage_ledger".to_owned(),
         // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
         "bot_chat_tabs".to_owned(),
+        goat2_contracts::QUOTED_REPLY_CAPABILITY.to_owned(),
         // An owner phone's model change of a Pool-mapped bot on the Hub, relayed by this host.
         PHONE_CAP_HUB_BOT_MODEL.to_owned(),
         crate::ws::peer::MESH_CAP_EFFECTIVE_CWD.to_owned(),
@@ -176,6 +179,7 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         capabilities.push("speech".to_owned());
     }
     capabilities.extend(live_view.capabilities().iter().map(|cap| (*cap).to_owned()));
+    capabilities.extend(project_move_capability(crate::ws::peer::MESH_CAPABILITIES));
     MeshHello {
         protocol_version: PHONE_PROTOCOL,
         min_protocol_version: PHONE_MIN_PROTOCOL,
@@ -183,6 +187,16 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         host_version: goat2_host_kit::build_info::version(),
     }
 }
+
+/// Tells phones that this host moves threads to projects (`set_thread_project`, #7315) exactly when it tells other
+/// machines so.
+pub(super) fn project_move_capability(mesh: &[&str]) -> Option<String> {
+    mesh.iter()
+        .find(|cap| **cap == PHONE_CAP_PROJECT_MOVE)
+        .map(|cap| (*cap).to_owned())
+}
+
+pub(super) const PHONE_CAP_PROJECT_MOVE: &str = "ui_thread_control.set_project/1";
 
 /// The phone capability of a host whose phone policy accepts the person's memory and Dreaming settings
 /// (memory on/off, retention, L1 approval, automatic Dreaming, Dreaming provider consent) from a
@@ -224,7 +238,16 @@ pub(super) fn phone_hello_for_live_view(
         .push(goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY.to_owned());
     hello
         .capabilities
+        .push(goat2_contracts::DESCENDANT_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
         .push(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::ARCHIVED_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

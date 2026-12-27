@@ -9,9 +9,12 @@ import org.json.JSONObject
 import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
@@ -29,7 +32,8 @@ internal object LiveGoatBotOutbox {
     private val firstSeenMs = ConcurrentHashMap<String, Long>()
 
     /** Pauses after passes that delivered nothing. The last one repeats until the core gives the message up as failed. */
-    private val RETRY_PAUSES_MS = longArrayOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
+    private val RETRY_PAUSES_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
+    private const val BACKGROUND_PAUSE_MS = 30_000L
     private val drains = ConcurrentHashMap<Pair<LiveGoatCoreClientRuntime, String>, Job>()
 
     sealed interface Outcome {
@@ -103,7 +107,8 @@ internal object LiveGoatBotOutbox {
             if (before.isEmpty() || attached == null) return
             runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
             if (sendable(runtime, environmentId).containsAll(before)) {
-                delay(RETRY_PAUSES_MS[idlePasses.coerceAtMost(RETRY_PAUSES_MS.lastIndex)])
+                val pauseMs = RETRY_PAUSES_MS[idlePasses.coerceAtMost(RETRY_PAUSES_MS.lastIndex)]
+                delay(if (runtime.reconnect.isForeground()) pauseMs else BACKGROUND_PAUSE_MS)
                 idlePasses += 1
             } else {
                 idlePasses = 0
@@ -125,10 +130,16 @@ internal object LiveGoatBotOutbox {
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */
     fun waiting(scopedThreadId: String, thread: ThreadDetailSnapshot?): List<OutboxMessageItem> = ServerQueueAndHoldStore.mergeOutbox(
-        // A child report or a board wake also waits for the turn, but the person did not write it.
+        // A child report or a board wake also waits for the turn, but the person did not write it. The computer's queue never
+        // holds an "outbox-" id (ThreadControlCoordinator.isServerQueuedInputId), so no local entry, nor its files, is dropped.
         ServerQueueAndHoldStore.serverQueuedFor(scopedThreadId).filterNot { it.isInternalDelivery },
         thread?.outbox.orEmpty().filter { it.id.startsWith(ENTRY_PREFIX) },
     )
+
+    /** The phone's address of a file: by id, else by position when both lists hold the same files. */
+    private fun localCopyFor(id: String, index: Int, localFiles: List<ComposerAttachment>, sameFiles: Boolean): String? =
+        (localFiles.firstOrNull { it.id == id } ?: localFiles.getOrNull(index)?.takeIf { sameFiles })
+            ?.uriString?.takeIf(String::isNotBlank)
 
     /** Marks the transcript rows of waiting messages, and adds a row for one the transcript does not have yet. */
     fun project(entries: MutableList<GoatBotEntry>, waiting: List<OutboxMessageItem>, nowMs: Long) {
@@ -141,8 +152,14 @@ internal object LiveGoatBotOutbox {
                 else -> GoatBotDelivery.QUEUED
             }
             val at = entries.indexOfFirst { it is GoatBotEntry.User && it.id == item.id }
+            val routedTo = item.routedBotId?.let { GoatBotComposerTarget(it, item.routedBotName ?: it) }
             if (at >= 0) {
-                entries[at] = (entries[at] as GoatBotEntry.User).copy(delivery = delivery)
+                val row = entries[at] as GoatBotEntry.User
+                entries[at] = row.copy(
+                    delivery = delivery,
+                    routedTo = routedTo,
+                    attachments = withLocalCopies(row.attachments, item.attachments),
+                )
             } else {
                 entries += GoatBotEntry.User(
                     id = item.id,
@@ -150,8 +167,25 @@ internal object LiveGoatBotOutbox {
                     createdAtMillis = firstSeenMs.getOrPut(item.id) { nowMs },
                     delivery = delivery,
                     attachments = item.attachments.map(LiveGoatBotParityCalls::userAttachment),
+                    routedTo = routedTo,
+                    quote = item.quote,
+                    hostMessageId = item.hostMessageId,
                 )
             }
+        }
+    }
+
+    /**
+     * A waiting message's row can come from the computer's queue while this phone still holds the files. Each file then keeps
+     * the phone's address, so its preview reads the phone's copy: by id, else by position when both list the same files.
+     */
+    internal fun withLocalCopies(rowFiles: List<GoatBotUserAttachment>, waitingFiles: List<ComposerAttachment>): List<GoatBotUserAttachment> {
+        if (waitingFiles.none { !it.uriString.isNullOrBlank() }) return rowFiles
+        if (rowFiles.isEmpty()) return waitingFiles.map(LiveGoatBotParityCalls::userAttachment)
+        val sameFiles = rowFiles.size == waitingFiles.size
+        return rowFiles.mapIndexed { index, file ->
+            if (file.localUri != null) return@mapIndexed file
+            localCopyFor(file.id, index, waitingFiles, sameFiles)?.let { file.copy(localUri = it) } ?: file
         }
     }
 }

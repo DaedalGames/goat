@@ -1,3 +1,4 @@
+import { FakeCodex } from "../fakeCodex.ts";
 import { withoutPersistence } from "@goat2/client/persistence";
 // FakeHost layer 4: run() commands for starting threads, bots, turn items, providers, settings, MCP servers,
 // global skills, memory, scheduled tasks, secrets and Dev import. The last link of run()'s switch: exhaustive.
@@ -12,18 +13,20 @@ import { type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,blankCard,demoWorkspace,updatedFakeBot } from "./helpers.ts";
 import { FakeHostFeeds } from "./feeds.ts";
 import { runFakeBotApiOp } from "./botApi.ts";
+import { fakeAccountPolicy, fakePatchProviderAccounts } from "./accounts.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
-  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
+  | "start_thread" | "offload_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
+  | "patch_provider_accounts"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
-  | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
+  | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
-  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
+  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "mark_read_many" | "mark_group_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
   | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
   | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
@@ -32,12 +35,16 @@ export type StartCommandType =
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
+  | "test_gate_script" | "pause_thread_automations"
   | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
-  | "dismiss_dev_import_offer" | "import_goat1_threads";
+  | "dismiss_dev_import_offer" | "import_goat1_threads" | "list_codex_threads" | "import_codex_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
+  /** Moves asked for and not yet done, by thread. */
+  private readonly offloads = new Set<string>();
+  private readonly codex = new FakeCodex();
 
   protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -87,6 +94,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });
+      }
+      case "offload_thread": {
+        // Answers with the phase, as goat2-host does: the first request starts the move, the next one finds it done.
+        const source = this.world.threads[frame.threadId];
+        if (!source) return this.fail("thread_not_found", "No such thread.");
+        const targetNodeId = frame.targetNodeId ?? "";
+        const answer = (phase: "checking" | "moved" | "abandoned") => this.ok({ threadId: frame.threadId, threadOffload: { threadId: frame.threadId, targetNodeId, phase } });
+        if (frame.abandon) return this.offloads.delete(frame.threadId) ? answer("abandoned") : this.fail("not_allowed", "This thread has no unfinished move.");
+        if (!this.offloads.delete(frame.threadId)) {
+          this.offloads.add(frame.threadId);
+          return answer("checking");
+        }
+        this.stopRun(source);
+        this.touch(source, { archivedAt: now });
+        return answer("moved");
       }
       case "create_bot": {
         const botId = `bot-${frame.clientRequestId}`;
@@ -272,6 +294,15 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "patch_provider_accounts": {
+        if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit,
+          Object.values(this.world.threads).filter(({ card }) => !card.archivedAt && (card.activeRunId || card.needsYou?.kind === "usage_limit")).map(({ card }) => card.engine.providerInstanceId));
+        if (!patched.ok) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: patched.reason, message: patched.message, retryable: false } };
+        this.settings = patched.settings;
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({ providerAccounts: patched.value });
+      }
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
@@ -315,6 +346,15 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         }
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
+        if (frame.automaticUpdateWindow !== undefined) {
+          const { automaticUpdateWindow: _before, ...rest } = this.settings;
+          this.settings = frame.automaticUpdateWindow === null ? rest : { ...rest, automaticUpdateWindow: frame.automaticUpdateWindow };
+        }
+        if (frame.vaultFenceEnabled !== undefined) {
+          if (this.refuseVaultFence !== null) return this.fail("not_allowed", this.refuseVaultFence);
+          this.settings = { ...this.settings, vaultFenceEnabled: frame.vaultFenceEnabled };
+          for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        }
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
         if (frame.hubStandbyReplication !== undefined) this.settings = { ...this.settings, hubStandbyReplication: frame.hubStandbyReplication };
         if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };
@@ -372,6 +412,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
         if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        this.settings = { ...this.settings, ...fakeAccountPolicy(frame) };
         if (frame.providerOrder !== undefined) this.settings = { ...this.settings, providerOrder: [...frame.providerOrder] };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
@@ -381,6 +422,12 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
               enabled: frame.computerUseEnabled,
             };
           }
+        }
+        if (frame.enableAgentBrowserAccess !== undefined) {
+          this.settings = { ...this.settings, enableAgentBrowserAccess: frame.enableAgentBrowserAccess };
+        }
+        if (frame.browserCaptureRedaction !== undefined) {
+          this.settings = { ...this.settings, browserCaptureRedaction: frame.browserCaptureRedaction };
         }
         if (frame.showAgentCursor !== undefined) {
           this.settings = { ...this.settings, showAgentCursor: frame.showAgentCursor };
@@ -570,8 +617,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
       }
       case "answer_secret_request":
+      case "answer_secret_envelope":
         // Refused in command() before the dedupe cache; never reached.
-        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "machine_check":
+        if (frame.request.op !== "end") return this.unavailable("not_allowed", "unavailable", "Only a paired phone starts a check.");
+        this.endMachineCheck();
+        return this.ok({ machineCheck: { step: "ended" } });
+      case "secret_providers": {
+        if (this.onePassword === null) return this.unavailable("not_available", "unavailable", "1Password accounts are not available in the demo host.");
+        const answer = this.onePassword.answer(frame.request);
+        return "reply" in answer ? this.ok({ secretProviders: answer.reply }) : this.unavailable(answer.reason, "unavailable", answer.message);
+      }
+      case "open_secret_intake":
+      case "remote_vault":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "get_machine_new_thread_options": {
         const options = this.world.machineOptions?.[frame.machine.nodeId];
         if (options) return this.ok({ machineNewThreadOptions: options });
@@ -688,9 +748,13 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
       }
       case "mark_read":
+      case "mark_read_many":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
+      case "mark_group_read":
+        // The demo host sends no group_rollups, so there is no row to read.
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_group_read.");
       case "list_bot_notes":
       case "write_bot_notes":
       case "work_stall_wait":
@@ -747,6 +811,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "update_scheduled_task":
       case "delete_scheduled_task":
       case "run_scheduled_task":
+      case "test_gate_script": case "pause_thread_automations":
       case "list_app_event_catalog": case "test_app_event_task": case "list_app_event_attempts":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
       case "list_bot_waits":
@@ -853,6 +918,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       // The demo host has no GOAT 1 data folder to import from (#5518).
       case "import_goat1_threads":
         return this.unavailable("not_available", "unavailable", "There is no GOAT 1 data folder in this demo.");
+      case "list_codex_threads":
+        return this.ok({ codexCatalog: this.codex.list(frame) });
+      case "import_codex_threads":
+        return this.ok({ codexImport: this.codex.import(frame) });
       case "dismiss_dev_import_offer": {
         if (this.devImportStatus === null) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

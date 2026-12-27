@@ -62,7 +62,7 @@ public final class KeychainQrApprovalSigningKeyProvider: QrApprovalSigningKeyPro
             throw QrApprovalServerError(
                 status: 500,
                 code: "keychain_write_failed",
-                message: "Could not persist biometric approval signing key to Keychain (OSStatus \(status))."
+                message: GoatL10n.sourceText("Could not persist biometric approval signing key to Keychain (OSStatus \(status)).")
             )
         }
         lock.withLock { cachedSeed = seed }
@@ -112,6 +112,11 @@ public enum QrApprovalCrypto {
             return false
         }
         return computed == expectedHashBase64URL
+    }
+
+    /// Binds the approval key to one pairing. The host checks it over the bytes behind the six digits.
+    static func phoneBindPairV1Transcript(noisePub: Data, sas: Data, signPub: Data) -> Data {
+        Data("goat2-phone-bind-pair/v1\0".utf8) + noisePub + sas + signPub
     }
 
     public static func phoneBindSessionV1Transcript(

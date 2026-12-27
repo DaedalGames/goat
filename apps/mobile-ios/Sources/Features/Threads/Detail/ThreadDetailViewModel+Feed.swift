@@ -32,6 +32,7 @@ extension ThreadDetailViewModel {
     public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
         let rowID = "streaming-tail"
         let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
+        if offsetUTF16 == 0 { streamResync = nil }
         if let itemID, itemID != activeDeltaItemID {
             activeDeltaItemID = itemID
             noteStreamShown(itemID: itemID)
@@ -45,12 +46,14 @@ extension ThreadDetailViewModel {
                 )
             }
             let existingBody = ensureStreamingRowExists(messageID: rowID)
+            if let offsetUTF16, offsetUTF16 > UInt64((isNewItem ? "" : existingBody).utf16.count) { _ = asksForWholeStream(itemID) }
             if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
                 streamingTail.reset(messageID: rowID, initialText: text)
             } else {
                 streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
             }
         } else if offsetUTF16 == 0 || isNewItem {
+            if let offsetUTF16, offsetUTF16 > 0 { _ = asksForWholeStream(itemID) }
             streamingTail.reset(messageID: rowID, initialText: text)
         } else if let offsetUTF16 {
             let currentUTF16 = UInt64(streamingTail.text.utf16.count)
@@ -59,10 +62,12 @@ extension ThreadDetailViewModel {
             } else if offsetUTF16 < currentUTF16 {
                 let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
                 streamingTail.reset(messageID: rowID, initialText: spliced)
+            } else if asksForWholeStream(itemID) {
+                // A piece is missing. The machine sends the text again from its start, so nothing goes behind the hole.
             } else {
-                // Gap detected (missed earlier UTF-16 bytes): append what arrived and reconcile from read_page.
+                // Nobody to ask: append what arrived and reconcile from read_page.
                 streamingTail.appendChunk(text)
-                requestLiveRefresh(debounceMs: 100)
+                requestLiveRefresh(debounceMs: 100, urgent: false)
             }
         } else {
             streamingTail.appendChunk(text)
@@ -71,6 +76,15 @@ extension ThreadDetailViewModel {
         if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
             scrollState.unreadWhileDetachedCount += 1
         }
+    }
+
+    /// Asks once per gap, and again when no answer came for a while. False when the text cannot be asked for.
+    private func asksForWholeStream(_ itemID: String?) -> Bool {
+        guard let itemID, !itemID.isEmpty else { return false }
+        if let asked = streamResync, asked.itemID == itemID, ContinuousClock.now - asked.at < .seconds(3) { return true }
+        guard Self.readyLiveClient(client)?.resyncStream(threadID: threadID, machineID: machineID, itemID: itemID) == true else { return false }
+        streamResync = (itemID, .now)
+        return true
     }
 
     private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {
@@ -93,6 +107,8 @@ extension ThreadDetailViewModel {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
         if !tailText.isEmpty {
+            // The only parse of the finished reply. It fills the document cache the settled row reads, and it stays on the
+            // main actor because that row is drawn in the next frame and would otherwise parse the text a second time.
             _ = streamingTail.finish()
         }
 
@@ -126,6 +142,8 @@ extension ThreadDetailViewModel {
         let needsUnreadClear = pinned && (scrollState.unreadWhileDetachedCount > 0 || !detachedCountedMessageIDs.isEmpty)
         guard pinned != scrollState.isPinnedToBottom || needsUnreadClear else { return }
         updateScrollPinnedToBottom(pinned)
+        // Away from the end nothing may leave the thread, also before the reader loaded an older page.
+        holdHistory()
     }
 
     public func updateScrollDragging(_ isDragging: Bool) {
@@ -141,7 +159,8 @@ extension ThreadDetailViewModel {
 
     /// Find in thread moved the feed to a match (RN suspends following the end for a find jump, `ThreadFeed.tsx:430-433`).
     /// The find bar's reveal calls this next to setting the scroll target.
-    public func markFindReveal() {
+    public func markFindReveal(_ match: ConversationFindMatch? = nil) {
+        scrollState.findMatch = match
         scrollState.findReveals += 1
     }
 
@@ -213,11 +232,6 @@ extension ThreadDetailViewModel {
                 return msg.replacing(isStreaming: false)
             }
             return msg
-        }
-        // Prime shared block cache with canonical parse once at turn completion (zero stale-block poisoning).
-        if !text.isEmpty {
-            let canonicalBlocks = MarkdownBlockParser.parse(text)
-            MarkdownBlockParser.primeCache(source: text, blocks: canonicalBlocks)
         }
         let stillStreaming = clearAllStreamingFlags
             ? false
@@ -333,13 +347,16 @@ extension ThreadDetailViewModel {
             // Cache any newly matched server attachment IDs (e.g. remote-forwarded `att_*` IDs) so
             // subsequent refreshes hit O(1) by ID even after `recentlyConfirmedMessages` is pruned.
             if hydrated.role == .user {
+                hydrated = sentMessages.adopting(hydrated)
                 recordSentAttachmentPreviews(from: hydrated)
             }
             return hydrated
         }
+        settleEchoedMessages(in: merged)
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))
-        recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) }
+        let echoed = Set(merged.compactMap(\.clientRequestID))
+        recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) || $0.clientRequestID.map(echoed.contains) == true }
         for confirmed in recentlyConfirmedMessages where !merged.contains(where: { $0.id == confirmed.id }) {
             merged.append(confirmed)
         }
@@ -425,7 +442,7 @@ extension ThreadDetailViewModel {
                 editingQueuedEntry = nil
                 let stashed = stashedDraftBeforeQueuedEdit
                 stashedDraftBeforeQueuedEdit = nil
-                if draftText == ThreadUserMessageText.draft(editing.text) {
+                if draftText == queuedEditText(editing.quotedText.body) {
                     draftText = stashed ?? ""
                 }
             }
@@ -475,33 +492,32 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// The host took the message. Its own copy may be in the feed already, from the live log: that one stays where it is.
     func replaceOptimisticMessage(optimisticID: String, with confirmed: ThreadMessageItem) {
         recordSentAttachmentPreviews(from: confirmed)
         guard case .loaded(let existing) = loadState else { return }
         var nextMessages = existing.messages
-        let effectiveConfirmed: ThreadMessageItem
-        if let existingServer = nextMessages.first(where: { $0.id == confirmed.id && $0.id != optimisticID }),
-           !existingServer.attachments.isEmpty
-        {
-            // A live refresh already delivered the host's authoritative attachment IDs (e.g. remote-forwarded
-            // `att_*` IDs); keep the host IDs while hydrating local preview bytes from `confirmed`.
-            effectiveConfirmed = Self.preservingLocalPreviews(
-                in: existingServer,
-                previewsByAttachmentID: sentAttachmentPreviewByID,
-                previewsByFingerprint: sentAttachmentPreviewByFingerprint
+        let shown: ThreadMessageItem
+        if let hostIndex = nextMessages.firstIndex(where: { $0.id != optimisticID && confirmed.isSameSend(as: $0) }) {
+            var host = nextMessages[hostIndex]
+            if host.attachments.isEmpty { host.attachments = confirmed.attachments }
+            if host.sentRowID == nil { host.sentRowID = confirmed.sentRowID }
+            shown = Self.preservingLocalPreviews(
+                in: host, previewsByAttachmentID: sentAttachmentPreviewByID, previewsByFingerprint: sentAttachmentPreviewByFingerprint
             )
-            recordSentAttachmentPreviews(from: effectiveConfirmed)
+            recordSentAttachmentPreviews(from: shown)
+            nextMessages[hostIndex] = shown
+            nextMessages.removeAll { $0.id == optimisticID }
         } else {
-            effectiveConfirmed = confirmed
-        }
-        nextMessages.removeAll { $0.id == confirmed.id && $0.id != optimisticID }
-        if let idx = nextMessages.firstIndex(where: { $0.id == optimisticID }) {
-            nextMessages[idx] = effectiveConfirmed
-        } else {
-            nextMessages.append(effectiveConfirmed)
+            shown = confirmed
+            if let index = nextMessages.firstIndex(where: { $0.id == optimisticID }) {
+                nextMessages[index] = confirmed
+            } else {
+                nextMessages.append(confirmed)
+            }
         }
         if detachedCountedMessageIDs.remove(optimisticID) != nil {
-            detachedCountedMessageIDs.insert(effectiveConfirmed.id)
+            detachedCountedMessageIDs.insert(shown.id)
         }
         loadState = .loaded(
             existing.replacing(
@@ -551,40 +567,12 @@ extension ThreadDetailViewModel {
                     : nil)
             guard let preview else { return att }
             changed = true
-            return ThreadMessageAttachment(
-                id: att.id,
-                kind: att.kind,
-                name: att.name,
-                mimeType: att.mimeType,
-                sizeBytes: att.sizeBytes,
-                source: att.source,
-                localPreviewData: preview
-            )
+            return att.showing(preview)
         }
         guard changed else { return message }
-        return ThreadMessageItem(
-            id: message.id,
-            role: message.role,
-            authorLabel: message.authorLabel,
-            body: message.body,
-            timestampLabel: message.timestampLabel,
-            isStreaming: message.isStreaming,
-            createdAt: message.createdAt,
-            updatedAt: message.updatedAt,
-            localTime: message.localTime,
-            toolCalls: message.toolCalls,
-            diffPreview: message.diffPreview,
-            inlineApproval: message.inlineApproval,
-            askRequest: message.askRequest,
-            secretRequest: message.secretRequest,
-            humanHandoff: message.humanHandoff,
-            usageLimitRecovery: message.usageLimitRecovery,
-            proposedPlan: message.proposedPlan,
-            attachments: nextAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs,
-            inputAttribution: message.inputAttribution,
-            scheduledTaskId: message.scheduledTaskId, steer: message.steer
-        )
+        var hydrated = message
+        hydrated.attachments = nextAttachments
+        return hydrated
     }
 
     static func preservingLocalPreviews(
@@ -642,6 +630,7 @@ extension ThreadDetailViewModel {
     func restoreFailedDraft(
         rawDraft: String,
         attachments: [ComposerAttachmentItem],
+        quote: GoatQuotedMessage?,
         error: any Error
     ) {
         sendErrorMessage = error.localizedDescription
@@ -653,9 +642,14 @@ extension ThreadDetailViewModel {
             persistDraft()
         }
         if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nothing new was written, so the message comes back as it was, with its own quote.
             draftText = rawDraft
+            composerQuote = quote
         } else {
-            draftText = "\(rawDraft)\n\(draftText)"
+            // The newer words keep the quote chosen for them. Another one stays above the words it was sent with.
+            let isOther = composerQuote != nil && composerQuote != quote
+            draftText = "\(isOther ? quote?.fallbackText(rawDraft) ?? rawDraft : rawDraft)\n\(draftText)"
+            if composerQuote == nil { composerQuote = quote }
         }
         if stagedAttachments.isEmpty {
             stagedAttachments = attachments

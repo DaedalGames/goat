@@ -14,10 +14,15 @@ extension GoatBotFullViewModel {
         return ThreadFeedNavigation.workspaceMediaLoader(client: client, threadID: threadID)
     }
 
-    var sentAttachmentLoader: (any SentAttachmentLoading)? {
-        let host = chatThreadRef.flatMap { thread in
+    /// Reads files from the chat's computer. Nil while this phone cannot or may not.
+    var hostAttachmentLoader: (any SentAttachmentLoading)? {
+        chatThreadRef.flatMap { thread in
             (liveVoiceClient as? any GoatCoreClientProtocol).flatMap { SentAttachmentAccess.loader($0, for: thread) }
         }
+    }
+
+    var sentAttachmentLoader: (any SentAttachmentLoading)? {
+        let host = hostAttachmentLoader
         let picked = sentAttachmentsByKey.values.joined()
         guard !picked.isEmpty else { return host }
         return GoatBotSentAttachmentLoader(picked: Dictionary(picked.map { ($0.id, $0.localURI) }, uniquingKeysWith: { first, _ in first }), host: host)
@@ -46,30 +51,8 @@ extension GoatBotFullViewModel {
     }
 }
 
-/// Reads a file still on this phone from the phone, since the host may not have it yet. Everything else comes from the host.
-struct GoatBotSentAttachmentLoader: SentAttachmentLoading {
-    let picked: [String: String]
-    let host: (any SentAttachmentLoading)?
-
-    func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
-        if let uri = picked[attachment.id] {
-            return try Data(contentsOf: LiveGoatCoreClient.resolveLocalAttachmentFileURL(from: uri), options: .mappedIfSafe)
-        }
-        guard let host else { throw GoatCoreError.coreBindingNotAttached(operation: "loadSentAttachment") }
-        return try await host.loadSentAttachment(thread: thread, attachment: attachment)
-    }
-}
-
-extension ThreadMessageAttachment {
-    /// A picked file as its message shows it until the host has it.
-    init(onPhone item: ComposerAttachmentItem) {
-        let url = LiveGoatCoreClient.resolveLocalAttachmentFileURL(from: item.localURI)
-        self.init(
-            id: item.id, kind: item.mimeType.hasPrefix("image/") ? .image : .file, name: item.fileName, mimeType: item.mimeType,
-            sizeBytes: Int((try? LiveGoatCoreClient.regularFileSizeBytes(at: url, name: item.fileName)) ?? 0)
-        )
-    }
-}
+/// Shared with threads (`Core/Media/SentAttachmentOnPhone.swift`).
+typealias GoatBotSentAttachmentLoader = PhoneFirstAttachmentLoader
 
 /// The photos, videos and files of a sent message (RN GoatBotUserAttachments.tsx), drawn and opened as the thread feed's.
 struct GoatBotSentAttachmentsView: View {
@@ -83,6 +66,7 @@ struct GoatBotSentAttachmentsView: View {
     var body: some View {
         let view = ThreadMessageAttachmentsView(attachments: attachments, threadRef: viewModel.chatThreadRef)
             .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader)
+            .environment(\.sentAttachmentConnection, viewModel.attachmentConnection)
         if isOnPhone { view.environment(nil as GoatNavigator?) } else { view }
     }
 }

@@ -4,7 +4,7 @@
 // and isolated-thread scope without adding a 14th Settings page.
 import { useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { V1SettingsButton, V1SettingsSection } from "../../surfaces.ts";
+import { V1SettingsButton, V1SettingsSection } from "../../surfaces.settings.ts";
 import type { HostClient } from "../../host/client.ts";
 import {
   MEMORY_RULES_L1_MAX_CHARS,
@@ -13,7 +13,9 @@ import {
 } from "../../host/memory.ts";
 import { useOptionalHostClient, useHostSelector } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
+import { keptPlace, useKeptEdit } from "../../ui-state/keptText.ts";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import { useSettingsMachineScope } from "../settingsScope.tsx";
 
@@ -198,6 +200,7 @@ function GlobalInstructionsCardBody({
   readonly blockedNonLocal: boolean;
 }) {
   const tr = useWebT();
+  const locale = useWebLocale();
   const textareaId = useId();
   const client = useOptionalHostClient();
   const online = useHostSelector((s) => s.connection === "open", Object.is);
@@ -208,14 +211,16 @@ function GlobalInstructionsCardBody({
     store ? () => store.state : readUnavailable,
   );
 
-  const [draft, setDraft] = useState<string | null>(null);
+  // A read that failed after a good one still shows what that one read.
+  const read = loaded.status === "ready" || (loaded.status === "error" && loaded.revision !== null);
+  const edit = useKeptEdit(keptPlace("global-instructions", remoteMachine?.nodeId), read ? loaded.savedContent : null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
 
-  const value = draft ?? loaded.savedContent;
-  const dirty = draft !== null && draft !== loaded.savedContent;
+  const value = edit.text;
+  const dirty = edit.edited;
   const charCount = [...value].length;
   const overBudget = charCount > GLOBAL_INSTRUCTIONS_L1_BUDGET;
   const editable = online && loaded.status === "ready" && !saving && !blockedNonLocal;
@@ -238,7 +243,7 @@ function GlobalInstructionsCardBody({
     }
     if (outcome.value.status === "ok") {
       store.applySaved(value, outcome.value.edit.revision ?? loaded.revision ?? "");
-      setDraft(null);
+      edit.saved(value);
       setSavedNotice(true);
       return;
     }
@@ -276,8 +281,7 @@ function GlobalInstructionsCardBody({
             data-global-instructions-offline=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 12px",
               fontSize: 12.5,
               color: "var(--fg-muted)",
@@ -299,8 +303,7 @@ function GlobalInstructionsCardBody({
             data-global-instructions-unavailable=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 12px",
               fontSize: 12.5,
               color: "var(--fg-muted)",
@@ -326,8 +329,8 @@ function GlobalInstructionsCardBody({
                 }}
               >
                 {tr("help.globalInstructions.budgetCount", {
-                  count: charCount.toLocaleString(),
-                  limit: GLOBAL_INSTRUCTIONS_L1_BUDGET.toLocaleString(),
+                  count: charCount.toLocaleString(locale),
+                  limit: GLOBAL_INSTRUCTIONS_L1_BUDGET.toLocaleString(locale),
                 })}
               </span>
             </div>
@@ -342,7 +345,7 @@ function GlobalInstructionsCardBody({
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onChange={(e) => {
-                setDraft(e.target.value);
+                edit.write(e.target.value);
                 setSavedNotice(false);
                 setSaveError(null);
               }}
@@ -352,7 +355,7 @@ function GlobalInstructionsCardBody({
                 resize: "vertical",
                 minHeight: 128,
                 padding: "10px 12px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 border: `1px solid ${focused ? "var(--fg-muted)" : "var(--border-bevel-inner)"}`,
                 boxShadow: focused ? "0 0 0 1px var(--fg-muted)" : "none",
                 outline: "none",
@@ -371,7 +374,7 @@ function GlobalInstructionsCardBody({
                 style={{ margin: 0, fontSize: 12, color: "var(--signal-danger-text)" }}
               >
                 {tr("help.globalInstructions.overBudgetWarning", {
-                  limit: GLOBAL_INSTRUCTIONS_L1_BUDGET.toLocaleString(),
+                  limit: GLOBAL_INSTRUCTIONS_L1_BUDGET.toLocaleString(locale),
                 })}
               </p>
             ) : null}
@@ -380,6 +383,11 @@ function GlobalInstructionsCardBody({
               {tr("help.globalInstructions.isolatedNote")}
             </p>
 
+            {edit.newer && !saving && !saveError ? (
+              <p role="status" data-kept-text-changed="" style={{ margin: 0, fontSize: 12.5, color: "var(--fg-muted)" }}>
+                {tr("common.keptTextChanged")}
+              </p>
+            ) : null}
             {loaded.error ? (
               <p role="alert" style={{ margin: 0, fontSize: 12.5, color: "var(--signal-danger-text)" }}>
                 {loaded.error}
@@ -391,7 +399,7 @@ function GlobalInstructionsCardBody({
                 data-global-instructions-error=""
                 style={{ margin: 0, fontSize: 12.5, color: "var(--signal-danger-text)" }}
               >
-                {saveError}
+                <HostErrorText message={saveError} />
               </p>
             ) : null}
             {savedNotice && !dirty ? (
@@ -437,12 +445,12 @@ function GlobalInstructionsCardBody({
                   size="sm"
                   disabled={!dirty || saving}
                   onClick={() => {
-                    setDraft(null);
+                    edit.drop();
                     setSaveError(null);
                     setSavedNotice(false);
                   }}
                 >
-                  {tr("help.globalInstructions.discard")}
+                  {tr(edit.newer ? "common.keptTextUseNew" : "help.globalInstructions.discard")}
                 </V1SettingsButton>
                 <button
                   type="button"
@@ -452,7 +460,7 @@ function GlobalInstructionsCardBody({
                   style={{
                     height: 30,
                     paddingInline: 14,
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     border: "1px solid var(--fg-primary)",
                     backgroundColor: "var(--fg-primary)",
                     color: "var(--fg-on-primary)",
@@ -462,7 +470,7 @@ function GlobalInstructionsCardBody({
                     opacity: !dirty || !editable ? 0.45 : 1,
                   }}
                 >
-                  {saving ? tr("help.globalInstructions.saving") : tr("help.globalInstructions.save")}
+                  {saving ? tr("help.globalInstructions.saving") : tr(edit.newer ? "common.keptTextReplace" : "help.globalInstructions.save")}
                 </button>
               </div>
             </div>

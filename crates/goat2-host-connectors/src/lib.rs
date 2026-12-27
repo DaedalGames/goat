@@ -4,7 +4,13 @@
 //! via L4 `goat2-host-ports` so `goat2-host-core` adds 0 internal dependencies and 0 `Inner` fields.
 
 pub mod auto_review;
+mod card_text;
 pub mod catalog;
+pub mod declarative;
+pub mod google_ai_transfer;
+pub mod google_ledger;
+pub mod google_purge;
+pub mod google_scope;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -15,6 +21,8 @@ pub mod tool_policy;
 
 #[cfg(test)]
 mod approval_scope_tests;
+#[cfg(test)]
+mod microsoft_365_tests;
 
 mod service_approvals;
 mod service_drafts;
@@ -29,7 +37,8 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
-use crate::catalog::{builtin_github_summary, default_channel_summaries, starter_catalog};
+use crate::catalog::{default_channel_summaries, starter_catalog};
+use crate::declarative::DeclarativeRuntime;
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
 use crate::policy::StandingGrantStore;
@@ -107,6 +116,16 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Consent and paid-key records of the Google Workspace AI-transfer policy.
+    pub transfer_consents: google_ai_transfer::TransferConsentStore,
+    /// Which threads received Google Workspace data, for a disconnect.
+    pub google_access: google_ledger::GoogleAccessLedger,
+    /// Confirmed disconnects of Google Workspace connectors that have not finished.
+    pub google_purges: google_purge::PurgeJournals,
+    /// Installed declarative definitions, and the engine that runs them.
+    packages: declarative::store::PackageStore,
+    pub declarative: DeclarativeRuntime,
+    install_lock: std::sync::Mutex<()>,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -114,13 +133,37 @@ pub struct ConnectorService {
 impl ConnectorService {
     /// Opens persistent connector stores under `<data_dir>`.
     pub fn open(data_dir: &Path) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::default())
+    }
+
+    /// [Self::open] with other address rules for declarative connectors, for test servers on this machine.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_with_network(
+        data_dir: &Path,
+        network: declarative::net::Network,
+    ) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::new(network))
+    }
+
+    fn open_with(data_dir: &Path, declarative: DeclarativeRuntime) -> Result<Arc<Self>, String> {
         let registry = ConnectorRegistry::open(data_dir).map_err(|e| e.to_string())?;
+        let packages = declarative::store::PackageStore::open(data_dir, &registry.known_ids())
+            .map_err(|e| e.to_string())?;
         let standing_grants = StandingGrantStore::open(data_dir).map_err(|e| e.to_string())?;
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let transfer_consents =
+            google_ai_transfer::TransferConsentStore::open(data_dir).map_err(|e| e.to_string())?;
+        let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
+        let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            packages,
+            declarative,
+            install_lock: std::sync::Mutex::new(()),
+            google_access,
+            google_purges,
             registry,
             standing_grants,
             provenance: RunProvenanceTracker::default(),
@@ -133,6 +176,7 @@ impl ConnectorService {
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
             tool_tiers,
             bot_read_only_allows,
+            transfer_consents,
             auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
@@ -155,16 +199,16 @@ impl ConnectorService {
         channels: Option<Vec<ConnectorChannelSummary>>,
     ) -> ConnectorsSnapshot {
         let now = Self::now_ms();
+        let connectors = self.registry.list();
+        let channels = channels.unwrap_or_else(|| default_channel_summaries(false, false, false));
+        let review_tool_details = self.review_tools();
         ConnectorsSnapshot {
             machine_id,
             is_local,
-            connectors: self.registry.list(),
+            recommended_ids: catalog::recommended_ids(&connectors, &channels),
+            connectors,
             catalog: starter_catalog(),
-            channels: channels.unwrap_or_else(|| {
-                let mut list = vec![builtin_github_summary(false)];
-                list.extend(default_channel_summaries(false, false, false));
-                list
-            }),
+            channels,
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
@@ -172,6 +216,23 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            review_tools: review_tool_details
+                .iter()
+                .map(|(id, tools)| {
+                    let names = tools.iter().map(|tool| tool.tool_name.clone());
+                    (id.clone(), names.collect())
+                })
+                .collect(),
+            review_tool_details,
+            own_client_ids: Vec::new(),
+            google_ai_transfer: None,
+            google_ai_transfer_per_bot: None,
+            google_ai_transfer_per_provider: None,
+            // The sign-in store is not known here: the caller fills it in.
+            needs_reauth_or_disconnect_purge: Vec::new(),
+            // Neither are the host's guards or the client: only the caller can open it.
+            google_disconnect_purge_supported: false,
+            google_data_pending_purge: self.google_purges.unpurged(),
         }
     }
 
@@ -214,6 +275,30 @@ impl ConnectorService {
 
     /// Tools each connector has shown on a consented surface (any account), sorted by name.
     pub fn connector_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        self.tool_summaries(|_, _, meta| meta.consented_surface_verified)
+    }
+
+    /// Tools of each connector that waits for the person's consent: exactly the list its
+    /// `surface_hash` stands for, since that is what allowing it covers. Another account's
+    /// different list is not mixed in.
+    pub fn review_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        let waiting: BTreeMap<String, String> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|rec| rec.onboarding_state == ConnectorOnboardingState::NeedsReconsent)
+            .map(|rec| (rec.id, rec.surface_hash))
+            .collect();
+        self.tool_summaries(|connector, surface, meta| {
+            !meta.consented_surface_verified
+                && waiting.get(connector) == Some(&surface.surface_hash)
+        })
+    }
+
+    fn tool_summaries(
+        &self,
+        keep: impl Fn(&str, &CachedAccountToolSurface, &ConsentedToolMetadata) -> bool,
+    ) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
         let names: Vec<(String, String)> = {
             let guard = self
                 .tool_meta_cache
@@ -225,7 +310,7 @@ impl ConnectorService {
                     surface
                         .tools
                         .iter()
-                        .filter(|(_, meta)| meta.consented_surface_verified)
+                        .filter(|(_, meta)| keep(connector, surface, meta))
                         .map(|(tool, _)| (connector.clone(), tool.clone()))
                         .collect::<Vec<_>>()
                 })
@@ -272,36 +357,83 @@ impl ConnectorService {
 
     /// Updates (or adds) an OAuth account slot with `needs_sign_in = false` after OAuth token
     /// exchange completes. Propagates persistence errors instead of silently ignoring them.
+    ///
+    /// `account_label` is the person's own name for the slot. `identity` is who the app says signed
+    /// in: it names a slot the person did not, and follows a change of account there.
     pub fn mark_oauth_account_authenticated(
         &self,
         connector_id: &str,
         account_id: Option<&str>,
         account_label: Option<&str>,
+        identity: Option<&str>,
     ) -> Result<(), RegistryError> {
         if self.registry.get(connector_id).is_none() {
             return Ok(());
         }
         let acct_id = account_id.unwrap_or("default").to_owned();
-        let label_owned = account_label.map(str::to_owned);
         self.registry
             .update_accounts(connector_id, |accounts| {
                 if let Some(existing) = accounts.iter_mut().find(|a| a.id == acct_id) {
                     existing.needs_sign_in = false;
-                    if let Some(lbl) = label_owned {
-                        existing.label = lbl;
+                    let unnamed = acct_id == "default"
+                        || existing.label == existing.id
+                        || existing.label.contains('@');
+                    if let Some(label) = account_label.or(identity.filter(|_| unnamed)) {
+                        existing.label = label.to_owned();
                     }
                 } else {
                     let is_first = accounts.is_empty();
                     accounts.push(goat2_contracts::ConnectorAccountRef {
                         id: acct_id.clone(),
-                        label: label_owned.unwrap_or_else(|| acct_id.clone()),
+                        label: account_label.or(identity).unwrap_or(&acct_id).to_owned(),
                         auth_kind: "oauth".to_owned(),
                         is_default: is_first,
                         needs_sign_in: false,
                     });
                 }
             })
-            .map(|_| ())
+            .map(|_| self.health.reset(connector_id))?;
+        // Signed in again: only the tool list is still to be read. If that fails the app is not
+        // answering, and asking for another sign-in would not help.
+        if let Some(mut rec) = self.registry.get(connector_id)
+            && rec.onboarding_state == ConnectorOnboardingState::Expired
+        {
+            rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
+            rec.health_detail = None;
+            self.registry.upsert(rec)?;
+        }
+        Ok(())
+    }
+
+    /// Records that an app stopped accepting its stored sign-in and could not be renewed, so every
+    /// client can ask the person to sign in again. The connector leaves `Connected` only when no
+    /// other account of it still works. A server that is not a connector is left alone.
+    pub fn mark_oauth_session_expired(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        const DETAIL: &str = "Sign in again to keep using this app.";
+        let Some(mut rec) = self.registry.get(connector_id) else {
+            return Ok(());
+        };
+        let slot = account_id.unwrap_or("default");
+        for account in rec.accounts.iter_mut().filter(|a| a.id == slot) {
+            account.needs_sign_in = true;
+        }
+        if rec.accounts.iter().all(|a| a.needs_sign_in)
+            && matches!(
+                rec.onboarding_state,
+                ConnectorOnboardingState::Connected | ConnectorOnboardingState::NeedsReconsent
+            )
+        {
+            rec.onboarding_state = ConnectorOnboardingState::Expired;
+            rec.health = ConnectorHealthStatus::NeedsAuth;
+            rec.health_detail = Some(DETAIL.to_owned());
+            self.health
+                .record_needs_auth(connector_id, DETAIL.to_owned(), Self::now_ms());
+        }
+        self.registry.upsert(rec).map(|_| ())
     }
 
     /// Marks a connector degraded when live `tools/list` verification fails after sign-in (never
@@ -335,7 +467,14 @@ impl ConnectorService {
                 }
             }
             let any_connected = rec.accounts.iter().any(|a| !a.needs_sign_in);
-            if !any_connected && rec.onboarding_state == ConnectorOnboardingState::Connected {
+            if !any_connected
+                && matches!(
+                    rec.onboarding_state,
+                    ConnectorOnboardingState::Connected
+                        | ConnectorOnboardingState::Expired
+                        | ConnectorOnboardingState::NeedsReconsent
+                )
+            {
                 rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
                 rec.health = ConnectorHealthStatus::NeedsAuth;
                 rec.health_detail = Some("Sign in to reconnect this connector.".to_owned());

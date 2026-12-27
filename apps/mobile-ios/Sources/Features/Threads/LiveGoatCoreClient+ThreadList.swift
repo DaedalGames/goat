@@ -106,12 +106,14 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
         }
 
+        let requested = Set(threadIDs)
         return ThreadListLifecycleSnapshot(
             lifecycles: batch.lifecycles,
             capabilities: capabilities,
             snoozePresets: snoozePresets,
             calls: Self.supportedLiveCalls,
-            softDeleteReceipts: softDeleteReceipts
+            softDeleteReceipts: softDeleteReceipts,
+            pinOrderKeys: frames.allPinOrderKeysByScopedID().filter { requested.contains($0.key) }
         )
     }
 
@@ -141,7 +143,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
     public func snoozeThread(threadID: String, until: Date) async throws {
         guard until > Date() else {
-            throw GoatCoreError.rpcFailure(message: "That snooze time has passed. Choose another time.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That snooze time has passed. Choose another time."))
         }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
         var params: [String: Any] = [
@@ -172,7 +174,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     public func renameThread(threadID: String, title: String) async throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Thread title cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Thread title cannot be empty."))
         }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
         var params: [String: Any] = [
@@ -204,110 +206,6 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         try await markThreadRead(threadID: threadID, visitedAt: nil)
     }
 
-    /// Marks a thread read on the host (`ClientFrame::MarkRead`) and advances the local `visitedAt`
-    /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
-    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
-        // The unread mark lives on this phone, so it goes whatever the host answers.
-        let wasMarked = frames.threadList.facts.manualUnread.clear([threadID])
-        // A thread that is unread only on this phone leaves the host nothing to do, and an older host could refuse the call.
-        if wasMarked, let card = frames.threadList.lifecycleRecord(forScopedID: threadID), !card.unread,
-           !frames.threadList.buildThreadListLifecycle(forScopedID: threadID, hasLocalOutboxSend: false, isConnected: true, now: Date()).isWoke {
-            notifyWorkspaceChanged()
-            return
-        }
-        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMarkRead)
-        let scoped = HostScopedThreadID.format(
-            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
-            threadID: target.rawThreadID
-        )
-        frames.threadList.facts.manualUnread.clear([scoped])
-        let cardSeq = frames.threadList.lifecycleRecord(forScopedID: scoped)?.appliedSeq
-            ?? frames.threadList.lifecycleRecord(forScopedID: threadID)?.appliedSeq
-        let cachedMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? maxSeqByScopedThread[threadID] }
-        let observedSeq = max(cardSeq ?? 0, cachedMaxSeq ?? 0)
-
-        let wireSeq: UInt64
-        if target.remoteMachineWire != nil {
-            // Matches RN `commandMethod.ts:1230-1240`: remote mark_read requires an observed sequence.
-            guard observedSeq > 0 else {
-                throw GoatCoreError.rpcFailure(
-                    message: "Cannot mark remote thread read before its latest activity is observed."
-                )
-            }
-            wireSeq = observedSeq
-        } else {
-            wireSeq = observedSeq > 0 ? observedSeq : UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
-        }
-
-        var params: [String: Any] = [
-            "threadId": target.rawThreadID,
-            "seq": wireSeq,
-        ]
-        if let machine = target.remoteMachineWire { params["machine"] = machine }
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(params)
-        let dedupKey = "\(scoped)::\(wireSeq)"
-
-        // Coalesce concurrent `mark_read` calls for the same (thread, seq) and briefly back off on
-        // transient Pen outbound queue backpressure so rapid focus/Priority actions never flood the queue.
-        let task: Task<Void, any Error> = lock.withLock {
-            if let existing = inFlightMarkReadTasks[dedupKey] {
-                return existing
-            }
-            let retryDelays = markReadBackpressureRetryDelaysNs
-            let transportEnvID = target.transportEnvironmentID
-            let created = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.lock.withLock {
-                        _ = self.inFlightMarkReadTasks.removeValue(forKey: dedupKey)
-                    }
-                }
-                var attempt = 0
-                while true {
-                    do {
-                        _ = try await self.performCanonicalRPC(
-                            environmentID: transportEnvID,
-                            method: "mark_read",
-                            paramsJSON: paramsJSON,
-                            clientRequestID: UUID().uuidString
-                        )
-                        return
-                    } catch {
-                        if GoatCoreError.isTransportBackpressure(error), attempt < retryDelays.count {
-                            let delayNs = retryDelays[attempt]
-                            attempt += 1
-                            if delayNs > 0 {
-                                try await Task.sleep(nanoseconds: delayNs)
-                            }
-                            try Task.checkCancellation()
-                            continue
-                        }
-                        if GoatCoreError.isTransportBackpressure(error) {
-                            throw GoatCoreError.transportBackpressure
-                        }
-                        throw error
-                    }
-                }
-            }
-            inFlightMarkReadTasks[dedupKey] = created
-            return created
-        }
-        try await task.value
-
-        let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
-            ?? frames.threadList.lifecycleRecord(forScopedID: threadID)
-        let effectiveVisitedMs: Int64
-        if let visitedAt {
-            effectiveVisitedMs = Int64(visitedAt.timeIntervalSince1970 * 1000.0)
-        } else {
-            // Prefer host timestamps (`wokeAt`, `updatedAt`) to avoid device clock-skew suppression.
-            let hostTimes = [rec?.wokeAtMs, rec?.updatedAtMs].compactMap { $0 }.filter { $0 > 0 }
-            effectiveVisitedMs = hostTimes.max() ?? Int64(Date().timeIntervalSince1970 * 1000.0)
-        }
-        frames.markCardLocallyRead(scopedID: scoped, visitedAtMs: effectiveVisitedMs)
-        notifyWorkspaceChanged()
-    }
-
     /// Marks every unread or woke thread read on connected hosts (RN "Mark all as read" / Clear read).
     /// Skips rows with open asks and relayed remote rows whose paired host lacks `remoteMarkRead`.
     public func markAllThreadsRead(threadIDs: [String]? = nil, visitedAt: Date? = nil) async throws {
@@ -331,7 +229,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
         }
 
-        var firstError: (any Error)?
+        var eligibleIDs: [String] = []
         var seen = Set<String>()
         for id in candidateIDs where seen.insert(id).inserted {
             let rec = frames.threadList.lifecycleRecord(forScopedID: id)
@@ -342,8 +240,12 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                     continue
                 }
             }
+            eligibleIDs.append(id)
+        }
+        var firstError: (any Error)?
+        for read in noteReads(threadIDs: eligibleIDs, sequences: [:], targets: [:]) {
             do {
-                try await markThreadRead(threadID: id, visitedAt: visitedAt)
+                try await read.send(visitedAt)
             } catch {
                 if firstError == nil { firstError = error }
             }
@@ -392,7 +294,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         let scoped = HostScopedThreadID.format(environmentID: ownerMachineID, threadID: target.rawThreadID)
         let pinned = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID)
         guard let currentIndex = pinned.firstIndex(where: { $0.scopedID == scoped || $0.scopedID == threadID }) else {
-            throw GoatCoreError.rpcFailure(message: "Only pinned threads can be reordered on this host.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Only pinned threads can be reordered on this host."))
         }
         let targetIndex: Int = switch direction {
         case .up: currentIndex - 1
@@ -544,7 +446,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     public func turnThreadIntoProject(threadID: String) async throws {
-        throw GoatCoreError.rpcFailure(message: "Turning a thread into a project is not exposed on this host protocol.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Turning a thread into a project is not exposed on this host protocol."))
     }
 
     // MARK: - Helpers
@@ -569,7 +471,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                 let hostCaps = frames.threadList.hostStatus(for: rec.transportEnvironmentID)
                 guard hostCaps[keyPath: remoteCapability] else {
                     throw GoatCoreError.rpcFailure(
-                        message: "Update the paired GOAT 2 host to perform this action on threads running on another machine."
+                        message: GoatL10n.sourceText("Update the paired GOAT 2 host to perform this action on threads running on another machine.")
                     )
                 }
                 let name = Self.sanitizedMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)

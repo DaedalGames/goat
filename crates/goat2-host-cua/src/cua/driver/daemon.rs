@@ -99,7 +99,7 @@ pub(super) struct DaemonMetadata {
     #[serde(default)]
     #[allow(dead_code)]
     pub(super) pid: u32,
-    /// Optional answers the daemon offers (window_reads.rs). The pinned driver sends none.
+    /// Optional answers the daemon offers (window_reads.rs). Released drivers leave the field out.
     #[serde(default)]
     pub(super) capabilities: Vec<String>,
 }
@@ -223,6 +223,11 @@ pub(super) fn prepare_unix_daemon_endpoint_with_env_locked(
             }
         }
     };
+
+    if !sock_path.starts_with(state_dir) {
+        let shared = dir_lock.as_ref().and_then(|_| sock_path.parent());
+        goat2_engine_api::vault_fence::hide_from_agents(shared.unwrap_or(&sock_path))?;
+    }
 
     if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
         if meta.file_type().is_socket() {

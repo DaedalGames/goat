@@ -211,7 +211,8 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
   }
   NodeAssert.match(desktop, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.desktop_other_legs\) \}\}\n/);
   NodeAssert.match(xbuild, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.host_xbuild_legs\) \}\}\n/);
-  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/, "desktop_other may need only the hosted prepare job");
+  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare, third_party_notices\]$/, "desktop_other may need only hosted jobs");
+  NodeAssert.equal(jobField(releaseJobBlock(releaseYml, "third_party_notices"), "    ", "runs-on"), "ubuntu-24.04");
   // The leg waits for each part of its cross-build by job name ("$XBUILD_JOB (<part>)"); the names must line up.
   NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
@@ -268,6 +269,17 @@ NodeTest.test("goat2-release.yml cannot submit SignPath requests: its run has se
   NodeAssert.match(releaseJobBlock(releaseYml, "desktop_mac"), /\n    runs-on: \[self-hosted, macOS, ARM64, goat, mac-studio\]\n/);
 });
 
+NodeTest.test("promoted Nightly verifier invocations use Node and Windows binds the promoted tag into check-parent", () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const calls = [...`${releaseYml}\n${windowsYml}`.matchAll(/verify_args=\(scripts\/release\/verify-nightly-release\.ts[\s\S]*?node "\$\{verify_args\[@\]\}"/g)];
+  NodeAssert.equal(calls.length, 3);
+  NodeAssert.doesNotMatch(`${releaseYml}\n${windowsYml}`, /\n\s+"\$\{verify_args\[@\]\}"/);
+  const prepare = workflowJobs(windowsYml).get("prepare") ?? "";
+  const check = jobSteps(prepare).get("Check the requesting release run") ?? "";
+  NodeAssert.match(check, /PROMOTED_NIGHTLY_TAG: \$\{\{ steps\.request\.outputs\.promoted_nightly_tag \}\}/);
+});
+
 NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a GitHub-hosted runner", () => {
   const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
   NodeAssert.doesNotMatch(windowsYml, /self-hosted|lidge|mac-studio/iu, "no self-hosted runner, label or step anywhere in the file");
@@ -275,13 +287,13 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   NodeAssert.match(on, /^on:\n  workflow_dispatch:\n    inputs:\n/);
   NodeAssert.deepEqual([...on.matchAll(/^  ([a-z_]+):$/gmu)].map((m) => m[1]), ["workflow_dispatch"], "workflow_dispatch is the only trigger (no push, pull_request or workflow_call)");
   const inputs = [...on.matchAll(/\n      ([a-z_]+):\n/g)].map((m) => m[1]);
-  NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id"]);
+  NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id", "nightly_tag"]);
   NodeAssert.match(windowsYml, /\npermissions:\n  contents: read\n\njobs:\n/);
   NodeAssert.match(windowsYml, /\nrun-name: GOAT 2 Windows \$\{\{ inputs\.tag \}\} \[\$\{\{ inputs\.request_id \}\}\]\n/);
   NodeAssert.doesNotMatch(windowsYml, /: write\b/u, "no job of the signing run gets a write permission");
 
   const jobs = workflowJobs(windowsYml);
-  NodeAssert.deepEqual([...jobs.keys()], ["prepare", "host_xbuild", "desktop_windows"]);
+  NodeAssert.deepEqual([...jobs.keys()], ["prepare", "third_party_notices", "host_xbuild", "desktop_windows"]);
   NodeAssert.match(jobField(jobs.get("prepare") ?? "", "    ", "if"), /^github\.repository == 'goat-si\/goat'$/);
   for (const [id, block] of jobs) {
     const runsOn = jobField(block, "    ", "runs-on");
@@ -302,7 +314,8 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   // for both.
   NodeAssert.deepEqual(matrixInclude(xbuild).map((leg) => [leg.key, leg.part]), [["win-x64", "host"], ["win-x64", "aux"], ["win-arm64", "host"], ["win-arm64", "aux"]]);
   NodeAssert.deepEqual(matrixInclude(desktop).map((leg) => [leg.key, leg.runner, leg.xbuild_parts]), [["win-x64", "windows-2025", "host aux"], ["win-arm64", "windows-11-arm", "host aux"]]);
-  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/);
+  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare, third_party_notices\]$/);
+  NodeAssert.equal(jobField(jobs.get("third_party_notices") ?? "", "    ", "runs-on"), "ubuntu-24.04");
   NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
   NodeAssert.equal(jobField(desktop, "      ", "XBUILD_PARTS"), "${{ matrix.xbuild_parts }}");
@@ -493,6 +506,7 @@ NodeTest.test("the Windows run signs only what a waiting goat2-release.yml run a
   NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.request\.outputs\.parent_run_id \}\}\n/);
   const check = prepareSteps.get("Check the requesting release run") ?? "";
   NodeAssert.match(check, /check-parent --run-json "\$RUNNER_TEMP\/parent-run\.json" \\\n\s+--jobs-json "\$RUNNER_TEMP\/parent-jobs\.json" --request-json "\$RUNNER_TEMP\/request\/windows-signing-request\.json"/);
+  NodeAssert.match(check, /PROMOTED_NIGHTLY_TAG: \$\{\{ steps\.request\.outputs\.promoted_nightly_tag \}\}/);
   const prepareNames = [...prepareSteps.keys()];
   NodeAssert.ok(prepareNames.indexOf("Check the request") < prepareNames.indexOf("Download the release run's signing request"));
 
@@ -559,7 +573,11 @@ NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the rele
   for (const name of ["Remove toolchains other than the pinned 1.95", "Choose the release LTO for this channel"]) {
     NodeAssert.ok(releaseSteps.slice(1, releaseCache).some(([step]) => step === name), name + " runs before the cache step");
   }
-  NodeAssert.equal(jobSteps(warmer).get("Build Rust host binaries"), jobSteps(xbuild).get("Build Rust host binaries"));
+  const normalizeOptionalXwinArgs = (text: string) => text.replaceAll('${xwin_args[@]+"${xwin_args[@]}"}', '"${xwin_args[@]}"');
+  NodeAssert.equal(
+    normalizeOptionalXwinArgs(jobSteps(warmer).get("Build Rust host binaries") ?? ""),
+    normalizeOptionalXwinArgs(jobSteps(xbuild).get("Build Rust host binaries") ?? ""),
+  );
 
   const releaseRust = releaseSteps[releaseCache]?.[1] ?? "";
   const warmRust = warmSteps[warmCache]?.[1] ?? "";
@@ -837,9 +855,12 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       " -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell" +
       penRust("xwin build --release --locked --target aarch64-pc-windows-msvc"));
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(dir, "target", "aarch64-pc-windows-msvc", "release", "goat2-pen-rust.exe")));
-    NodeAssert.equal(cargoArgs("linux", "all"), "zigbuild --release --locked --timings --target aarch64-unknown-linux-gnu.2.28 -p goat2-host " + features + " -p goat2-acp-mcp-bridge -p goat2-screen-cell" +
+    NodeAssert.equal(cargoArgs("linux", "all"), "zigbuild --release --locked --timings --target aarch64-unknown-linux-gnu.2.28 -p goat2-host " + features + " -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox" +
       penRust("zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.28"));
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(dir, "target", "aarch64-unknown-linux-gnu", "release", "goat2-pen-rust")));
+    // The sandbox launcher goes with Linux aux and all; no Windows build above names it.
+    NodeAssert.ok(cargoArgs("linux", "aux").includes(" -p goat2-screen-cell --bin goat2-screen-cell -p goat2-sandbox --bin goat2-sandbox-exec\n"));
+    NodeAssert.doesNotMatch(cargoArgs("linux", "host"), /goat2-sandbox/);
     NodeAssert.notEqual(run(build, { CARGO_LOG: "/dev/null", PLATFORM: "windows", XBUILD_PART: "both", RUST_TARGET: "x", TAG: "t", SHA: "s" }, dir).status, 0, "an unknown part fails");
 
     // Check and bundle: every binary of the part gets the path, static-CRT checks; goat2-host.exe its manifest check.
@@ -883,6 +904,28 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     NodeAssert.equal(checkPart("aux", { dynamicCrt: "goat2-acp-mcp-bridge" }).result.status, 1, "goat2-acp-mcp-bridge.exe imports the dynamic CRT");
     NodeAssert.equal(checkPart("aux", { dynamicCrt: "goat2-pen-rust" }).result.status, 1, "goat2-pen-rust.exe imports the dynamic CRT");
 
+    // Linux: the same check and unpack steps also want the sandbox launcher.
+    const linuxTarget = "aarch64-unknown-linux-gnu";
+    const linuxPart = (names: readonly string[]) => {
+      const ws = NodeFS.mkdtempSync(NodePath.join(dir, "linux-"));
+      const temp = NodePath.join(ws, "_temp");
+      const binDir = NodePath.join(ws, "target", linuxTarget, "release");
+      NodeFS.mkdirSync(binDir, { recursive: true });
+      for (const name of names) NodeFS.writeFileSync(NodePath.join(binDir, name), "ELF " + name);
+      const result = run(check, {
+        PLATFORM: "linux", XBUILD_PART: "all", RUST_TARGET: linuxTarget, GITHUB_WORKSPACE: ws, RUNNER_TEMP: temp,
+        HOME: NodePath.join(dir, "home"), CARGO_HOME: NodePath.join(dir, "cargo-home"),
+      }, ws);
+      return { result, out: NodePath.join(temp, "host-bin") };
+    };
+    const linuxBins = [...CLI_BINARIES, "goat2-pen-rust", "goat2-sandbox-exec"];
+    const linuxAll = linuxPart(linuxBins);
+    NodeAssert.equal(linuxAll.result.status, 0, linuxAll.result.stdout + linuxAll.result.stderr);
+    NodeAssert.deepEqual(NodeChild.execFileSync("tar", ["-tf", NodePath.join(linuxAll.out, "host-bin.tar")], { encoding: "utf8" }).trim().split("\n"), linuxBins);
+    const linuxMissing = linuxPart(linuxBins.slice(0, -1)).result;
+    NodeAssert.equal(linuxMissing.status, 1);
+    NodeAssert.match(linuxMissing.stdout, /goat2-sandbox-exec was not built/);
+
     // Wait: both parts must finish; a failed part fails the leg.
     const wait = legSteps.get("Wait for the cross-built host binaries") ?? "";
     const waitFor = (jobs: Array<[string, string, string]>) => {
@@ -922,6 +965,18 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     NodeAssert.equal(unpacked.result.status, 0, unpacked.result.stdout + unpacked.result.stderr);
     NodeAssert.deepEqual(NodeFS.readdirSync(unpacked.binDir).sort(), [...CLI_BINARIES, "goat2-pen-rust"].map((name) => name + ".exe").sort());
     NodeAssert.equal(unpackParts("host aux", { "win-x64-host-bin-host": host }).result.status, 1, "a missing part");
+    for (const [names, status] of [[linuxBins, 0], [linuxBins.slice(0, -1), 1]] as const) {
+      const ws = NodeFS.mkdtempSync(NodePath.join(dir, "linux-leg-"));
+      const part = NodePath.join(ws, "_temp", "host-bin", "linux-arm64-host-bin-all");
+      NodeFS.mkdirSync(part, { recursive: true });
+      const from = NodeFS.mkdtempSync(NodePath.join(dir, "linux-bins-"));
+      for (const name of names) NodeFS.writeFileSync(NodePath.join(from, name), "ELF " + name);
+      NodeChild.execFileSync("tar", ["-cf", NodePath.join(part, "host-bin.tar"), "-C", from, ...names]);
+      NodeFS.writeFileSync(NodePath.join(part, "SHA256SUMS"), NodeChild.execFileSync("sha256sum", [...names], { cwd: from }));
+      const result = run(unpack, { PLATFORM: "linux", RUST_TARGET: linuxTarget, RUNNER_TEMP: NodePath.join(ws, "_temp"), MATRIX_KEY: "linux-arm64", XBUILD_PARTS: "all" }, ws);
+      NodeAssert.equal(result.status, status, result.stdout + result.stderr);
+      if (status === 1) NodeAssert.match(result.stdout, /no cross-built goat2-sandbox-exec for linux-arm64/);
+    }
     NodeAssert.equal(unpackParts("host aux", { ...both, "win-x64-host-bin-all": aux }).result.status, 1, "an artifact of no part of this leg");
     NodeAssert.equal(unpackParts("host", { "win-x64-host-bin-host": host }).result.status, 1, "parts that do not hold all four binaries");
     NodeAssert.notEqual(unpackParts("host aux", both, "win-x64-host-bin-aux").result.status, 0, "a checksum mismatch");

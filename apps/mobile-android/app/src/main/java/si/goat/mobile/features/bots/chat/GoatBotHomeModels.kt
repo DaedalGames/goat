@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.find.ConversationFindMatch
@@ -78,14 +79,15 @@ sealed interface GoatBotPeekActivityItem {
         val completedSteps: List<GoatBotPeekStep> = emptyList(),
         val liveStep: GoatBotPeekStep? = null,
     ) : GoatBotPeekActivityItem {
-        fun headingLabel(): String {
-            val base = when {
+        /** [copy] translates the two parts one after the other, since a sentence with a duration could also take in the steps. */
+        fun headingLabel(copy: (String) -> String = { it }): String {
+            val base = copy(when {
                 isRunning -> if (!durationLabel.isNullOrBlank()) "Working for $durationLabel" else "Working"
                 interrupted -> if (!durationLabel.isNullOrBlank()) "Stopped after $durationLabel" else "Stopped"
                 else -> if (!durationLabel.isNullOrBlank()) "Worked for $durationLabel" else "Worked"
-            }
+            })
             val count = completedSteps.size
-            return if (count > 0) "$base · $count ${if (count == 1) "step" else "steps"}" else base
+            return if (count > 0) copy("$base · $count ${if (count == 1) "step" else "steps"}") else base
         }
     }
 
@@ -424,6 +426,12 @@ object GoatBotHomeWorkLogic {
 data class GoatBotFullUiState(
     val loadState: GoatBotLoadState = GoatBotLoadState.Idle,
     val composerText: String = "",
+    /** The other bot the text is written to. It lives beside the text, so the two never part. */
+    val composerTarget: GoatBotComposerTarget? = null,
+    /** What the text quotes. It is kept with the unsent words of its chat, because the original is in that chat. */
+    val composerQuote: QuotedMessage? = null,
+    /** What the held message being edited quotes. The computer keeps it, so it cannot be taken off here. */
+    val editingQueuedQuote: QuotedMessage? = null,
     val isSending: Boolean = false,
     val answeringMessageIds: Set<String> = emptySet(),
     val respondingApprovalId: String? = null,
@@ -457,6 +465,8 @@ data class GoatBotFullUiState(
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),
     val isSwitchingChat: Boolean = false,
     val isLoadingOlderHistory: Boolean = false,
+    /** The last older page did not arrive. The chat offers to try again. */
+    val olderHistoryFailed: Boolean = false,
     val isRefreshing: Boolean = false,
     val findOpen: Boolean = false,
     val findOpenId: Int = 0,
@@ -479,6 +489,10 @@ data class GoatBotFullUiState(
     /** Steer or Queue as picked in this chat; null follows Settings. */
     val followUpChoice: ComposerDispatchMode? = null,
     val sendGeneration: Int = 0,
+    /** The message the computer holds whose text is in the message box. */
+    val editingQueuedId: String? = null,
+    /** The chat that message belongs to. Its text must not reach another one. */
+    val editingQueuedThreadId: String? = null,
     val botFilesPhase: GoatBotFilesLoadPhase = GoatBotFilesLoadPhase.IDLE,
     val botFiles: List<GoatBotLibraryFile> = emptyList(),
     val botFilesTruncated: Boolean = false,
@@ -497,7 +511,9 @@ data class GoatBotFullUiState(
 data class GoatBotTranscriptState(
     val settledRows: List<GoatBotChatRow> = emptyList(), val hasStreaming: Boolean = false,
     val streamingId: String? = null, val hasMoreHistory: Boolean = false,
-    val isLoadingOlderHistory: Boolean = false, val canAnswer: Boolean = false,
+    /** Where the reply that is being written stands in its group, so nothing moves when it is finished. */
+    val streamingPosition: GoatBotGroupPosition = GoatBotGroupPosition.SINGLE,
+    val isLoadingOlderHistory: Boolean = false, val olderHistoryFailed: Boolean = false, val canAnswer: Boolean = false,
     val isMember: Boolean = false, val avatar: String = "", val avatarColor: String? = null,
     val avatarImageUrl: String? = null, val avatarCrop: String? = null,
     val botId: String? = null, val environmentId: String? = null, val activeThreadId: String? = null,
@@ -505,7 +521,7 @@ data class GoatBotTranscriptState(
     val closedApprovalIds: Set<String> = emptySet(), val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
     val savingProposalIds: Set<String> = emptySet(), val proposalNowMillis: Long = 0L,
     val activityPlacement: GoatBotActivityPlacement = GoatBotActivityPlacement.EMPTY,
-    val showsTaskSteps: Boolean = false,
+    val showsTaskSteps: Boolean = false, val editingQueuedId: String? = null,
 ) {
     val hasAnyRows: Boolean get() = settledRows.isNotEmpty() || hasStreaming
     internal fun toEntryBodyState(botName: String): GoatBotFullUiState = GoatBotFullUiState(
@@ -519,7 +535,7 @@ data class GoatBotTranscriptState(
         ),
         answeringMessageIds = answeringMessageIds, respondingApprovalId = respondingApprovalId,
         closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
-        savingProposalIds = savingProposalIds, nowMillis = proposalNowMillis,
+        savingProposalIds = savingProposalIds, nowMillis = proposalNowMillis, editingQueuedId = editingQueuedId,
     )
 }
 
@@ -530,22 +546,21 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     val snap = snapshot
     val showsTaskSteps = snap?.showsTaskSteps == true
     val streaming = extractStreamingEntry()
-    val rawSettled = if (streaming != null) rows.dropLast(1) else rows
     val placement = computeGoatBotActivityPlacement(
         entries = snap?.entries.orEmpty(),
         activeRunRunning = !snap?.activeRunId.isNullOrBlank(),
         taskId = snap?.taskId,
         isTaskView = snap?.isTaskView == true,
     )
-    val settled = rawSettled.filterNot { row ->
-        row is GoatBotChatRow.Item && (
-            row.entry.id in placement.foldedWorkLogIds ||
-                (!showsTaskSteps && row.entry is GoatBotEntry.WorkLog)
-            )
+    val shown = goatBotShownRows(rows) { row ->
+        row.entry.id in placement.foldedWorkLogIds || (!showsTaskSteps && row.entry is GoatBotEntry.WorkLog)
     }
+    val settled = if (streaming != null) shown.dropLast(1) else shown
     return GoatBotTranscriptState(
-        settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
+        settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id, editingQueuedId = editingQueuedId,
+        streamingPosition = (shown.lastOrNull() as? GoatBotChatRow.Item)?.position?.takeIf { streaming != null } ?: GoatBotGroupPosition.SINGLE,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
+        olderHistoryFailed = olderHistoryFailed && !isLoadingOlderHistory,
         canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,
         avatar = snap?.avatar.orEmpty(), avatarColor = snap?.avatarColor,
         avatarImageUrl = snap?.avatarImageUrl, avatarCrop = snap?.avatarCrop,

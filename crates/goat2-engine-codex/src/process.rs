@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_engine_api::vault_fence::{self, FenceRequest, ProgramFence};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -40,6 +41,8 @@ pub struct Launch {
     /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
     /// a session for its scope; everything else stays where the host is (the default).
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
+    /// What the start is for, while a Vault fence is installed.
+    pub fence: ProgramFence,
 }
 
 impl std::fmt::Debug for Launch {
@@ -81,6 +84,7 @@ impl Launch {
             nice: 10,
             kill_grace: Duration::from_secs(2),
             memory_limit: Default::default(),
+            fence: ProgramFence::default(),
         }
     }
 
@@ -334,11 +338,36 @@ pub struct ChildProcess {
     kill_grace: Duration,
     reaped: Option<ExitStatus>,
     group_gone: bool,
+    /// What it was started with, when it runs behind the Vault fence.
+    fence: Option<FenceRequest>,
 }
 
 impl ChildProcess {
-    /// Start the child with piped stdio in a new process group, `nice` lower than the host.
+    /// Start the child with piped stdio in a new process group, `nice` lower than the host. While a Vault fence is
+    /// installed, it starts as [Launch::fence] and the host say.
+    pub async fn start(launch: &Launch) -> io::Result<Self> {
+        let command = Self::command(launch)?;
+        let started = vault_fence::start_program(&launch.fence, command, |command| {
+            #[cfg(unix)]
+            command.process_group(0);
+            ProcessTree::spawn(command, spawn_retrying_text_busy)
+        });
+        let started = started.await?;
+        Self::adopt(started.child, started.tree, launch, started.fence)
+    }
+
+    /// [Self::start] for a caller that cannot wait. Refused while a Vault fence is installed, and for a session behind one.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        vault_fence::refuse_unasked()?;
+        if matches!(launch.fence, ProgramFence::Session(_)) {
+            return Err(io::Error::other("a fenced session needs its launcher"));
+        }
+        let mut command = Self::command(launch)?;
+        let (child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
+        Self::adopt(child, tree, launch, None)
+    }
+
+    fn command(launch: &Launch) -> io::Result<Command> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let program = launch.resolved_program()?;
         // No Node inspector in a child (goat2_engine_api::node_inspector).
@@ -398,7 +427,15 @@ impl ChildProcess {
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
-        let (mut child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
+        Ok(command)
+    }
+
+    fn adopt(
+        mut child: Child,
+        tree: ProcessTree,
+        launch: &Launch,
+        fence: Option<FenceRequest>,
+    ) -> io::Result<Self> {
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -446,7 +483,13 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             reaped: None,
             group_gone: false,
+            fence,
         })
+    }
+
+    /// What the child was started with, when it runs behind the Vault fence.
+    pub(crate) fn fence(&self) -> Option<&FenceRequest> {
+        self.fence.as_ref()
     }
 
     pub(crate) fn still_running(&mut self) -> bool {
@@ -1055,5 +1098,47 @@ mod stderr_tail_tests {
         tail.push(&vec![b'x'; STDERR_TAIL_BYTES - 10]);
         tail.push(b"\nlast line\n");
         assert_eq!(tail.text(), "last line\n");
+    }
+
+    /// Codex's stderr is bytes (a path or a tool's text in any encoding): what is not UTF-8 shows
+    /// as U+FFFD and the text around it stays.
+    #[test]
+    fn stderr_that_is_not_utf8_keeps_its_text() {
+        let mut tail = StderrTail::default();
+        tail.push(b"bad \xff\xfe path\nlast line");
+        assert_eq!(tail.text(), "bad \u{fffd}\u{fffd} path\nlast line");
+        // A character split across two reads is whole again; one cut off by the exit is replaced.
+        let mut tail = StderrTail::default();
+        let word = "오류".as_bytes();
+        tail.push(&word[..2]);
+        tail.push(&word[2..]);
+        tail.push(&word[..4]);
+        assert_eq!(tail.text(), "오류오\u{fffd}");
+    }
+
+    /// The cap can fall inside a character: the text still starts at a whole line.
+    #[test]
+    fn a_cap_inside_a_character_keeps_the_later_lines() {
+        for extra in 0..4 {
+            let mut tail = StderrTail::default();
+            tail.push("가".repeat(STDERR_TAIL_BYTES / 3 + 1).as_bytes());
+            tail.push(&vec![b'x'; extra]);
+            tail.push("\n마지막 줄".as_bytes());
+            assert!(tail.is_truncated());
+            assert_eq!(tail.text(), "마지막 줄");
+        }
+    }
+
+    /// The same through a real child: its last unfinished line is there after it exits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_childs_last_broken_line_reaches_the_tail() {
+        let launch = super::Launch::new("/bin/sh")
+            .arg("-c")
+            .arg("printf 'first\\nfatal: \\377\\354\\230' >&2; exit 3");
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let summary = child.shutdown().await;
+        assert_eq!(summary.status.and_then(|s| s.code()), Some(3));
+        assert_eq!(child.stderr_tail(), "first\nfatal: \u{fffd}\u{fffd}");
     }
 }

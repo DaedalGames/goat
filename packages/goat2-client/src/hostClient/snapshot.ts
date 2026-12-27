@@ -72,11 +72,7 @@ export abstract class HostClientSnapshot extends HostClientState {
       return;
     }
     if (step === "tool_output") {
-      if (this.notifyScheduled || this.toolOutputTimer !== null) return;
-      this.toolOutputTimer = this.platform.timers.setTimeout(() => {
-        this.toolOutputTimer = null;
-        this.notify();
-      }, TOOL_OUTPUT_BATCH_MS);
+      this.scheduleToolOutput();
       return;
     }
     if (!this.platform.hasAnimationFrames()) {
@@ -100,20 +96,20 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
   }
   protected writeCard(id: string, card: ThreadCard | null) {
-    const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, this.cardsShared, id, card);
+    // Always copy on the first write of a new cardDraft batch: getSnapshot() no longer flushes cardDraft, so mutating
+    // snapshot.state.cards in place before rAF would silently corrupt cardRevisions and incremental card indexes.
+    const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, true, id, card);
     if (!write) return;
     this.cardDraft = write.draft;
     // The thread ended and then immediately became active again inside the same card batch:
     // clear the ended run's stale transient state now before any new run frames arrive.
     if (write.reopened) this.clearThreadTransientNow(id, write.reopened);
-    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
-    // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
+    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); watchCards
+    // flushes any pending cardDraft right before invoking its callback. The publish below then does not wake them again.
     markCardWatchers(this.cardClock, id, this.clock);
     if (this.cardPublishTimer !== null) return;
     const hidden = this.platform.documentHidden();
     this.cardPublishTimer = this.platform.timers.setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
-    // In an animation frame the listeners hear the cards in that same frame (not one frame later).
-    if (this.platform.hasAnimationFrames()) this.cardPublishFrame = this.platform.requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
   }
   protected publishCards() {
     if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
@@ -143,7 +139,6 @@ export abstract class HostClientSnapshot extends HostClientState {
   }
 
   getSnapshot = () => {
-    if (this.cardDraft) this.publishCards();
     this.flushStreamDrafts();
     this.cardsShared = true;
     return this.snapshot;
@@ -194,7 +189,15 @@ export abstract class HostClientSnapshot extends HostClientState {
    * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
    * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
   watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) =>
-    addCardWatcher(this.cardClock, cb, opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, this.clock);
+    addCardWatcher(
+      this.cardClock,
+      (changes) => {
+        if (this.cardDraft) this.publishCards();
+        cb(changes);
+      },
+      opts.intervalMs ?? CARD_WATCH_INTERVAL_MS,
+      this.clock,
+    );
 
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
@@ -236,6 +239,9 @@ export abstract class HostClientSnapshot extends HostClientState {
 
     const globalChanged =
       before.connection !== after.connection ||
+      before.everConnected !== after.everConnected ||
+      before.disconnectCount !== after.disconnectCount ||
+      before.intentionallyClosed !== after.intentionallyClosed ||
       before.fromCache !== after.fromCache ||
       before.accessRefused !== after.accessRefused;
 
@@ -262,6 +268,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (
       this.cardsListeners.size > 0 &&
       (globalChanged ||
+        before.computerUseState !== after.computerUseState ||
         prevCardsPublishVersion !== this.cardsPublishVersion ||
         before.state.cards !== after.state.cards ||
         before.state.bots !== after.state.bots ||
@@ -286,8 +293,20 @@ export abstract class HostClientSnapshot extends HostClientState {
    */
   protected setToolOutput(state: HostState) {
     this.snapshot = { ...this.snapshot, state };
+    this.scheduleToolOutput();
+  }
+  private scheduleToolOutput() {
     if (this.notifyScheduled || this.toolOutputTimer !== null) return;
-    this.toolOutputTimer = this.platform.timers.setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
+    this.toolOutputTimer = this.platform.timers.setTimeout(() => {
+      this.toolOutputTimer = null;
+      if (!this.platform.hasAnimationFrames() || this.platform.documentHidden()) { this.notify(); return; }
+      // The batch joins the next frame, so output and text that arrive around it wake the listeners once in that frame.
+      // A window that hides before the frame runs has no frames: then the same timer, armed once more, tells them.
+      this.toolOutputTimer = this.platform.timers.setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
+      if (this.notifyScheduled) return;
+      this.notifyScheduled = true;
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }, TOOL_OUTPUT_BATCH_MS);
   }
   protected setState(state: HostState) { this.set({ state }); }
 
@@ -297,7 +316,26 @@ export abstract class HostClientSnapshot extends HostClientState {
    * refuseConnection, keptPerComputerStore.ts:170-178, purges what was kept and starts the reads over). Waiting, pinned
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
+    if (!this.cache || this.snapshot.accessRefused || this.cardsDropped) return;
+    this.cache.save(this.cachePayload());
+  }
+
+  /**
+   * saveCache for a steady card feed, which catches up after every push: the cache builds the payload when it writes. A
+   * payload built between a reset and its catch-up would replace a whole copy with a partial one, so there is none then.
+   */
+  protected saveCacheLazily() {
     if (!this.cache || this.snapshot.accessRefused) return;
+    if (!this.cache.saveLazily) { this.saveCache(); return; }
+    this.cache.saveLazily(() => {
+      const { state, accessRefused } = this.snapshot;
+      const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.subscriptionError && !view.caughtUp && view.lines.length === 0);
+      return accessRefused || this.cardsDropped || replaying ? null : this.cachePayload();
+    });
+  }
+
+  private cachePayload() {
+    if (this.cardDraft) this.publishCards();
     this.flushStreamDrafts();
     const limits = { cards: CACHE_CARDS_MAX, threads: CACHE_THREADS_MAX, lines: CACHE_LINES };
     const { payload, sharesCards } = buildSnapshotCachePayload(this.snapshot.state, limits);
@@ -306,6 +344,6 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (this.transientPageCards.size) {
       payload.cards = Object.fromEntries(Object.entries(payload.cards).filter(([id]) => !this.transientPageCards.has(id)));
     }
-    this.cache.save(payload);
+    return payload;
   }
 }

@@ -7,6 +7,7 @@ extension GoatBotPageProjection {
         let id: String
         let text: String
         let createdAt: Date
+        let attachments: [ThreadMessageAttachment]
     }
 
     static func parseCheckpointQueuedEntry(
@@ -18,9 +19,9 @@ extension GoatBotPageProjection {
         if isBotInternalNoticeText(rawText) { return nil }
         let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(q["attachments"])
         let displayText = rawText.isEmpty ? attachmentFallbackText(attachments) : rawText
-        guard !displayText.isEmpty else { return nil }
+        guard !displayText.isEmpty || !attachments.isEmpty else { return nil }
         let (created, updated) = LiveGoatCoreClientProjections.parseDates(q)
-        return CheckpointQueuedEntry(id: qid, text: displayText, createdAt: created ?? updated ?? fallbackDate)
+        return CheckpointQueuedEntry(id: qid, text: displayText, createdAt: created ?? updated ?? fallbackDate, attachments: attachments)
     }
 
     static func appendSynthesizedQueuedRows(
@@ -42,14 +43,17 @@ extension GoatBotPageProjection {
                   !suppressedInputIDs.contains(entry.id),
                   existingIDs.insert(entry.id).inserted else { continue }
             let text = editedTextByInputID[entry.id] ?? entry.text
-            rows.append(GoatBotChatRow(
+            var row = GoatBotChatRow(
                 id: entry.id,
                 kind: .user,
                 text: text,
                 createdAt: entry.createdAt,
                 isStreaming: false,
-                delivery: .queued
-            ))
+                delivery: .queued,
+                attachments: entry.attachments
+            )
+            row.hostMessageID = entry.id
+            rows.append(row)
         }
     }
 
@@ -183,7 +187,7 @@ extension GoatBotPageProjection {
         var latestSubsequentNonProactiveBotAt: Date?
         for idx in rows.indices.reversed() {
             let row = rows[idx]
-            if row.kind == .bot {
+            if row.isBotMessage {
                 if let rid = rowRunIDByRowID[row.id] {
                     botAtByRunID[rid] = row.createdAt
                 }
@@ -216,7 +220,11 @@ extension GoatBotPageProjection {
                 } else {
                     if isPlaceholder(row.text) { continue }
                 }
-                let sanitized = sanitizeBotReplyText(row.text)
+                var sanitized = sanitizeBotReplyText(row.text)
+                if row.isStreaming {
+                    sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(sanitized, streaming: true)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 if sanitized.isEmpty || (row.isStreaming ? isSuppressedStreamingBotText(sanitized) : isPlaceholder(sanitized)) {
                     continue
                 }

@@ -7,9 +7,7 @@ import {
   botAnswers,
   isLongBotBubble,
   latestReadUserMessageId,
-  replyExcerpt,
   tableToTsv,
-  withReplyQuote,
 } from "./botChatText.ts";
 
 function tableFrom(html: string): HTMLTableElement {
@@ -33,6 +31,14 @@ describe("tableToTsv", () => {
 });
 
 describe("botAnswers", () => {
+  it("leaves out working notes and leaked directives", () => {
+    const at = "2026-12-25T02:54:00.000Z";
+    const said = (seq: number, text: string, phase?: string) =>
+      makeLine(seq, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "i-" + seq, at, { type: "assistant_message", messageId: "m-" + seq, text, streaming: false, ...(phase ? { phase } : {}) } as never) });
+    const leak = '::browser-complete{title="Checked browser availability only"}';
+    expect(botAnswers([said(1, leak, "commentary"), said(2, "Looking.", "commentary"), said(3, leak), said(4, "It is free.")]).map((a) => a.text)).toEqual(["It is free."]);
+  });
+
   const done = (seq: number, id: string, messageId: string, text: string, streaming = false) =>
     makeLine(seq, "2026-11-30T00:00:0" + seq + ".000Z", { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", id, "2026-11-30T00:00:00.000Z", { type: "assistant_message", messageId, text, streaming }) });
 
@@ -62,28 +68,6 @@ describe("botAnswers", () => {
       answer(4, "a-2", "Reply to the steer."),
     ]);
     expect(answers.map((a) => a.text)).toEqual(["안녕하세요! GOAT입니다.", "Reply to the steer."]);
-  });
-});
-
-describe("reply quote", () => {
-  it("names the quoted answer in one plain line", () => {
-    expect(replyExcerpt("## Build status\n\n**All green** on `main` — 3 jobs")).toBe("Build status All green on main — 3 jobs");
-    expect(replyExcerpt("x".repeat(200)).length).toBeLessThanOrEqual(81);
-    expect(replyExcerpt("x".repeat(200)).endsWith("…")).toBe(true);
-  });
-
-  it("sends the quote as a Markdown blockquote above the message", () => {
-    expect(withReplyQuote("Line one\nLine two", "Why?")).toBe("> Line one\n> Line two\n\nWhy?");
-  });
-
-  it("quotes only the opening of a long answer, cut at a paragraph or else a word", () => {
-    const paragraphs = "p".repeat(250) + "\n\n" + "word ".repeat(200);
-    expect(withReplyQuote(paragraphs, "Q")).toBe("> " + "p".repeat(250) + "\n> …\n\nQ");
-    const words = "Intro.\n\n" + "word ".repeat(200);
-    const sent = withReplyQuote(words, "Q");
-    expect(sent.startsWith("> Intro.\n>\n> word word")).toBe(true);
-    expect(sent.endsWith("word…\n\nQ")).toBe(true);
-    expect(sent.length).toBeLessThan(420);
   });
 });
 

@@ -24,7 +24,7 @@ use super::native_backend_uds::{
 };
 use super::native_daemon::{
     DaemonConfig, DaemonWsEndpoint, NativeDaemon, START_RETRY_BACKOFF, native_auto_install,
-    parse_ready_line, read_token_file, runtime_dir_path,
+    parse_ready_line, read_token_file, reserve_runtime_dir,
 };
 use super::native_input::reply_to_effect;
 use super::*;
@@ -76,6 +76,8 @@ struct FakeState {
     screenshot_supported: std::sync::atomic::AtomicBool,
     screenshot_secure: std::sync::atomic::AtomicBool,
     screenshot_curtain: std::sync::atomic::AtomicBool,
+    /// The `screenshot` answer carries no picture.
+    screenshot_withheld: std::sync::atomic::AtomicBool,
     lock_banner: std::sync::atomic::AtomicBool,
     challenge_pending: std::sync::atomic::AtomicBool,
     /// Id of the pending challenge (each begin opens a new one and replaces the previous).
@@ -125,6 +127,7 @@ impl FakeDaemon {
             screenshot_supported: std::sync::atomic::AtomicBool::new(false),
             screenshot_secure: std::sync::atomic::AtomicBool::new(false),
             screenshot_curtain: std::sync::atomic::AtomicBool::new(false),
+            screenshot_withheld: std::sync::atomic::AtomicBool::new(false),
             lock_banner: std::sync::atomic::AtomicBool::new(false),
             challenge_pending: std::sync::atomic::AtomicBool::new(false),
             challenge_id: AtomicU64::new(0),
@@ -452,6 +455,9 @@ async fn handle_uds(
                 "secureScreenDetected": state.screenshot_secure.load(Ordering::SeqCst),
                 "privacyCurtainActive": state.screenshot_curtain.load(Ordering::SeqCst),
             });
+            if state.screenshot_withheld.load(Ordering::SeqCst) {
+                resp["pngBase64"] = Value::Null;
+            }
             if let Some(locked) = (state.observe_locked.lock().unwrap())(0) {
                 resp["locked"] = json!(locked);
             }
@@ -1769,6 +1775,42 @@ async fn supervisor_starts_reads_endpoint_restarts_and_cleans_up() {
     );
 }
 
+/// A daemon that dies on its own leaves one host log line; one GOAT stops leaves none.
+#[tokio::test]
+async fn supervisor_logs_a_daemon_that_exits_after_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("starts");
+    let exe = write_fake_serve(
+        dir.path(),
+        &FakeServe::Ready {
+            ws_addr: "127.0.0.1:45995",
+            marker: &marker,
+        },
+    );
+    let daemon = test_daemon(&exe, dir.path());
+    let log = crate::device::log_capture::LogCapture::start();
+    let exits = || log.warnings_with("agent-iphone exited after startup");
+    daemon.ensure_running().await.unwrap();
+    daemon.stop().await;
+    assert!(daemon.current().await.is_none());
+    assert!(exits().is_empty(), "{:?}", exits());
+
+    daemon.ensure_running().await.unwrap();
+    // SAFETY: signals only the fake daemon's own process group, started above and still unreaped.
+    unsafe { libc::killpg(last_daemon_pid(&marker), libc::SIGKILL) };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while daemon.current().await.is_some() {
+            // discipline-allow: test-fixed-sleep bounded poll for the killed fake daemon to be reaped
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the exit is noticed");
+    assert_eq!(exits().len(), 1, "{:?}", exits());
+    assert!(exits()[0].contains("137"), "{:?}", exits());
+    daemon.shutdown().await;
+}
+
 /// Stop and start racing each other never leave a running daemon without its socket.
 #[tokio::test]
 async fn supervisor_stop_and_start_do_not_race() {
@@ -1988,7 +2030,8 @@ fn auto_install_is_on_unless_explicitly_disabled() {
 #[test]
 fn runtime_dir_keeps_the_socket_path_short() {
     for _ in 0..8 {
-        let dir = runtime_dir_path();
+        let folder = reserve_runtime_dir().unwrap();
+        let dir = folder.path();
         assert!(
             dir.join("d.sock").as_os_str().len() <= 104,
             "{}",
@@ -3542,3 +3585,6 @@ async fn native_stream_rediscovers_video_after_transport_error() {
         Some(false)
     );
 }
+
+#[path = "native_stream_refusal_tests.rs"]
+mod native_stream_refusal_tests;

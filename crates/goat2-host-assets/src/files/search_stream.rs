@@ -18,6 +18,8 @@ use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use goat2_host_kit::fenced_files::FencedFolder;
+
 use super::policy::{self, AccessPurpose};
 use super::search::Excluded;
 
@@ -126,7 +128,9 @@ fn normalize_windows_path(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
+pub(crate) fn windows_handle_info(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -139,11 +143,25 @@ fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+#[cfg(windows)]
+fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
+    let info = windows_handle_info(file)?;
     let index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
     Ok((
         info.dwFileAttributes,
         FileIdentity(info.dwVolumeSerialNumber as u64, index),
     ))
+}
+
+/// Whether an open file is the one at `path`, a canonical path: no folder on the way was a link when
+/// it was opened.
+#[cfg(windows)]
+pub(crate) fn opened_at(file: &File, path: &Path) -> bool {
+    windows_final_path(file)
+        .is_ok_and(|real| normalize_windows_path(&real) == normalize_windows_path(path))
 }
 
 #[cfg(windows)]
@@ -183,6 +201,9 @@ fn open_validated(
     relative: &Path,
     _absolute: &Path,
 ) -> Result<Option<ValidatedFile>, ()> {
+    if let Some(work) = ctx.fenced {
+        return open_fenced(ctx, work, relative);
+    }
     let avoid = ctx.excluded.and_then(Excluded::id);
     let opened =
         match super::anchored::open_file_in_with_parent_excluding(ctx.held, relative, avoid) {
@@ -206,6 +227,29 @@ fn open_validated(
     }))
 }
 
+/// [open_validated] through the guard of an agent behind the Vault fence.
+#[cfg(unix)]
+fn open_fenced(
+    ctx: &StreamSearchContext<'_>,
+    work: &FencedFolder,
+    relative: &Path,
+) -> Result<Option<ValidatedFile>, ()> {
+    // A refusal, a link and a file that is gone are left out alike.
+    let Ok(file) = work.read(relative) else {
+        return Ok(None);
+    };
+    let len = file.metadata().map_err(|_| ())?.len();
+    let (dev, ino) = super::anchored::file_identity(&file).map_err(|_| ())?;
+    let folder = relative.parent().unwrap_or(Path::new(""));
+    Ok(Some(ValidatedFile {
+        file,
+        len,
+        before_id: FileIdentity(dev, ino),
+        parent_fd: super::anchored::open_dir_in(ctx.held, folder).map_err(|_| ())?,
+        leaf: relative.file_name().ok_or(())?.to_os_string(),
+    }))
+}
+
 #[cfg(windows)]
 fn open_validated(
     ctx: &StreamSearchContext<'_>,
@@ -218,6 +262,10 @@ fn open_validated(
         FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
+    // There is no Vault fence on this system.
+    if ctx.fenced.is_some() {
+        return Err(());
+    }
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
@@ -260,6 +308,10 @@ fn open_validated(
     relative: &Path,
     absolute: &Path,
 ) -> Result<Option<ValidatedFile>, ()> {
+    // There is no Vault fence on this system.
+    if ctx.fenced.is_some() {
+        return Err(());
+    }
     let lmeta = std::fs::symlink_metadata(absolute).map_err(|_| ())?;
     if lmeta.file_type().is_symlink() || !lmeta.is_file() {
         return Ok(None);
@@ -354,6 +406,8 @@ pub(super) struct StreamSearchContext<'a> {
     #[cfg(unix)]
     pub(super) held: &'a std::os::fd::OwnedFd,
     pub(super) excluded: Option<&'a Excluded>,
+    /// The same root, when an agent behind the Vault fence searches. Its guard then opens the files.
+    pub(super) fenced: Option<&'a FencedFolder>,
     pub(super) max_bytes: u64,
     pub(super) deadline: Instant,
     pub(super) cancel: Option<&'a AtomicBool>,

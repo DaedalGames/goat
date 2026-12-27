@@ -40,6 +40,7 @@ pub struct ScreenState {
     computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
     /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs.
     dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns,
+    pub(crate) clean_runs: crate::cua::desk_log::CleanRuns,
 }
 
 /// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
@@ -88,6 +89,7 @@ impl ScreenState {
             computer_use_control_lock: tokio::sync::Mutex::new(()),
             computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
             dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns::default(),
+            clean_runs: Default::default(),
         }
     }
 
@@ -398,7 +400,10 @@ impl Host {
         let mut phone_was_stopped = false;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             phone_was_stopped = phone_engine.is_emergency_stopped();
-            let _ = phone_engine.resume_all().await;
+            // Once only: a second resume would end a pause made during the first.
+            if !self.inner.screen.devices().has_phone_bridge() {
+                let _ = phone_engine.resume_all().await;
+            }
         }
         self.inner.screen.devices().resume_all_devices().await;
         let superseded = {

@@ -131,14 +131,14 @@ struct ThreadPendingDraftRow: View {
                 }
                 if draft.canRetryUpload, let onRetryUpload {
                     Button(action: onRetryUpload) {
-                        Text("Retry")
+                        Text(GoatL10n.string(.actionRetry))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.primary.color)
                             .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Retry upload")
+                    .accessibilityLabel(GoatL10n.sourceText("Retry upload"))
                 }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -200,7 +200,7 @@ private struct RetryUploadAccessibilityAction: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            content.accessibilityAction(named: Text("Retry upload"), onRetry)
+            content.accessibilityAction(named: Text(GoatL10n.sourceText("Retry upload")), onRetry)
         } else {
             content
         }
@@ -208,6 +208,8 @@ private struct RetryUploadAccessibilityAction: ViewModifier {
 }
 
 /// Discard or Delete from the swipe, the long-press menu and VoiceOver, only where the row allows it.
+/// Each asks first (the list's alert), so the swipe button has no destructive role: SwiftUI would take the row away
+/// before the answer.
 private struct PendingRowRemoveActions: ViewModifier {
     let actionLabel: String?
     let title: String
@@ -222,7 +224,7 @@ private struct PendingRowRemoveActions: ViewModifier {
                     Button(role: .destructive, action: onRemove) { Label(actionLabel, systemImage: "trash") }
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive, action: onRemove) { Label(actionLabel, systemImage: "trash") }
+                    Button(action: onRemove) { Label(actionLabel, systemImage: "trash") }
                         .tint(tint)
                         .accessibilityLabel("\(actionLabel) \(title)")
                 }
@@ -246,7 +248,7 @@ struct ThreadPendingLoadErrorRow: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onRetry) {
-                Text("Retry")
+                Text(GoatL10n.string(.actionRetry))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.primary.color)
                     .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)

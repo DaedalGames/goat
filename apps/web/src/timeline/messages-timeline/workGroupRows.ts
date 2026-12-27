@@ -1,8 +1,9 @@
 import { extractMediaGenCardData, isMediaGenToolName } from "@goat2/client";
-import { turnItemOutputImages } from "@goat2/client-runtime/work-log/item-detail";
-import { workEntriesViewedImagePaths } from "@goat2/client-runtime/work-log/presentation";
+import { turnItemOutputImages } from "@goat2/client/runtime/work-log/itemDetail";
+import { workEntriesViewedImagePaths } from "@goat2/client/runtime/work-log/presentation";
 import type { WorkLogEntry } from "../../session-logic";
 import type { InlineToolOutputImageRef, MessagesTimelineRow } from "./types";
+import { webT } from "../../i18n/index.ts";
 
 export function workGroupId(timelineEntryId: string): string {
   return `work-group:${timelineEntryId}`;
@@ -79,10 +80,10 @@ export function workEntriesInlineToolImages(
     const label =
       item.title?.trim() ||
       (mediaGen?.kind === "video"
-        ? "Generated video"
+        ? webT("chat.generatedVideo")
         : toolName.includes("view")
-          ? "Viewed image"
-          : "Generated image");
+          ? webT("chat.viewedImage")
+          : webT("chat.generatedImage"));
     const inlineImages = item.status === "completed" ? turnItemOutputImages(item) : [];
     if (inlineImages.length > 0) {
       for (const img of inlineImages) {

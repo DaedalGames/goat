@@ -1089,7 +1089,7 @@ impl goat2_memory::semantic::BekkoInferenceBackend for FakeSemanticBackend {
     }
 }
 
-fn build_mock_bekko_fixture() -> (
+pub(super) fn build_mock_bekko_fixture() -> (
     super::super::model_manager::BekkoModelManifest,
     HashMap<String, Vec<u8>>,
 ) {
@@ -1458,7 +1458,7 @@ async fn memory_service_open_attaches_default_onnx_backend_when_available() {
 }
 
 #[tokio::test]
-async fn idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm() {
+async fn after_an_idle_unload_turn_recall_rewarms_the_model_and_a_session_start_does_not() {
     use goat2_contracts::MemorySemanticState;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1494,16 +1494,21 @@ async fn idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm() {
     assert_eq!(unloaded.state, MemorySemanticState::ReadyUnloaded);
     assert!(!svc.model_manager().is_vector_ready());
 
-    // Starting a new session must automatically re-prewarm in the background back to ReadyWarm!
+    // An engine session may never read memory, so its start leaves the model unloaded. The rewarm marks
+    // itself in flight before it spawns, so this check needs no wait.
     let mut sem_rx = svc.model_manager().watch_status();
     svc.on_session_started();
     assert_eq!(svc.model_manager().active_sessions(), 1);
+    assert!(!svc.prewarm_in_flight.load(Ordering::SeqCst));
+
+    // A turn that can recall memory rewarms it in the background.
+    svc.trigger_turn_prewarm();
     let rewarmed = tokio::time::timeout(
         Duration::from_secs(5),
         sem_rx.wait_for(|st| st.state == MemorySemanticState::ReadyWarm),
     )
     .await
-    .expect("on_session_started must re-prewarm unloaded Bekko model to ReadyWarm")
+    .expect("turn recall must rewarm the unloaded model")
     .expect("status channel open")
     .clone();
     assert_eq!(rewarmed.state, MemorySemanticState::ReadyWarm);
@@ -3036,4 +3041,67 @@ impl MemoryService {
     pub(crate) fn installed_extractor(&self) -> Arc<dyn EpisodicLlmExtractor> {
         self.episodic_llm.read().unwrap().clone().unwrap()
     }
+}
+
+#[tokio::test]
+async fn an_agent_saves_no_mark_syntax_and_a_persons_words_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+        .expect("open service");
+    let caller = test_caller("thread-marks", "run-1");
+    let args = serde_json::from_value(serde_json::json!({
+        "scope": "user", "memoryId": "deploy",
+        "text": "Always deploy from the :mark[release branch]{rank=1 tone=good}."
+    }))
+    .unwrap();
+    let saved = mcp::handle_remember(&svc, &caller, args, None).await;
+    assert!(matches!(saved, SurfaceResult::Ok { .. }));
+    let page = |path: &str| {
+        let (svc, path) = (svc.clone(), path.to_owned());
+        async move { svc.read_file(path, false).await.unwrap().content }
+    };
+    assert!(
+        page("MEMORY.md")
+            .await
+            .contains("Always deploy from the release branch.")
+    );
+
+    let edit = |path: &str, content: &str| {
+        serde_json::from_value(serde_json::json!({"path": path, "content": content})).unwrap()
+    };
+    let release = edit(
+        "concepts/release.md",
+        "# Release\n- Ship on :mark[Friday]{rank=1}\n",
+    );
+    let done = mcp::handle_edit(&svc, &caller, release).await;
+    assert!(matches!(done, SurfaceResult::Ok { .. }));
+    assert!(
+        page("concepts/release.md")
+            .await
+            .contains("- Ship on Friday\n")
+    );
+
+    // A person's own rule about marks, then an agent that adds a line to that page.
+    let rule = "# Style\n- Write conclusions as :mark[text]{rank=1}\n";
+    svc.write_file(goat2_memory::EditRequest {
+        path: "concepts/style.md".into(),
+        content: rule.into(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+    let kept = page("concepts/style.md").await;
+    assert!(kept.contains(":mark[text]{rank=1}"), "{kept}");
+    let longer = edit("concepts/style.md", &format!("{kept}- Keep it short\n"));
+    let done = mcp::handle_edit(&svc, &caller, longer).await;
+    assert!(matches!(done, SurfaceResult::Ok { .. }));
+    let kept = page("concepts/style.md").await;
+    assert!(
+        kept.contains(":mark[text]{rank=1}") && kept.contains("Keep it short"),
+        "{kept}"
+    );
 }

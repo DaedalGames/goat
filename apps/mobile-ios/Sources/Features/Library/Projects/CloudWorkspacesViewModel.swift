@@ -12,6 +12,8 @@ public final class CloudWorkspacesViewModel {
     public private(set) var runs: [CloudRunCard] = []
     public private(set) var busyNodeID: String?
     public private(set) var linkAlert: UserVisibleAlert?
+    /// The page about deleting an account, which someone without a paired computer can reach from the card.
+    public var showsAccountDeletion = false
     @ObservationIgnored public var onMachineConnected: (@MainActor () async -> Void)?
 
     private var inputs: [CloudRunProjectionInput] = []

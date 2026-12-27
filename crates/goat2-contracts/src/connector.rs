@@ -229,11 +229,36 @@ pub enum ConnectorCatalogCategory {
     DeclarativeTemplate,
 }
 
+crate::open_enum! {
+    /// What a catalog entry is for, in the person's terms. Clients build their filter chips from the
+    /// topics present in the catalog and never show an empty one. A topic of a newer host has no chip.
+    pub enum ConnectorTopic {
+        Productivity => "productivity",
+        Communication => "communication",
+        Developer => "developer",
+        Design => "design",
+        Device => "device",
+    }
+}
+
+crate::open_enum! {
+    /// Why nobody can connect a catalog entry yet. Clients show the entry as unavailable with this
+    /// reason and offer no connect action, also for a reason they do not know.
+    pub enum ConnectorUnavailableReason {
+        /// The service only lets in apps it has approved, and GOAT is not approved yet.
+        NeedsProviderApproval => "needs_provider_approval",
+        /// The companion program this entry runs is not published yet.
+        NotReleased => "not_released",
+    }
+}
+
 /// Metadata-only reference to one signed-in account slot of a connector (zero raw tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorAccountRef {
     pub id: String,
+    /// The person's own name for the slot, or the account the app named at sign-in. Equal to `id` when
+    /// neither is known.
     pub label: String,
     pub auth_kind: String,
     #[serde(default)]
@@ -371,6 +396,10 @@ impl BotConnectorBindings {
                 .unwrap_or(after.default_access);
             if next_access.rank() < prev_access.rank() {
                 return true;
+            }
+            // Without access there was no account, tool or free approval to take away.
+            if prev_access == ConnectorAccessLevel::Off {
+                continue;
             }
             if let Some(after_grant) = after.connectors.get(id) {
                 let prev_grant = before.connectors.get(id);
@@ -603,6 +632,23 @@ pub struct StarterCatalogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub phase2_recipe_kind: Option<DeclarativeRecipeKind>,
+    /// Absent from a host before this field. Clients then list the entry under All only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub topic: Option<ConnectorTopic>,
+    /// The host's short list of entries to introduce first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub featured: bool,
+    /// Set when the entry cannot be connected yet. The host refuses to install it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unavailable_reason: Option<ConnectorUnavailableReason>,
+    /// This host signs in with GOAT's own approved OAuth client, so the person needs none even when
+    /// `requires_app_registration` is set. Absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub managed_oauth_client: bool,
 }
 
 /// Unified channel status summary surfaced inside the Connectors Hub.
@@ -648,7 +694,61 @@ pub struct ConnectorsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_write_tier: Option<ToolApprovalTier>,
+    /// Catalog ids suggested from what this host already has connected, best first. Never an entry
+    /// that is installed or connected. Empty when nothing relevant is connected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub recommended_ids: Vec<String>,
+    /// The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them
+    /// before allowing it. Keyed by connector id. An id is missing when the host has not read the list
+    /// since it started.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<BTreeMap<String, Vec<String>>>")]
+    pub review_tools: BTreeMap<String, Vec<String>>,
+    /// The same tools with the host's own classification of each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<BTreeMap<String, Vec<ConnectorToolSummary>>>")]
+    pub review_tool_details: BTreeMap<String, Vec<ConnectorToolSummary>>,
+    /// Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,
+    /// so sign-in can start without the setup form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub own_client_ids: Vec<String>,
+    /// Google Workspace AI-transfer policy of the default provider sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer: Option<crate::GoogleAiTransferPolicyState>,
+    /// The same per bot, keyed by bot id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer_per_bot: Option<BTreeMap<String, crate::GoogleAiTransferPolicyState>>,
+    /// The same per receiver, keyed by provider instance id or reserved voice and media id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_ai_transfer_per_provider:
+        Option<BTreeMap<String, crate::GoogleAiTransferPolicyState>>,
+    /// Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+    /// whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+    /// and delete the data.
+    #[serde(default)]
+    pub needs_reauth_or_disconnect_purge: Vec<String>,
+    /// Whether the client that asked may offer new Google Workspace connections: this host removes the
+    /// data at a disconnect, it enforces the person's choice about AI transfer, and the client said that
+    /// it shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means
+    /// that new connections stay closed.
+    #[serde(default)]
+    pub google_disconnect_purge_supported: bool,
+    /// Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was
+    /// deleted: offer the disconnect preview, which works without the connector.
+    #[serde(default)]
+    pub google_data_pending_purge: Vec<crate::GoogleDataPendingPurge>,
 }
+
+/// Query key of `GET /api/connectors/snapshot` with what the client can show, separated by commas.
+pub const CONNECTORS_CLIENT_CAPABILITIES_PARAM: &str = "clientCapabilities";
+/// The client shows the disconnect preview and what could not be removed, and asks before it sends
+/// `confirmPurge: true`.
+pub const GOOGLE_DISCONNECT_PREVIEW_CAPABILITY: &str = "googleDisconnectPreview";
 
 /// Request body for `POST /api/connectors/approvals/approve`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -751,7 +851,7 @@ impl ApprovalDecisionScope {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONNECTOR_MOBILE_SCHEMES, is_valid_mobile_oauth_scheme};
+    use super::*;
     use crate::mcp_oauth::{McpOAuthErrorCode, McpOAuthLoginRequest};
 
     #[test]
@@ -843,5 +943,35 @@ mod tests {
                 "expected McpOAuthLoginRequest to reject mobile_scheme={rejected:?}"
             );
         }
+    }
+
+    /// A list on one side takes nothing away from a side that has no access at all.
+    #[test]
+    fn no_access_is_never_wider_than_a_list() {
+        let limited = BotConnectorBindings {
+            connectors: BTreeMap::from([(
+                "linear".to_owned(),
+                BotConnectorGrant {
+                    access: ConnectorAccessLevel::ReadWrite,
+                    allowed_accounts: Some(vec!["work".into()]),
+                    allowed_tools: Some(vec!["a".into()]),
+                    approval_override: Some(ConnectorApprovalMode::AlwaysAsk),
+                },
+            )]),
+            ..Default::default()
+        };
+        let nothing = BotConnectorBindings::default();
+        assert!(!BotConnectorBindings::narrowed(
+            Some(&nothing),
+            Some(&limited)
+        ));
+        let everything = BotConnectorBindings {
+            default_access: ConnectorAccessLevel::ReadWrite,
+            ..Default::default()
+        };
+        assert!(BotConnectorBindings::narrowed(
+            Some(&everything),
+            Some(&limited)
+        ));
     }
 }

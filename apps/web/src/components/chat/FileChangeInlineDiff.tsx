@@ -6,13 +6,13 @@ import { useWebT } from "../../i18n/index.ts";
 // Lazy-loads @pierre/diffs + DiffWorkerPoolProvider so Node unit tests never eagerly evaluate the Web Worker.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@goat2/contracts";
+import { extractFilePatch } from "~/lib/fileChangeDiff.ts";
 import {
-  extractFilePatch,
   fileChangeTargetPaths,
   INLINE_DIFF_MAX_LINES,
   inlineDiffLineCount,
-} from "@goat2/client-runtime/work-log/file-change-diff";
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+} from "@goat2/client/work-log";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import { workspaceRelativeFilePath } from "../../workspaceRelativePath";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
@@ -31,6 +31,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import { DiffStatLabel } from "./DiffStatLabel.tsx";
 import { MessageCopyButton } from "./MessageCopyButton.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import "../../i18n/groups/threadView.ts";
+import "../../i18n/groups/mediaView.ts";
 
 const LazyFileDiffCode = lazy(() => import("./FileChangeInlineDiffCode.tsx"));
 
@@ -344,7 +346,7 @@ function PlainUnifiedPatchCard(props: {
   const { patch, filePath, runId, sourceItem, workspaceRoot, onOpenTurnDiff } = props;
   const displayPath = filePath
     ? (workspaceRelativeFilePath(filePath, workspaceRoot) ?? filePath)
-    : "Patch";
+    : t("threadView.patch");
   return (
     <div
       className="overflow-hidden rounded-lg border border-border/70 bg-(--code-background)"

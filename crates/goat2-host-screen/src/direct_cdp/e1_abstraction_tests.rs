@@ -213,7 +213,7 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
         thread_key: "thr-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
 
     {
@@ -262,6 +262,7 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
             },
@@ -313,11 +314,14 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
         external_tab_id: Some(42),
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(2),
+        frame: None,
     };
     assert_eq!(
         handle.frame_target("oopif-1"),
-        CdpTarget::chrome_tab(42, Some("child-sess-1".to_owned()))
+        Some(CdpTarget::chrome_tab(42, Some("child-sess-1".to_owned())))
     );
+    // A frame without a session of its own never falls back to the tab's main document.
+    assert_eq!(handle.frame_target("gone"), None);
     assert!(
         handle
             .cdp_frame("oopif-1", "DOM.getDocument", json!({}))
@@ -401,6 +405,10 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
 struct RecordingTransport {
     calls: Mutex<Vec<(CdpTarget, String, Value)>>,
     notify: Notify,
+    /// How many screenshots get no answer in time before one does.
+    stalled_captures: std::sync::atomic::AtomicUsize,
+    /// How many changes the page counts during each screenshot.
+    changes_per_capture: std::sync::atomic::AtomicUsize,
 }
 
 impl RecordingTransport {
@@ -408,6 +416,8 @@ impl RecordingTransport {
         Self {
             calls: Mutex::new(Vec::new()),
             notify: Notify::new(),
+            stalled_captures: Default::default(),
+            changes_per_capture: Default::default(),
         }
     }
 
@@ -453,7 +463,10 @@ impl CdpTransport for RecordingTransport {
                 return Ok(json!({ "result": { "type": "boolean", "value": true } }));
             }
             if fn_decl == super::ops::WATCH_STOP_FN {
-                return Ok(json!({ "result": { "type": "number", "value": 0 } }));
+                let changes = self
+                    .changes_per_capture
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                return Ok(json!({ "result": { "type": "number", "value": changes } }));
             }
             if fn_decl == include_str!("js/sensitive_values.js") {
                 return Ok(json!({
@@ -489,6 +502,13 @@ impl CdpTransport for RecordingTransport {
             }));
         }
         if method == "Page.captureScreenshot" {
+            use std::sync::atomic::Ordering::SeqCst;
+            let stalled = self
+                .stalled_captures
+                .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            if stalled.is_ok() {
+                return Err(CdpError::Timeout);
+            }
             // Minimal valid 1x1 PNG base64.
             return Ok(json!({
                 "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -621,7 +641,7 @@ async fn make_external_test_browser(
         thread_key: "thr-r1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     {
         let mut st = browser.state.lock().expect("lock");
@@ -669,6 +689,7 @@ async fn make_external_test_browser(
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
             },
@@ -798,6 +819,7 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
             generation: 1,
             agent_access: true,
             blocked_browser_hosts: Vec::new(),
+            capture_redaction: None,
         },
     )
     .await;
@@ -876,6 +898,7 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
         external_tab_id: Some(42),
         request_id: "req-upload-oopif".to_owned(),
         deadline: Instant::now() + Duration::from_secs(2),
+        frame: None,
     };
     let mut upload_req = serde_json::Map::new();
     upload_req.insert(
@@ -889,4 +912,58 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
     let upload_res = run_upload(&handle, &upload_req, &[]).await;
     assert_eq!(upload_res["kind"], "refused");
     assert_eq!(upload_res["reason"], "unsupported_oopif_upload");
+}
+
+/// A screenshot the browser does not answer in time is asked for once more, with the page read again.
+#[tokio::test]
+async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
+    for (stalls, changes, answer, tries) in [
+        (0, 0, "ok", 1),
+        (1, 0, "ok", 2),
+        (2, 0, "capture_timeout", 2),
+        (9, 0, "capture_timeout", 2),
+        // The second try is the last one, also when the page changed during it.
+        (1, 1, "transient_frame_navigation", 2),
+    ] {
+        let recorder = Arc::new(RecordingTransport::new());
+        recorder
+            .stalled_captures
+            .store(stalls, std::sync::atomic::Ordering::SeqCst);
+        recorder
+            .changes_per_capture
+            .store(changes, std::sync::atomic::Ordering::SeqCst);
+        let (browser, _tx) =
+            make_external_test_browser(recorder.clone(), Arc::new(RefusingCloseLifecycle), true)
+                .await;
+        let policy = ScreenBrowserPolicy {
+            generation: 1,
+            agent_access: true,
+            blocked_browser_hosts: Vec::new(),
+            capture_redaction: None,
+        };
+        let config = DirectCdpConfig::for_host(None, None);
+        let port = DirectCdpTabPort::from_browser(browser, config, policy).await;
+        let request = json!({"op": "screenshot", "tabRef": {"threadId": "thr-r1", "tabId": "tab-ext-r1", "generation": 1}});
+        let shot = port
+            .dispatch_for_test(
+                "thr-r1",
+                "screenshot",
+                "req-shot",
+                request.as_object().unwrap(),
+                Instant::now() + Duration::from_secs(30),
+            )
+            .await;
+        let answered = shot["reason"].as_str().or(shot["kind"].as_str());
+        assert_eq!(answered, Some(answer), "{stalls} stalls: {shot}");
+        let calls = recorder.snapshot();
+        let count = |method: &str| calls.iter().filter(|(_, m, _)| m == method).count();
+        assert_eq!(count("Page.captureScreenshot"), tries, "{stalls} stalls");
+        // The page runs again whatever happened.
+        let scripts: Vec<&Value> = calls
+            .iter()
+            .filter(|(_, m, _)| m == "Emulation.setScriptExecutionDisabled")
+            .map(|(_, _, params)| &params["value"])
+            .collect();
+        assert_eq!(scripts, [&json!(true), &json!(false)], "{stalls} stalls");
+    }
 }

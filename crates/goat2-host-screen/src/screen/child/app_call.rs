@@ -1,6 +1,7 @@
 //! Single desktop app calls through the app engine.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 impl CellState<'_> {
     /// A desktop app method; batch members go to [`Self::on_app_batch`].
@@ -46,7 +47,7 @@ impl CellState<'_> {
                 .await;
         }
 
-        actions.lock().unwrap().note_app(method);
+        actions.locked().note_app(method);
         if method.is_effecting()
             && let Some(halted_id) = cell_halted_by
         {
@@ -84,10 +85,7 @@ impl CellState<'_> {
                     .unwrap_or_else(|| json!({}));
                 let target = frame.get("targetRef");
                 let argument_target = args.get("targetRef");
-                let binding = bindings
-                    .lock()
-                    .unwrap()
-                    .resolve(turn_id, target, argument_target);
+                let binding = bindings.locked().resolve(turn_id, target, argument_target);
                 let targetless = matches!(
                     method,
                     screen::app_port::AppMethod::ListApps
@@ -112,6 +110,15 @@ impl CellState<'_> {
                     args.remove("targetRef");
                     args.remove("debug");
                 }
+                let shot_source = binding.as_ref().map(shot_dedupe::app_source);
+                {
+                    let held = images.locked();
+                    bindings.locked().settle_skip_unchanged(
+                        shot_source.as_deref(),
+                        &mut args,
+                        &held,
+                    );
+                }
                 let needs_binding = matches!(method, screen::app_port::AppMethod::BindApp)
                     || (matches!(method, screen::app_port::AppMethod::LaunchApp)
                         && args["bind"] == true);
@@ -132,8 +139,7 @@ impl CellState<'_> {
                         .unwrap_or(thread)
                         .to_owned();
                     bindings
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .record_cursor_target(crate::cursor::ScreenTargetRef {
                             thread_id: thread_id.clone(),
                             id: target_id.to_owned(),
@@ -179,9 +185,9 @@ impl CellState<'_> {
                 // a read-only call (e.g. WaitFor) cancelled mid-await
                 // must never report possibleCommit.
                 if method.is_effecting() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 }
-                let fresh_read = fresh_window_read(method, &args);
+                let fresh_read = screen::app_port::fresh_window_read(method, &args);
                 let target_id = accepted
                     .as_ref()
                     .and_then(|r| r.get("id"))
@@ -193,17 +199,14 @@ impl CellState<'_> {
                     Err(error) => error.effect(),
                 };
                 if effect.may_have_landed() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 } else {
-                    landed.lock().unwrap().remove(&call_id);
+                    landed.locked().remove(&call_id);
                 }
                 match result {
                     Ok(mut reply) => {
                         windows_opened.collect(&reply.value);
-                        bindings
-                            .lock()
-                            .unwrap()
-                            .learn(accepted.as_ref(), &reply.value);
+                        bindings.locked().learn(accepted.as_ref(), &reply.value);
                         // Only record app display labels on successful
                         // bind/launch replies (GOAT 1 parity: never
                         // read window or element names from other app
@@ -233,10 +236,7 @@ impl CellState<'_> {
                             let target_name = reply_app_name.or(req_app_name.as_deref());
                             let target_bundle = reply_bundle_id.or(req_bundle_id.as_deref());
                             if target_name.is_some() {
-                                actions
-                                    .lock()
-                                    .unwrap()
-                                    .note_app_target(target_name, target_bundle);
+                                actions.locked().note_app_target(target_name, target_bundle);
                             }
                         }
                         if needs_binding {
@@ -247,10 +247,7 @@ impl CellState<'_> {
                                 Ok(binding) => {
                                     let id = crate::util::new_id("target");
                                     let reference = json!({"kind":"app","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
-                                    bindings
-                                        .lock()
-                                        .unwrap()
-                                        .mint(id, reference.clone(), binding);
+                                    bindings.locked().mint(id, reference.clone(), binding);
                                     if let Some(object) = reply.value.as_object_mut() {
                                         object.insert("targetRef".into(), reference);
                                     }
@@ -271,7 +268,9 @@ impl CellState<'_> {
                         if formatted.halts_cell {
                             *cell_halted_by = Some(call_id);
                             *halt_lift = target_id.clone().map(|target| (call_id, target));
-                        } else if fresh_read {
+                        } else if fresh_read
+                            && !screen::app_basis::answered_from_notifications(&reply.value)
+                        {
                             fresh_read_of = target_id.clone();
                         }
                         // Host backstop (owner ruling): a reply larger than
@@ -283,13 +282,14 @@ impl CellState<'_> {
                             let landed = reply.effect.may_have_landed();
                             json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                         } else if let Some(image) = reply.image.take() {
+                            let mut formatted = formatted;
                             // A screenshot travels beside the value (v1
                             // reply.image). It must name itself as the
                             // value's imageRef, be png/jpeg, be new in this
                             // cell and fit the cell's image budget; a refusal
                             // keeps the call's effect.
                             let landed = reply.effect.may_have_landed();
-                            let mut held = images.lock().unwrap();
+                            let mut held = images.locked();
                             let total: usize = held.iter().map(|i| i.bytes.len()).sum();
                             let named = reply.value.get("imageRef").and_then(Value::as_str)
                                 == Some(image.image_ref.as_str());
@@ -301,7 +301,16 @@ impl CellState<'_> {
                             {
                                 json!({"error":{"code":"image_too_large","message":"The screenshot exceeded the cell's image limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
                             } else {
+                                let image_ref = image.image_ref.clone();
                                 held.push(image);
+                                let dedupe = shot_dedupe::wants_dedupe(frame.get("args"));
+                                let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
+                                table.settle_shot(
+                                    &mut formatted.response["result"]["v"],
+                                    &mut held,
+                                    dedupe,
+                                );
+                                table.note_last_shot(shot_source, &image_ref, &held);
                                 formatted.response
                             }
                         } else {
@@ -310,7 +319,7 @@ impl CellState<'_> {
                     }
                     Err(error) => {
                         if error.code() == PERMISSION_PENDING {
-                            actions.lock().unwrap().permission_pending = true;
+                            actions.locked().permission_pending = true;
                         }
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);
@@ -343,18 +352,4 @@ impl CellState<'_> {
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
     }
-}
-
-/// A desktop read that walks the window again: a full, depth-limited or diff read. A page of an
-/// earlier read (`after`, `within`) shows nothing new, and a query read shows only its hits, so
-/// neither lifts a cell's halt.
-pub(super) fn fresh_window_read(method: screen::app_port::AppMethod, args: &Value) -> bool {
-    matches!(
-        method,
-        screen::app_port::AppMethod::GetAccessibilityTree
-            | screen::app_port::AppMethod::GetWindowState
-    ) && ["after", "within", "withinBase", "query"]
-        .iter()
-        .all(|key| args.get(*key).is_none())
-        && args.get("mode").and_then(Value::as_str) != Some("query")
 }

@@ -20,17 +20,19 @@ import { FastRepliesCacheCard } from "./bot/FastRepliesCacheCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
 import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
-import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "./bot/botSettingsModel.ts";
+import { orderBots, resolveBot } from "./bot/botSettingsModel.ts";
+import { useBotDrafts } from "./bot/useBotDrafts.ts";
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
 import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { parseSettingsChannel } from "./SettingsMode.tsx";
-import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton, subpageBackLabel } from "./SettingsPageShell.tsx";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 function BotModelSection({ bot, editable, online, remoteMachine = null }: { readonly bot: BotProfile; readonly editable: boolean; readonly online: boolean; readonly remoteMachine?: MachineRef | null }) {
   const tr = useWebT();
@@ -112,7 +114,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
         ) : scopeCtx?.visible ? (
           <SettingsScopeSentence compact />
         ) : (
-          <div role="status" data-bots-scope-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          <div role="status" data-bots-scope-unavailable="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
             {scope.message}
           </div>
         )}
@@ -130,7 +132,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
     return (
       <SettingsPageShell dataPage="bots-channels">
         <SettingsScopeSentence compact />
-        <div role="status" data-bots-remote-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+        <div role="status" data-bots-remote-unavailable="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.remoteUnavailable", { machine })}
         </div>
       </SettingsPageShell>
@@ -161,19 +163,7 @@ function BotsChannelsInner({
     : availableBots;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const [creating, setCreating] = useState(false);
-  const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
-
-  const updateDraft =
-    <K extends keyof BotDrafts>(id: string, key: K) =>
-    (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
-      setDrafts((all) => updateBotDraft(all, id, key, update));
-
-  const unsavedIds = new Set(
-    Object.keys(drafts).filter((id) => {
-      const b = bots[id];
-      return b !== undefined && hasUnsavedDrafts(b, drafts[id]);
-    }),
-  );
+  const { drafts, updateDraft, unsavedIds } = useBotDrafts(bots, remote?.machine.nodeId ?? null);
   const ordered = orderBots(bots);
   const flatBots: BotProfile[] = [
     ...(ordered.main ? [ordered.main] : []),
@@ -209,7 +199,7 @@ function BotsChannelsInner({
           dataAttr="bots-channels"
         />
         {online ? null : (
-          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          <div role="status" data-offline-banner="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
             {tr("settings.bot.offline")}
           </div>
         )}
@@ -264,7 +254,7 @@ function BotsChannelsInner({
             />
             <div>
               <Button onClick={() => onSelectBot(null)}>
-                {tr("settings.subpage.backTo", { page: tr("settings.section.botsChannels") })}
+                {subpageBackLabel(tr, tr("settings.section.botsChannels"))}
               </Button>
             </div>
           </section>
@@ -290,7 +280,7 @@ function BotsChannelsInner({
       <SettingsScopeSentence compact />
 
       {online ? null : (
-        <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+        <div role="status" data-offline-banner="" style={{ ...CARD_SURFACE, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.offline")}
         </div>
       )}

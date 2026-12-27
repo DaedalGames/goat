@@ -5,14 +5,14 @@ import {
   getQuestionAnswerPreview,
   getQuestionTextPreview,
   hasQuestionAnswer,
-} from "@goat2/client-runtime/work-log/user-input";
+} from "~/timeline/workLogUserInput.ts";
 import { type ToolActivityIcon } from "@goat2/contracts";
+import { liveThoughtLine } from "@goat2/client/work-log";
 import {
-  liveThoughtLine,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
-} from "@goat2/client-runtime/work-log/presentation";
-import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
+} from "@goat2/client/runtime/work-log/presentation";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client/work-log";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
@@ -68,8 +68,7 @@ import {
   WorkLogLineCountsLabel,
 } from "./TimelineWorkEntryRow";
 import {
-  THINKING_PREVIEW_PLUGINS,
-  THOUGHT_PREVIEW_PLUGINS,
+  thoughtPreviewPluginsFor,
   computeDeduplicatedWorkEntryIds,
   formatWorkLogDuration,
   sliceThoughtPreviewSource,
@@ -77,7 +76,10 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
-import type { WorkLogLineCounts } from "@goat2/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client/line-counts";
+import "../../i18n/groups/threadView.ts";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
+import { localizeDurationText } from "../../durationText.ts";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -85,13 +87,16 @@ export const WorkGroupSection = memo(function WorkGroupSection({
   groupedEntries,
   isExpandedToolGroup,
   displayLabel,
+  repeatCount,
 }: {
   anchorKey: string;
   disclosureAnchorKey?: string;
   groupedEntries: Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"];
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
+  repeatCount?: number | undefined;
 }) {
+  const t = useWebT();
   const { workspaceRoot, routeThreadKey, onToggleWorkEntry, onWorkEntryContentReady } =
     use(TimelineRowCtx);
   const decorations = use(ToolRowDecorationsContext);
@@ -118,14 +123,18 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 
   const deduplicatedIds = computeDeduplicatedWorkEntryIds(nonEmptyEntries, decorations);
 
+  const coalescedStandalone =
+    nonEmptyEntries.length === 1 && repeatCount !== undefined && repeatCount > 1;
+
   return (
-    <section aria-label="Activity">
+    <section aria-label={t("botHome.peekActivity")}>
       {nonEmptyEntries.map((workEntry) => (
         <SimpleWorkEntryRow
-          key={workEntry.id}
+          key={coalescedStandalone ? anchorKey : workEntry.id}
           workEntry={workEntry}
           workspaceRoot={workspaceRoot}
           displayLabel={displayLabel}
+          repeatCount={coalescedStandalone ? repeatCount : undefined}
           deduplicatedGlyph={deduplicatedIds.has(workEntry.id)}
           onToggleEntry={(collapsed) =>
             onToggleWorkEntry(disclosureAnchorKey, collapsed, workEntry.id)
@@ -139,9 +148,10 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 
 function WorkingTimer({ createdAt }: { createdAt: string }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const locale = useWebLocale();
   return (
     <span
-      ref={tickTextContent(() => formatWorkingTimerNow(createdAt, activeThreadEnvironmentId), true)}
+      ref={tickTextContent(() => localizeDurationText(formatWorkingTimerNow(createdAt, activeThreadEnvironmentId), locale), true)}
       className="tabular-nums"
     />
   );
@@ -205,6 +215,7 @@ function ExpandedWorkGroupEntries({
   groupedEntries: ReadonlyArray<TimelineWorkEntry>;
   workspaceRoot: string | undefined;
 }) {
+  const t = useWebT();
   const {
     workGroupViewState: viewState,
     onToggleWorkEntry,
@@ -354,7 +365,7 @@ function ExpandedWorkGroupEntries({
           onItemSizeChanged={updateExpandedContentHeight}
           tabIndex={0}
           role="region"
-          aria-label="Tool calls"
+          aria-label={t("threadView.toolCalls")}
           data-tool-group-scroll
           style={{ maxHeight: `calc(min(18rem, 50dvh) + ${expandedContentHeight}px)` }}
           className={cn(
@@ -420,11 +431,12 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
 }
 
 function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const terminalId = snapshot.setupScript?.terminalId ?? null;
   const openTerminal = ctx.onOpenWorktreeSetupTerminal;
   const onOpenTerminal = openTerminal && terminalId ? () => openTerminal(terminalId) : null;
-  const scriptName = snapshot.setupScript?.name ?? "Setup script";
+  const scriptName = snapshot.setupScript?.name ?? t("threadView.setupScript");
   return (
     <Popover>
       <PopoverTrigger
@@ -433,12 +445,12 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
             variant="ghost-muted"
             size="micro"
             className="ml-auto min-w-0 shrink-0"
-            aria-label={`Background setup is still running: ${scriptName}. Show setup progress.`}
+            aria-label={t("threadView.backgroundSetupRunning", { name: scriptName })}
           />
         }
       >
         <Spinner className="size-3 shrink-0" />
-        <span className="truncate">Background setup</span>
+        <span className="truncate">{t("threadView.backgroundSetup")}</span>
       </PopoverTrigger>
       <PopoverPopup side="bottom" align="end" width="lg" padding="compact">
         <WorktreeSetupCard
@@ -468,6 +480,7 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
 }
 
 export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const { isCompacting, isPreparingWorktree, providerStartingLabel, liveAnswerPreview } =
     use(TimelineRowActivityCtx);
@@ -478,7 +491,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       </div>
     );
   }
-  const rawLabel = providerStartingLabel ?? row.label ?? liveAnswerPreview ?? "Thinking";
+  const rawLabel = providerStartingLabel ?? row.label ?? liveAnswerPreview ?? t("botHome.liveThinking");
   const activity = (
     <LiveActivityRow
       label={rawLabel}
@@ -570,6 +583,7 @@ function LiveActivityContent({
   active?: boolean;
   highlighted?: boolean;
 }) {
+  const t = useWebT();
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
 
@@ -588,7 +602,7 @@ function LiveActivityContent({
               active && !failed && "work-log-active-glyph",
             )}
             role={announceFailure ? "img" : undefined}
-            aria-label={announceFailure ? "Tool call failed" : undefined}
+            aria-label={announceFailure ? t("threadView.toolCallFailed") : undefined}
           >
             <ToolActivityIconView
               icon={toolIcon}
@@ -623,14 +637,16 @@ export function LiveWorkEntryTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
+  const t = useWebT();
   const locale = useWebLocale();
   const ctx = use(TimelineRowCtx);
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
   const questionHeading = row.entry.questionAnswer
     ? getQuestionTextPreview(row.entry.questionAnswer)
     : "";
-  const label = questionHeading || liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, locale);
-  const threadLabel = threadReadLabel(label, threadTarget);
+  const sharedLabel = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, locale);
+  const label = questionHeading || localizeWorkLabel(sharedLabel, locale);
+  const threadLabel = questionHeading ? null : threadReadLabel(sharedLabel, threadTarget, locale);
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine =
@@ -649,7 +665,7 @@ export function LiveWorkEntryTimelineRow({
       )}
       aria-label={
         failed
-          ? `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}, tool call failed`
+          ? t("threadView.toolCallFailedAfter", { label: `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}` })
           : undefined
       }
       aria-expanded={row.expanded}
@@ -683,7 +699,7 @@ export function LiveWorkEntryTimelineRow({
                 text={thoughtLine}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extraRemarkPlugins={THOUGHT_PREVIEW_PLUGINS}
+                extraRemarkPlugins={thoughtPreviewPluginsFor(t("ux.runtime.summary.thought.one"))}
               />
             </span>
           }
@@ -694,9 +710,9 @@ export function LiveWorkEntryTimelineRow({
         label={
           thoughtIsStatus ? (
             row.active ? (
-              "Thinking"
+              t("botHome.liveThinking")
             ) : (
-              "Thought"
+              t("ux.runtime.summary.thought.one")
             )
           ) : row.entry.questionAnswer && hasQuestionAnswer(row.entry.questionAnswer) ? (
             <span className="flex min-w-0 gap-1.5">
@@ -711,7 +727,7 @@ export function LiveWorkEntryTimelineRow({
               text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
               cwd={ctx.markdownCwd}
               parseRawHtml={false}
-              extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
+              extraRemarkPlugins={row.active ? thoughtPreviewPluginsFor(t("botHome.liveThinking")) : thoughtPreviewPluginsFor(t("ux.runtime.summary.thought.one"))}
             />
           ) : threadLabel ? (
             <ThreadReadLabel
@@ -738,9 +754,10 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const locale = useWebLocale();
   return (
     <WorkGroupHeader
-      label={row.summary}
+      label={localizeWorkLabel(row.summary, locale)}
       iconName={row.summaryToolIcon ?? row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
       toolIcon={row.toolIcon}
       failed={row.hasFailure}
@@ -767,15 +784,17 @@ function WorkGroupHeader(props: {
   timestampFormat: TimestampFormat;
   onToggle: () => void;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const shimmerGranted = useWebWorkShimmerTurn(Boolean(props.active && !props.failed), 0);
-  const durationLabel = formatWorkLogDuration(props.durationMs);
+  const durationLabel = formatWorkLogDuration(props.durationMs, locale);
   const accessibleLabel = props.lineCounts
     ? `${props.label}, ${lineCountsAccessibleText(props.lineCounts)}`
     : props.label;
   return (
     <WorkLogButton
       ref={shimmerGranted ? observeVisibleAnimation : undefined}
-      aria-label={props.failed ? `${accessibleLabel}, tool call failed` : accessibleLabel}
+      aria-label={props.failed ? t("threadView.toolCallFailedAfter", { label: accessibleLabel }) : accessibleLabel}
       aria-expanded={props.expanded}
       onClick={props.onToggle}
       icon={

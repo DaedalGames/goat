@@ -11,8 +11,10 @@ public struct PullRequestWorkflowRunsTabView: View {
     public let headSha: String
     public let canWrite: Bool
     public let refreshNonce: Int
+    public let canDispatch: Bool
     public let client: any PullRequestExtendedOperationsProviding
 
+    @State private var showsDispatch = false
     @State private var result: PullRequestWorkflowRunsResult?
     @State private var jobsByRunID: [UInt64: [PullRequestWorkflowJobItem]] = [:]
     @State private var loadingJobsRunIDs: Set<UInt64> = []
@@ -29,10 +31,12 @@ public struct PullRequestWorkflowRunsTabView: View {
         headSha: String,
         canWrite: Bool,
         refreshNonce: Int = 0,
+        canDispatch: Bool = false,
         client: any PullRequestExtendedOperationsProviding
     ) {
         self.target = target
         self.headSha = headSha
+        self.canDispatch = canDispatch
         self.canWrite = canWrite
         self.refreshNonce = refreshNonce
         self.client = client
@@ -48,6 +52,23 @@ public struct PullRequestWorkflowRunsTabView: View {
                 Text(errorMessage)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
+            }
+
+            if canDispatch, !headSha.isEmpty, let workflows = result?.workflows, !workflows.isEmpty {
+                GoatSecondaryButton(
+                    ForgeText.runWorkflow.string(effectiveLocale), systemImage: "play", isFullWidth: true, isDisabled: isMutating
+                ) {
+                    showsDispatch = true
+                }
+                .sheet(isPresented: $showsDispatch) {
+                    PullRequestDispatchWorkflowSheet(workflows: workflows, locale: effectiveLocale) { form in
+                        try await client.runPullRequestForgeAction(target: target, action: .dispatchWorkflow(
+                            headSha: headSha, workflowID: form.workflow.id, inputs: form.payload
+                        ))
+                        await load()
+                    }
+                    .environment(\.goatPalette, palette)
+                }
             }
 
             if isLoading && result == nil {
@@ -127,7 +148,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                             .font(GoatTokens.Typography.rowTitle)
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                        Text(verbatim: "#\(run.runNumber) · \(run.event) · \(run.conclusion ?? run.status)")
+                        Text(verbatim: "#\(run.runNumber) · \(run.event) · \(PullRequestExtendedL10n.runState(run.conclusion ?? run.status, locale: effectiveLocale))")
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
@@ -166,7 +187,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(job.conclusion ?? job.status)
+                                Text(PullRequestExtendedL10n.runState(job.conclusion ?? job.status, locale: effectiveLocale))
                                     .font(GoatTokens.Typography.badge)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
@@ -239,7 +260,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             }
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -251,7 +272,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             let loaded = try await client.loadPullRequestWorkflowRuns(target: target, runID: runID, includeWorkflows: false)
             jobsByRunID[runID] = loaded.jobs
         } catch {
-            jobErrorsByRunID[runID] = error.localizedDescription
+            jobErrorsByRunID[runID] = PullRequestErrorText.message(error)
         }
     }
 
@@ -264,7 +285,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             try await client.cancelPullRequestWorkflowRun(target: target, headSha: headSha, runID: runID)
             await load()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -277,7 +298,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             try await client.rerunFailedPullRequestChecks(target: target, headSha: headSha)
             await load()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
@@ -448,7 +469,7 @@ public struct PullRequestDeploymentsTabView: View {
                 Text(environment.name)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(verbatim: "Run #\(runId)")
+                Text(GoatL10n.sourceText("Run #\(runId)", locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
@@ -561,7 +582,7 @@ public struct PullRequestDeploymentsTabView: View {
             if let caps = await capsTask, gen == loadGeneration { extendedCaps = caps }
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -582,7 +603,7 @@ public struct PullRequestDeploymentsTabView: View {
             pendingReviewSelection = nil
             await load()
         } catch {
-            reviewErrorMessage = error.localizedDescription
+            reviewErrorMessage = PullRequestErrorText.message(error)
         }
     }
 }

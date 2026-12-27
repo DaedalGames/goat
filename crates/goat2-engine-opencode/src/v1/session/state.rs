@@ -10,11 +10,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use goat2_contracts::InputId;
+use goat2_contracts::{InputId, TurnItemStatus};
 use goat2_engine_api::{Instructions, TurnOutcome};
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::step_end::StepEnd;
 use crate::seam::Settings;
 
 /// A string-keyed map that iterates in insertion order (the JS `Map` the TS used; replacing a
@@ -129,6 +130,14 @@ pub(super) fn first_emit(emitted: &Emitted, id: &str) -> bool {
         .insert(id.to_owned())
 }
 
+/// Whether an item with `id` already completed.
+pub(super) fn is_emitted(emitted: &Emitted, id: &str) -> bool {
+    emitted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(id)
+}
+
 /// `session.ts:23` `Background`: native work GOAT did not start (a prompt from another client, a
 /// detached child's wake), held until a turn or continuation takes it.
 #[derive(Debug, Clone)]
@@ -159,6 +168,8 @@ pub(super) struct Turn {
     pub steers: Ordered<SteerReceipt>,
     pub prompt_ids: HashSet<String>,
     pub usage_owners: HashMap<String, bool>,
+    /// How the steps of this turn ended, by part id.
+    pub step_ends: HashMap<String, StepEnd>,
     pub usage_pending: HashMap<String, HashMap<String, OrderedUsage>>,
     pub usage_part_ids: HashSet<String>,
     pub usage_order: u64,
@@ -205,6 +216,7 @@ impl Turn {
             steers: Ordered::default(),
             prompt_ids: HashSet::from([prompt_id.clone()]),
             usage_owners: HashMap::new(),
+            step_ends: HashMap::new(),
             usage_pending: HashMap::new(),
             usage_part_ids: HashSet::new(),
             usage_order: 0,
@@ -283,6 +295,8 @@ pub(super) struct Shared {
     pub requests: Ordered<Pending>,
     pub child_sessions: HashSet<String>,
     pub child_policies: HashSet<String>,
+    pub tasks: HashMap<String, Task>,
+    /// By the id of the `task` part: one child can run for more than one call.
     pub detached_children: Ordered<Detached>,
     pub owned_messages: HashSet<String>,
     pub background: Option<Background>,
@@ -304,6 +318,7 @@ impl Shared {
             requests: Ordered::default(),
             child_sessions: HashSet::new(),
             child_policies: HashSet::new(),
+            tasks: HashMap::new(),
             detached_children: Ordered::default(),
             owned_messages: HashSet::new(),
             background: None,
@@ -319,6 +334,25 @@ impl Shared {
     pub(super) fn next(&mut self) -> u64 {
         self.serial += 1;
         self.serial
+    }
+
+    /// The detached `task` parts whose child is session `child`.
+    pub(super) fn detached_parts(&self, child: &str) -> Vec<String> {
+        let mut parts = self.detached_children.keys();
+        parts.retain(|part| self.task_child(part) == Some(child));
+        parts
+    }
+
+    /// The child session of a `task` part of this session.
+    pub(super) fn task_child(&self, part_id: &str) -> Option<&str> {
+        self.tasks.get(part_id)?.child.as_deref()
+    }
+
+    /// The `task` calls that still run in session `child`.
+    pub(super) fn running_tasks(&mut self, child: &str) -> impl Iterator<Item = &mut Task> {
+        self.tasks
+            .values_mut()
+            .filter(move |task| !task.ended && task.child.as_deref() == Some(child))
     }
 }
 
@@ -420,4 +454,17 @@ pub(super) fn task_child(part: &Value) -> Option<&str> {
 pub(super) fn is_task_tool(part: &Value) -> bool {
     text(part, "type") == Some("tool")
         && text(part, "tool").is_some_and(|tool| tool.to_lowercase() == "task")
+}
+
+/// What the session knows of one `task` part, by part id: the id every report of its subagent
+/// carries, since the child session is named only once the part runs.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Task {
+    pub child: Option<String>,
+    /// Its last report went out. OpenCode may write the part again (it marks old outputs
+    /// compacted), which must not start the subagent over.
+    pub ended: bool,
+    /// How its child ended while the call still ran. The call can turn out to have moved to the
+    /// background after that, and then no other end follows.
+    pub child_end: Option<TurnItemStatus>,
 }

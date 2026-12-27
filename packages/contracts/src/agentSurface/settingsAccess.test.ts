@@ -33,12 +33,20 @@ describe("settings access", () => {
     expect(SETTINGS_ACCESS.defaultExecutionMachine.access).toBe("person");
   });
 
+  it("keeps where browser captures are redacted with a person", () => {
+    expect(SETTINGS_ACCESS.browserCaptureRedaction).toEqual({
+      access: "person",
+      reason: "It decides where browser capture redaction runs; a person chooses in Settings.",
+    });
+  });
+
   it("classifies every server setting exactly once", () => {
     expect([...keys].sort()).toEqual(
       [
         ...Object.keys(ServerSettingsPatch.fields),
         "memoryOwnerSourceReadPolicy",
         "memoryExternalSources",
+        "protectedPhoneApps",
         "defaultTheme",
         "defaultThemeSetAt",
         "defaultAppearance",
@@ -52,6 +60,7 @@ describe("settings access", () => {
       (key) =>
         key !== "memoryOwnerSourceReadPolicy" &&
         key !== "memoryExternalSources" &&
+        key !== "protectedPhoneApps" &&
         key !== "defaultTheme" &&
         key !== "defaultThemeSetAt" &&
         key !== "defaultAppearance" &&
@@ -123,6 +132,11 @@ describe("settings access", () => {
   it("keeps external memory folders person-only and out of every settings patch", () => {
     expect(SETTINGS_ACCESS.memoryExternalSources.access).toBe("person");
     expect(Object.keys(ServerSettingsPatch.fields)).not.toContain("memoryExternalSources");
+  });
+
+  it("keeps the protected phone apps person-only and out of every settings patch", () => {
+    expect(SETTINGS_ACCESS.protectedPhoneApps.access).toBe("person");
+    expect(Object.keys(ServerSettingsPatch.fields)).not.toContain("protectedPhoneApps");
   });
 
   it("classifies cross-surface notification settings (including hidePreviews) as person-only", () => {

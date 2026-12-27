@@ -7,14 +7,20 @@
 //! kills the child process group (`ChildProcess::drop`) and removes the temp directory.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
+use goat2_engine_api::{
+    EngineError, MAX_SCHEMA_RETRIES, ProviderTarget, TextGenerationRequest,
+    names_schema_enforcement_failure, retry_schema_failures_counting, schema_generation_message,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::session::{PiFactory, PiProfile, base_launch, spawn};
+use super::session::{
+    MODEL_SCOPE, PiFactory, PiProfile, base_launch, call_reason, capabilities, exit_when_idle,
+    model_scope_missing, spawn,
+};
 use super::{LAUNCH_FLAG_OPTIONS, LAUNCH_VALUE_OPTIONS, resolve_launch_args};
 use crate::jsonl::Inbound;
 
@@ -161,6 +167,11 @@ pub(crate) fn extract_json_object(raw: &str) -> &str {
 /// Port of v1 `piTurnErrorDetail` (`provider-pi/src/server/textGeneration.ts:31-36`):
 /// never echoes raw provider error text (can contain credentials), only a leading HTTP status.
 fn turn_error_detail(error_message: Option<&str>, name: &str) -> EngineError {
+    if error_message.is_some_and(names_schema_enforcement_failure) {
+        return EngineError::SchemaEnforcement {
+            message: schema_generation_message(name),
+        };
+    }
     let status = error_message.and_then(|msg| {
         let trimmed = msg.trim_start();
         let code = trimmed.get(..3)?;
@@ -224,16 +235,24 @@ pub(super) async fn generate(
     request: TextGenerationRequest,
 ) -> Result<Value, EngineError> {
     let name = factory.profile().name();
-    let timeout = request.timeout;
-    tokio::time::timeout(timeout, run(factory, target, request))
-        .await
-        .unwrap_or_else(|_| Err(EngineError::Transport(format!("{name} request timed out."))))
+    // Pi may also try again by itself: those failures use up the same limit.
+    let failures = AtomicU32::new(0);
+    retry_schema_failures_counting(request.timeout, &failures, |left| {
+        let run = run(factory, target, request.clone(), &failures);
+        async move {
+            tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
+                Err(EngineError::Transport(format!("{name} request timed out.")))
+            })
+        }
+    })
+    .await
 }
 
 async fn run(
     factory: &PiFactory,
     target: &ProviderTarget,
     request: TextGenerationRequest,
+    schema_failures: &AtomicU32,
 ) -> Result<Value, EngineError> {
     let profile = factory.profile();
     let name = profile.name();
@@ -255,7 +274,7 @@ async fn run(
         EngineError::StartFailed(format!("Failed to prepare temporary directory for {name}."))
     })?;
 
-    let mut launch = base_launch(binary, profile);
+    let mut launch = base_launch(binary);
     launch.cwd = Some(scratch.0.clone());
     launch.kill_grace = Duration::from_secs(1);
     if let Some(config) = &target.launch {
@@ -263,15 +282,7 @@ async fn run(
             .env_set
             .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
-        launch.env_set.retain(|(k, _)| {
-            k != "SENPI_RPC_HOST_IDLE_EXIT_MS" && k != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-        });
-        launch.env_set.extend([
-            ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-            ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-        ]);
-    }
+    exit_when_idle(&mut launch, profile);
     launch.env_set.retain(|(k, _)| {
         let key = k.to_string_lossy();
         !key.starts_with("GOAT_") && !key.starts_with("T3CODE_")
@@ -292,7 +303,7 @@ async fn run(
 
     super::probe::preflight(&mut launch, profile, target.launch.as_ref(), None).await?;
     let (mut process, client, mut inbound) = spawn(&launch)?;
-    let result = run_session(profile, &client, &mut inbound, &request).await;
+    let result = run_session(profile, &client, &mut inbound, &request, schema_failures).await;
     process.shutdown().await;
     drop(scratch);
     result
@@ -303,6 +314,7 @@ async fn run_session(
     client: &super::session::Client,
     inbound: &mut mpsc::UnboundedReceiver<Inbound>,
     request: &TextGenerationRequest,
+    schema_failures: &AtomicU32,
 ) -> Result<Value, EngineError> {
     let name = profile.name();
     let model = request.model.trim();
@@ -316,18 +328,25 @@ async fn run_session(
                 "{name} model must use provider/model format."
             )));
         };
-        client
-            .call(json!({
-                "type": "set_model",
-                "provider": provider,
-                "modelId": model_id,
-            }))
-            .await
-            .map_err(|_| {
-                EngineError::Transport(format!(
-                    "{name} rejected the selected model for text generation."
-                ))
-            })?;
+        let mut set_model = json!({
+            "type": "set_model",
+            "provider": provider,
+            "modelId": model_id,
+        });
+        if profile == PiProfile::Omo {
+            let known = capabilities(client)
+                .await
+                .map_err(|error| EngineError::Transport(call_reason(name, &error)))?;
+            if !known.contains(MODEL_SCOPE) {
+                return Err(model_scope_missing(name));
+            }
+            set_model["scope"] = json!("session");
+        }
+        client.call(set_model).await.map_err(|_| {
+            EngineError::Transport(format!(
+                "{name} rejected the selected model for text generation."
+            ))
+        })?;
     }
 
     if let Some(thinking) = request
@@ -337,9 +356,11 @@ async fn run_session(
         .filter(|level| THINKING_LEVELS.contains(level))
     {
         // Best-effort for thinking level: ignore unsupported on older Pi/OmO versions.
-        let _ = client
-            .call(json!({"type": "set_thinking_level", "level": thinking}))
-            .await;
+        let mut set_level = json!({"type": "set_thinking_level", "level": thinking});
+        if profile == PiProfile::Omo {
+            set_level["scope"] = json!("turn");
+        }
+        let _ = client.call(set_level).await;
     }
 
     client
@@ -360,10 +381,16 @@ async fn run_session(
                     && msg.get("role").and_then(Value::as_str) == Some("assistant")
                 {
                     if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
-                        turn_error = Some(turn_error_detail(
+                        let error = turn_error_detail(
                             msg.get("errorMessage").and_then(Value::as_str),
                             name,
-                        ));
+                        );
+                        if matches!(error, EngineError::SchemaEnforcement { .. })
+                            && schema_failures.fetch_add(1, Ordering::Relaxed) >= MAX_SCHEMA_RETRIES
+                        {
+                            return Err(error);
+                        }
+                        turn_error = Some(error);
                     } else {
                         turn_error = None;
                     }

@@ -186,7 +186,7 @@ extension RustRichMarkdownBridge {
             let trimmedInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
             kind = .codeBlock(
                 language: trimmedInfo.isEmpty ? language : trimmedInfo,
-                code: code,
+                code: InlineMarkScanner.restoringEscapes(code),
                 fenceClosed: !fenced || fenceClosed
             )
         case .blockQuote(alert: let alert):
@@ -204,10 +204,10 @@ extension RustRichMarkdownBridge {
         case .thematicBreak:
             kind = .thematicBreak
         case .mathBlock(tex: let tex, raw: _, closed: _):
-            kind = .mathBlock(tex: tex)
+            kind = .mathBlock(tex: InlineMarkScanner.restoringEscapes(tex))
         case .details(summary: let summary, summaryText: let summaryText, open: let open, closed: _):
             let mappedSummaryText = summaryText.map { mapFFIText($0) }
-            let resolvedSummary = mappedSummaryText?.text ?? summary ?? "Details"
+            let resolvedSummary = mappedSummaryText?.text ?? summary ?? GoatL10n.sourceText("Details")
             kind = .details(summary: resolvedSummary, summaryText: mappedSummaryText, open: open)
         }
         return RustRichMarkdownBlockNodeDTO(
@@ -403,10 +403,18 @@ extension RustRichMarkdownBridge {
             case "goat-thread", "t3-thread":
                 let tid = URL(string: trimmed)?.lastPathComponent ?? rest
                 return tid.isEmpty ? .blocked(isDangerous: false) : .thread(threadID: tid)
+            case "codex":
+                return CodexThreadLink.threadID(ofLink: trimmed).map { .thread(threadID: $0) } ?? .blocked(isDangerous: false)
+            case "thread", "goat2", "goat":
+                if let target = MarkdownAppLinkFallback.target(scheme: scheme, rest: rest, href: trimmed) { return target }
+                if case .file(let path, let line) = ThreadFeedLink.classify(trimmed) { return .file(path: path, line: line) }
+                return .blocked(isDangerous: false)
             case "goat-citation", "t3-citation":
                 return .citation(href: trimmed)
             case "goat-context", "t3-context":
                 return .context(href: trimmed)
+            case GoatArtifactLink.scheme:
+                return GoatArtifactLink(href) == nil ? .blocked(isDangerous: false) : .context(href: href)
             default:
                 if case .file(let path, let line) = ThreadFeedLink.classify(trimmed) {
                     return .file(path: path, line: line)
@@ -485,11 +493,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let snapshot = try session.reset(fullText: fullText)
                 revision = snapshot.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                return RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 return rebuildSessionAndProject(finishAfterReset: false, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -509,11 +513,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let delta = try session.appendDelta(base: revision, chunk: chunk)
                 revision = delta.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                return RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 return rebuildSessionAndProject(finishAfterReset: false, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -532,11 +532,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let delta = try session.finish(base: revision)
                 revision = delta.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                parsed = RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                parsed = try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 parsed = rebuildSessionAndProject(finishAfterReset: true, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -549,6 +545,18 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
     }
 
     #if canImport(GoatClientCore)
+    /// The session as shown. It has taken backslashes away that marks depend on, so a text with one is parsed whole.
+    private func projectSnapshot(preserveSoftBreaks: Bool) throws -> RustRichMarkdownParsedDocument {
+        guard !InlineMarkScanner.hasEscapes(buffer) else {
+            return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
+        }
+        let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
+        return RustRichMarkdownBridge.project(
+            document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
+            preserveSoftBreaks: preserveSoftBreaks
+        )
+    }
+
     private func rebuildSessionAndProject(
         finishAfterReset: Bool,
         preserveSoftBreaks: Bool
@@ -563,11 +571,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
                 let finished = try fresh.finish(base: revision)
                 revision = finished.revision
             }
-            let rich = try fresh.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-            return RustRichMarkdownBridge.project(
-                document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                preserveSoftBreaks: preserveSoftBreaks
-            )
+            return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
         } catch {
             return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
         }

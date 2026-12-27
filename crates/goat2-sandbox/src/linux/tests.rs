@@ -11,6 +11,22 @@ fn eval_seccomp_bpf_args(
     arg1_low: u32,
     arg1_high: u32,
 ) -> u32 {
+    let wide = |low: u32, high: u32| u64::from(high) << 32 | u64::from(low);
+    eval_seccomp_data(
+        program,
+        audit_arch,
+        nr,
+        [wide(arg0_low, arg0_high), wide(arg1_low, arg1_high), 0, 0],
+    )
+}
+
+/// The same with the first four syscall arguments.
+pub(super) fn eval_seccomp_data(
+    program: &[BpfInstruction],
+    audit_arch: u32,
+    nr: u32,
+    args: [u64; 4],
+) -> u32 {
     let mut acc: u32 = 0;
     let mut pc: usize = 0;
     let mut steps: usize = 0;
@@ -23,10 +39,10 @@ fn eval_seccomp_bpf_args(
                 acc = match ins.k {
                     0 => nr,
                     4 => audit_arch,
-                    16 => arg0_low,
-                    20 => arg0_high,
-                    24 => arg1_low,
-                    28 => arg1_high,
+                    offset @ 16..=44 if offset % 4 == 0 => {
+                        let arg = args[(offset as usize - 16) / 8];
+                        (if offset % 8 == 0 { arg } else { arg >> 32 }) as u32
+                    }
                     other => panic!("unexpected seccomp_data offset {other}"),
                 };
                 pc += 1;
@@ -388,17 +404,11 @@ fn seccomp_verifies_arch_x32_io_uring_and_denied_syscalls_on_both_arches() {
 #[test]
 fn landlock_read_write_clone_namespaces_and_network_fail_closed() {
     // Non-deny network modes fail closed on Linux.
-    for unsupported_net in [
-        NetworkPolicy::LoopbackOnly {
-            allow_local_ports: Vec::new(),
-        },
-        NetworkPolicy::Allowlist {
-            hosts: vec!["api.example.com".to_string()],
-            ports: vec![443],
-        },
-    ] {
+    {
         let policy = SandboxPolicy {
-            network: unsupported_net,
+            network: NetworkPolicy::LoopbackOnly {
+                allow_local_ports: Vec::new(),
+            },
             ..Default::default()
         };
         assert!(matches!(
@@ -510,5 +520,63 @@ fn landlock_read_write_clone_namespaces_and_network_fail_closed() {
             eval_seccomp_bpf(ins, arch.audit_arch(), nr, 0),
             SECCOMP_RET_ERRNO_EPERM
         );
+    }
+}
+
+#[test]
+fn a_private_network_allows_plain_tcp_clients_only() {
+    const CLOEXEC: u64 = 0o2_000_000;
+    let policy = SandboxPolicy {
+        network: NetworkPolicy::LoopbackOnly {
+            allow_local_ports: vec![3000],
+        },
+        ..Default::default()
+    };
+    for arch in [SeccompArch::X86_64, SeccompArch::Aarch64] {
+        let plan = build_linux_plan(&policy, arch).unwrap();
+        let socket = |family: u64, kind: u64, protocol: u64| {
+            let nr = syscalls::socket_syscall(arch);
+            let args = [family, kind, protocol, 0];
+            eval_seccomp_data(&plan.seccomp.instructions, arch.audit_arch(), nr, args)
+        };
+        for (family, kind, protocol) in [(2, 1, 0), (2, 1 | CLOEXEC, 6), (10, 1 | 0o4000, 0)] {
+            assert_eq!(socket(family, kind, protocol), SECCOMP_RET_ALLOW);
+        }
+        for (family, kind, protocol) in [
+            (1, 1, 0),   // a Unix socket
+            (2, 2, 0),   // UDP
+            (2, 3, 0),   // raw
+            (2, 1, 262), // Multipath TCP
+            (2, 1, 132), // SCTP
+            (16, 3, 0),  // netlink
+            (17, 3, 0),  // packet
+            (40, 1, 0),  // vsock, which leaves every network namespace
+            (43, 1, 0),  // SMC
+            (2 | 1 << 32, 1, 0),
+            (2, 1 | 1 << 32, 0),
+            (2, 1, 1 << 32),
+        ] {
+            let answer = socket(family, kind, protocol);
+            assert_eq!(
+                answer, SECCOMP_RET_ERRNO_EPERM,
+                "{family} {kind} {protocol}"
+            );
+        }
+        for denied in syscalls::inbound_syscalls(arch) {
+            assert!(plan.seccomp.denied_syscalls.contains(denied));
+        }
+    }
+}
+
+#[test]
+fn system_v_shared_memory_needs_a_namespace_of_its_own() {
+    for arch in [SeccompArch::X86_64, SeccompArch::Aarch64] {
+        let policy = SandboxPolicy::default();
+        let native = build_linux_plan(&policy, arch).unwrap().seccomp;
+        let container = compile_seccomp_plan(&policy, arch, None, SocketRule::Unrestricted, true);
+        for nr in syscalls::system_v_memory_syscalls(arch) {
+            assert!(native.denied_syscalls.contains(nr));
+            assert!(!container.denied_syscalls.contains(nr));
+        }
     }
 }

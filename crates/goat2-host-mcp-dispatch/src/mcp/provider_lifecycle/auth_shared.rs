@@ -108,6 +108,9 @@ pub(super) fn project_auth_state(
         if let Some(m) = machine {
             obj.insert("machine".to_owned(), json!(m));
         }
+        if let Some(failure) = super::check_wait::failure_value(state) {
+            obj.insert("failure".to_owned(), failure);
+        }
         if active && let Some(origin) = validated_origin {
             obj.insert("authorizationOrigin".to_owned(), json!(origin));
         }
@@ -227,9 +230,20 @@ pub(super) async fn run_aside_repl_stdin(
     stdin_script: &str,
 ) -> Result<(), SurfaceResult> {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let mut std_cmd = std::process::Command::new(aside_bin);
+    // It drives the person's own browser, so it cannot run behind the Vault fence.
+    let start = goat2_host_kit::fenced_start::unfenced(aside_bin).await;
+    let (program, first) = start.map_err(|error| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "vault_fence",
+            format!("Aside was not started while the Vault fence is on: {error}"),
+            false,
+        )
+    })?;
+    let mut std_cmd = std::process::Command::new(program);
     std_cmd.no_console_window();
     std_cmd
+        .args(first)
         .args(["repl", "--file", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

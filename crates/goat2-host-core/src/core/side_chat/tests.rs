@@ -43,6 +43,7 @@ fn input(text: &str) -> QueuedInput {
         mode: InputMode::Followup,
         attachments: Vec::new(),
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -144,18 +145,18 @@ fn create_parent(store: &LaneAStore, parent: &ThreadId) {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
 }
 
 fn answer(parent: &ThreadId, id: &str, text: &str) -> LogEvent {
-    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: RunId::new("run"),
-        item: assistant_item(parent, &ItemId::new(id), "turn", text),
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+        RunId::new("run"),
+        assistant_item(parent, &ItemId::new(id), "turn", text),
+        None,
+    )))
 }
 
 #[test]
@@ -253,6 +254,7 @@ fn parent_status_covers_idle_interrupted_and_pending_human_requests() {
     card.needs_you = Some(NeedsYou {
         kind: RequestKind::Approval,
         summary: "Approve this command".into(),
+        request_id: None,
     });
     assert_eq!(
         run_status(&card, &fold, None),

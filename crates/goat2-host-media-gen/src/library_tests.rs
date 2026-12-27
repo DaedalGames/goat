@@ -42,6 +42,10 @@ fn item(
         height: Some(8),
         duration_ms: None,
         has_audio: None,
+        resolution: None,
+        quality: None,
+        output_format: None,
+        transparent_background: None,
         mime_type: "image/png".into(),
         size_bytes: 1,
         sha256: "test".into(),
@@ -210,6 +214,7 @@ fn input_upload_sniffs_and_is_confined() {
         workspace_root: None,
         thread_blobs_dir: None,
         data_dir: Some(tmp.path().to_path_buf()),
+        fenced: None,
     };
     assert!(
         crate::inputs::read_image_input(&upload.path, &roots, MEDIA_GENERATED_IMAGE_MAX_BYTES)
@@ -257,6 +262,7 @@ fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library()
         workspace_root: None,
         thread_blobs_dir: Some(data_dir.join("threads/thr_1/blobs")),
         data_dir: Some(data_dir.clone()),
+        fenced: None,
     };
     assert!(read(&own, &thread), "a thread reads its own blobs");
     assert!(
@@ -275,7 +281,32 @@ fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library()
         workspace_root: None,
         thread_blobs_dir: None,
         data_dir: Some(data_dir.clone()),
+        fenced: None,
     };
     assert!(read(&own, &studio) && read(&other, &studio));
     assert!(read(&studio_blob, &studio) && read(Path::new(&upload.path), &studio));
+}
+
+#[test]
+fn thumbnail_rejects_oversized_dimension_image() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = MediaLibrary::new(tmp.path()).unwrap();
+    let wide_img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        16_385,
+        1,
+        image::Rgba([1, 2, 3, 255]),
+    ));
+    let mut wide_png = Cursor::new(Vec::new());
+    wide_img
+        .write_to(&mut wide_png, image::ImageFormat::Png)
+        .unwrap();
+    let mut entry = item(&lib, 99, MediaLibraryOrigin::Studio, MediaKind::Image);
+    let path = lib
+        .write_blob(&entry.id, "png", wide_png.get_ref())
+        .unwrap();
+    entry.input_path = path.to_string_lossy().into_owned();
+    assert!(
+        lib.thumbnail(&entry).is_err(),
+        "thumbnail must enforce image decode dimension limits"
+    );
 }

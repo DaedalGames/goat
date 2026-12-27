@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
+import si.goat.mobile.features.settings.notifications.PreviewNoticeHost
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -82,6 +84,8 @@ import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.phoneOrientation
 import si.goat.mobile.DemoLaunch
+import si.goat.mobile.features.demo.DemoModeHost
+import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.R
 
 class MainActivity : FragmentActivity() {
@@ -105,6 +109,9 @@ class MainActivity : FragmentActivity() {
     /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
     private val demoClients: DemoClientHolder by viewModels()
 
+    /** The sample world for someone without a computer. It is in memory only and never touches [activeCoreClient]. */
+    internal val demoMode: DemoModeSession by viewModels()
+
     private var legacyLocalePrefs: SharedPreferences? = null
     private val legacyLocaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == AndroidSettingsAppLocaleStore.KEY_LOCALE && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -123,6 +130,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        si.goat.mobile.features.secrets.SecretIntakeHosts.attach()
         VoiceAudioPermissionHost.setApplicationContext(applicationContext)
         voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
             requestRecordAudioPermission()
@@ -158,7 +166,11 @@ class MainActivity : FragmentActivity() {
             GoatCoreLog.i("Active core client: PreviewGoatCoreClient (penChannel=${demoClient.penChannel.wireName}, reason=demo_intent_extra)")
         }
         val client = activeCoreClient
-        val biometricAuthorizer = createInboxBiometricAuthorizer(AndroidBiometricApprovalAuthorizer(this))
+        val biometricAuthorizer = createInboxBiometricAuthorizer(
+            AndroidBiometricApprovalAuthorizer(this),
+            title = { getString(R.string.l10n_bio_approve_request) },
+            fallbackSubtitle = { getString(R.string.l10n_bio_approve_request_subtitle) },
+        )
         navigator = workspace.navigator(shell.navigation, client, demoClient != null)
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
@@ -177,7 +189,7 @@ class MainActivity : FragmentActivity() {
             SideEffect { applySystemBarAppearance(darkTheme) }
 
             val workspaceContent: @Composable () -> Unit = {
-                ComputerThemedApp(client, preferences, darkTheme) {
+                DemoModeHost(demoMode) { ComputerThemedApp(client, preferences, darkTheme) {
                     Box {
                         GoatWorkspaceApp(
                             coreClient = client,
@@ -189,12 +201,15 @@ class MainActivity : FragmentActivity() {
                             biometricAuthorizer = biometricAuthorizer,
                             navigation = shell.navigation,
                         )
-                        // Asks about a look an agent just applied, on whatever screen is open.
-                        AgentThemeReviewHost(client, Modifier.align(Alignment.TopCenter))
+                        Column(Modifier.align(Alignment.TopCenter)) {
+                            if (demoClient == null) PreviewNoticeHost(client, app.preferencesStore)
+                            // Asks about a look an agent just applied, on whatever screen is open.
+                            AgentThemeReviewHost(client)
+                        }
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
                         LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }
-                }
+                } }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             ProvideGoatHaptics {
@@ -329,6 +344,8 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A link or a share is about the real app. Only opening the app again keeps the demo.
+        if (intent.action != Intent.ACTION_MAIN || intent.data != null || intent.extras != null) demoMode.exit()
         deliverLink(intent)
     }
 
@@ -439,13 +456,16 @@ class MainActivity : FragmentActivity() {
             return Locale.forLanguageTag(storedCode).also(Locale::setDefault)
         }
 
+        /** [title] and [fallbackSubtitle] are read at each prompt, so the system dialog speaks the app's current language. */
         internal fun createInboxBiometricAuthorizer(
             delegate: si.goat.mobile.core.storage.BiometricApprovalAuthorizer,
+            title: () -> String,
+            fallbackSubtitle: () -> String,
         ): InboxBiometricAuthorizer = InboxBiometricAuthorizer { reason ->
             when (
                 val outcome = delegate.authorize(
-                    title = "Approve request",
-                    subtitle = reason.ifBlank { "Authenticate to approve this host request." },
+                    title = title(),
+                    subtitle = reason.ifBlank { fallbackSubtitle() },
                 )
             ) {
                 BiometricAuthorizationResult.Authorized -> InboxBiometricOutcome.Authorized

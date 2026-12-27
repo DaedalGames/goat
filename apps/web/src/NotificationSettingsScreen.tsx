@@ -1,4 +1,5 @@
 // Settings › Notifications screen: 4-way alert style, per-kind sound presets, thread alerts, and bot alerts.
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import {
   clientModeToDeliveryMode,
@@ -36,7 +37,9 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./c
 import { Switch } from "./components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { MutedAlertRows } from "./notifications/MutedAlertRows.tsx";
 import { SystemNotificationsRow } from "./SystemNotificationsRow.tsx";
+import { agentAlertScopeOf, isAgentAlertScope, withAgentAlertScope, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
 import type * as Api from "./surfaces.types.ts";
 
@@ -46,7 +49,7 @@ type BotAlerts = Props["botAlerts"];
 
 const MODE_LABEL_KEYS: Readonly<Record<NotificationDeliveryMode, WebTranslationKey>> = {
   off: "settings.notifications.mode.off",
-  notification: "settings.notifications.mode.notification",
+  notification: "common.notificationsModeNotification",
   sound: "settings.notifications.mode.sound",
   both: "settings.notifications.mode.both",
 };
@@ -78,6 +81,7 @@ export function NotificationSettingsScreen(props: Props) {
             <SoundPresetRow kind="needs-input" />
             <AllowNotificationsRow />
             <TestNotificationRow />
+            <MutedAlertRows />
             <SettingsRow
               id="thread-alerts"
               title={t("settings.notifications.threadAlertsTitle")}
@@ -131,7 +135,7 @@ function AlertStyleRow() {
   const t = useWebT();
   const clientMode = useClientSettings((settings) => settings.notificationMode);
   const mode = clientModeToDeliveryMode(clientMode);
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [permissionMessage, setPermissionMessage] = useState<WebTranslationKey | null>(null);
   const [requesting, setRequesting] = useState(false);
 
   const modeChoices: ReadonlyArray<{ readonly value: NotificationDeliveryMode; readonly label: string }> =
@@ -150,7 +154,7 @@ function AlertStyleRow() {
     }
     if (hasDesktopNotifications(nextClientMode)) {
       if (typeof Notification === "undefined" || !window.isSecureContext) {
-        setPermissionMessage(t("settings.notifications.permissionNeedsHttps"));
+        setPermissionMessage("settings.notifications.permissionNeedsHttps");
         return;
       }
       setRequesting(true);
@@ -159,12 +163,12 @@ function AlertStyleRow() {
         permission = await Notification.requestPermission();
       } catch {
         setRequesting(false);
-        setPermissionMessage(t("settings.notifications.permissionUnavailable"));
+        setPermissionMessage("settings.notifications.permissionUnavailable");
         return;
       }
       setRequesting(false);
       if (permission !== "granted") {
-        setPermissionMessage(t("settings.notifications.permissionDenied"));
+        setPermissionMessage("settings.notifications.permissionDenied");
         return;
       }
     }
@@ -178,7 +182,7 @@ function AlertStyleRow() {
     <SettingsRow
       id="thread-notifications"
       title={t("settings.notifications.modeTitle")}
-      description={permissionMessage ?? t("settings.notifications.modeDescription")}
+      description={t(permissionMessage ?? "settings.notifications.modeDescription")}
       control={
         <Select
           value={mode}
@@ -321,7 +325,7 @@ function useNotificationPermission(): NotificationPermission | "unsupported" {
 
 function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsSaving }: Props) {
   const t = useWebT();
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [permissionMessage, setPermissionMessage] = useState<WebTranslationKey | null>(null);
   // With banners on, the Allow notifications row above already asks for the same permission.
   const mode = useClientSettings((settings) => settings.notificationMode);
   const bannersOn = hasDesktopNotifications(mode);
@@ -337,7 +341,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
     <SettingsRow
       title={t("settings.notifications.thisComputerTitle")}
       description={t("settings.notifications.thisComputerDescription")}
-      status={botAlertsStatus ?? permissionMessage}
+      status={botAlertsStatus ?? (permissionMessage && t(permissionMessage))}
       control={
         <div className="flex flex-wrap items-center justify-end gap-2">
           {botAlerts !== "off" && !bannersOn && permission !== "granted" && permission !== "unsupported" ? (
@@ -352,11 +356,11 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
                     }
                     setPermissionMessage(
                       next === "granted"
-                        ? t("settings.notifications.permissionGranted")
-                        : t("settings.notifications.permissionDenied"),
+                        ? "settings.notifications.permissionGranted"
+                        : "settings.notifications.permissionDenied",
                     );
                   },
-                  () => setPermissionMessage(t("settings.notifications.permissionUnavailable")),
+                  () => setPermissionMessage("settings.notifications.permissionUnavailable"),
                 );
               }}
             >
@@ -503,6 +507,14 @@ const TURN_COMPLETE_LABEL_KEYS: Readonly<Record<TurnCompleteNotificationMode, We
   always: "settings.notifications.turnComplete.always",
 };
 
+/** Whether phone alerts wait while the person uses this computer. A host before phoneDelivery follows the older member. */
+const phoneWaitsUntilAway = (s: HostNotificationSettings): boolean =>
+  s.phoneDelivery === undefined ? s.phoneOnlyWhenAway !== false : s.phoneDelivery === "when_away";
+
+/** Both members, so hosts and apps of either age read the same choice. */
+const withPhoneWaiting = (s: HostNotificationSettings, wait: boolean): HostNotificationSettings =>
+  ({ ...s, phoneDelivery: wait ? "when_away" : "always", phoneOnlyWhenAway: wait });
+
 const HELD_ESCALATION_PRESETS = [0, 15, 30, 60] as const;
 
 function isTurnCompleteMode(value: string | null): value is TurnCompleteNotificationMode {
@@ -541,10 +553,11 @@ function HostDeliverySection({
 }) {
   const t = useWebT();
   const quietHours = value.quietHours ?? DEFAULT_QUIET_HOURS;
+  const phoneWaits = phoneWaitsUntilAway(value);
   const agentChoices = [
-    { value: "all_agents", label: t("settings.notifications.agentsAll") },
-    { value: "owned_agents_only", label: t("settings.notifications.agentsOwned") },
-  ];
+    { value: "all", label: t("settings.notifications.agentsAll") },
+    { value: "owned_only", label: t("settings.notifications.agentsOwned") },
+  ] satisfies ReadonlyArray<{ readonly value: AgentAlertScope; readonly label: string }>;
   const turnCompleteChoices = TURN_COMPLETE_MODES.map((mode) => ({
     value: mode,
     label: t(TURN_COMPLETE_LABEL_KEYS[mode]),
@@ -570,9 +583,9 @@ function HostDeliverySection({
         title={t("settings.notifications.agentsTitle")}
         description={t("settings.notifications.agentsDescription")}
         control={
-          <Select value={value.agentScope ?? "all_agents"} items={agentChoices} disabled={saving}
+          <Select value={agentAlertScopeOf(value)} items={agentChoices} disabled={saving}
             onValueChange={(next) => {
-              if (next === "all_agents" || next === "owned_agents_only") onChange({ ...value, agentScope: next });
+              if (isAgentAlertScope(next)) onChange(withAgentAlertScope(value, next));
             }}>
             <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={t("settings.notifications.agentsTitle")}><SelectValue /></SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -703,18 +716,51 @@ function HostDeliverySection({
       <SettingsRow
         id="phone-only-when-away"
         title={t("settings.notifications.phoneAwayTitle")}
-        description={t("settings.notifications.phoneAwayDescription")}
+        description={t(phoneWaits ? "settings.notifications.phoneAwayOnDescription" : "settings.notifications.phoneAwayDescription")}
         control={
           <Switch
-            checked={value.phoneOnlyWhenAway}
+            checked={phoneWaits}
             disabled={saving}
             aria-label={t("settings.notifications.phoneAwayTitle")}
-            onCheckedChange={(phoneOnlyWhenAway) => {
-              onChange({ ...value, phoneOnlyWhenAway });
-            }}
+            onCheckedChange={(wait) => onChange(withPhoneWaiting(value, wait))}
           />
         }
       />
+      {phoneWaits ? (
+        <SettingsRow
+          id="held-escalation-delay"
+          title={t("settings.notifications.heldEscalationTitle")}
+          description={t("settings.notifications.heldEscalationDescription")}
+          control={
+            <Select
+              value={String(currentDelay)}
+              items={delayChoices}
+              disabled={saving}
+              onValueChange={(next) => {
+                const parsed = Number(next);
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                  onChange({ ...value, heldEscalationSecs: parsed });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-44"
+                aria-label={t("settings.notifications.heldEscalationAria")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {delayChoices.map(({ value: choiceValue, label }) => (
+                  <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+      ) : null}
       <SettingsRow
         id="hide-notification-previews"
         title={t("settings.notifications.hidePreviewsTitle")}
@@ -728,39 +774,6 @@ function HostDeliverySection({
               onChange({ ...value, hidePreviews });
             }}
           />
-        }
-      />
-      <SettingsRow
-        id="held-escalation-delay"
-        title={t("settings.notifications.heldEscalationTitle")}
-        description={t("settings.notifications.heldEscalationDescription")}
-        control={
-          <Select
-            value={String(currentDelay)}
-            items={delayChoices}
-            disabled={saving}
-            onValueChange={(next) => {
-              const parsed = Number(next);
-              if (Number.isFinite(parsed) && parsed >= 0) {
-                onChange({ ...value, heldEscalationSecs: parsed });
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full sm:w-44"
-              aria-label={t("settings.notifications.heldEscalationAria")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {delayChoices.map(({ value: choiceValue, label }) => (
-                <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
         }
       />
     </SettingsSection>

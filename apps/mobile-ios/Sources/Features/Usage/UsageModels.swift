@@ -208,11 +208,11 @@ public enum UsageLimitStatus: String, Sendable, Equatable {
 
     public var label: String {
         switch self {
-        case .ready: return "Ready"
-        case .blocked: return "Blocked"
-        case .unknown: return "No reading"
-        case .paused: return "Paused"
-        case .reauth: return "Sign in again"
+        case .ready: return GoatL10n.sourceText("Ready")
+        case .blocked: return GoatL10n.sourceText("Blocked")
+        case .unknown: return GoatL10n.sourceText("No reading")
+        case .paused: return GoatL10n.sourceText("Paused")
+        case .reauth: return GoatL10n.sourceText("Sign in again")
         }
     }
 }
@@ -220,23 +220,37 @@ public enum UsageLimitStatus: String, Sendable, Equatable {
 public struct UsageResetCreditOption: Identifiable, Sendable, Equatable {
     public var id: String { creditID }
     public var creditID: String
-    public var label: String
+    public var label: String { didSet { usesDefaultLabel = false } }
     public var availableCount: Int
     public var expiresAt: Date?
-    public var confirmDescription: String
+    public var confirmDescription: String { didSet { usesDefaultDescription = false } }
+    var usesDefaultLabel = false
+    private var usesDefaultDescription = false
+
+    func displayLabel(locale: Locale) -> String {
+        usesDefaultLabel ? GoatL10n.sourceText("Reset window", locale: locale) : label
+    }
+
+    func displayDescription(locale: Locale) -> String {
+        usesDefaultDescription
+            ? GoatL10n.sourceText("Redeeming a reset credit clears your current rate-limit window.", locale: locale)
+            : confirmDescription
+    }
 
     public init(
         creditID: String,
         label: String,
         availableCount: Int,
         expiresAt: Date? = nil,
-        confirmDescription: String = "Redeeming a reset credit clears your current rate-limit window."
+        confirmDescription: String? = nil
     ) {
         self.creditID = creditID
         self.label = label
         self.availableCount = availableCount
         self.expiresAt = expiresAt
+        self.usesDefaultDescription = confirmDescription == nil
         self.confirmDescription = confirmDescription
+            ?? GoatL10n.sourceText("Redeeming a reset credit clears your current rate-limit window.")
     }
 }
 
@@ -520,19 +534,19 @@ public enum UsageTokensPhase: Sendable, Equatable {
 public func usageEnvironmentSubtitle(_ environment: UsageEnvironmentRecord, refreshing: Bool = false) -> String {
     switch environment.contractMismatch {
     case .serverBehind:
-        return "\(environment.label) runs an older server version and is excluded from totals."
+        return GoatL10n.sourceText("\(environment.label) runs an older server version and is excluded from totals.")
     case .clientBehind:
-        return "This client is older than the server on \(environment.label); its usage is excluded from totals."
+        return GoatL10n.sourceText("This client is older than the server on \(environment.label); its usage is excluded from totals.")
     case nil: break
     }
     if let error = environment.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
-        return environment.hasSavedTotals ? "\(error) Showing saved totals." : error
+        return environment.hasSavedTotals ? GoatL10n.sourceText("\(error) Showing saved totals.") : error
     }
     if !environment.connected {
-        return environment.hasSavedTotals ? "Disconnected · showing saved usage" : "Waiting for connection…"
+        return environment.hasSavedTotals ? GoatL10n.sourceText("Disconnected · showing saved usage") : GoatL10n.sourceText("Waiting for connection…")
     }
     if refreshing {
-        return environment.hasSavedTotals ? "Updating usage…" : "Loading usage…"
+        return environment.hasSavedTotals ? GoatL10n.sourceText("Updating usage…") : GoatL10n.sourceText("Loading usage…")
     }
-    return "Usage up to date"
+    return GoatL10n.sourceText("Usage up to date")
 }

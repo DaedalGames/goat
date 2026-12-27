@@ -52,6 +52,43 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "limit",
             "cursor",
         ],
+        Some("artifact_query") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "view",
+            "query",
+            "in",
+            "kind",
+            "purpose",
+            "projectId",
+            "threadId",
+            "sourceKind",
+            "sort",
+            "limit",
+            "cursor",
+        ],
+        Some("artifact_facets") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "view",
+            "query",
+            "in",
+            "kind",
+            "purpose",
+            "projectId",
+            "threadId",
+            "sourceKind",
+        ],
+        Some("artifact_previews") => &["type", "reqId", "clientRequestId", "versionIds"],
+        Some("artifact_set_archived") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "archived"]
+        }
+        Some("artifact_set_purpose") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "purpose"]
+        }
+        Some("artifact_mark_opened") => &["type", "reqId", "clientRequestId", "artifactId"],
         Some("artifact_get") => &["type", "reqId", "clientRequestId", "artifactId"],
         Some("artifact_read_text") => {
             &["type", "reqId", "clientRequestId", "artifactId", "version"]
@@ -131,9 +168,16 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
             "contextRecords",
             "modelOverride",
+            "quotedMessage",
             "expectedPoolOwner",
         ],
-        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("stop_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+        ],
         Some("merge_back") => &[
             "type",
             "reqId",
@@ -167,6 +211,24 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "runSetupScript",
             "continuationPrompt",
         ],
+        Some("delete_finished_threads") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "cursor",
+            "threads",
+            "includeUnsaved",
+        ],
+        Some("offload_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "sourceNodeId",
+            "targetNodeId",
+            "abandon",
+        ],
         Some("remove_worktree") => &[
             "type",
             "reqId",
@@ -176,7 +238,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "deleteBranch",
             "deleteUnsavedBranch",
         ],
-        Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        Some("mark_read") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "seq",
+            "attended",
+        ],
+        Some("mark_read_many") => &["type", "reqId", "clientRequestId", "entries", "attended"],
         // ui_thread_control.worktree_scripts/1: the refusal's run and the digest the person saw;
         // the owner's actor checks both against its own refusal and the file on disk.
         Some("approve_worktree_script") => &[
@@ -288,7 +358,11 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "clientRequestId",
             "threadId",
             "parentThreadId",
+            "detach",
         ],
+        Some("set_thread_project") => {
+            &["type", "reqId", "clientRequestId", "threadId", "projectId"]
+        }
         Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
         Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("get_turn_item") => &[
@@ -319,6 +393,27 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "threadId",
             "requestId",
             "answer",
+        ],
+        // ui_thread_control.secret_envelopes/1.
+        Some("open_secret_intake") => {
+            &["type", "reqId", "clientRequestId", "threadId", "requestId"]
+        }
+        Some("answer_secret_envelope") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "envelope",
+        ],
+        // remote_vault/1: never `machine` (no second hop).
+        Some("remote_vault") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "action",
         ],
         // ui_thread_control.side_chat_fork/1: a person's side chat of, or fork of, one of this
         // host's threads. No `parent` (an agent's child fork), no `capabilities` (bot session
@@ -364,6 +459,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "contextRecords",
             "restoreCheckpointTurn",
             "expectedPlanHash",
+            "editedInputId",
         ],
         Some("switch_branch") => &[
             "type",

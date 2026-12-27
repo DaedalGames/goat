@@ -6,6 +6,7 @@ export { syncCliShimsAtStartup } from "./cliShim.ts";
 export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 export { installDesktopTray } from "./tray/DesktopTray.ts";
 export { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
+export { withAutoStage } from "./cua/autoStage.ts";
 export { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
 export {
   createExternalLauncher,
@@ -27,12 +28,19 @@ export {
 export { packagedGuideAvailable } from "./permissions/guideController.ts";
 export { closePermissionGuideIpc, openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
 export { handleDesktopLoginItemGet, handleDesktopLoginItemSet } from "./settings/loginItemIpc.ts";
+export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
+export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
+export { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
+export { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
 export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 export { createBrowserSessionManager } from "./preview/BrowserSession.ts";
+export { installAppWindowPermissions } from "./security/appWindowPermissionsPolicy.ts";
+export { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app/oauthCallbackGate.ts";
+export { isVerifiedOAuthStartUrl } from "./app/oauthStartUrl.ts";
 export { createDocViewerIsolation, installDocViewerIpc } from "./security/docViewerIsolation.ts";
 export {
   AGENT_DOWNLOADS_DIR_NAME,
@@ -44,6 +52,9 @@ export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
 export { createPreviewManager } from "./preview/Manager.ts";
 export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";
 export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
+export { createUpdateQuitLimit } from "./updates/updateQuitLimit.ts";
+export { openWindowDate, readUpdateWindow } from "./updates/updateWindow.ts";
+export { createUpdateFetch } from "./updates/updateFetch.ts";
 export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 export {
@@ -61,8 +72,10 @@ export { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.t
 // P15: thread popout windows open only on a renderer's request.
 export { attachMainWindowNavigation, isAllowedDesktopSubframeUrl } from "./window/subframeNavigationPolicy.ts";
 export { installThreadPopouts } from "./window/threadPopouts.ts";
-export { parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
+export { parsePopoutDock, parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
 export { createStageModeTilingController, parseStageModeTilingRequest } from "./window/stageModeTiling.ts";
+export { createAgentTabHost } from "./window/agentTabHost.ts";
+export { isRetryableDevelopmentRendererLoadFailure } from "./window/rendererLoadPolicy.ts";
 export {
   buildEarlyDesktopSubsystems,
   buildLateDesktopSubsystems,

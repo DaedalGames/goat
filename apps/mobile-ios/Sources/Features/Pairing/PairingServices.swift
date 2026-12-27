@@ -10,7 +10,8 @@ public enum ConnectHubIntent: String, Sendable, Equatable {
     public static func resolve(requested: ConnectHubIntent?, routeFor: String?, savedEnvironmentCount: Int) -> ConnectHubIntent {
         if routeFor != nil { return .addRoute }
         if let requested, requested != .addRoute { return requested }
-        return savedEnvironmentCount == 0 ? .hub : .changeHub
+        // Replacing the current computer has to be asked for. Nothing else may remove it.
+        return savedEnvironmentCount == 0 ? .hub : .addServer
     }
 }
 
@@ -92,10 +93,18 @@ public struct PenPairedMachine: Identifiable, Sendable, Equatable {
     public let environmentId: String?
     public let relayCount: Int
     public let refused: Bool
+    /// The machine's Pen keys as this phone saved them. `nodeId` names the row and may be the environment id.
+    public let penNodeID: String?
+    public let noisePubB64: String?
 
     public var id: String { nodeId }
 
-    public init(nodeId: String, label: String?, environmentId: String?, relayCount: Int, refused: Bool = false) {
+    public init(
+        nodeId: String, label: String?, environmentId: String?, relayCount: Int, refused: Bool = false,
+        penNodeID: String? = nil, noisePubB64: String? = nil
+    ) {
+        self.penNodeID = penNodeID
+        self.noisePubB64 = noisePubB64
         self.nodeId = nodeId
         self.label = label
         self.environmentId = environmentId
@@ -109,6 +118,7 @@ public struct PenPairedMachine: Identifiable, Sendable, Equatable {
 @MainActor
 public protocol PenPairingService: AnyObject {
     func pair(payload: String, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
+    func pair(payload: String, context: PenPairingContext, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
     func resume(nodeId: String, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView?
     func cancelActivePairing(discardPending: Bool) async
     func discardPending(nodeId: String?) async
@@ -119,6 +129,12 @@ public protocol PenPairingService: AnyObject {
     func recoverMachineIdentities() async throws
     /// The machine an invite names (first direct address, else node id). Throws for an invalid invite.
     func inspectInvite(payload: String) async throws -> String
+}
+
+public extension PenPairingService {
+    func pair(payload: String, context: PenPairingContext, onView: @escaping @MainActor (PenPairingView) -> Void) async throws -> PenPairingView? {
+        try await pair(payload: payload, onView: onView)
+    }
 }
 
 /// The workspace calls Add Environment needs (machines, removal).
@@ -198,6 +214,10 @@ public struct PairingServices {
     public var isNetworkOffline: @MainActor () -> Bool
     /// Alert permission for the page's notification card. Nil where the system has none.
     public var notifications: (any LocalNotificationControlling)?
+    /// The node ID inside a Pen invite. Nothing is dialled to read it.
+    public var inviteNodeID: @MainActor (String) throws -> String
+    /// The Noise key inside the same invite.
+    var inviteNoisePub: @MainActor (String) -> String? = PairingRouteCheck.noisePub
 
     public init(
         pen: any PenPairingService,
@@ -206,7 +226,8 @@ public struct PairingServices {
         clipboard: any PairingClipboard,
         hubStore: any PairingHubStore,
         isNetworkOffline: @escaping @MainActor () -> Bool,
-        notifications: (any LocalNotificationControlling)? = nil
+        notifications: (any LocalNotificationControlling)? = nil,
+        inviteNodeID: @escaping @MainActor (String) throws -> String = PairingRouteCheck.nodeID
     ) {
         self.pen = pen
         self.approvalScan = approvalScan
@@ -215,6 +236,7 @@ public struct PairingServices {
         self.hubStore = hubStore
         self.isNetworkOffline = isNetworkOffline
         self.notifications = notifications
+        self.inviteNodeID = inviteNodeID
     }
 
     /// Shipping defaults: the system camera, clipboard and network path; Pen pairing and the hub store fail closed

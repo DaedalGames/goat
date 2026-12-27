@@ -12,7 +12,7 @@ import si.goat.mobile.features.settings.pages.section
 enum class SettingsRoute(val title: String) {
     ACCOUNT("Account"),
     ACCOUNT_DELETE("Delete account"),
-    HUB_DEVICES("Hub devices"),
+    HUB_DEVICES("Linked computers"),
     PAIRED_HOSTS("Machines"),
     NOTIFICATIONS("Notifications"),
     APPEARANCE("Appearance"),
@@ -36,7 +36,7 @@ enum class SettingsRoute(val title: String) {
     SOURCE_CONTROL("Source control"),
     AGENT_BEHAVIOR("Agent behavior"),
     MAINTENANCE("Maintenance"),
-    ABOUT("About GOAT 2"),
+    ABOUT("About GOAT2"),
     CLIENT_STORAGE("Storage on this device"),
     OPEN_SOURCE_LICENSES("Open source licenses"),
     LEGAL("Legal"),
@@ -224,7 +224,7 @@ object SettingsHub {
         val overflowTabs = if (hubInputs.splitView) emptyList() else hubInputs.registeredTabs.drop(4)
         val connections = buildList {
             if (visibility.showGoat2AccountRow) add(link("SettingsAccount", "Account", SettingsRoute.ACCOUNT))
-            if (visibility.showHubDevicesRow) add(link("SettingsHubNodes", "Hub devices", SettingsRoute.HUB_DEVICES))
+            if (visibility.showHubDevicesRow) add(link("SettingsHubNodes", "Linked computers", SettingsRoute.HUB_DEVICES))
             add(
                 link(
                     "SettingsEnvironments",
@@ -239,7 +239,7 @@ object SettingsHub {
                 add(
                     SettingsHubRow(
                         id = "goat-connect",
-                        label = "GOAT Connect · Unavailable",
+                        label = "Remote connection unavailable",
                         route = null,
                         value = "Connect with Tailscale for now.",
                         externalUrl = "https://tailscale.com/kb/1017/install",
@@ -250,6 +250,7 @@ object SettingsHub {
         }
         val interfaceRows = buildList {
             add(link("SettingsAppearance", "Appearance", SettingsRoute.APPEARANCE))
+            add(link("SettingsKeyboard", "Keyboard", SettingsRoute.KEYBOARD))
             add(link("SettingsLanguage", "Language", SettingsRoute.LANGUAGE, value = hubInputs.languageValue))
             if (hubInputs.registeredTabs.size > 4) {
                 add(link("SettingsNavigation", "Navigation tabs", SettingsRoute.NAVIGATION_TABS))
@@ -304,7 +305,7 @@ object SettingsHub {
             add(
                 SettingsHubSectionRows(
                     SettingsHubSection.APP,
-                    listOf(link("SettingsAbout", "About GOAT 2", SettingsRoute.ABOUT)),
+                    listOf(link("SettingsAbout", "About GOAT2", SettingsRoute.ABOUT)),
                 ),
             )
         }
@@ -453,7 +454,7 @@ sealed interface SettingsConfirmation {
 
     /**
      * Removes a memory file with an undo, or with [permanent] for good (RN MemoryV2Screen.tsx:1582-1598): the computer
-     * then never brings the file back. [environmentId] names the computer that holds a permanently forgotten file.
+     * then never brings the file back. [environmentId] names the computer that holds the file.
      */
     data class ForgetMemory(
         val memoryId: String,
@@ -505,12 +506,12 @@ sealed interface SettingsConfirmation {
         val sleepProne: Boolean = false,
     ) : SettingsConfirmation {
         override val destructive: Boolean = false
-        override val title: String = "Set $targetLabel as Hub?"
-        override val confirmLabel: String = "Set as Hub"
+        override val title: String = "Set $targetLabel as main computer?"
+        override val confirmLabel: String = "Set as main computer"
         override val message: String = buildString {
-            append("Make $targetLabel your primary Hub? $currentHubLabel stays saved on this phone and will reconnect automatically when it returns.")
+            append("Make $targetLabel your main computer? $currentHubLabel stays saved on this phone and will reconnect automatically when it returns.")
             if (sleepProne) {
-                append("\n\nLaptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")
+                append("\n\nLaptops sleep when closed. The main computer works best when it is always on, like a Mac Studio, Mac mini, or Linux server.")
             }
         }
     }

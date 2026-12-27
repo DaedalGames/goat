@@ -98,6 +98,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         | "get_accessibility_tree"
         | "verify_state"
         | "screenshot"
+        | "find_text"
         | "list_tabs"
         | "observe"
         | "tab_status"
@@ -135,14 +136,24 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         | "app_fill_secret"
         | "app_fill_login" => "fill secret",
         "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
-        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" => "observe",
+        | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" | "phone_list_apps"
+        | "phone_assert" => "observe",
+        "phone_syslog" => "read log",
+        "phone_record" => "record",
+        "phone_dnd" | "phone_voiceover" => "change setting",
+        "phone_files" => "exchange files",
+        "phone_open_url" => "open link",
+        "phone_scroll_until_visible" => "scroll",
+        "phone_pinch" => "pinch",
+        "phone_rotate" => "rotate",
+        "phone_clipboard" => "clipboard",
         "phone_tap" => "tap",
         "phone_type" => "type",
         "phone_swipe" => "swipe",
         "phone_press" => "press",
         "phone_press_key" => "press key",
         "phone_open_app" => "open app",
-        "phone_fill_secret" => "fill secret",
+        "phone_fill_secret" | "phone_fill_login" => "fill secret",
         "phone_claim_control" => "claim control",
         "phone_release_control" => "release control",
         "phone_emergency_stop" => "stop",
@@ -235,6 +246,11 @@ pub fn sanitize_screen_run_meta(
         .map(serde_json::Number::from);
     let duration_ms = meta
         .duration_ms
+        .as_ref()
+        .and_then(|n| n.as_u64())
+        .map(serde_json::Number::from);
+    let waited_ms = meta
+        .waited_ms
         .as_ref()
         .and_then(|n| n.as_u64())
         .map(serde_json::Number::from);
@@ -357,6 +373,7 @@ pub fn sanitize_screen_run_meta(
         action,
         action_count,
         duration_ms,
+        waited_ms,
         steps,
         targets,
         error_code,
@@ -368,6 +385,7 @@ pub fn sanitize_screen_run_meta(
         && clean.action.is_none()
         && clean.action_count.is_none()
         && clean.duration_ms.is_none()
+        && clean.waited_ms.is_none()
         && clean.steps.is_none()
         && clean.targets.is_none()
         && clean.error_code.is_none()

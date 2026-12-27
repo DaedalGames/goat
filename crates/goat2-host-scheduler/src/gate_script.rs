@@ -35,6 +35,9 @@ use tokio::process::Command;
 /// Maximum captured stdout/stderr bytes per gate script invocation (16 KiB).
 pub const GATE_OUTPUT_MAX_BYTES: usize = 16 * 1024;
 
+/// Read past [GATE_OUTPUT_MAX_BYTES] before redaction; more when a longer secret is registered.
+const REDACTION_OVERLAP_BYTES: usize = 8 * 1024;
+
 /// Exact ASCII case-insensitive stdout markers treated as a 0-token no-op when exit status is 0.
 const GATE_NOOP_MARKERS: [&str; 7] = [
     "nothing_to_do",
@@ -137,19 +140,35 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
         .unwrap_or(DEFAULT_GATE_TIMEOUT_MS)
         .clamp(MIN_GATE_TIMEOUT_MS, MAX_GATE_TIMEOUT_MS);
 
-    let mut cmd = build_shell_command(script, req.cwd, req.task_id, req.firing_id);
-    // Windows: started suspended and put in a kill-on-close job before it runs, so nothing the
-    // shell starts escapes the job (goat2_engine_api::spawn_guard::OwnedChild).
-    let mut child = match goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd) {
-        Ok(child) => child,
-        Err(err) => {
-            return GateDecision::Failed {
-                error: format!(
-                    "gate_script spawn failed: {}",
-                    redact_text(&err.to_string())
-                ),
-            };
+    let failed = |err: std::io::Error| {
+        goat2_host_kit::fenced_start::log_refusal("gate_script", &err);
+        GateDecision::Failed {
+            error: format!(
+                "gate_script spawn failed: {}",
+                redact_text(&err.to_string())
+            ),
         }
+    };
+    let request = match goat2_host_kit::fenced_start::work_request(req.cwd).await {
+        Ok(request) => request,
+        Err(err) => return failed(err),
+    };
+    let (mut fenced, mut owned);
+    let child: &mut tokio::process::Child = if let Some(request) = request {
+        fenced = match spawn_fenced(request, script, &req).await {
+            Ok(child) => child,
+            Err(err) => return failed(err),
+        };
+        &mut fenced
+    } else {
+        let mut cmd = build_shell_command(script, req.cwd, req.task_id, req.firing_id);
+        // Windows: started suspended and put in a kill-on-close job before it runs, so nothing the
+        // shell starts escapes the job (goat2_engine_api::spawn_guard::OwnedChild).
+        owned = match goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd) {
+            Ok(child) => child,
+            Err(err) => return failed(err),
+        };
+        &mut owned
     };
     // The script's own process group (Unix): a timeout, a wait failure or a normal exit ends
     // every process the script started, not only the shell.
@@ -157,10 +176,11 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_reader =
-        tokio::spawn(async move { read_bounded(stdout_pipe, GATE_OUTPUT_MAX_BYTES).await });
-    let stderr_reader =
-        tokio::spawn(async move { read_bounded(stderr_pipe, GATE_OUTPUT_MAX_BYTES).await });
+    // Read further than what is kept, so that a secret across the cut is seen whole.
+    let overlap = REDACTION_OVERLAP_BYTES.max(goat2_secret_redaction::live::max_live_secret_len());
+    let read_max = GATE_OUTPUT_MAX_BYTES + overlap;
+    let stdout_reader = tokio::spawn(async move { read_bounded(stdout_pipe, read_max).await });
+    let stderr_reader = tokio::spawn(async move { read_bounded(stderr_pipe, read_max).await });
 
     let status = match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
         Ok(Ok(status)) => status,
@@ -193,14 +213,14 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
     let drain = Duration::from_secs(2);
     let raw_stdout = match tokio::time::timeout(drain, stdout_reader).await {
         Ok(read) => read.unwrap_or_default(),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
     let raw_stderr = match tokio::time::timeout(drain, stderr_reader).await {
         Ok(read) => read.unwrap_or_default(),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
-    let redacted_stdout = redact_text(&String::from_utf8_lossy(&raw_stdout));
-    let redacted_stderr = redact_text(&String::from_utf8_lossy(&raw_stderr));
+    let redacted_stdout = redact_then_cut(raw_stdout, overlap);
+    let redacted_stderr = redact_then_cut(raw_stderr, overlap);
 
     match status.code() {
         Some(0) => {
@@ -240,6 +260,29 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
     }
 }
 
+/// The script behind the Vault fence, once the launcher said that it runs. The wait is not part of the script's time.
+async fn spawn_fenced(
+    request: goat2_engine_api::vault_fence::FenceRequest,
+    script: &str,
+    req: &GateExecutionRequest<'_>,
+) -> std::io::Result<tokio::process::Child> {
+    let mut fenced =
+        goat2_engine_api::vault_fence::FencedCommand::new(request, "/bin/sh").args(["-c", script]);
+    let command = fenced.as_std_mut();
+    command.current_dir(req.cwd).env_clear();
+    command.envs(gate_env(req.task_id, req.firing_id));
+    fenced.spawn()?.confirm().await
+}
+
+/// Hides secrets in what was read, then keeps [GATE_OUTPUT_MAX_BYTES] of it. When the read itself was cut, its last
+/// `overlap` bytes go too: a secret cut there does not look like one, and hiding others moves it forward.
+fn redact_then_cut((raw, cut): (Vec<u8>, bool), overlap: usize) -> String {
+    let mut text = redact_text(&String::from_utf8_lossy(&raw));
+    let kept = text.len().saturating_sub(if cut { overlap } else { 0 });
+    text.truncate(text.floor_char_boundary(kept.min(GATE_OUTPUT_MAX_BYTES)));
+    text
+}
+
 fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str) -> Command {
     #[cfg(windows)]
     let mut cmd = {
@@ -275,7 +318,12 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
         .env_clear();
     #[cfg(unix)]
     cmd.process_group(0);
+    cmd.envs(gate_env(task_id, firing_id));
+    cmd
+}
 
+/// All that a gate script gets of this host's environment, and what it is run for.
+fn gate_env(task_id: &str, firing_id: &str) -> Vec<(&'static str, String)> {
     const SAFE_ENV_KEYS: &[&str] = &[
         "PATH",
         "HOME",
@@ -290,26 +338,29 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
         "PATHEXT",
         "USERPROFILE",
     ];
-    for key in SAFE_ENV_KEYS {
-        if let Ok(val) = std::env::var(key) {
-            cmd.env(key, val);
-        }
-    }
-    cmd.env("GOAT_SCHEDULE_TASK_ID", task_id);
-    cmd.env("GOAT_SCHEDULE_FIRING_ID", firing_id);
-    cmd
+    let inherited = SAFE_ENV_KEYS
+        .iter()
+        .filter_map(|key| Some((*key, std::env::var(key).ok()?)));
+    inherited
+        .chain([
+            ("GOAT_SCHEDULE_TASK_ID", task_id.to_owned()),
+            ("GOAT_SCHEDULE_FIRING_ID", firing_id.to_owned()),
+        ])
+        .collect()
 }
 
-async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
+/// The first `max_bytes`, and whether there was more.
+async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> (Vec<u8>, bool)
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     let Some(reader) = reader else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     // Keep the first max_bytes and drain the rest, so a noisy script never blocks on a full pipe.
     let mut reader = reader;
     let mut buf = Vec::new();
+    let mut cut = false;
     let mut chunk = [0u8; 8 * 1024];
     loop {
         match reader.read(&mut chunk).await {
@@ -317,11 +368,16 @@ where
             Ok(n) => {
                 let room = max_bytes.saturating_sub(buf.len());
                 buf.extend_from_slice(&chunk[..n.min(room)]);
+                cut |= n > room;
             }
         }
     }
-    buf
+    (buf, cut)
 }
+
+#[cfg(all(test, unix))]
+#[path = "gate_script_fenced_tests.rs"]
+mod fenced_tests;
 
 #[cfg(test)]
 mod tests {
@@ -512,5 +568,56 @@ mod tests {
             matches!(decision, GateDecision::Failed { .. }),
             "{decision:?}"
         );
+    }
+
+    /// Runs a script that prints filler up to `before` bytes and then a token, and answers what the model would see.
+    #[cfg(unix)]
+    async fn printed_with_a_token_at(before: usize) -> String {
+        const TOKEN: &str = "ghp_123456789012345678901234567890123456";
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "head -c {before} /dev/zero | tr '\\0' '.'; echo ' {TOKEN}'; head -c 40000 /dev/zero | tr '\\0' '.'"
+        );
+        let decision = run_gate_script(GateExecutionRequest {
+            task_id: "sched_1",
+            firing_id: "fire_cut",
+            script: &script,
+            cwd: dir.path(),
+            timeout_ms: Some(10_000),
+            effective_runtime_mode: &RuntimeMode::FullAccess,
+        })
+        .await;
+        match decision {
+            GateDecision::Proceed {
+                output: Some(output),
+            } => output,
+            other => panic!("expected output, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_across_a_cut_never_shows_a_part() {
+        // Across the end of what is kept, and across the end of what is read.
+        for cut in [
+            GATE_OUTPUT_MAX_BYTES,
+            GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES,
+        ] {
+            for before in [cut - 30, cut - 12, cut - 5] {
+                let output = printed_with_a_token_at(before).await;
+                assert!(output.len() <= GATE_OUTPUT_MAX_BYTES);
+                assert!(!output.contains("ghp_"), "token at {before}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_secret_stays_hidden_when_others_before_it_shrink_the_text() {
+        const TOKEN: &str = "ghp_123456789012345678901234567890123456";
+        let mut raw = format!("{TOKEN} ").repeat(600);
+        raw.truncate(GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES);
+        assert!(raw.len() == GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES);
+        let shown = redact_then_cut((raw.into_bytes(), true), REDACTION_OVERLAP_BYTES);
+        assert!(!shown.contains("ghp_"));
     }
 }

@@ -8,6 +8,7 @@ import { newId } from "../../host/client.ts";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
+import { attachModalFocusTrap } from "../../ui-state/modalFocusTrap.ts";
 import { BORDER, InlineError, SUBTLE } from "./ui.tsx";
 
 export interface ResetBotMemoryDialogProps {
@@ -17,6 +18,9 @@ export interface ResetBotMemoryDialogProps {
   readonly onClose: () => void;
   readonly onReset?: ((result: BotMemoryResetResult) => void) | undefined;
 }
+
+/** The keyboard belongs to the open dialog, on Cancel first, and goes back where it was when the dialog closes. */
+const holdFocus = (dialog: HTMLDivElement | null) => (dialog ? attachModalFocusTrap(dialog) : undefined);
 
 export function ResetBotMemoryDialog({
   botId,
@@ -101,6 +105,8 @@ export function ResetBotMemoryDialog({
       }}
     >
       <div
+        ref={holdFocus}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -110,7 +116,7 @@ export function ResetBotMemoryDialog({
         style={{
           backgroundColor: "var(--surface-popover)",
           border: "1px solid var(--border-bevel-inner, " + BORDER + ")",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           boxShadow: "var(--composer-float)",
           display: "flex",
           flexDirection: "column",
@@ -133,7 +139,7 @@ export function ResetBotMemoryDialog({
           style={{
             backgroundColor: "var(--surface-code-well, " + SUBTLE + ")",
             border: "1px solid " + BORDER,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             display: "flex",
             flexDirection: "column",
             gap: 10,

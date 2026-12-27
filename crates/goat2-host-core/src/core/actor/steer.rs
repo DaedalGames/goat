@@ -78,10 +78,11 @@ impl Actor {
         // taken the steer, the store holds it for resend or drop when the run settles, so it is
         // never delivered a second time by itself.
         self.host.note_run_inputs(std::slice::from_ref(q));
-        self.write_durable(vec![LogEvent::InputSteering(InputSteering {
+        self.write_durable_async(vec![LogEvent::InputSteering(InputSteering {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),
-        })])?;
+        })])
+        .await?;
         let store = &self.host.inner.store;
         let parent = card.as_ref().and_then(|c| c.side_chat_of.clone());
         let cwd = card
@@ -118,8 +119,7 @@ impl Actor {
         if super::ContextRecordGate::of(&self.host, &self.id).delivers(q)
             && !q.context_records.is_empty()
         {
-            let steer_hints =
-                crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
+            let steer_hints = super::turn_prep::hints_of(q);
             if !steer_hints.is_empty() {
                 self.host.runtime_update(&self.id, |rt| {
                     if rt.active_run.as_ref() == Some(&run_id) {
@@ -128,11 +128,26 @@ impl Actor {
                 });
             }
         }
-        let result = match session.steer(&turn_id, inputs).await {
-            SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
-                SteerResult::Declined { reason }
+        // The running turn keeps its own model, whatever the card says now.
+        let running = self
+            .host
+            .runtime_of(&self.id)
+            .and_then(|rt| rt.transfer_receiver)
+            .map(|receiver| receiver.selection)
+            .or_else(|| card.as_ref().map(|c| c.engine.model_selection.clone()));
+        let refused =
+            running.and_then(|selection| self.host.thread_transfer_refusal(&self.id, &selection));
+        let result = if let Some(refusal) = refused {
+            SteerResult::Declined {
+                reason: refusal.message(),
             }
-            result => result,
+        } else {
+            match session.steer(&turn_id, inputs).await {
+                SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
+                    SteerResult::Declined { reason }
+                }
+                result => result,
+            }
         };
         match result {
             SteerResult::Accepted => {
@@ -155,7 +170,7 @@ impl Actor {
                     }));
                 }
                 // Persisted before the input is acknowledged as steered.
-                self.write_durable(accepted_events)?;
+                self.write_durable_async(accepted_events).await?;
                 if let Phase::Running(run) = &mut self.phase
                     && run.run_id == run_id
                 {
@@ -167,6 +182,7 @@ impl Actor {
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
                             rt.latest_run_background_wake = false;
+                            rt.run_has_person = true;
                         });
                     }
                 }
@@ -195,13 +211,14 @@ impl Actor {
                         starts_run: None,
                     }));
                 }
-                self.write_durable(events)?;
+                self.write_durable_async(events).await?;
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {
                 crate::bot::inputs_dropped(&self.host, &run_id, one);
                 // Fails closed: the input leaves the queue and is never retried.
-                self.append(vec![delivered(DeliveryOutcome::Refused)]);
+                self.append_async(vec![delivered(DeliveryOutcome::Refused)])
+                    .await;
                 Err(Refusal::new(Reason::SteerRefused, reason))
             }
             SteerResult::Unknown { .. } => {
@@ -209,30 +226,14 @@ impl Actor {
                 let request_id = crate::store::resend_request_id(&run_id);
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
-                    events.push(LogEvent::RequestOpened(RequestOpened {
-                        response_mode: None,
-                        restart_questions: None,
-                        resumed_after_restart: None,
-                        computer_use_app: None,
-                        opened_at: None,
+                    events.push(LogEvent::RequestOpened(RequestOpened::new(
                         request_id,
-                        run_id: Some(run_id.clone()),
-                        item_id: None,
-                        kind: RequestKind::Resend,
-                        summary: "Not sure a message reached the agent. Resend or drop it?"
-                            .to_owned(),
-                        context: None,
-                        options: None,
-                        recommended: None,
-                        item: None,
-                        origin: None,
-                        expires_at: None,
-                        secret: None,
-                        handoff: None,
-                        code_cell_approval: None,
-                    }));
+                        Some(run_id.clone()),
+                        RequestKind::Resend,
+                        "Not sure a message reached the agent. Resend or drop it?".to_owned(),
+                    )));
                 }
-                self.append(events);
+                self.append_async(events).await;
                 Ok(None)
             }
         }
@@ -354,7 +355,7 @@ impl Actor {
             .collect();
         let events = self.close_signins(&stale, "the engine that asked has stopped");
         if !events.is_empty() {
-            self.append(events);
+            self.append_async(events).await;
         }
         // System inputs still queued, or held behind a resend request (a continuation run cut
         // off between run.started and the engine's answer): a continuation among them must
@@ -520,6 +521,7 @@ impl Actor {
     pub(super) async fn on_session_request(
         &mut self,
         key: String,
+        named_item: Option<goat2_contracts::ItemId>,
         kind: RequestKind,
         summary: String,
         item: Option<Box<goat2_contracts::TurnItem>>,
@@ -531,6 +533,7 @@ impl Actor {
             return;
         }
         let request_id = RequestId::new(new_id("req"));
+        let cardless = item.is_none() && named_item.is_none();
         // The synthetic item id marks the request as a runless engine request across a restart.
         let item_id =
             goat2_contracts::ItemId::new(format!("{SESSION_REQUEST_ITEM_PREFIX}{request_id}"));
@@ -553,28 +556,18 @@ impl Actor {
             summary
         };
         let mut opened = RequestOpened {
-            response_mode: None,
             restart_questions,
-            resumed_after_restart: None,
-            computer_use_app: None,
-            opened_at: None,
-            request_id: request_id.clone(),
-            run_id: None,
             item_id: Some(item_id),
-            kind,
-            summary: goat2_contracts::text::clamp_chars(
-                &summary,
-                goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
-            ),
-            context: None,
-            options: None,
-            recommended: None,
             item,
-            origin: None,
-            expires_at: None,
-            secret: None,
-            handoff: None,
-            code_cell_approval: None,
+            ..RequestOpened::new(
+                request_id.clone(),
+                None,
+                kind,
+                goat2_contracts::text::clamp_chars(
+                    &summary,
+                    goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
+                ),
+            )
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -593,7 +586,7 @@ impl Actor {
             Vec::new()
         };
         events.push(LogEvent::RequestOpened(opened));
-        let recorded = self.append(events);
+        let recorded = self.append_async(events).await;
         if recorded.is_none() {
             // Nobody can see or answer an unrecorded request: decline it now so the engine does
             // not wait forever. The engine's error text can name the key: not logged.
@@ -609,6 +602,9 @@ impl Actor {
                 }
             }
             return;
+        }
+        if cardless {
+            self.cardless_session_requests.insert(request_id.clone());
         }
         self.session_requests.push((key, request_id));
     }

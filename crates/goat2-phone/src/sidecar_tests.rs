@@ -59,14 +59,14 @@ impl ProvisionOps for CountingMockOps {
 }
 
 #[test]
-fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_26() {
-    // The published v0.1.0-alpha.26 binary prints exactly this line for `--version`; provisioning
+fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_29() {
+    // The published v0.1.0-alpha.29 binary prints exactly this line for `--version`; provisioning
     // compares against it, so a suffixed SIDECAR_VERSION would reject every real binary.
     assert_eq!(
         format!("agent-iphone {SIDECAR_VERSION}"),
         "agent-iphone 0.1.0"
     );
-    assert_eq!(pin::RELEASE_TAG, "v0.1.0-alpha.26");
+    assert_eq!(pin::RELEASE_TAG, "v0.1.0-alpha.29");
     assert_eq!(RELEASES_REPO, "goat-si/agent-iphone-releases");
     assert_eq!(
         RELEASE_DOWNLOAD_BASE_URL,
@@ -81,40 +81,40 @@ fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_26() {
     let expected = [
         (
             DARWIN_ARM64,
-            "agent-iphone-v0.1.0-alpha.26-darwin-arm64.tar.gz",
-            "c7a1b96c8b0087bb2943311a14eabaa72d294a603d4a92e8678ac98a0c507048",
+            "agent-iphone-v0.1.0-alpha.29-darwin-arm64.tar.gz",
+            "39e75aebf47056d8c3571ca276b84abb2eb566eeb6c14fefaec11d9ac983f5c9",
         ),
         (
             LINUX_ARM64,
-            "agent-iphone-v0.1.0-alpha.26-linux-arm64.tar.gz",
-            "1757d625220c5e375cec23d37ebadd576f12f316a3cdae841952a6ce34442229",
+            "agent-iphone-v0.1.0-alpha.29-linux-arm64.tar.gz",
+            "ec97de67db1f9bc7a1ce2ccfb9dcbdac9ff1df3e45855891f82df030f31d7d96",
         ),
         (
             LINUX_X86_64,
-            "agent-iphone-v0.1.0-alpha.26-linux-x86_64.tar.gz",
-            "c2ec6e9bc62672e02536ffc4be3c441d77d857001efd7f0259cc4de6568a6b60",
+            "agent-iphone-v0.1.0-alpha.29-linux-x86_64.tar.gz",
+            "7bc43fd0e4db44be06f30dfc639fee5e4d7010c2219740d8cbd7a738c0a14374",
         ),
         (
             WINDOWS_ARM64,
-            "agent-iphone-v0.1.0-alpha.26-windows-arm64.zip",
-            "b065337ce4884939b38768dafc4033476ce0a622c3d99f76683a671f49fe3694",
+            "agent-iphone-v0.1.0-alpha.29-windows-arm64.zip",
+            "b3dc7b262ce6d981d39bd95145f12fed76a24da332184a805d106694e10847e2",
         ),
         (
             WINDOWS_X86_64,
-            "agent-iphone-v0.1.0-alpha.26-windows-x86_64.zip",
-            "4b99ed382564ebec7d0d9f2ce131fd5a321d911a8cf82ce02eac5647b4810c69",
+            "agent-iphone-v0.1.0-alpha.29-windows-x86_64.zip",
+            "829f442fe3249e5233307693c83516c9195b568c20d9f7230f36c41dd9ba5bdd",
         ),
         (
             pin::ANDROID_DEX,
             "classes.dex",
-            "8462cd16e085e8c34291b9e1d2195c81be0f7eea44652c3be8dda7326da7e627",
+            "a74800a0c8b33edec7c5242325f6d28806562ba5bb08b5bcf52f7799c57c84e2",
         ),
     ];
     for (archive, expected_name, expected_sha) in expected {
         assert_eq!(archive.name, expected_name);
         let sha = archive
             .sha256
-            .expect("v0.1.0-alpha.26 asset must be pinned");
+            .expect("v0.1.0-alpha.29 asset must be pinned");
         assert_eq!(sha, expected_sha);
         assert_eq!(sha.len(), 64);
         assert!(
@@ -125,7 +125,7 @@ fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_26() {
         assert_eq!(
             url,
             format!(
-                "https://github.com/goat-si/agent-iphone-releases/releases/download/v0.1.0-alpha.26/{expected_name}"
+                "https://github.com/goat-si/agent-iphone-releases/releases/download/v0.1.0-alpha.29/{expected_name}"
             )
         );
         validate_https_url(&url).unwrap();

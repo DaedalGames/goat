@@ -11,6 +11,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         let method: String
         let paramsJSON: String
         let clientRequestID: String?
+        var timeoutMs: UInt64?
     }
 
     private struct State {
@@ -22,11 +23,13 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var closedSockets: [String] = []
         var rawFramesSent: [(socketID: String, text: String)] = []
         var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] = []
+        var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] = []
         var recordedRPCs: [RecordedRPC] = []
         var pairHttpCalls: [(method: String, path: String, body: String?)] = []
         var closedPairingHandles: [String] = []
         var rpcResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?))?
         var rpcStructuredResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?))?
+        var onRawText: (@Sendable (_ socketID: String, _ text: String) -> Void)?
         var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)?
         var pairHttpByHandleResponder: (@Sendable (_ handleID: String, _ method: String, _ path: String, _ body: String?) throws -> PenPairingHttpResponse)?
         var pairOpenResponder: (@Sendable (_ request: PenPairingDialRequest, _ index: Int) throws -> PenPairingOpenedRecord)?
@@ -40,6 +43,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var penHttpFetchHandler: (@Sendable (_ request: PenHttpRequest, _ maxBytes: UInt64) throws -> PenHttpBinaryResponse)?
         var shellCards: [NativeShellCardRecord] = []
         var shellSummaryResult: NativeShellSummaryRecord?
+        var onShellSummary: (@Sendable () -> Void)?
         var activityItems: [NativeActivityItemRecord] = []
         var markdownOverride: String?
         var outboxEntries: [NativeOutboxEntryRecord] = []
@@ -56,6 +60,8 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
 
     private let lock = NSLock()
     private var state = State()
+    /// A phone key of 32 real bytes, for tests that sign or compare it. Set before use.
+    nonisolated(unsafe) var identityNoisePubB64: String?
 
     var wakeCallback: (@Sendable () -> Void)? {
         get { lock.withLock { state.wakeCallback } }
@@ -86,6 +92,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         get { lock.withLock { state.rawFramesSent } }
         set { lock.withLock { state.rawFramesSent = newValue } }
     }
+    var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] { lock.withLock { state.cardsRequests } }
     var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] {
         get { lock.withLock { state.subscribedTopics } }
         set { lock.withLock { state.subscribedTopics = newValue } }
@@ -113,6 +120,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)? {
         get { lock.withLock { state.pairHttpResponder } }
         set { lock.withLock { state.pairHttpResponder = newValue } }
+    }
+    /// Sees every frame that is sent as it is, such as the question whether the host is still there.
+    var onRawText: (@Sendable (_ socketID: String, _ text: String) -> Void)? {
+        get { lock.withLock { state.onRawText } }
+        set { lock.withLock { state.onRawText = newValue } }
     }
     var pairHttpByHandleResponder: (@Sendable (_ handleID: String, _ method: String, _ path: String, _ body: String?) throws -> PenPairingHttpResponse)? {
         get { lock.withLock { state.pairHttpByHandleResponder } }
@@ -157,6 +169,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var shellCards: [NativeShellCardRecord] {
         get { lock.withLock { state.shellCards } }
         set { lock.withLock { state.shellCards = newValue } }
+    }
+    /// Runs once, in the middle of a workspace snapshot that asks for the counts of offline computers.
+    var onShellSummary: (@Sendable () -> Void)? {
+        get { lock.withLock { state.onShellSummary } }
+        set { lock.withLock { state.onShellSummary = newValue } }
     }
     var shellSummaryResult: NativeShellSummaryRecord? {
         get { lock.withLock { state.shellSummaryResult } }
@@ -294,7 +311,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func sendRawText(socketID: String, text: String) throws {
-        lock.withLock { state.rawFramesSent.append((socketID, text)) }
+        let handler = lock.withLock { () -> (@Sendable (String, String) -> Void)? in
+            state.rawFramesSent.append((socketID, text))
+            return state.onRawText
+        }
+        handler?(socketID, text)
     }
 
     func sendRpcRequest(
@@ -321,7 +342,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
             let id = "req-\(state.nextReqSeq)"
             state.recordedRPCs.append(RecordedRPC(
                 environmentID: environmentID, socketID: socketID, method: method,
-                paramsJSON: paramsJSON, clientRequestID: clientRequestID
+                paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs
             ))
             return (id, state.rpcStructuredResponder, state.rpcResponder)
         }
@@ -350,7 +371,10 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
-        lock.withLock { state.subscribedTopics.append((environmentID, topic, paramsJSON)) }
+        lock.withLock {
+            state.subscribedTopics.append((environmentID, topic, paramsJSON))
+            if topic == "subscribe_cards" { state.cardsRequests.append((socketID, cursor, paramsJSON)) }
+        }
     }
 
     func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
@@ -360,13 +384,13 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         }
         return PenPhoneIdentityRecord(
             noiseKeyB64: "bG9jYWxub2lzZWtleQ-\(idx)",
-            noisePubB64: "bm9pc2VwdWI-\(idx)",
+            noisePubB64: identityNoisePubB64 ?? "bm9pc2VwdWI-\(idx)",
             signPubB64: "c2lnbnB1Yg-\(idx)"
         )
     }
 
     func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-        PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: "bm9pc2VwdWI", signPubB64: "c2lnbnB1Yg")
+        PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: identityNoisePubB64 ?? "bm9pc2VwdWI", signPubB64: "c2lnbnB1Yg")
     }
 
     func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
@@ -421,7 +445,12 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func shellSummary() -> NativeShellSummaryRecord? {
-        lock.withLock { state.shellSummaryResult }
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { state.onShellSummary = nil }
+            return state.onShellSummary
+        }
+        hook?()
+        return lock.withLock { state.shellSummaryResult }
     }
 
     func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
@@ -618,4 +647,13 @@ final class MutableProtectedDataProvider: ProtectedDataAvailabilityProvider, @un
 final class NoOpBgTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
     func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
     func end(_ taskID: Int) {}
+}
+
+extension FakeNativeClientBridge {
+    /// What a host says first on every connection. The phone asks for cards after it.
+    func sayHello(environmentID: String, socketID: String, capabilities: [String] = []) {
+        emitInboundFrame(environmentID: environmentID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "phone_hello", "environmentId": environmentID, "hello": ["capabilities": capabilities],
+        ]))
+    }
 }

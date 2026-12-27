@@ -208,6 +208,26 @@ async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages
     assert_eq!(page["type"], "page");
     assert_eq!(page["hasMore"], true);
     assert!(page.get("machine").is_none());
+    assert_eq!(page["epoch"], json!(epoch), "a peer page names its log");
+    // A viewing machine passes a phone's maxBytes on: the owner keeps the newest lines that fit.
+    let big = |n: usize| {
+        super::replay_gap::make_sized_item("r", &format!("big_{n}"), "x".repeat(3_000))
+    };
+    inner.store.append(&id, (0..3).map(big).collect()).unwrap();
+    for frame in [
+        json!({"type":"read_page","reqId":"small","threadId":"t","before":100,"limit":50,"maxBytes":4096}),
+        json!({"type":"history_backfill","reqId":"small","threadId":"t","fromSeq":1,"beforeSeq":100,"limit":50,"maxBytes":4096}),
+    ] {
+        ws.send(ClientMessage::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let answer = next_frame(&mut ws).await.unwrap();
+        assert_eq!(answer["reqId"], "small", "{answer}");
+        assert_eq!(answer["lines"].as_array().unwrap().len(), 1, "{frame}");
+        assert_eq!(answer["lines"][0]["seq"], 7);
+        assert_eq!(answer["hasMore"], true);
+        assert_eq!(answer["epoch"], json!(epoch));
+    }
     for frame in [
         json!({"type":"read_page","reqId":"bad","threadId":"t","before":5,"limit":0}),
         json!({"type":"read_page","reqId":"bad","threadId":"t","before":5,"limit":501}),
@@ -1232,6 +1252,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         .await
         .unwrap();
     let req = PeerSearchRequest {
+        for_person: true,
         query: "test".into(),
         project_ids: None,
         include_archived: false,
@@ -1283,6 +1304,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
             "reqId": "fed-1",
             "clientRequestId": "fed-k1",
             "query": "test",
+            "forPerson": true,
             "limit": 20
         }),
     )
@@ -1344,6 +1366,7 @@ async fn peer_search_resolves_a_scoped_root_on_its_own_cards() {
             .await
             .unwrap();
         let req = PeerSearchRequest {
+        for_person: true,
             query: "test".into(),
             limit: 20,
             scope: Some(ThreadSearchScope::Thread),
@@ -1460,17 +1483,23 @@ async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
     let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
     let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
 
-    let results = search_with_peers(
-        local_index,
-        Some(peer_client),
-        SearchRequest {
-            query: "test".into(),
-            limit: 10,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let search = |for_person| {
+        search_with_peers(
+            local_index.clone(),
+            Some(peer_client.clone()),
+            SearchRequest {
+                query: "test".into(),
+                for_person,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+    };
+    // This host counts every chat as holding Google Workspace data. An agent's search leaves such
+    // chats out, a person's does not.
+    let for_agent = search(false).await.unwrap();
+    assert!(for_agent.matches.is_empty() && for_agent.total == 0);
+    let results = search(true).await.unwrap();
 
     assert!(results.index_complete);
     assert_eq!(results.total, 1);

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Host-authoritative metadata retained per `InboxDecisionItem.id` from `HostFrame::Inbox` so
 /// Path 5 (`resolveDecision` / `answerDecision`) dispatches exact `ClientFrame::ResolveRequest`
@@ -25,6 +28,8 @@ struct LiveProjectRecord: Sendable {
 struct LiveThreadCardMetadata: Sendable, Equatable {
     let projectID: String?, workspaceRoot: String?, currentBranch: String?, sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?, activeRunStartedAt: Date?, engine: LiveThreadEngineConfig?
+    /// What the card says to a bot's face, and the threads this one works for.
+    var face: BotFaceFacts.Conversation?, workerOf: [String] = []
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames arriving over the live Pen
@@ -71,6 +76,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var cardsRevision: UInt64 = 0, _workspaceDataRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
+    private var cachedWorkers: (revision: UInt64, byEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]])?
     private var cachedLiveThreadsIndex: (
         revision: UInt64,
         byMachineAndRaw: [String: [String: ThreadSummary]],
@@ -78,7 +84,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     )?
     var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     var inboxByEnv: [String: [InboxDecisionItem]] = [:]
-    var inboxMetaByID: [String: InboxResolutionMeta] = [:]
+    /// By computer, then item id. A row of the fleet names both.
+    var inboxMetasByEnv: [String: [String: InboxResolutionMeta]] = [:]
+    /// The node ids that hubs list other computers by.
+    var inboxHubNodeIDs: Set<String> = []
+    let inboxFleet = InboxFleetHandle()
+    /// The paired computers, from the client.
+    var inboxComputers: (@Sendable () -> [InboxPairedComputer])?
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var threadRequestTargetOrder: [String] = []
     private static let maxThreadRequestTargets = 512
@@ -123,7 +135,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
-    let fleetPages = LiveFleetCardPagesStore()
+    let fleetPages = LiveFleetCardPagesStore(), groupsAndJobs = LiveGroupsAndJobsStore()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -151,11 +163,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var perfFallbackJSONParseCount: Int { lock.withLock { _perfFallbackJSONParseCount } }
     func resetPerfCounters() { lock.withLock { _perfFallbackJSONParseCount = 0 } }
 
-    private func invalidateLiveThreadsCacheLocked() {
+    func invalidateLiveThreadsCacheLocked() {
         cardsRevision &+= 1
         cachedAllLiveThreads = nil
         cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
         cachedLiveThreadsIndex = nil
+        cachedWorkers = nil
     }
 
     var workspaceDataRevision: UInt64 { lock.withLock { _workspaceDataRevision } }
@@ -256,7 +269,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     func supportsPhoneAlerts(for environmentID: String) -> Bool { lock.withLock { phoneAlertsSupportedByEnv[environmentID] ?? false } }
     func supportsPushCoalescing(for environmentID: String) -> Bool { lock.withLock { pushCoalesceSupportedByEnv[environmentID] ?? false } }
     func phoneID(for environmentID: String) -> String? { lock.withLock { phoneIDByEnv[environmentID] } }
-    func inboxResolutionMeta(for itemID: String) -> InboxResolutionMeta? { lock.withLock { inboxMetaByID[itemID] } }
     func hostLabel(for environmentID: String) -> String? { lock.withLock { hostLabelsByEnv[environmentID] } }
 
     static func buildPongReplyIfPing(root: [String: Any]) -> String? {
@@ -424,7 +436,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 if let cached = cachedLiveThreadsByEnv[environmentID], cached.revision == cardsRevision { return cached.threads }
                 var deduped: [String: CardEntry] = [:]
                 for entry in (cardsByEnv[environmentID] ?? [:]).values { Self.upsertPreferred(entry, forKey: entry.summary.id, into: &deduped) }
-                let sorted = Self.sortCardEntries(Array(deduped.values))
+                let sorted = groupsAndJobs.withGroupCounts(Self.sortCardEntries(Array(deduped.values)))
                 cachedLiveThreadsByEnv[environmentID] = (revision: cardsRevision, threads: sorted)
                 return sorted
             }
@@ -433,7 +445,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             for envCards in cardsByEnv.values {
                 for entry in envCards.values { Self.upsertPreferred(entry, forKey: entry.summary.id, into: &deduped) }
             }
-            let sorted = Self.sortCardEntries(Array(deduped.values))
+            let sorted = groupsAndJobs.withGroupCounts(Self.sortCardEntries(Array(deduped.values)))
             cachedAllLiveThreads = (revision: cardsRevision, threads: sorted)
             return sorted
         }
@@ -491,8 +503,32 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return parsed
     }
 
-    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]) {
-        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:]) }
+    /// The workers of every thread, by computer and thread. Read again only when a card changed.
+    private func workersLocked() -> [String: [String: [BotFaceFacts.Conversation]]] {
+        if let cached = cachedWorkers, cached.revision == cardsRevision { return cached.byEnvAndRaw }
+        // Two computers can send the same worker, and the one that is away sends an old card.
+        var newest: [String: (card: CardEntry, envs: Set<String>)] = [:]
+        for (env, cards) in cardsByEnv {
+            for (id, card) in cards where !card.metadata.workerOf.isEmpty {
+                let known = newest[id], machine = card.summary.machineID.isEmpty ? env : card.summary.machineID
+                let best = known.map { Self.shouldPreferCard($0.card, over: card) ? $0.card : card } ?? card
+                newest[id] = (best, (known?.envs ?? []).union([env, machine]))
+            }
+        }
+        var found: [String: [String: [BotFaceFacts.Conversation]]] = [:]
+        for (card, envs) in newest.values where !card.summary.isArchived {
+            guard let face = card.metadata.face else { continue }
+            for owner in card.metadata.workerOf { for env in envs { found[env, default: [:]][owner, default: []].append(face) } }
+        }
+        cachedWorkers = (cardsRevision, found)
+        return found
+    }
+
+    func liveThreadsAndMetadataForBots(rawIDsByEnv: [String: Set<String>]) -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]], metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]],
+        workersByEnvAndRaw: [String: [String: [BotFaceFacts.Conversation]]]
+    ) {
+        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:], [:]) }
         return lock.withLock {
             var byMachine: [String: [String: ThreadSummary]] = [:], bestByMachine: [String: [String: CardEntry]] = [:]
             var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
@@ -516,7 +552,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     }
                 }
             }
-            return (byMachine, metaByEnv)
+            return (byMachine, metaByEnv, workersLocked())
         }
     }
 
@@ -561,24 +597,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
     }
 
-    func liveInboxItems(environmentID: String? = nil) -> [InboxDecisionItem] {
-        lock.withLock {
-            if let environmentID { return inboxByEnv[environmentID] ?? [] }
-            var chosen: [String: (item: InboxDecisionItem, isDirect: Bool)] = [:], order: [String] = []
-            for transportEnv in inboxByEnv.keys.sorted() {
-                for item in inboxByEnv[transportEnv] ?? [] {
-                    let isDirect = (item.machineID == transportEnv)
-                    if let existing = chosen[item.id] {
-                        if isDirect && !existing.isDirect { chosen[item.id] = (item, isDirect) }
-                    } else {
-                        order.append(item.id); chosen[item.id] = (item, isDirect)
-                    }
-                }
-            }
-            return order.compactMap { chosen[$0]?.item }
-        }
-    }
-
     func clearEnvironment(_ environmentID: String) {
         let survivingLifecycles: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = lock.withLock {
             let removedKeys = Array((lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]).keys)
@@ -588,7 +606,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             baselineOverflowedEnvs.remove(environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
-            pendingInboxParts.removeValue(forKey: environmentID)
+            for key in [environmentID, InboxClientMemory.freshPartsKey(environmentID)] { pendingInboxParts.removeValue(forKey: key) }
             phoneIDByEnv.removeValue(forKey: environmentID)
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
             pushSealSupportedEnvs.remove(environmentID)
@@ -597,7 +615,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             parsedBotProfilesByEnv.removeValue(forKey: environmentID)
             parsedBotBundlesByKey.removeValue(forKey: "env:\(environmentID)")
             parsedBotBundlesByKey.removeValue(forKey: "hub:\(environmentID)")
-            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
+            inboxMetasByEnv.removeValue(forKey: environmentID)
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetOrder.removeAll { threadRequestTargetsByID[$0] == nil }
             threadUsageByEnvAndThread.removeValue(forKey: environmentID)
@@ -627,11 +645,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             bufferedTemporaryWebSessionAlerts.removeAll { $0.environmentID == environmentID }
             return removedKeys.compactMap { scoped in winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) } }
         }
+        _ = inboxFleet.removeComputer(environmentId: environmentID)
         threadList.clearEnvironment(environmentID)
         for item in survivingLifecycles { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
-        fleetPages.clearEnvironment(environmentID)
+        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID, catalog: catalog); groupCountsChanged()
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

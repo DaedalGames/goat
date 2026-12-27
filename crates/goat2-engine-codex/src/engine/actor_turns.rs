@@ -218,6 +218,7 @@ impl Actor {
                         announced: std::cell::Cell::new(false),
                         positions: HashMap::new(),
                         outputs: HashMap::new(),
+                        mcp_progress: Default::default(),
                         completed: HashSet::new(),
                         accepted_steers: HashMap::new(),
                         consumed_client_ids: HashSet::new(),
@@ -492,7 +493,7 @@ impl Actor {
                     ordinal,
                     now,
                 );
-                let item = approvals::approval_item(
+                let mut item = approvals::approval_item(
                     &ctx,
                     ProviderRequestKind::Command,
                     approvals::command_prompt(&p),
@@ -500,6 +501,9 @@ impl Actor {
                     None,
                     approvals::command_options(&p),
                 );
+                if let TurnItemBody::ApprovalRequest { exact, .. } = &mut item.body {
+                    *exact = approvals::command_is_exact(&p);
+                }
                 (
                     item,
                     RequestKind::Approval,

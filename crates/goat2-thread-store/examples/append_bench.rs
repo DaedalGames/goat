@@ -59,6 +59,7 @@ fn created() -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn start_run(store: &Store, t: &ThreadId) {
                     request_hash: None,
                     starts_run: false,
                     model_override: None,
+                    quoted_message: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("r1"),

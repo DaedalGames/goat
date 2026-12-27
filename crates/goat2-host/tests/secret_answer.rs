@@ -1122,6 +1122,7 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                 engine: card_example.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1314,6 +1315,7 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

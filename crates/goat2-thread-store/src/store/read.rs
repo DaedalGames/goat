@@ -118,6 +118,12 @@ impl Store {
     /// The fold of one thread (queued / held inputs, active run, open requests), caught up like
     /// `card`.
     pub fn fold(&self, id: &ThreadId) -> Result<Option<Fold>> {
+        self.with_fold(id, Fold::clone)
+    }
+
+    /// What `read` finds in the thread's fold, without copying the fold. `read` runs under the
+    /// thread's slot lock: it must be short and must not call the store.
+    pub fn with_fold<T>(&self, id: &ThreadId, read: impl FnOnce(&Fold) -> T) -> Result<Option<T>> {
         let Some(slot) = self.slot(id) else {
             return Ok(None);
         };
@@ -126,7 +132,7 @@ impl Store {
             return Ok(None);
         }
         self.ensure_ready(&mut slot)?;
-        Ok(Some(slot.fold.clone()))
+        Ok(Some(read(&slot.fold)))
     }
 
     /// Both the card and fold of one thread read atomically under the same slot lock so
@@ -183,13 +189,7 @@ impl Store {
             // docs/structure/30_wire.md: no tombstones in Part 1; a cursor from before a deletion resets.
             Some(c) if c.card_seq < shared.last_deletion_seq => Some(ResetReason::ThreadMissing),
             Some(c) => {
-                let mut cards: Vec<ThreadCard> = shared
-                    .cards
-                    .values()
-                    .filter(|card| card.card_seq > c.card_seq)
-                    .cloned()
-                    .collect();
-                cards.sort_by_key(|card| card.card_seq);
+                let cards: Vec<ThreadCard> = shared.cards.after(c.card_seq).cloned().collect();
                 return CardsRead {
                     reset: None,
                     cards,
@@ -231,6 +231,21 @@ impl Store {
             .values()
             .filter(|card| pred(card))
             .cloned()
+            .collect();
+        cards.sort_by_key(|card| card.card_seq);
+        cards
+    }
+
+    /// Memory-only O(K) lookup of specific indexed cards by ID, ordered by `cardSeq`.
+    /// Reads only the in-memory card index without calling `ensure_ready` or touching disk.
+    pub fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let shared = lock(&self.shared);
+        let mut cards: Vec<ThreadCard> = ids
+            .iter()
+            .filter_map(|id| shared.cards.get(id).cloned())
             .collect();
         cards.sort_by_key(|card| card.card_seq);
         cards

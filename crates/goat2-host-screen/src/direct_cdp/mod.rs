@@ -21,14 +21,19 @@ mod capabilities_ax_download_tests;
 #[cfg(test)]
 mod contract_tests;
 pub(crate) mod download_filename;
+pub(crate) mod download_folder;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
 pub(crate) mod evaluate_guard;
 pub(crate) mod events;
+#[cfg(test)]
+mod external_tab_tests;
 pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
 pub(crate) mod network_record;
+mod new_pages;
+pub(crate) mod oopif;
 pub(crate) mod ops;
 pub(crate) mod ops_download;
 pub(crate) mod ops_emulate;
@@ -58,6 +63,8 @@ pub(crate) mod ops_upload;
 #[cfg(test)]
 mod ops_upload_tests;
 pub(crate) mod ops_wait;
+#[cfg(test)]
+mod ops_wait_contract_tests;
 pub(crate) mod outcome;
 pub mod paint_guard;
 pub(crate) mod pdf_text;

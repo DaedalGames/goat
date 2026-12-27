@@ -21,18 +21,17 @@ enum SettingsNotificationPrivacySync {
         }
     }
 
-    /// App start: sends a saved "full" once the client accepts it. A locked phone refuses calls until its data is
-    /// readable, so a refusal waits for the next workspace change. Safe generic is already the client's start value.
-    /// The app's document is still loading when the pages are built, so the saved choice is read once it has loaded.
+    /// App start: sends the choice once the client accepts it, whatever it is, so the notification extension always has it
+    /// (it hides the content while it has none). A locked phone refuses calls until its data is readable, so a refusal
+    /// waits for the next workspace change. The app's document is still loading when the pages are built, so the saved
+    /// choice is read once it has loaded.
     @discardableResult
     static func restore(
         _ preferences: SettingsPreferences, center: NotificationCenter = .default, update: @escaping Update
-    ) -> Task<Void, Never>? {
-        guard !preferences.isHydrated || mode(preferences) == .fullPreview else { return nil }
-        return Task {
+    ) -> Task<Void, Never> {
+        Task {
             await preferences.waitUntilHydrated()
-            guard mode(preferences) == .fullPreview else { return }
-            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": NotificationPrivacyMode.fullPreview.rawValue])
+            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": mode(preferences).rawValue])
             let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let observer = center.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
                 continuation.yield()
@@ -57,7 +56,6 @@ public final class SettingsNotificationsViewModel {
     public private(set) var alert: SettingsDeviceAlert?
     private var requesting = false
     private var testSent = false
-    private var alertOpensSystemSettings = false
     private var hostSnapshot: HostNotificationSettingsSnapshot?
     private var hostError: String?
     private var hostSaving = false
@@ -121,7 +119,7 @@ public final class SettingsNotificationsViewModel {
             result.append(deliverySection(hostSnapshot, locale: effectiveLocale))
             result.append(privacySection(hostSnapshot, locale: effectiveLocale))
             result.append(turnsSection(hostSnapshot, locale: effectiveLocale))
-            result.append(graceSection(hostSnapshot, locale: effectiveLocale))
+            if hostSnapshot.settings.phoneOnlyWhenAway { result.append(graceSection(hostSnapshot, locale: effectiveLocale)) }
         }
         return result
     }
@@ -173,7 +171,6 @@ public final class SettingsNotificationsViewModel {
             // A later tap may already have changed it again; only this change is put back.
             guard preferences.document.goatBotLockScreenPreview == next else { return }
             saveLockScreenPreview(previous)
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Lock screen setting not changed", ko: "잠금 화면 설정을 변경하지 못함"),
                 message: SettingsL10n.pair(en: "GOAT could not apply this setting. Try again.", ko: "GOAT가 이 설정을 적용하지 못했습니다. 다시 시도해 주세요.")
@@ -186,16 +183,12 @@ public final class SettingsNotificationsViewModel {
         RustPreferencesStore.shared.applyPatch(["notificationPrivacy": SettingsNotificationPrivacySync.mode(preferences).rawValue])
     }
 
-    public func dismissAlert() {
-        alert = nil
-        alertOpensSystemSettings = false
-    }
+    public func dismissAlert() { alert = nil }
 
-    public func acceptAlert() async {
-        let opensSettings = alertOpensSystemSettings || alert?.confirm == "Open settings"
+    /// Takes the alert that was shown: closing it clears `alert` before its button's task runs.
+    public func acceptAlert(_ shown: SettingsDeviceAlert) async {
         alert = nil
-        alertOpensSystemSettings = false
-        if opensSettings { onOpenSystemSettings() }
+        if shown.action == .openSystemSettings { onOpenSystemSettings() }
     }
 
     private var currentSettings: HostNotificationSettings { hostSnapshot?.settings ?? HostNotificationSettings() }
@@ -337,8 +330,10 @@ public final class SettingsNotificationsViewModel {
         }
         rows.append(SettingsDeviceRow(
             id: "phone-away", symbol: "iphone",
-            title: SettingsL10n.string("notifications_phone_only_away_title", en: "Only notify phone when away", ko: "자리 비움일 때만 휴대폰 알림", locale: locale),
-            subtitle: SettingsL10n.string("notifications_phone_only_away_subtitle", en: "Avoid buzzing your phone while you are actively using GOAT on desktop.", ko: "데스크톱에서 GOAT를 사용 중일 때는 휴대폰 알림을 보내지 않습니다.", locale: locale),
+            title: SettingsL10n.string("notifications_phone_only_away_title", en: "Only notify my phone when I'm away", locale: locale),
+            subtitle: snapshot.settings.phoneOnlyWhenAway
+                ? SettingsL10n.string("notifications_phone_only_away_on_subtitle", en: "Alerts wait while you use your computer and arrive when you step away.", locale: locale)
+                : SettingsL10n.string("notifications_phone_only_away_subtitle", en: "Your phone gets alerts even while your computer is on or in use.", locale: locale),
             isDisabled: disabled, kind: .toggle(isOn: snapshot.settings.phoneOnlyWhenAway)
         ))
         return SettingsDeviceSection(
@@ -390,14 +385,14 @@ public final class SettingsNotificationsViewModel {
         let rows = HostNotificationSettings.graceSeconds.map { seconds in
             SettingsDeviceRow(
                 id: "grace-\(seconds)",
-                title: seconds == 0 ? immediateLabel : (GoatL10n.isKoreanLocale(locale) ? "\(seconds)초" : "\(seconds)s"),
+                title: seconds == 0 ? immediateLabel : GoatL10n.sourceText("\(seconds)s", ko: "\(seconds)초", locale: locale),
                 isDisabled: disabled,
                 kind: .choice(selected: snapshot.settings.heldEscalationSecs == seconds)
             )
         }
         return SettingsDeviceSection(
             id: "desktop-grace",
-            title: SettingsL10n.string("notifications_desktop_grace_title", en: "Desktop grace before phone alert", ko: "휴대폰 알림 전 데스크톱 대기 시간", locale: locale),
+            title: SettingsL10n.string("notifications_desktop_grace_title", en: "Wait before sending requests", locale: locale),
             rows: rows
         )
     }
@@ -418,15 +413,14 @@ public final class SettingsNotificationsViewModel {
             preferences.update { $0.goatBotLocalAlerts = true }
         case .denied:
             permission = .disabled
-            alertOpensSystemSettings = true
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications disabled", ko: "알림이 비활성화됨"),
                 message: SettingsL10n.pair(en: "Allow notifications for GOAT in system settings.", ko: "시스템 설정에서 GOAT 알림을 허용해 주세요."),
                 cancel: GoatL10n.string(.actionCancel),
-                confirm: SettingsL10n.pair(en: "Open settings", ko: "설정 열기")
+                confirm: SettingsL10n.pair(en: "Open settings", ko: "설정 열기"),
+                action: .openSystemSettings
             )
         case .failed:
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
                 message: SettingsL10n.pair(en: "Could not request notification permission.", ko: "알림 권한을 요청하지 못했습니다.")
@@ -442,7 +436,6 @@ public final class SettingsNotificationsViewModel {
         if await notifications.sendTestNotification() {
             testSent = true
         } else {
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
                 message: SettingsL10n.pair(en: "Could not send a test notification.", ko: "테스트 알림을 보내지 못했습니다.")

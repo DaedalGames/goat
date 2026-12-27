@@ -5,7 +5,7 @@ import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   assistantReplyStatusBadge,
   canForkProjectedAssistantItem,
-} from "@goat2/client-runtime/state/thread-workflows";
+} from "@goat2/client/runtime/state/threadWorkflows";
 import { memo, use, useState } from "react";
 import {
   isFileAttachment,
@@ -19,16 +19,14 @@ import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import ChatMarkdown from "../ChatMarkdown";
 import { DownloadIcon, EyeIcon, GitForkIcon, ReplyIcon } from "~/components/solar";
 import { PierreEntryIcon } from "./PierreEntryIcon";
-import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
-import { responseContextRecord } from "~/lib/composerContextRecords";
-import { readResponseSubagents } from "~/state/responseSubagents";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { replyHolderIsHeld, useReplyToResponseAvailable } from "./composerReply";
 import { replyFromTimeline } from "./composerReplyTarget";
+import { quoteMessage } from "../../quote/quotedMessage.ts";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import { HtmlRenderFrame } from "../../timeline/deferredTimelineParts";
 import { FeatureSlot } from "../../feature-slots/FeatureSlot.tsx";
 import { MCP_APP_DEFAULT_HEIGHT } from "@goat2/client/mcp-app";
 import { useWebT } from "../../i18n/index.ts";
@@ -53,6 +51,7 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { ChatMarkdownVisualScopeContext } from "./chatMarkdownVisualScope";
 import { SavedArtifactChip } from "./TurnArtifactCards";
+import "../../i18n/groups/threadView.ts";
 
 export function AssistantTimelineRow({
   row,
@@ -90,6 +89,7 @@ function SentMessageTimelineRow({ text }: { text: string }) {
 }
 
 function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -205,7 +205,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               <div key={file.id} className="flex min-w-0 items-center gap-1">
                 <button
                   type="button"
-                  aria-label={`Preview ${file.name}`}
+                  aria-label={t("composer.preview", { label: file.name })}
                   onClick={() => ctx.onFileOpen(file)}
                   className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
                 >
@@ -217,7 +217,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={`Download ${file.name}`}
+                    aria-label={t("threadView.downloadNamed", { name: file.name })}
                     onClick={() => ctx.onFileDownload(file)}
                   >
                     <DownloadIcon className="size-3.5" />
@@ -255,6 +255,7 @@ function AssistantForkButton({
 }: {
   readonly projectedItem: NonNullable<Extract<TimelineRow, { kind: "message" }>["projectedItem"]>;
 }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const [busy, setBusy] = useState(false);
   const support = useV2ItemSupport({
@@ -289,13 +290,13 @@ function AssistantForkButton({
                 anchor: { x: box.left, y: box.bottom },
               }).finally(() => setBusy(false));
             }}
-            aria-label="Fork from this response"
+            aria-label={t("timeline.fork.menuAria")}
           />
         }
       >
         {busy ? <Spinner size="xs" /> : <GitForkIcon className="size-3" />}
       </TooltipTrigger>
-      <TooltipPopup side="top">Fork from this response</TooltipPopup>
+      <TooltipPopup side="top">{t("timeline.fork.menuAria")}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -401,6 +402,7 @@ function AssistantReplyButton({
   sourceThreadId: ThreadId;
   itemId: TurnItemId;
 }) {
+  const t = useWebT();
   const { threadRef } = use(TimelineRowCtx);
   const available = useReplyToResponseAvailable(threadRef?.environmentId ?? null);
   const inheritedFrom =
@@ -418,41 +420,23 @@ function AssistantReplyButton({
   }
 
   const reply = (button: HTMLButtonElement) => {
-    // The meta row can sit below trailing tool rows, so the message may be virtualized away.
-    const source = [
-      ...document.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
-    ].find(
-      (element) =>
-        element.dataset.assistantCitationSource === message.id &&
-        element.dataset.assistantCitationThread === threadRef.threadId &&
-        element.dataset.assistantCitationEnvironment === threadRef.environmentId,
-    );
-    const opening = captureAssistantMessageOpening(source ?? null, message.text);
-    if (!opening) return;
     const outcome = replyFromTimeline(
       button,
-      responseContextRecord({
-        citation: {
-          version: 1,
-          environmentId: threadRef.environmentId,
-          threadId: sourceThreadId,
-          messageId: message.id,
-          ...opening,
-        },
-        itemId,
-        // The server keeps only subagents the holding thread ran, as this thread's projection lists.
-        subagents:
-          sourceThreadId === threadRef.threadId ? readResponseSubagents(threadRef, itemId) : [],
+      quoteMessage({
+        markdown: message.text,
+        messageId: message.hostMessageId ?? message.id,
+        authorKind: "agent",
+        sourceThreadId: sourceThreadId === threadRef.threadId ? undefined : sourceThreadId,
       }),
     );
     if (outcome === "replying") return;
     toastManager.add(
       stackedThreadToast(
         outcome === "refused"
-          ? { type: "warning", title: "Answer the open question first, then reply." }
+          ? { type: "warning", title: t("threadView.answerQuestionFirst") }
           : {
               type: "warning",
-              title: "This thread's composer is not open, so the reply has nowhere to go.",
+              title: t("threadView.replyNoComposer"),
             },
       ),
     );
@@ -467,13 +451,13 @@ function AssistantReplyButton({
             size="xs"
             variant="ghost-muted"
             onClick={(event) => reply(event.currentTarget)}
-            aria-label="Reply to this response"
+            aria-label={t("threadView.replyToResponse")}
           />
         }
       >
         <ReplyIcon className="size-3" />
       </TooltipTrigger>
-      <TooltipPopup side="top">Reply to this response</TooltipPopup>
+      <TooltipPopup side="top">{t("threadView.replyToResponse")}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -543,15 +527,15 @@ const MCP_APP_ITEM = { item: "mcp-app" };
 function McpAppRowPending() {
   const t = useWebT();
   return (
-    <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card/50 text-foreground shadow-xs">
+    <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-(--radius-card) border border-border/70 bg-card/50 text-foreground shadow-xs">
       <header className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2">
-        <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+        <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
       </header>
       <div className="relative w-full bg-background" style={{ height: MCP_APP_DEFAULT_HEIGHT }}>
         <div role="status" aria-label={t("mcpApp.loadingAria")} className="flex size-full flex-col justify-center gap-2.5 p-4">
-          <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+          <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
           <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-          <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+          <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
         </div>
       </div>
     </section>

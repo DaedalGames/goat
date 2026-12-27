@@ -178,7 +178,7 @@ public final class NewTaskFlowStore {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(pullRequestLinks).write(to: url, options: .atomic)
         } catch {
-            setDraftNotice("The pull request could not be saved with this draft: \(error.localizedDescription)", draftId: draftId)
+            setDraftNotice(GoatL10n.sourceText("The pull request could not be saved with this draft: \(error.localizedDescription)"), draftId: draftId)
         }
     }
 
@@ -390,8 +390,8 @@ public final class NewTaskFlowStore {
         if let environmentId, let fleet = (client as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: environmentId) {
             guard !needsCheckout else {
                 alert = NewTaskFlowAlert(
-                    title: "\(fleet.machineLabel) stays on its branch",
-                    message: "Start in a new worktree from this branch, or switch branches on \(fleet.machineLabel) first."
+                    title: GoatL10n.sourceText("\(fleet.machineLabel) stays on its branch"),
+                    message: GoatL10n.sourceText("Start in a new worktree from this branch, or switch branches on \(fleet.machineLabel) first.")
                 )
                 return false
             }
@@ -431,7 +431,29 @@ public final class NewTaskFlowStore {
         return true
     }
 
-    private func canWriteSourceControl(_ environmentId: String?) -> Bool {
+    /// Creates and checks out a branch in the draft's project folder, and starts the draft on it.
+    func createBranch(_ name: String, draftId: String) async -> Bool {
+        guard let record = store.record(draftId), record.workspace.mode == .local, !checkoutsInFlight.contains(draftId),
+              let project = project(for: record), let creating = client as? any NewTaskBranchCreatingClient else { return false }
+        checkoutsInFlight.insert(draftId)
+        checkoutErrors[draftId] = nil
+        defer { checkoutsInFlight.remove(draftId) }
+        // A write needs a fresh answer about what this phone may do, as in selectBranch.
+        guard await refreshContext(), canWriteSourceControl(record.environmentId) else {
+            checkoutErrors[draftId] = GoatL10n.sourceText("This connection cannot create branches.", ko: "이 연결로는 브랜치를 만들 수 없습니다.")
+            return false
+        }
+        do {
+            let created = try await creating.createNewTaskBranch(environmentID: project.environmentId, cwd: project.workspaceRoot, name: name)
+            saveBranch(NewTaskBranchRef(name: created, current: true), draftId: draftId)
+            return true
+        } catch {
+            checkoutErrors[draftId] = GoatCoreError.userFacingMessage(for: error)
+            return false
+        }
+    }
+
+    func canWriteSourceControl(_ environmentId: String?) -> Bool {
         context?.environment(environmentId)?.canWriteSourceControl ?? false
     }
 
@@ -472,7 +494,7 @@ public final class NewTaskFlowStore {
             }
             // What was left out of the share, by the share sheet or the import, and what could not be read now.
             var notices = share.warnings
-            if !staged.unreadable.isEmpty { notices.append("Could not attach \(staged.unreadable.joined(separator: ", ")).") }
+            if !staged.unreadable.isEmpty { notices.append(GoatL10n.sourceText("Could not attach \(staged.unreadable.joined(separator: ", ")).")) }
             if !notices.isEmpty { self.setDraftNotice(notices.joined(separator: "\n"), draftId: draftId) }
             // The share is done when the draft was discarded meanwhile, or when its own copies are on disk.
             let record = self.store.record(draftId)

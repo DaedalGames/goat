@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.shownAnswer
+import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedActivity
@@ -35,8 +37,9 @@ object ThreadFeedSourceResolver {
         val waiting = snapshot.outbox.mapNotNullTo(HashSet()) { entry ->
             entry.id.takeIf { !entry.isInternalDelivery && !entry.intent.isSteer && ThreadControlCoordinator.isServerQueuedInputId(it) }
         }
-        if (waiting.isEmpty()) return snapshot.items
-        return snapshot.items.filterNot { it.kind == ThreadMessageKind.USER && it.id in waiting }
+        val items = snapshot.itemsWithGaps()
+        if (waiting.isEmpty()) return items
+        return items.filterNot { it.kind == ThreadMessageKind.USER && it.id in waiting }
     }
 
     /** #6558 pages are newest first. Use run boundaries for timing and never render request payloads as prose. */
@@ -65,7 +68,7 @@ object ThreadFeedSourceResolver {
             val ask = item.ask
             if (item.approval != null) continue
             if (ask != null) {
-                val answer = ask.selectedAnswer?.takeUnless { it == "Dismissed" } ?: continue
+                val answer = ask.shownAnswer()?.text ?: continue
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id, createdAt = at, runId = item.runId,
                     kind = ThreadFeedItemKind.USER_INPUT_REQUEST, lifecycle = ThreadFeedLifecycle.COMPLETED,
@@ -159,12 +162,14 @@ object ThreadFeedSourceResolver {
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
                     callText = effectiveCallText, detail = detail, exitCode = call.exitCode,
                     lineCounts = lineCounts,
+                    commandActions = if (kind == ThreadFeedItemKind.COMMAND_EXECUTION) ThreadItemFactsStore.of(item.id)?.commandActions.orEmpty() else emptyList(),
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
-                    threadCardTargets = item.threadCardTargets,
+                    crossThreadCall = item.crossThreadCall,
                     wasInterrupted = item.wasInterrupted,
+                    isStreaming = kind == ThreadFeedItemKind.REASONING && lifecycle == ThreadFeedLifecycle.IN_PROGRESS,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
@@ -222,6 +227,7 @@ object ThreadFeedSourceResolver {
         return ThreadFeedSource(
             entries, latestRun = run,
             activeWorkStartedAt = if (run?.isUnsettled == true || isStreaming) run?.startedAt ?: lastPrompt else null,
+            isWorking = run?.isUnsettled == true || isStreaming,
             runlessWorkActive = isStreaming && run == null,
             timingKnown = boundaries.isNotEmpty() || items.all { it.createdAtEpochMs != null },
             runBoundaries = boundaries,

@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadWorktreePreparations
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.threads.ThreadHistoryArchive
@@ -36,6 +37,7 @@ internal object LiveGoatCoreClientCardMetadata {
         nowMs: Long,
         localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): ThreadListItemMetadata {
+        ThreadWorktreePreparations.recordCard(scopedId, obj, nowMs)
         val rawStatus = obj.optNonNullString("status").lowercase()
         val needsYouKind = obj.optJSONObject("needsYou")?.optNonNullString("kind")?.lowercase().orEmpty()
         val hasActiveRun = obj.optNonNullString("activeRunId").isNotBlank()
@@ -173,6 +175,7 @@ internal object LiveGoatCoreClientCardMetadata {
         return ThreadListItemMetadata(
             threadId = scopedId,
             environmentId = cardEnvId,
+            cardSequence = obj.optLong("appliedSeq", 0L),
             status = status,
             isSettled = isSettled,
             isWorkingShelfCandidate = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING,
@@ -188,6 +191,9 @@ internal object LiveGoatCoreClientCardMetadata {
             originLabel = projectNames[projectId],
             historyArchive = if (isArchived) ThreadHistoryArchive.ARCHIVED else null,
             worktreePath = worktreePath,
+            isBusyOnHost = hasActiveRun || obj.optInt("openAsks", 0) > 0 ||
+                obj.optNonNullString("status").trim().lowercase() in setOf("queued", "running", "needs_you"),
+            worksInWorktree = worktreePath != null || workspaceObj?.optNonNullString("mode").orEmpty().let { it.isNotEmpty() && it != "local" },
             lastError = obj.optNonNullString("latestRunReason").takeIf { status == ThreadListStatus.FAILED && it.isNotBlank() },
             launchedByThreadId = launchedByThreadId,
             launchedByEnvironmentId = launchedByEnvId,
@@ -226,7 +232,8 @@ internal object LiveGoatCoreClientCardMetadata {
             // RN canMarkThreadUnread and threadCanArchive: a read thread that finished a run and is not running.
             canMarkUnread = !unread && obj.optNonNullString("latestRunCompletedAt").isNotBlank() &&
                 !hasActiveRun && rawStatus != "running" && rawStatus != "working",
-            canTurnIntoProject = projectId.isBlank() && hasWorkspace,
+            // The computer has no command that moves a thread into a new project, so the action would leave an empty project behind.
+            canTurnIntoProject = false,
             canArchive = !isArchived,
             branchName = branchName,
             canFork = true,

@@ -10,7 +10,7 @@ import { findLocalFleetMachine } from "./fleet/localMachine";
 import type { HostClient } from "./host/client";
 import { useOptionalHostClient } from "./host/HostProvider";
 import type { ConnectionState } from "./host/transport";
-import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
+import { t as webT, useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { avatarInitial, useMachineIdentity } from "./identity/machineIdentity.ts";
 import { openIdentityEditor } from "./onboarding/identityEditorStore.ts";
 import { prefetchFirstRunIdentityViews } from "./onboarding/FirstRunIdentityGate.tsx";
@@ -317,7 +317,7 @@ export function RailAccountMenu({
     hostIdentity?.ownerName != null && hostIdentity.ownerName.trim().length > 0
       ? { ownerName: hostIdentity.ownerName, anonymous: hostIdentity.account === "anonymous" }
       : null;
-  const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
+  const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine, locale: useWebLocale() });
   const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
   const avatarStyle = initialStyle(initial);
   const avatarClass = `flex shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none ${
@@ -438,7 +438,7 @@ export function RailAccountMenu({
                     setMenuOpen(false);
                     openIdentityEditor();
                   }}
-                  className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[calc(var(--radius-mark)+1px)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <PencilIcon className="size-3.5" />
                 </button>
@@ -520,7 +520,7 @@ export function RailAccountMenu({
             <div className="px-1.5 pb-1">
               <MenuRadioGroup
                 aria-label={translate("rail.account.themeLabel")}
-                className="grid grid-cols-3 gap-0.5 rounded-[8px] bg-foreground/[0.045] p-0.5 dark:bg-foreground/[0.06]"
+                className="grid grid-cols-3 gap-0.5 rounded-[calc(var(--radius-control)-2px)] bg-foreground/[0.045] p-0.5 dark:bg-foreground/[0.06]"
                 value={theme}
                 onValueChange={(next) => {
                   if (isThemeMode(next)) setAppearanceMode(next);
@@ -534,7 +534,7 @@ export function RailAccountMenu({
                       value={option.value}
                       closeOnClick={false}
                       data-rail-account-theme={option.value}
-                      className="min-h-6 min-w-0 justify-center overflow-hidden rounded-[6px] px-1.5 py-1 text-xs font-medium text-muted-foreground sm:min-h-6 sm:text-xs [&_svg]:mx-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-popover data-checked:text-foreground data-checked:ring-1 data-checked:ring-border/60 dark:data-checked:bg-foreground/[0.12] dark:data-checked:ring-foreground/12 data-highlighted:bg-foreground/[0.06] data-highlighted:text-foreground data-checked:data-highlighted:bg-popover dark:data-checked:data-highlighted:bg-foreground/[0.16]"
+                      className="min-h-6 min-w-0 justify-center overflow-hidden rounded-[max(1px,calc(var(--radius-control)-4px))] px-1.5 py-1 text-xs font-medium text-muted-foreground sm:min-h-6 sm:text-xs [&_svg]:mx-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-popover data-checked:text-foreground data-checked:ring-1 data-checked:ring-border/60 dark:data-checked:bg-foreground/[0.12] dark:data-checked:ring-foreground/12 data-highlighted:bg-foreground/[0.06] data-highlighted:text-foreground data-checked:data-highlighted:bg-popover dark:data-checked:data-highlighted:bg-foreground/[0.16]"
                     >
                       <span className="inline-flex w-full items-center justify-center gap-1 whitespace-nowrap">
                         <Icon className="size-3.5 shrink-0" />

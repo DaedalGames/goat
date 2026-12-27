@@ -34,7 +34,7 @@ impl MemoryService {
                 Ok(status)
             }
             "rebuild" => {
-                self.rebuild_fts_and_vectors().await?;
+                self.rebuild_fts_and_vectors(false).await?;
                 Ok(self.semantic_status())
             }
             other => Err(MemoryError::InvalidRequest(format!(
@@ -48,7 +48,7 @@ impl MemoryService {
             return self.model_manager.status();
         }
         if self.model_manager.is_installed_on_disk() {
-            if !self.model_manager.is_vector_ready() {
+            if !self.model_manager.is_vector_ready() && !self.is_memory_pressure_active() {
                 self.spawn_prewarm_and_sync_vectors();
             }
             return self.model_manager.status();
@@ -82,36 +82,32 @@ impl MemoryService {
         tokio::spawn(async move {
             let _guard = flag_guard;
             let download_res = mm.download_with_cancel(cancel_rx, force_on_metered).await;
-            if download_res.is_ok() && mm.is_enabled() && !rebuild_cancel.load(Ordering::Relaxed) {
+            if download_res.is_ok()
+                && mm.is_enabled()
+                && !mm.is_memory_pressure_active()
+                && !rebuild_cancel.load(Ordering::Relaxed)
+            {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
-                if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
+                if mm.is_vector_ready()
+                    && !mm.is_memory_pressure_active()
+                    && !rebuild_cancel.load(Ordering::Relaxed)
+                {
                     let mm_for_vec = Arc::clone(&mm);
                     let store_for_vec = Arc::clone(&store);
                     let cancel_for_vec = Arc::clone(&rebuild_cancel);
                     let vec_res = tokio::task::spawn_blocking(move || {
-                        rebuild_vectors_unlocked(
-                            &store_for_vec,
-                            &mm_for_vec,
-                            &cancel_for_vec,
-                            false,
-                        )
+                        rebuild_vectors_unlocked(&store_for_vec, &mm_for_vec, &cancel_for_vec, true)
                     })
                     .await;
                     match vec_res {
-                        Ok(Ok(VectorRebuildOutcome::Committed {
-                            chunks,
-                            cleared_stale,
-                        })) => {
-                            mm.record_vector_rebuild_complete(chunks, cleared_stale);
-                        }
-                        Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
-                            let stale = mm.status().stale_files;
-                            mm.update_index_counts(chunks, stale);
-                        }
-                        Ok(Ok(
-                            VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped,
-                        )) => {}
+                        Ok(Ok(_)) => {}
                         Ok(Err(err)) => {
                             mm.record_semantic_failure(&err);
                             tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic index build failed; using Exact+FTS5 fallback after Bekko download");
@@ -128,6 +124,9 @@ impl MemoryService {
     }
 
     pub(super) fn spawn_prewarm_and_sync_vectors(&self) {
+        if self.is_memory_pressure_active() {
+            return;
+        }
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -145,14 +144,26 @@ impl MemoryService {
         let rebuild_cancel = Arc::clone(&self.rebuild_cancel);
         rt.spawn(async move {
             let _guard = flag_guard;
-            if !mm.is_enabled() || rebuild_cancel.load(Ordering::Relaxed) {
+            if !mm.is_enabled()
+                || mm.is_memory_pressure_active()
+                || rebuild_cancel.load(Ordering::Relaxed)
+            {
                 return;
             }
             if !mm.is_vector_ready() {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
             }
-            if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+            if mm.is_vector_ready()
+                && !mm.is_memory_pressure_active()
+                && !rebuild_cancel.load(Ordering::Relaxed)
+            {
                 let mm_for_vec = Arc::clone(&mm);
                 let store_for_vec = Arc::clone(&store);
                 let cancel_for_vec = Arc::clone(&rebuild_cancel);
@@ -161,17 +172,7 @@ impl MemoryService {
                 })
                 .await;
                 match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Committed {
-                        chunks,
-                        cleared_stale,
-                    })) => {
-                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
-                    }
-                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
-                        let stale = mm.status().stale_files;
-                        mm.update_index_counts(chunks, stale);
-                    }
-                    Ok(Ok(VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(err)) => {
                         mm.record_semantic_failure(&err);
                         tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic index sync failed; using Exact+FTS5 fallback after prewarm");
@@ -185,22 +186,18 @@ impl MemoryService {
         });
     }
 
+    /// Rebuilds the FTS index and updates the vector index: only changed files with
+    /// `only_if_needed`, every chunk without it.
     pub(super) async fn rebuild_fts_and_vectors(
         &self,
+        only_if_needed: bool,
     ) -> Result<(MemoryRebuildIndexResult, u32), MemoryError> {
-        if self.is_semantic_enabled()
-            && !self.model_manager.is_vector_ready()
-            && self.model_manager.is_installed_on_disk()
-        {
-            let mm_prewarm = Arc::clone(&self.model_manager);
-            let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
-        }
         let fts = self.run_blocking(|s| s.rebuild_index()).await?;
         let mm = Arc::clone(&self.model_manager);
         let store = Arc::clone(&self.store);
         let cancel = Arc::clone(&self.rebuild_cancel);
         let vec_outcome = tokio::task::spawn_blocking(move || {
-            rebuild_vectors_unlocked(&store, &mm, &cancel, false)
+            rebuild_vectors_unlocked(&store, &mm, &cancel, only_if_needed)
         })
         .await
         .map_err(|e| {
@@ -209,25 +206,14 @@ impl MemoryService {
             )))
         })??;
         let vec_chunks = match vec_outcome {
-            VectorRebuildOutcome::Committed {
-                chunks,
-                cleared_stale,
-            } => {
-                self.model_manager
-                    .record_vector_rebuild_complete(chunks, cleared_stale);
-                chunks
-            }
-            VectorRebuildOutcome::UpToDate { chunks } => {
-                let stale = self.model_manager.status().stale_files;
-                self.model_manager.update_index_counts(chunks, stale);
-                chunks
-            }
+            VectorRebuildOutcome::Committed { chunks }
+            | VectorRebuildOutcome::UpToDate { chunks } => chunks,
             VectorRebuildOutcome::Superseded | VectorRebuildOutcome::Skipped => {
                 let existing = self
                     .run_blocking(|s| Ok(s.vector_index().chunk_count()))
                     .await?;
-                let stale = self.model_manager.status().stale_files;
-                self.model_manager.update_index_counts(existing, stale);
+                self.model_manager
+                    .record_vector_rebuild_complete(existing, 0);
                 existing
             }
         };

@@ -5,9 +5,11 @@
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { clearHostedAssetBlobs, onClearHostedAssetBlobs } from "../hosted/hostedHttp.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -98,6 +100,12 @@ function evictOldestUnheld(justWritten: string): void {
   }
 }
 
+// Only what nothing on screen holds goes, so no consumer has to hear of it. The epoch stays: a read in flight still lands.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  for (const key of assetUrlCache.keys()) if (!heldKeys.has(key)) assetUrlCache.delete(key);
+});
+
 function clearAssetUrlCacheEntries(): void {
   cacheEpoch += 1;
   inFlightMints.clear();
@@ -121,6 +129,29 @@ export function clearAssetUrlCache(): void {
 /** Test/diagnostic helper returning the number of cached entries currently stored. */
 export function getAssetUrlCacheSize(): number {
   return assetUrlCache.size;
+}
+
+const connectionSubscribers = new WeakMap<HostClient, (listener: () => void) => () => void>();
+
+/** Subscribes to a client's connection for a reader of cached URLs. A connection that closes, or another client, retires
+ * every cached URL: the host that minted them may be gone. */
+function connectionSubscriberFor(client: HostClient): (listener: () => void) => () => void {
+  const existing = connectionSubscribers.get(client);
+  if (existing) return existing;
+  const isOpen = () => client.getSnapshot().connection === "open";
+  const subscribe = (listener: () => void) => {
+    let open = isOpen();
+    if (!open || (lastObservedClient !== null && lastObservedClient !== client)) clearAssetUrlCache();
+    lastObservedClient = client;
+    return client.subscribe(() => {
+      const next = isOpen();
+      if (open && !next) clearAssetUrlCache();
+      open = next;
+      listener();
+    });
+  };
+  connectionSubscribers.set(client, subscribe);
+  return subscribe;
 }
 
 function resourceCacheKey(
@@ -256,19 +287,9 @@ export function useAssetUrlState(
   const timelineThreadId = useTimelineThreadId();
   const timelineCwd = useTimelineWorkspaceRoot();
   const open = useSyncExternalStore(
-    client?.subscribe ?? noSubscribe,
+    client ? connectionSubscriberFor(client) : noSubscribe,
     () => client?.getSnapshot().connection === "open",
   );
-
-  // Clear cached URLs and advance epoch in an effect when a connected client closes or switches hosts (never during render).
-  useEffect(() => {
-    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
-      clearAssetUrlCache();
-    }
-    if (client) {
-      lastObservedClient = client;
-    }
-  }, [client, open]);
 
   const supported = resource !== null && isSupportedResource(resource);
   const threadId = resource && environmentId !== null ? resolveResourceThreadId(resource, timelineThreadId, environmentId) : null;
@@ -346,33 +367,21 @@ export function useAssetUrls(
   const timelineThreadId = useTimelineThreadId();
   const timelineCwd = useTimelineWorkspaceRoot();
   const open = useSyncExternalStore(
-    client?.subscribe ?? noSubscribe,
+    client ? connectionSubscriberFor(client) : noSubscribe,
     () => client?.getSnapshot().connection === "open",
   );
   const version = useSyncExternalStore(subscribeCache, getCacheVersion);
 
-  useEffect(() => {
-    if (client && (!open || (lastObservedClient !== null && lastObservedClient !== client))) {
-      clearAssetUrlCache();
-    }
-    if (client) {
-      lastObservedClient = client;
-    }
-  }, [client, open]);
-
-  const keys = useMemo(
-    () =>
-      resources.map((resource) =>
-        isSupportedResource(resource)
-          ? resourceCacheKey(
-              environmentId,
-              resource,
-              resolveResourceThreadId(resource, timelineThreadId, environmentId),
-              resolveResourceCwd(resource, null, timelineCwd),
-            )
-          : null,
-      ),
-    [environmentId, resources, timelineThreadId, timelineCwd],
+  // React Compiler caches the keys on environmentId, resources, timelineThreadId and timelineCwd.
+  const keys = resources.map((resource) =>
+    isSupportedResource(resource)
+      ? resourceCacheKey(
+          environmentId,
+          resource,
+          resolveResourceThreadId(resource, timelineThreadId, environmentId),
+          resolveResourceCwd(resource, null, timelineCwd),
+        )
+      : null,
   );
   const signature = keys.join("\u0000");
 
@@ -436,7 +445,8 @@ export function useAssetUrlRefresh(
   const client = useOptionalHostClient();
   const timelineThreadId = useTimelineThreadId();
   const timelineCwd = useTimelineWorkspaceRoot();
-  return useCallback(async () => {
+  // Effects re-run on this function's identity (AttachmentFilePreview): React Compiler caches it on the values it reads.
+  return async () => {
     if (environmentId === null || resource === null || !isSupportedResource(resource) || client === null) {
       return null;
     }
@@ -459,5 +469,5 @@ export function useAssetUrlRefresh(
     }
     writeFailed(key, epoch, fileFailure);
     return null;
-  }, [environmentId, resource, client, timelineThreadId, timelineCwd, workspaceRootOverride, revision]);
+  };
 }

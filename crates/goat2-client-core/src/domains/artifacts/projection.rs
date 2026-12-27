@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/artifactPins.ts
 //! Deterministic artifact list/version/pin/viewer projections and turn-artifact tool-call
 //! extraction (parity with RN `artifactsModel.ts` and `turnArtifactCards.logic.ts`).
 
@@ -321,6 +322,16 @@ fn extract_artifact_result(value: Option<&Value>) -> Option<(String, Option<Stri
         .or_else(|| artifact.get("version").and_then(positive_safe_i32))
         .or_else(|| artifact.get("latestVersion").and_then(positive_safe_i32));
     Some((id, title, version))
+}
+
+/// The kind of the artifact a tool result names.
+pub(super) fn artifact_result_kind(output_json: &str) -> Option<String> {
+    let value = unwrap_result_value(&parse_json_maybe_wrapped(output_json)?, 0)?;
+    value
+        .get("artifact")?
+        .get("kind")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn unwrap_result_value(value: &Value, depth: u8) -> Option<Value> {

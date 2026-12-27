@@ -33,6 +33,7 @@ internal class PairingPenFlow(
     private val isCleared: () -> Boolean,
     private val clearHubAttempt: () -> Unit,
     private val completeHubPairing: suspend (environmentId: String, isCurrent: () -> Boolean) -> Boolean,
+    private val confirmNewKeys: suspend (machine: String) -> Boolean = { false },
 ) {
     private var attempt = 0
     private var heldLink: String? = null
@@ -79,8 +80,8 @@ internal class PairingPenFlow(
         }
     }
 
-    /** RN `startPenPairing(input, pastedText, confirmedMachine)`. */
-    fun start(input: String?, resumeNodeId: String?, pastedText: String?, confirmedMachine: String?) {
+    /** RN `startPenPairing(input, pastedText, confirmedMachine)`. [scanned] is true only for a code that the camera read. */
+    fun start(input: String?, resumeNodeId: String?, pastedText: String?, confirmedMachine: String?, scanned: Boolean = false) {
         val trimmed = input?.trim().orEmpty()
         if (trimmed.isEmpty() && resumeNodeId == null) return
         val classified = if (resumeNodeId != null) null else PairingInput.classify(trimmed, penChannel)
@@ -136,7 +137,7 @@ internal class PairingPenFlow(
             resuming = resumeNodeId != null
             val request = resumeNodeId?.let { PenPairingRequest.Resume(it) } ?: PenPairingRequest.Payload(payload)
             val outcome = runCatching {
-                host.runPenPairing(request) { view -> if (isCurrent()) showRunningView(view) }
+                host.runPenPairing(request, scanned, { machine -> isCurrent() && confirmNewKeys(machine) }) { view -> if (isCurrent()) showRunningView(view) }
             }.getOrElse {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 PenPairingOutcome.Failed(it.message ?: PEN_FAILED_COPY)
@@ -311,7 +312,7 @@ internal class PairingPenFlow(
 }
 
 internal const val PEN_FAILED_COPY = "Failed to pair with this machine."
-internal const val SAVE_HUB_FAILED_COPY = "Couldn't save the new hub."
+internal const val SAVE_HUB_FAILED_COPY = "Couldn't save the new computer."
 internal const val LOAD_MACHINES_FAILED_COPY = "Could not load paired machines."
 internal const val SCAN_RELOCK_MILLIS = 600L
 internal const val PASTE_NOT_PASTED_COPY =

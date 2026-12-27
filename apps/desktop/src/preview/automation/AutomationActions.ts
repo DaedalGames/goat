@@ -31,7 +31,9 @@ const MAX_SELECTOR_CHARS = 2_048;
 const MAX_KEEP_REASON_CHARS = 256;
 
 export interface ActionTabRecord {
+  readonly emulation?: import("../../screen/ScreenTabEmulate.ts").TabEmulationState | null;
   readonly threadKey: string;
+  readonly origin?: "agent" | "person";
   readonly asleep?: { readonly state: DesktopPreviewTabState } | undefined;
   readonly tabId: string;
   generation: number;
@@ -129,6 +131,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
+  surfaceOf(ref: AgentTabRef): number | null;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
@@ -138,6 +141,8 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     ref: AgentTabRef,
     options?: {
       readonly deadlineAt?: number;
+      readonly fullPage?: boolean;
+      readonly nativePixels?: boolean;
       readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
       readonly format?: "png" | "jpeg";
       readonly quality?: number;
@@ -146,7 +151,9 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
     if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readDoc, historyWired)) {
-      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the filled page navigates to a new document or closes.", {
+        rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none",
+      });
     }
     if (options?.region !== undefined) {
       const { x, y, width, height } = options.region;
@@ -167,9 +174,13 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       return refusal("unavailable", "Redacted screenshot capture is not wired on this desktop build.");
     }
     const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
+    const viewport = checked.tab.emulation?.viewport;
     const captureOpts =
-      options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined || filledSecrets.length > 0
+      viewport || options?.fullPage || options?.nativePixels || options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined || filledSecrets.length > 0
         ? {
+            ...(viewport ? { viewport } : {}),
+            ...(options?.fullPage ? { fullPage: true } : {}),
+            ...(options?.nativePixels ? { nativePixels: true } : {}),
             ...(options?.region !== undefined ? { region: options.region } : {}),
             ...(options?.format !== undefined ? { format: options.format } : {}),
             ...(options?.quality !== undefined ? { quality: options.quality } : {}),
@@ -178,6 +189,8 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
         : undefined;
     const captured = await ctx.tabs.captureRedactedPng(ref.tabId, captureOpts);
     if (captured === "redaction_refused") return refusal("redaction_refused", "The page could not be verified for secrets; no screenshot was taken.");
+    if (captured !== null && typeof captured === "object" && "refused" in captured)
+      return refusal(captured.refused, "The page could not be verified for secrets; no screenshot was taken.", captured.diagnostic);
     if (captured === "transient_frame_navigation") return refusal("transient_frame_navigation", "A frame navigated during screenshot capture; wait briefly and try again.");
     if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
     if (captured === "capture_timeout") return refusal("capture_timeout", "The browser screenshot timed out waiting for a rendered frame; try again.");
@@ -187,6 +200,9 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     const recheck = ctx.live(ref);
     if ("kind" in recheck) return recheck;
     return {
+      ...(options?.fullPage ? { fullPage: true } : {}),
+      ...(options?.nativePixels ? { nativePixels: true } : {}),
+      ...(viewport ? { emulatedViewport: true } : {}),
       png: captured.png,
       width: captured.width,
       height: captured.height,
@@ -195,11 +211,16 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       ...(captured.dpr !== undefined ? { dpr: captured.dpr } : {}),
       ...(captured.pageScaleFactor !== undefined ? { pageScaleFactor: captured.pageScaleFactor } : {}),
       ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
+      ...(captured.source !== undefined ? { source: captured.source } : {}),
       mimeType: captured.mimeType ?? "image/png",
     };
   };
 
   return {
+    surfaceOf: (ref) => {
+      const checked = ctx.live(ref);
+      return "kind" in checked ? null : checked.tab.surfaceGeneration;
+    },
     capturePng,
     captureLiveFrame,
 
@@ -247,6 +268,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
           surfaceGeneration: entry.tab.surfaceGeneration,
           kept: entry.tab.kept,
           ...(entry.tab.keptReason !== undefined ? { keptReason: entry.tab.keptReason } : {}),
+          ...(entry.tab.origin === "person" ? { openedBy: "person" as const } : {}),
           ...popupSummaryMeta(entry.tab, ctx.tabs.getPopup?.(entry.runtimeTabId)),
         };
       });

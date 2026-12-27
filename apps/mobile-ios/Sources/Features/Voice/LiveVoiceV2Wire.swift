@@ -17,7 +17,8 @@ public enum LiveVoiceV2Wire {
     public static let maxClientFrameBytes = 32 * 1024, maxServerFrameBytes = 256 * 1024
     public static let maxIdScalars = 256, maxTextScalars = 8_192, maxSdpScalars = 65_536, maxCards = 64
     public static let maxSafeWireInteger: UInt64 = 9_007_199_254_740_991
-    public static let capabilitiesTimeoutMs: UInt64 = 10_000, sessionStartTimeoutMs: UInt64 = 15_000, controlTimeoutMs: UInt64 = 15_000, ttsTimeoutMs: UInt64 = 25_000
+    /// The computer gives a provider 35 s to answer a start (realtime/http.rs), so the phone waits a little longer.
+    public static let capabilitiesTimeoutMs: UInt64 = 10_000, sessionStartTimeoutMs: UInt64 = 40_000, socketOpenTimeoutMs: UInt64 = 15_000, controlTimeoutMs: UInt64 = 15_000, ttsTimeoutMs: UInt64 = 25_000
 
     private static let sharedRustCodec = RustLiveVoiceSessionBridge(environmentID: "codec")
 
@@ -146,7 +147,7 @@ public enum LiveVoiceV2Wire {
     }
 
     public static func decodeByokConfigSnapshot(body: String, status: Int) throws -> LiveVoiceByokConfigSnapshot {
-        try checkHttpStatus(body: body, status: status, fallback: "Live Voice provider request failed (\(status)).")
+        try checkHttpStatus(body: body, status: status, fallback: GoatL10n.sourceText("Live Voice provider request failed (\(status))."))
         let d = try decodeValidatedData(WireByokSnapshot.self, kind: "byok_config_snapshot", key: "snapshot", status: status, body: body, errorMsg: "Invalid Live Voice provider response.")
         guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
         let providers = d.providers.compactMap(\.value).compactMap { i -> LiveVoiceProviderStatus? in
@@ -187,7 +188,7 @@ public enum LiveVoiceV2Wire {
 
     private static func checkHttpStatus(body: String, status: Int, fallback: String) throws {
         guard !(200..<300).contains(status) else { return }
-        if status == 403 { throw LiveVoiceV2Error.permissionDenied("This device does not have permission for Live Voice on this computer.") }
+        if status == 403 { throw LiveVoiceV2Error.permissionDenied(GoatL10n.sourceText("This device does not have permission for Live Voice on this computer.")) }
         let p = LiveGoatCoreClientProjections.parseJSONObject(body)
         throw LiveVoiceV2Error.serverError(code: trimmed(p?["code"] as? String) ?? "http_\(status)", message: trimmed(p?["message"] as? String) ?? fallback)
     }

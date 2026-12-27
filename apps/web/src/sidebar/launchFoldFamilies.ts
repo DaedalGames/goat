@@ -10,7 +10,7 @@ import {
   LAUNCH_GROUP_CHILD_LIMIT,
   type LaunchFold,
   type LaunchFoldThread,
-} from "@goat2/client-runtime/state/launch-fold";
+} from "@goat2/client/runtime/state/launchFold";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "./launchLift.ts";
 
@@ -47,6 +47,7 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
   const allByKey = new Map(input.all.map((thread) => [keyOf(thread), thread] as const));
   const family = new Set<string>();
   for (const thread of input.visible) {
+    if (input.heldUnseen?.(thread) === true) family.add(keyOf(thread));
     let at = launchFoldParentKey(thread);
     if (at === null) continue;
     family.add(keyOf(thread));

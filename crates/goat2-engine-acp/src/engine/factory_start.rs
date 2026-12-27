@@ -235,17 +235,30 @@ impl AcpEngineFactory {
                 .then(|| flavor.client_terminals())
                 .flatten()
                 .map(|options| {
-                    crate::client_terminals::ClientTerminals::new(
+                    let terminals = crate::client_terminals::ClientTerminals::new(
                         options,
                         spec.engine.cwd.clone(),
                         crate::client_terminals::TerminalEnvironment {
-                            set: agent_env.set.clone(),
+                            set: terminal_variables(&agent_env.set),
                             removed: agent_env.removed.clone(),
                             removed_prefixes: agent_env.removed_prefixes.clone(),
                         },
-                    )
+                    );
+                    match self.tool_output_sink.clone() {
+                        Some(sink) => terminals.with_output_files(
+                            spec.thread_id.clone(),
+                            sink,
+                            Arc::clone(&tool_redaction),
+                        ),
+                        None => terminals,
+                    }
                 });
-        let skill_read_roots = collect_skill_read_roots(&spec.skills);
+        let mut skill_read_roots = collect_skill_read_roots(&spec.skills);
+        if let Some(threads) = self.threads_dir.as_ref().filter(|_| !self.text_generation) {
+            // Resolved at each read, so the folder may come later.
+            let thread = threads.join(spec.thread_id.as_str());
+            skill_read_roots.push(goat2_engine_api::output_cap::spill_dir(&thread));
+        }
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),
@@ -726,3 +739,28 @@ impl AcpEngineFactory {
 #[cfg(all(test, unix))]
 #[path = "startup_path_tests.rs"]
 mod startup_path_tests;
+
+/// The agent's variables for the commands it runs in GOAT's terminals. Only Devin uses them. XDG_DATA_HOME names the folder of the Devin
+/// account's sign-in, and every program that follows it would keep its own data there. Commands keep the person's own value.
+fn terminal_variables(agent: &[(String, String)]) -> Vec<(String, String)> {
+    let own = |name: &str| goat2_engine_api::process::env_name_matches(name, "XDG_DATA_HOME");
+    (agent.iter())
+        .filter(|(name, _)| !own(name))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod terminal_variable_tests {
+    use super::terminal_variables;
+
+    #[test]
+    fn a_command_does_not_get_the_folder_of_the_accounts_sign_in() {
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let agent = [
+            pair("XDG_DATA_HOME", "/accounts/devin-b/data"),
+            pair("PATH", "/bin"),
+        ];
+        assert_eq!(terminal_variables(&agent), [pair("PATH", "/bin")]);
+    }
+}

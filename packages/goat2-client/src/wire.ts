@@ -1,5 +1,5 @@
-// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder shared by
-// Web (apps/web/src/host/wire.ts) and Mobile runtime (packages/client-runtime/src/goat2/frames.ts + wire.ts).
+// Platform-neutral GOAT 2 wire frame helpers, size limits, host frame registry, and phone_hello decoder of
+// Web (apps/web/src/host/wire.ts).
 import {
   HOST_FRAME_MAX_BYTES,
   type ClientFrame,
@@ -101,10 +101,12 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   command_result: true,
   computer_use_state: true,
   error: true,
+  external_jobs: true,
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
   fleet_usage: true,
+  group_rollups: true,
   fleet_usage_delta: true,
   git_action_progress: true,
   history_backfill: true,
@@ -125,6 +127,8 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   phone_pairing: true,
   phone_pairing_ended: true,
   phone_invite_ended: true,
+  machine_check_code: true,
+  machine_check_ended: true,
   phones: true,
   ping: true,
   client_pong: true,

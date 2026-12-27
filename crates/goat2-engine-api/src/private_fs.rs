@@ -217,6 +217,28 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// [is_private], and in the form this module gives the files it makes, which [open_private_append]
+/// asks for. On Windows a file whose one entry is inherited is private too, but is not known to have
+/// been so always: a log like that is rewritten into a new private file, not appended to.
+pub fn is_private_as_made(path: &Path) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use crate::owner_acl::{Kind, Pinned, Verdict};
+        if !is_private(path)? {
+            return Ok(false);
+        }
+        let kind = match std::fs::symlink_metadata(path)?.is_dir() {
+            true => Kind::Dir,
+            false => Kind::File,
+        };
+        Ok(Pinned::open_readonly(path, kind)?.verdict()? == Verdict::Exact)
+    }
+    #[cfg(not(windows))]
+    {
+        is_private(path)
+    }
+}
+
 /// Open `path` for appending, creating it this user's alone when missing. An existing file must
 /// already be this user's alone, or this is an error (fail closed): a file someone else could open
 /// before may still be open in their hands, so a caller with an older, wider file rewrites it into a
@@ -328,6 +350,24 @@ pub fn is_link_or_reparse_point(meta: &std::fs::Metadata) -> bool {
         }
     }
     meta.file_type().is_symlink()
+}
+
+/// Whether the file at path, if there is one, is reached by this path alone: no link, and on Unix no second hard
+/// link. A file whose state cannot be read is not.
+pub fn is_unshared_file(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if meta.nlink() > 1 {
+                    return false;
+                }
+            }
+            meta.is_file() && !is_link_or_reparse_point(&meta)
+        }
+        Err(err) => err.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 /// True when `a` and `b` name the exact same underlying filesystem object (e.g. the same path or

@@ -48,7 +48,7 @@ public struct SettingsAccountPage: View {
             if let error = model.errorMessage {
                 Section {
                     SettingsAccountErrorRow(
-                        error: error,
+                        error: SettingsAccountErrorCopy.display(error, locale: effectiveLocale),
                         retryTitle: model.retryTitle,
                         retryDisabled: model.refreshDisabled
                     ) {
@@ -62,7 +62,7 @@ public struct SettingsAccountPage: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(palette.danger.color)
-                        Text(actionError)
+                        Text(SettingsAccountErrorCopy.display(actionError, locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                             .textSelection(.enabled)
@@ -86,24 +86,24 @@ public struct SettingsAccountPage: View {
                     .listRowBackground(palette.card.color)
                 } header: {
                     sectionHeader(
-                        GoatL10n.isKoreanLocale(effectiveLocale) ? "계정 삭제 복구" : "Deletion recovery"
+                        GoatL10n.sourceText("Deletion recovery", ko: "계정 삭제 복구", locale: effectiveLocale)
                     )
                 }
             }
             if let deleted = model.deletedNotice {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Account deleted")
+                        Text(GoatL10n.sourceText("Account deleted"))
                             .font(.body.weight(.semibold))
                             .foregroundStyle(palette.foreground.color)
                         Text(deleted.meshStillBound
-                             ? "Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below."
-                             : "Your GOAT Cloud account and relay entitlement have been deleted.")
+                             ? GoatL10n.sourceText("Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below.")
+                             : GoatL10n.sourceText("Your GOAT Cloud account and relay entitlement have been deleted."))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                         ForEach(Array(deleted.partialWarnings.enumerated()), id: \.offset) { _, warning in
-                            let detailText = warning.detail ?? warning.status
+                            let detailText = warning.detail ?? warning.localizedStatus(effectiveLocale)
                             Text("• \(warning.step): \(detailText)")
                                 .font(.caption)
                                 .foregroundStyle(palette.warning.color)
@@ -142,7 +142,7 @@ public struct SettingsAccountPage: View {
 
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Account ID")
+                                Text(GoatL10n.sourceText("Account ID"))
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 Text(model.displayedAccountID)
@@ -164,31 +164,28 @@ public struct SettingsAccountPage: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
-                            .accessibilityLabel("Copy account ID")
+                            .accessibilityLabel(GoatL10n.sourceText("Copy account ID"))
                         }
                         .buttonStyle(.settingsRowAction)
 
-                        labeled("Provider", model.providerLabel)
-                        if let tier = model.tierLabel { labeled("Early access & relay", tier) }
-                        labeled("Mesh binding", model.meshBindingLabel)
-                        labeled("Paired machine", model.machineLabel)
+                        labeled(GoatL10n.sourceText("Provider"), model.providerLabel)
+                        if let tier = model.tierLabel { labeled(GoatL10n.sourceText("Early access & relay"), tier) }
+                        labeled(GoatL10n.sourceText("Mesh binding"), model.meshBindingLabel)
+                        labeled(GoatL10n.sourceText("Paired machine"), model.machineLabel)
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
                 }
-                if model.showsSubscriptionCard {
+                if model.showsRelayCard {
                     Section {
-                        SettingsAccountSubscriptionCard(
+                        SettingsAccountRelayCard(
                             planLabel: model.subscriptionPlanLabel,
-                            billingStatus: model.subscriptionBillingStatus,
                             meshBound: model.isMeshBound,
                             activeRunsCount: model.activeRunsCount
                         )
                         .listRowBackground(palette.card.color)
                     } header: {
-                        sectionHeader(
-                            GoatL10n.isKoreanLocale(effectiveLocale) ? "구독 및 결제" : "Subscription & billing"
-                        )
+                        sectionHeader(AppStoreComplianceL10n.relay(effectiveLocale))
                     }
                 }
                 Section {
@@ -231,7 +228,7 @@ public struct SettingsAccountPage: View {
                     .disabled(model.refreshDisabled)
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Session")
+                    sectionHeader(GoatL10n.sourceText("Session"))
                 }
             }
             if let web = model.webSessions {
@@ -241,9 +238,9 @@ public struct SettingsAccountPage: View {
                         if let empty = web.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if let error = web.error {
                             HStack {
-                                Text(error).font(.caption).foregroundStyle(palette.danger.color)
+                                Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color)
                                 Spacer()
-                                Button("Retry") { Task { await model.retryWebSessions() } }
+                                Button(GoatL10n.sourceText("Retry")) { Task { await model.retryWebSessions() } }
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                             }
@@ -254,7 +251,7 @@ public struct SettingsAccountPage: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle")
                                         .foregroundStyle(palette.danger.color)
-                                    Text("New temporary web session started")
+                                    Text(GoatL10n.sourceText("New temporary web session started"))
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(palette.danger.color)
                                 }
@@ -266,7 +263,7 @@ public struct SettingsAccountPage: View {
                                         .font(.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
-                                Button("Revoke now") {
+                                Button(GoatL10n.sourceText("Revoke now")) {
                                     Task { await model.revokeWebSession(liveAlert.sessionID) }
                                 }
                                 .font(.caption.weight(.semibold))
@@ -275,10 +272,10 @@ public struct SettingsAccountPage: View {
                             }
                             .padding(.vertical, 4)
                         }
-                        if let notice = web.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
+                        if let notice = web.notice { Text(SettingsAccountErrorCopy.display(notice, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foreground.color) }
                         if let pending = web.pendingNotice { Text(pending).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if web.showsRevokeAll {
-                            Button(web.revokeAllLabel) { Task { await model.revokeAllWebSessions() } }
+                            Button(web.revokeAllLabel) { model.requestRevokeAllWebSessions() }
                                 .foregroundStyle(palette.danger.color)
                         }
                         ForEach(web.rows) { row in
@@ -287,7 +284,7 @@ public struct SettingsAccountPage: View {
                     }
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Active web sessions")
+                    sectionHeader(GoatL10n.sourceText("Active web sessions"))
                 }
             }
             if let mesh = model.meshDevices {
@@ -295,7 +292,7 @@ public struct SettingsAccountPage: View {
                     Group {
                         Text(mesh.intro).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                         if let empty = mesh.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
-                        if let error = mesh.error { Text(error).font(.caption).foregroundStyle(palette.danger.color) }
+                        if let error = mesh.error { Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color) }
                         if let notice = mesh.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
                         ForEach(mesh.rows) { row in
                             SettingsMeshDeviceRowView(row: row) { model.requestRevokeMesh(row.id) }
@@ -303,7 +300,7 @@ public struct SettingsAccountPage: View {
                     }
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Paired devices")
+                    sectionHeader(GoatL10n.sourceText("Paired devices"))
                 }
             }
             // Anonymous "Not signed in" card matching SettingsAccount--default-anonymous.png
@@ -371,8 +368,8 @@ public struct SettingsAccountPage: View {
                                     .foregroundStyle(palette.danger.color)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Delete account").font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
-                                    Text("Permanently delete your GOAT Cloud account, relay access, and bindings.")
+                                    Text(GoatL10n.sourceText("Delete account")).font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
+                                    Text(GoatL10n.sourceText("Permanently delete your GOAT Cloud account, relay access, and bindings."))
                                         .font(.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -386,11 +383,17 @@ public struct SettingsAccountPage: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.refreshDisabled)
-                        .accessibilityLabel("Delete account")
+                        .accessibilityLabel(GoatL10n.sourceText("Delete account"))
                         .listRowBackground(palette.card.color)
                     }
                 } header: {
-                    sectionHeader("Danger zone")
+                    sectionHeader(GoatL10n.sourceText("Danger zone"))
+                }
+            }
+            if model.showsWebDelete {
+                Section {
+                    SettingsAccountWebDeleteRow { Task { await model.openWebDeletion() } }
+                        .listRowBackground(palette.card.color)
                 }
             }
         }
@@ -401,23 +404,31 @@ public struct SettingsAccountPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsAccount.localizedTitle(locale: effectiveLocale))
-        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented) {
-            Button(localizedAlertTitle(model.signOutPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
-            Button(localizedAlertTitle(model.signOutPrompt?.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut() } }
-        } message: {
-            Text(model.signOutPrompt?.message ?? "")
+        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented, presenting: model.signOutPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
+            Button(localizedAlertTitle(prompt.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented) {
-            Button(localizedAlertTitle(model.unbindPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
-            Button(model.unbindPrompt?.confirmTitle ?? "Unbind mesh", role: .destructive) { Task { await model.confirmUnbind() } }
-        } message: {
-            Text(model.unbindPrompt?.message ?? "")
+        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented, presenting: model.unbindPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmUnbind(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented) {
-            Button(localizedAlertTitle(model.meshDevices?.confirm?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
-            Button(model.meshDevices?.confirm?.confirmTitle ?? "Revoke", role: .destructive) { Task { await model.confirmMeshRevoke() } }
-        } message: {
-            Text(model.meshDevices?.confirm?.message ?? "")
+        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented, presenting: model.meshDevices?.confirm) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmMeshRevoke(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
+        }
+        .alert(model.webSessions?.confirm?.title ?? "", isPresented: Binding(
+            get: { model.webSessions?.confirm != nil }, set: { if !$0 { model.cancelRevokeAllWebSessions() } }
+        ), presenting: model.webSessions?.confirm) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelRevokeAllWebSessions() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRevokeAllWebSessions(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .task { await model.load() }
     }
@@ -513,7 +524,7 @@ struct SettingsMeshDeviceRowView: View {
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: 1))
             }
-            .accessibilityLabel("Revoke \(row.name)")
+            .accessibilityLabel(GoatL10n.sourceText("Revoke \(row.name)"))
         }
         // Only the Revoke button starts the revoke confirmation, as in RN.
         .buttonStyle(.settingsRowAction)
@@ -542,6 +553,44 @@ struct SettingsAccountEmptyRow: View {
         .padding(.vertical, 4)
         // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)
+    }
+}
+
+/// Delete account without a paired computer: the web page takes the account the person signed in with on this phone (App Review 5.1.1(v)).
+struct SettingsAccountWebDeleteRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let open: () -> Void
+
+    var body: some View {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.body)
+                    .foregroundStyle(palette.danger.color)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(GoatL10n.sourceText("Delete account", locale: language))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.danger.color)
+                    Text(AppStoreComplianceL10n.deleteOnWeb(language))
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("settings-account-delete-web")
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -48,12 +49,24 @@ internal fun ThreadsCatalogEmptyBody(
     onDismissFeedback: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The connected computer, and whether it is the older side when the two speak no common version. */
+    hostName: String? = null,
+    isHostOutdated: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val emptyState = deriveThreadsEmptyState(catalogInput, projectCount)
-    val title = localizedCatalogEmptyTitle(emptyState)
-    val detail = localizedCatalogEmptyDetail(emptyState)
+    val updateFor = hostName?.takeIf { it.isNotBlank() && emptyState.kind == ThreadsEmptyStateKind.CLIENT_NOT_SUPPORTED }
+    val title = when {
+        updateFor == null -> localizedCatalogEmptyTitle(emptyState)
+        isHostOutdated -> stringResource(R.string.b26_update_host_title, updateFor)
+        else -> stringResource(R.string.b26_update_app_title)
+    }
+    val detail = when {
+        updateFor == null -> localizedCatalogEmptyDetail(emptyState)
+        isHostOutdated -> stringResource(R.string.b26_update_host_detail, updateFor)
+        else -> stringResource(R.string.b26_update_app_detail, updateFor)
+    }
 
     if (emptyState.showSkeleton) {
         Box(
@@ -268,7 +281,7 @@ private fun localizedCatalogEmptyTitle(state: ThreadsEmptyState): String = when 
 
 @Composable
 private fun localizedCatalogEmptyDetail(state: ThreadsEmptyState): String {
-    state.customErrorDetail?.let { return it }
+    state.customErrorDetail?.let { return appCopy().phrase(it) }
     return when (state.kind) {
         ThreadsEmptyStateKind.LOADING_ENVIRONMENTS -> stringResource(R.string.threads_empty_loading_envs_detail)
         ThreadsEmptyStateKind.CONNECT_YOUR_HUB -> stringResource(R.string.threads_empty_connect_hub_detail)

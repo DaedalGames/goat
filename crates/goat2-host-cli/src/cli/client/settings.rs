@@ -38,6 +38,7 @@ pub(super) async fn execute_settings_get(data_dir: &Path, key: Option<&str>) -> 
             );
         }
     };
+    settings_val["storageCleanup"] = settings.storage_cleanup.shown();
     crate::control::redact_value(&mut settings_val, &secrets);
 
     if let Some(k) = key {
@@ -220,6 +221,7 @@ pub(super) fn update_settings_frame(
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -228,14 +230,17 @@ pub(super) fn update_settings_frame(
         pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
+        automatic_update_window: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        vault_fence_enabled: None,
         default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -269,6 +274,43 @@ pub(super) fn update_settings_frame(
         notifications: None,
         proactive_bot: None,
         allowed_model_providers: None,
+        driver_default_accounts: None,
+        provider_account_order: None,
+        paused_accounts: None,
+        automatic_account_switching: None,
+        exclude_api_keys_from_auto_switch: None,
+        codex_allow_extra_credits: None,
+        running_session_switch_policy: None,
+        claude_oauth_usage_checks: None,
         machine: None,
     }
+}
+
+/// An update_settings frame that changes only the account policies change names.
+pub(crate) fn policy_frame(
+    req_id: String,
+    client_request_id: String,
+    change: &crate::cli::args::PolicyChange,
+    target: Option<MachineRef>,
+) -> ClientFrame {
+    let mut frame = update_settings_frame(req_id, client_request_id, None, None);
+    if let ClientFrame::UpdateSettings {
+        automatic_account_switching,
+        exclude_api_keys_from_auto_switch,
+        codex_allow_extra_credits,
+        claude_oauth_usage_checks,
+        running_session_switch_policy,
+        machine,
+        ..
+    } = &mut frame
+    {
+        *automatic_account_switching = change.auto_switch;
+        *exclude_api_keys_from_auto_switch = change.exclude_api_keys;
+        *codex_allow_extra_credits = change.codex_credits;
+        // Passive only is the absence of the reads the setting allows.
+        *claude_oauth_usage_checks = change.passive_only.map(|only| !only);
+        *running_session_switch_policy = change.session_switch;
+        *machine = target;
+    }
+    frame
 }

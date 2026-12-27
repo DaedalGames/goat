@@ -142,11 +142,11 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
             let trimmedRaw = parentThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
             if let scopedParentEnv = HostScopedThreadID.environmentID(from: trimmedRaw),
                scopedParentEnv != target.logicalEnvironmentID && scopedParentEnv != target.transportEnvironmentID {
-                throw GoatCoreError.rpcFailure(message: "Parent thread must belong to the same host as the child thread.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Parent thread must belong to the same host as the child thread."))
             }
             if let remoteParent = Self.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: trimmedRaw)),
                remoteParent.nodeID != (target.remoteMachineNodeID ?? target.logicalEnvironmentID) {
-                throw GoatCoreError.rpcFailure(message: "Parent thread must belong to the same machine as the child thread.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Parent thread must belong to the same machine as the child thread."))
             }
             let trimmed = Self.unwrapWireThreadID(trimmedRaw)
             guard !trimmed.isEmpty else {
@@ -259,7 +259,8 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         let nextBeforeSeq = LiveGoatCoreClientProjections.uint64Value(root["nextBeforeSeq"])
         if !lines.isEmpty {
             let pageJSON = LiveGoatCoreClientProjections.encodeJSON([
-                "type": "page", "threadId": target.wireThreadID, "lines": lines, "hasMore": hasMore,
+                // hasMore speaks of the asked range only. Lines before that range are still there.
+                "type": "page", "threadId": target.wireThreadID, "lines": lines, "hasMore": hasMore || fromSeq > 1,
             ])
             _ = historyPages.prependOlderPageParsed(
                 scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,
@@ -332,7 +333,8 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         let inputs: [ThreadQueuedInputSummary] = ((obj["queuedInputs"] as? [[String: Any]]) ?? []).compactMap { item in
             guard let id = item["inputId"] as? String, !id.isEmpty else { return nil }
             return ThreadQueuedInputSummary(
-                inputID: id, text: (item["text"] as? String) ?? "", mode: (item["mode"] as? String) ?? "followup"
+                inputID: id, text: (item["text"] as? String) ?? "", mode: (item["mode"] as? String) ?? "followup",
+                quote: GoatQuotedMessage(wire: item["quotedMessage"])
             )
         }
         return ThreadQueueStateSnapshot(
@@ -417,11 +419,11 @@ extension DeferredLiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
     }
 }
 
-// MARK: - EN/KO Localization, ViewModel & SwiftUI Sheet
+// MARK: - Localization, ViewModel & SwiftUI Sheet
 
 public enum ThreadQueueBackfillL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func sheetTitle(locale: Locale = GoatL10n.activeLocale) -> String {

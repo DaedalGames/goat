@@ -3,6 +3,7 @@ package si.goat.mobile.core.rpc
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.TurnArtifactTarget
+import si.goat.mobile.features.threads.ArtifactToolCall
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
@@ -11,7 +12,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderDetector
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.matchesInlineApp
 import si.goat.mobile.features.threads.toolResult
 import si.goat.mobile.features.threads.turnArtifact
@@ -138,6 +139,9 @@ internal object Beta18TurnItemHelpers {
         val metaArtifact = if (isCompleted) extractOutputMetaArtifact(outputMeta) else null
         val resultArtifact = result.turnArtifact(toolName, item.optJSONObject("input"))
         val artifacts = listOfNotNull(resultArtifact, metaArtifact).distinctBy { it.artifactId }
+        val artifactOutput = outputMeta?.takeIf { it.has("artifact") } ?: result?.takeIf { it.has("artifact") }
+        val artifactCall = artifactOutput?.takeIf { isCompleted && !it.optBoolean("isError") }
+            ?.let { ArtifactToolCall(toolName, rawInput?.toString().orEmpty(), it.toString()) }
         val hasInlineApp = result?.matchesInlineApp(toolName) == true ||
             (isCompleted && outputMeta?.matchesInlineApp(toolName) == true)
         val screenRun = ScreenRunParser.parse(item, toolName)
@@ -167,6 +171,7 @@ internal object Beta18TurnItemHelpers {
         return ThreadFeedItem(
             id = id,
             artifacts = artifacts,
+            artifactCall = artifactCall,
             hasInlineApp = hasInlineApp,
             revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             kind = ThreadMessageKind.TOOL,
@@ -185,7 +190,7 @@ internal object Beta18TurnItemHelpers {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
-            threadCardTargets = parseTurnThreadCardTargets(item, "dynamic_tool"),
+            crossThreadCall = CrossThreadCall.read(item, "dynamic_tool", runId),
         )
     }
 
@@ -308,7 +313,7 @@ internal object Beta18TurnItemHelpers {
                 status = parseToolStatus(item), durationLabel = durationLabel, itemType = "thread_created",
             ),
             runId = runId, createdAtEpochMs = tsMs,
-            threadCardTargets = parseTurnThreadCardTargets(item, "thread_created"),
+            crossThreadCall = CrossThreadCall.read(item, "thread_created", runId),
         )
     }
 

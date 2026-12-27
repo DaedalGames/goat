@@ -237,6 +237,7 @@ public struct ComposerSpeedMenuModel: Sendable, Equatable {
 public enum ComposerProviderOptions {
     /// Reasoning selects belong to the effort slider, not the options menu (`modelTraits.ts` `role: reasoning`).
     private static let reasoningIDs: Set<String> = [
+        "variant",
         "effort", "reasoningEffort", "reasoning", "thinking", "thinkingLevel", "thought_level", "thoughtLevel",
     ]
 
@@ -289,14 +290,14 @@ public enum ComposerProviderOptions {
                   let choice = options.first(where: { $0.id == value }),
                   !choice.isDefault
             else { return nil }
-            return choice.label
+            return ComposerPickerL10n.hostLabel(choice.label)
         }
         return labels.prefix(2).joined(separator: " \u{00B7} ")
     }
 
     /// Footer title: the summary, or "Options" when nothing non-default is selected (`ThreadSettingsControls.tsx:449`).
     public static func footerLabel(for summary: String) -> String {
-        summary.isEmpty ? "Options" : summary
+        summary.isEmpty ? ComposerPickerL10n.options() : summary
     }
 
     public static func selections(

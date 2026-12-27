@@ -195,7 +195,8 @@ pub async fn patch_existing_provider_instance_idempotent(
     }
     reply?;
     let (next_enabled, effective_code_mode) = patch_res?;
-    if next_enabled && enabled == Some(true) {
+    // The change dropped what the last check found. Without a new check, readers of the list wait for one.
+    if next_enabled {
         let probing = host.clone();
         let id = instance_id;
         let task = tokio::spawn(async move {
@@ -214,6 +215,7 @@ pub(super) fn provider_refusal(
         R::NotFound(m) => command_error(Reason::ProviderNotFound, m),
         R::DriverUnavailable(m) => command_error(Reason::DriverUnavailable, m),
         R::NotAvailable(m) => command_error(Reason::NotAvailable, m),
+        R::NotAllowed(m) => command_error(Reason::NotAllowed, m),
         R::Invalid(m) => command_error(Reason::InvalidRequest, m),
         R::Internal(m) => command_error(Reason::Internal, m),
     }

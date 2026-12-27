@@ -15,7 +15,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
@@ -45,9 +44,15 @@ import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
+import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.face.BotFacePlace
+import si.goat.mobile.features.bots.face.BotFaceState
 
 /** RN features/goat-bot/MobileBotProfileSheet.tsx:210-292, 323-436, 576-607. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,18 +73,23 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     var avatarTab by remember(environmentId) { mutableStateOf("face") }
     var profileBusy by remember(environmentId) { mutableStateOf(false) }
     val effectiveBusy = busy || profileBusy
+    // A computer stores this color when it gets none, so it is what the faces show and what is sent.
+    val shownColor = color ?: BOT_NEUTRAL_COLOR
+    val sentColor = shownColor.takeIf { color != null || (service != null && environmentId != null && service.botCreationCapabilities(environmentId).accent) }
     var more by remember { mutableStateOf(false) }
     var choosingMachine by remember { mutableStateOf(false) }
     var nameChecked by remember { mutableStateOf(false) }
     var nameTyped by remember { mutableStateOf(false) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasText = (nameTyped && name.isNotBlank() && name != initialName) || purpose.isNotBlank()
+    val sheet = rememberGoatFormSheet(isDirty = hasText, isBusy = effectiveBusy, onClose = onClose)
     val nameLabel = stringResource(R.string.bot_roster_name)
-    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet, containerColor = GoatTheme.colors.screen) {
+    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
+        GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onClose, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
+                TextButton(onClick = sheet.close, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
                 Text(stringResource(R.string.bot_roster_new), Modifier.padding(top = 12.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, color, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
+                TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, sentColor, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }
             }
             if (!effectiveBusy && !canSubmit && unavailableReason != null) Text(unavailableReason, modifier = Modifier.clearAndSetSemantics { }, color = GoatTheme.colors.foregroundMuted)
@@ -103,7 +113,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             Text(stringResource(R.string.bot_roster_avatar), Modifier.padding(top = 12.dp))
             val colors = GoatTheme.colors
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = color, avatarImageUrl = imageUrl, avatarCrop = crop), 80.dp, false, false, service, environmentId)
+                BotRosterAvatar(BotRosterEntry("preview", name, avatar = avatar, avatarColor = shownColor, avatarImageUrl = imageUrl, avatarCrop = crop), 80.dp, false, false, service, environmentId, BotFacePlace.PREVIEW)
             }
             if (service != null && environmentId != null) {
                 BotsAvatarTabs(service.botCreationCapabilities(environmentId), avatarTab, !effectiveBusy) { avatarTab = it }
@@ -117,7 +127,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
                     shapes.forEach { shape ->
                         val label = stringResource(botShapeLabel(shape))
                         GoatFaceChoice(label, imageUrl == null && avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
-                            BotAvatar(botAvatarArt(shape, color?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground, colors.screen), 40.dp, false)
+                            BotDrawnFace(shape, readableBotAccent(Color(android.graphics.Color.parseColor(shownColor)), colors), 40.dp, shape, BotFaceState.IDLE, BotFacePlace.STILL)
                         }
                     }
                 }
@@ -125,7 +135,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             }
             if (service != null && environmentId != null) {
                 key(environmentId) {
-                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, color, imageUrl, crop,
+                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, shownColor, imageUrl, crop,
                         onColor = { color = it }, onImage = { imageUrl = it }, onCrop = { crop = it },
                         onPending = { profileBusy = it })
                 }

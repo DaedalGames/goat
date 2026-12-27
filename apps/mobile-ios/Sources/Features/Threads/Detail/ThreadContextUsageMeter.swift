@@ -57,7 +57,8 @@ struct ThreadContextUsage: Sendable, Equatable {
         let liveAt = LiveGoatCoreClientProjections.parseDates(["at": live.updatedAt ?? ""]).createdAt
         guard let current = Self(usage: (root["usage"] as? [String: Any]) ?? root, updatedAt: liveAt) else { return logged }
         if let newest = [clearedAt, logged?.updatedAt].compactMap({ $0 }).max() {
-            guard let liveAt, liveAt >= newest else { return logged }
+            // `<` only: the iOS 27.2 beta has no `Date >=`.
+            guard let liveAt, !(liveAt < newest) else { return logged }
         }
         return current
     }
@@ -157,8 +158,8 @@ extension ThreadDetailViewModel {
 
 /// Copy from the web context ring (`contextUsage.*`).
 enum ThreadContextUsageL10n {
-    private static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     /// RN `formatMobileContextUsageSummary` (`ComposerStatusSheet.tsx:34-54`).
@@ -167,8 +168,8 @@ enum ThreadContextUsageL10n {
             return pick("\(compact(usage.usedTokens)) tokens used", "\(compact(usage.usedTokens)) 토큰 사용", locale)
         }
         let value = fraction * 100
-        let text = value < 10 ? trimmed(value) : String(Int(value.rounded()))
-        return pick("\(text)% used", "\(text)% 사용", locale)
+        let text = (value < 10 ? trimmed(value) : String(Int(value.rounded()))) + "%"
+        return pick("\(text) used", "\(text) 사용", locale)
     }
 
     static func tokens(_ usage: ThreadContextUsage, locale: Locale) -> String {

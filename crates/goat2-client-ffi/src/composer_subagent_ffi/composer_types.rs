@@ -187,6 +187,21 @@ impl From<FfiSlashSkillInput> for core::SlashSkillInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSlashMenuRanking {
+    pub commands: Vec<u32>,
+    pub skills: Vec<u32>,
+}
+
+impl From<core::SlashMenuRanking> for FfiSlashMenuRanking {
+    fn from(v: core::SlashMenuRanking) -> Self {
+        Self {
+            commands: v.commands,
+            skills: v.skills,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiComposerSlashContext {
     pub surface: FfiComposerSurface,
     pub has_thread: bool,
@@ -422,6 +437,44 @@ pub struct FfiComposerContextRecordInput {
     pub machine_node_id: Option<String>,
     pub machine_name: Option<String>,
     pub always_attach: bool,
+    /// The bot whose own chat this thread is, when it was picked as a bot.
+    #[uniffi(default = None)]
+    pub bot_id: Option<String>,
+    /// That bot's name when it was picked.
+    #[uniffi(default = None)]
+    pub bot_name: Option<String>,
+}
+
+impl From<core::ComposerContextRecordKind> for FfiComposerContextRecordKind {
+    fn from(v: core::ComposerContextRecordKind) -> Self {
+        match v {
+            core::ComposerContextRecordKind::Tab => Self::Tab,
+            core::ComposerContextRecordKind::App => Self::App,
+            core::ComposerContextRecordKind::Window => Self::Window,
+            core::ComposerContextRecordKind::Thread => Self::Thread,
+            core::ComposerContextRecordKind::Bot => Self::Bot,
+        }
+    }
+}
+
+impl From<core::ComposerContextRecordInput> for FfiComposerContextRecordInput {
+    fn from(v: core::ComposerContextRecordInput) -> Self {
+        Self {
+            kind: v.kind.into(),
+            mention_id: v.mention_id,
+            primary_id: v.primary_id,
+            secondary_id: v.secondary_id,
+            label: v.label,
+            secondary_label: v.secondary_label,
+            url: v.url,
+            browser_instance_id: v.browser_instance_id,
+            machine_node_id: v.machine_node_id,
+            machine_name: v.machine_name,
+            always_attach: v.always_attach,
+            bot_id: v.bot_id,
+            bot_name: v.bot_name,
+        }
+    }
 }
 
 impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
@@ -438,6 +491,8 @@ impl From<FfiComposerContextRecordInput> for core::ComposerContextRecordInput {
             machine_node_id: v.machine_node_id,
             machine_name: v.machine_name,
             always_attach: v.always_attach,
+            bot_id: v.bot_id,
+            bot_name: v.bot_name,
         }
     }
 }

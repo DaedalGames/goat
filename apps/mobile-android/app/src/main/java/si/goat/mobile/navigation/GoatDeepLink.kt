@@ -107,7 +107,7 @@ sealed interface GoatDeepLink {
             val beforeFragment = afterScheme.substringBefore('#')
             val authorityAndPath = beforeFragment.substringBefore('?')
             val lowerAuthorityAndPath = authorityAndPath.lowercase()
-            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || lowerAuthorityAndPath.contains("%2f")) return null
+            if (hasUnsafePercentEscape(lowerAuthorityAndPath) || (lowerAuthorityAndPath.contains("%2f") && !hasSlashOnlyInRepository(lowerAuthorityAndPath))) return null
             if (authorityAndPath.contains('@')) return null
             val rawAuthority = authorityAndPath.substringBefore('/')
             if (rawAuthority.isEmpty() || rawAuthority.contains(':') || rawAuthority.any(Char::isWhitespace)) return null
@@ -117,9 +117,10 @@ sealed interface GoatDeepLink {
             if (rawPath.isEmpty()) return null
             val normalizedPath = rawPath.trim('/')
             if (normalizedPath.isEmpty() || isBlockedNotificationPath(normalizedPath)) return null
-            for (rawSegment in normalizedPath.split('/')) {
+            for ((index, rawSegment) in normalizedPath.split('/').withIndex()) {
                 if (rawSegment.isEmpty() || rawSegment == "." || rawSegment == "..") return null
                 val decoded = GoatLinkMatcher.decodePathSegment(rawSegment)
+                if (index == REPOSITORY_SEGMENT && '/' in decoded && REPOSITORY.matches(decoded)) continue
                 if (decoded.isEmpty() || decoded == "." || decoded == ".." ||
                     decoded.any { it.isISOControl() || it == '/' || it == '\\' }
                 ) {
@@ -301,6 +302,16 @@ sealed interface GoatDeepLink {
             return candidate.takeIf { parse(it) != null }
         }
 
+        private const val REPOSITORY_SEGMENT = 3
+        private val REPOSITORY = Regex("""^[\w-][\w.-]*(?:/[\w-][\w.-]*)+$""")
+
+        /** A repository is `owner/name`, so the link of a pull request has to carry its slash encoded. No other link may. */
+        private fun hasSlashOnlyInRepository(lowerAuthorityAndPath: String): Boolean {
+            val segments = lowerAuthorityAndPath.substringAfter('/', "").trim('/').split('/')
+            return segments.size == 5 && segments[0] == "pull-requests" &&
+                segments.withIndex().none { (index, segment) -> index != REPOSITORY_SEGMENT && "%2f" in segment } && "%2f" !in lowerAuthorityAndPath.substringBefore('/')
+        }
+
         private fun hasUnsafePercentEscape(lower: String): Boolean {
             if (lower.contains("%2e") || lower.contains("%5c") || lower.contains("%25") || lower.contains("%7f")) return true
             var i = lower.indexOf('%')
@@ -339,6 +350,14 @@ sealed interface GoatDeepLink {
             val unwrapped = RustWave2WireAndFindAdapter.unwrapThreadId(rawThread, env).takeIf { validOpaqueId(it) != null } ?: return null
             return "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(unwrapped)}${buildQuery(listOf("requestId" to reqId))}"
         }
+
+        /**
+         * The thread of a bot alert when it names one: a bot has several chats, and [GoatNavigator] opens the one with that
+         * thread. The bot alone would open its main chat.
+         */
+        private fun botDeepLink(env: String?, thread: String?, reqId: String?, bot: String?): String =
+            threadDeepLink(env, thread, reqId)
+                ?: if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else "${appScheme}://bot"
 
         /**
          * Resolves a push payload via canonical Rust `normalize_push_payload_map` (`R-19D`),
@@ -391,8 +410,7 @@ sealed interface GoatDeepLink {
                 }
                 is RustCanonicalPushRoute.Bot -> {
                     val bEnv = r.environmentId ?: r.machineId ?: env
-                    val u = if (r.botId != null) "${appScheme}://bot${buildQuery(listOf("botId" to r.botId, "rosterEnvironmentId" to bEnv))}"
-                    else threadDeepLink(bEnv, r.threadId ?: norm.threadId, norm.requestId) ?: "${appScheme}://bot"
+                    val u = botDeepLink(bEnv, r.threadId ?: norm.threadId, norm.requestId, r.botId)
                     RenderedRoute(u, bEnv, null, null, null, norm.requestId, r.botId ?: norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Decision -> {
@@ -469,7 +487,8 @@ sealed interface GoatDeepLink {
                     env != null && thr != null -> "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(thr)}/pull-requests"
                     else -> "${appScheme}://pull-requests"
                 }
-                "bot_reply", "goat-bot-attention" -> if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else threadDeepLink(env, thr, req) ?: "${appScheme}://bot"
+                // A task id is no chat, so only a real thread id names one here, as in push_normalizer.rs.
+                "bot_reply", "goat-bot-attention" -> botDeepLink(env, thr.takeIf { firstId(p, listOf("threadId", "thread_id")) != null }, req, bot)
                 "decision", "handoff" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr, "kind" to kind))}"
                 "needs_you" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
                 "turn_completed", "turn_failed" -> threadDeepLink(env, thr, req) ?: "${appScheme}://threads"

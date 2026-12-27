@@ -3,11 +3,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
+use goat2_contracts::{
+    CommandError, LogEvent, LogLine, MarkReadManyResult, ReadMark, ReadMarkFailure, ThreadCard,
+    ThreadId,
+};
 use serde_json::{Map, Value};
 
+use crate::api::{Command, CommandValue, Reason, command_error};
+use crate::push::dismiss::ThreadRead;
 use crate::store::ThreadStore;
 use crate::thread_rules as rules;
 
@@ -81,15 +86,52 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 }
 
 /// A line the person did not write: what makes a thread unread.
-pub fn is_news(line: &LogLine) -> bool {
-    match &line.event {
-        LogEvent::ItemCompleted(done) => {
-            !matches!(done.item.body, TurnItemBody::UserMessage { .. })
+pub use goat2_host_store::is_news;
+
+/// The store's persisted read mark and, when `thread_marks.through >= applied_seq`, its
+/// authoritative newest news seq (avoiding a disk `scan_news` on cold threads).
+fn stored_read_and_news(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    applied_seq: u64,
+) -> (u64, Option<u64>) {
+    store
+        .rollups()
+        .and_then(|rollups| rollups.read_state(thread))
+        .map_or((0, None), |state| {
+            (
+                state.read,
+                (state.through >= applied_seq).then_some(state.news),
+            )
+        })
+}
+
+/// Read marks to make, and whether a person was there ([crate::push::dismiss::ThreadRead]).
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub marks: Vec<ReadMark>,
+    pub attended: bool,
+}
+
+/// What a mark_read or mark_read_many asks for, and the thread when it named just one. Any other command reads nothing.
+pub fn reading(command: Command) -> (Reading, Option<ThreadId>) {
+    let (marks, attended, one) = match command {
+        Command::MarkRead {
+            thread_id,
+            seq,
+            attended,
+            ..
+        } => {
+            let one = Some(thread_id.clone());
+            (vec![ReadMark { thread_id, seq }], attended, one)
         }
-        LogEvent::UserNotified(_) | LogEvent::RequestOpened(_) => true,
-        LogEvent::InputAccepted(i) => !i.from.is_human(),
-        _ => false,
-    }
+        Command::MarkReadMany {
+            entries, attended, ..
+        } => (entries, attended, None),
+        _ => (Vec::new(), None, None),
+    };
+    let attended = attended.unwrap_or(true);
+    (Reading { marks, attended }, one)
 }
 
 pub fn load_at(data_dir: &Path, a: &mut Attention) {
@@ -323,6 +365,10 @@ pub fn noted_with(
     }
 }
 
+fn held(attention: &Mutex<Attention>) -> MutexGuard<'_, Attention> {
+    attention.lock().expect("attention")
+}
+
 /// The card as the UI sees it: `unread` and `woke_at` derived from persisted UI state.
 pub fn serve_with(
     data_dir: &Path,
@@ -330,24 +376,38 @@ pub fn serve_with(
     store: &dyn ThreadStore,
     mut card: ThreadCard,
 ) -> ThreadCard {
-    let mut a = attention.lock().expect("attention");
+    // Before the attention lock, which every append takes: the store's lock is held through its writes.
+    let (stored, stored_news) = stored_read_and_news(store, &card.id, card.applied_seq);
+    let mut a = held(attention);
     load_at(data_dir, &mut a);
-    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    let own = a.read.get(&card.id).copied().unwrap_or(0);
+    let read = own.max(stored);
+    if own > stored
+        && let Some(rollups) = store.rollups()
+    {
+        drop(a);
+        rollups.note_read(&card.id, own);
+        a = held(attention);
+    }
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     if read >= card.applied_seq || card.applied_seq <= 1 {
         card.unread = false;
         return card;
     }
-    let news = match a.news.get(&card.id) {
-        Some(seq) => *seq,
-        None => {
+    let news = match (a.news.get(&card.id).copied(), stored_news) {
+        (Some(seq), Some(mark)) => seq.max(mark),
+        (Some(seq), None) => seq,
+        // Use `thread_marks.news` directly without inserting into `a.news`, so an in-place epoch
+        // rewrite (which resets `RollupIndex.through = 0`) is never shadowed by stale `a.news`.
+        (None, Some(mark)) => mark,
+        (None, None) => {
             // The log scan reads disk: never under the attention lock, which every append
             // (Host::publish -> noted) takes.
             a.scanning.insert(card.id.clone());
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
             let scanned = scan_news(store, &card.id);
-            let mut a = attention.lock().expect("attention");
+            let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
@@ -365,13 +425,20 @@ pub fn serve_with(
 /// Memory-only overlay for a snapshot; unknown history is resolved after the answer.
 pub fn serve_snapshot_with(
     attention: &Mutex<Attention>,
+    store: &dyn ThreadStore,
     mut card: ThreadCard,
 ) -> (ThreadCard, bool) {
+    let (stored, stored_news) = stored_read_and_news(store, &card.id, card.applied_seq);
     let a = attention.lock().expect("attention");
-    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    let read = a.read.get(&card.id).copied().unwrap_or(0).max(stored);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     let known = read >= card.applied_seq || card.applied_seq <= 1;
-    let news = a.news.get(&card.id).copied();
+    let news = match (a.news.get(&card.id).copied(), stored_news) {
+        (Some(cached), Some(mark)) => Some(cached.max(mark)),
+        (Some(cached), None) => Some(cached),
+        (None, Some(mark)) => Some(mark),
+        (None, None) => None,
+    };
     card.unread = news.is_some_and(|seq| seq > read) && !known;
     (card, !known && news.is_none())
 }
@@ -383,20 +450,113 @@ pub fn refresh_snapshots_with(attention: &Mutex<Attention>, threads: Vec<ThreadI
     a.pending_notify.notify_one();
 }
 
-/// Advance the read mark and clear wakes / expired snooze state for `mark_read`. Returns whether
-/// the stored read mark advanced.
-pub fn advance_read_mark(
+/// One mark per thread, in the order first named, each with the highest seq asked for.
+pub fn merge_read_marks(marks: Vec<ReadMark>) -> Vec<ReadMark> {
+    let mut at: HashMap<ThreadId, usize> = HashMap::with_capacity(marks.len());
+    let mut merged: Vec<ReadMark> = Vec::with_capacity(marks.len());
+    for mark in marks {
+        if let Some(&i) = at.get(&mark.thread_id) {
+            merged[i].seq = merged[i].seq.max(mark.seq);
+        } else {
+            at.insert(mark.thread_id.clone(), merged.len());
+            merged.push(mark);
+        }
+    }
+    merged
+}
+
+/// The answer to a [reading]: one gone thread refuses mark_read; mark_read_many names each with that refusal.
+#[allow(clippy::result_large_err)] // -- the error type every command answers with
+pub fn marked_value(
+    one: Option<ThreadId>,
+    missing: Vec<ThreadId>,
+) -> Result<CommandValue, CommandError> {
+    let refusal = command_error(Reason::ThreadNotFound, "thread not found");
+    if one.is_some() {
+        return if missing.is_empty() {
+            Ok(CommandValue {
+                thread_id: one,
+                ..Default::default()
+            })
+        } else {
+            Err(refusal)
+        };
+    }
+    let failed = missing
+        .into_iter()
+        .map(|thread_id| ReadMarkFailure {
+            thread_id,
+            code: refusal.code,
+            reason: refusal.reason.clone(),
+        })
+        .collect();
+    Ok(CommandValue {
+        mark_read_many: Some(Box::new(MarkReadManyResult { failed })),
+        ..Default::default()
+    })
+}
+
+/// Advances the marks of the threads this host has under one attention lock, so the writer wakes
+/// once for all of them. Returns each card with whether its stored mark advanced, and the threads
+/// that are gone.
+pub fn mark_found(
     data_dir: &Path,
     attention: &Mutex<Attention>,
-    thread: &ThreadId,
-    card: &ThreadCard,
-    last: u64,
-    seq: u64,
-) -> bool {
-    let mut a = attention.lock().expect("attention");
-    load_at(data_dir, &mut a);
+    store: &dyn ThreadStore,
+    reading: Reading,
+) -> (Vec<(ThreadCard, ThreadRead)>, Vec<ThreadId>) {
+    let last = |card: &ThreadCard| store.last_seq(&card.id).unwrap_or(card.applied_seq);
+    mark_found_by(data_dir, attention, &|id| store.card(id), &last, reading)
+}
+
+/// [mark_found] with its two reads of the store passed in.
+fn mark_found_by(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    card_of: &dyn Fn(&ThreadId) -> Option<ThreadCard>,
+    last_seq: &dyn Fn(&ThreadCard) -> u64,
+    reading: Reading,
+) -> (Vec<(ThreadCard, ThreadRead)>, Vec<ThreadId>) {
+    let (mut found, mut missing) = (Vec::with_capacity(reading.marks.len()), Vec::new());
+    for mark in merge_read_marks(reading.marks) {
+        match card_of(&mark.thread_id) {
+            Some(card) => {
+                let last = last_seq(&card);
+                found.push((card, mark.seq.min(last)));
+            }
+            None => missing.push(mark.thread_id),
+        }
+    }
+    let marked: Vec<_> = {
+        let mut a = attention.lock().expect("attention");
+        load_at(data_dir, &mut a);
+        let advance = |(card, seq): (ThreadCard, u64)| {
+            let read = ThreadRead {
+                seq,
+                attended: reading.attended,
+                advanced: advance_read_mark(&mut a, &card, seq),
+            };
+            (card, read)
+        };
+        found.into_iter().map(advance).collect()
+    };
+    // A thread deleted since it was read has already been forgotten: drop the mark made after that.
+    let (kept, gone): (Vec<_>, Vec<_>) = marked
+        .into_iter()
+        .partition(|(card, _)| card_of(&card.id).is_some());
+    for (card, _) in gone {
+        forget_with(data_dir, attention, &card.id);
+        missing.push(card.id);
+    }
+    (kept, missing)
+}
+
+/// Advance the read mark and clear wakes / expired snooze state for `mark_read`. Returns whether
+/// the stored read mark advanced.
+fn advance_read_mark(a: &mut Attention, card: &ThreadCard, seq: u64) -> bool {
+    let thread = &card.id;
     let mark = a.read.entry(thread.clone()).or_insert(0);
-    let next = (*mark).max(seq.min(last));
+    let next = (*mark).max(seq);
     let advanced = next != *mark;
     if advanced {
         *mark = next;
@@ -471,3 +631,7 @@ pub fn stored_marks(data_dir: &Path) -> HashMap<String, u64> {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

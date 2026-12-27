@@ -24,10 +24,11 @@ extension ThreadComposerBarView {
             )
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
-        .accessibilityLabel("Stop and send")
+        .accessibilityLabel(GoatL10n.sourceText("Stop and send"))
     }
 
     func send(_ action: ComposerSendAction) {
+        lastSendAction = action
         Task {
             // RN follows the end and closes the keyboard only after a send went out (ThreadDetailScreen.tsx:1295-1333).
             if await viewModel.sendDraft(action: action) { onMessageSent() }
@@ -77,7 +78,7 @@ extension ThreadComposerBarView {
                 loadedMachineID: loadedDetail?.summary.machineID,
                 threadTitle: loadedDetail?.summary.title,
                 draftText: viewModel.draftText,
-                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
+                hasStagedAttachments: viewModel.attachmentSlotsInUse > 0,
                 isEditingQueuedMessage: viewModel.editingQueuedEntry != nil,
                 isThreadLoaded: isThreadLoaded,
                 isSending: viewModel.isSending,
@@ -86,7 +87,8 @@ extension ThreadComposerBarView {
                 isMachineOffline: viewModel.isMachineOffline,
                 isStagingAttachments: viewModel.isStagingAttachments,
                 awaitingQuestionAnswer: viewModel.awaitingQuestionAnswer,
-                isSessionActive: liveVoiceStore.isSessionActive
+                isSessionActive: liveVoiceStore.isSessionActive,
+                isOffered: !viewModel.isDemoMode
             )
             switch liveEntry {
             case .liveVoice(let target, let liveEnabled, let isSessionActive):

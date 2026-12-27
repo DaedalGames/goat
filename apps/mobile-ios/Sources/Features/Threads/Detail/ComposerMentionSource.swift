@@ -18,8 +18,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:computer-use",
                 kind: .capability,
-                title: "Computer",
-                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                title: GoatL10n.sourceText("Computer"),
+                subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
                 aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps", "컴퓨터"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
@@ -29,8 +29,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:browser",
                 kind: .capability,
-                title: "Browser",
-                subtitle: "Use the built-in browser for this turn",
+                title: GoatL10n.sourceText("Browser"),
+                subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
                 aliases: ["browser", "web", "preview", "브라우저"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
@@ -38,8 +38,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:phone",
                 kind: .capability,
-                title: "Phone",
-                subtitle: "See and operate a connected device or simulator for this turn",
+                title: GoatL10n.sourceText("Phone"),
+                subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
                 aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile", "폰", "휴대폰"],
                 action: .insert("[Phone](goat-context://v1/phone-capability/capability_phone)")
@@ -68,7 +68,6 @@ public enum ComposerMentionSource {
         _ apps: [ComposerDesktopAppItem],
         locale: Locale = GoatL10n.activeLocale
     ) -> [ComposerTriggerCandidate] {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         return apps.compactMap { app in
             guard let ctxID = ComposerContextSerializer.appContextID(forAppID: app.id) else { return nil }
             let safeName = app.name
@@ -77,10 +76,10 @@ public enum ComposerMentionSource {
                 .replacingOccurrences(of: "`", with: "'")
             var subtitleParts: [String] = []
             if app.running {
-                subtitleParts.append(isKo ? "실행 중" : "Running")
+                subtitleParts.append(GoatL10n.sourceText("Running", locale: locale))
             }
             if app.alwaysAllowed {
-                subtitleParts.append(isKo ? "항상 허용" : "Always allowed")
+                subtitleParts.append(GoatL10n.sourceText("Always allowed", locale: locale))
             } else if let bundleID = app.bundleID, !bundleID.isEmpty, bundleID != app.name {
                 subtitleParts.append(bundleID)
             }
@@ -107,6 +106,7 @@ public enum ComposerMentionSource {
         _ threads: [ThreadSummary],
         excludingThreadID: String? = nil
     ) -> [ComposerTriggerCandidate] {
+        let here = excludingThreadID.flatMap(HostScopedThreadID.environmentID(from:))
         let excludedRaw = excludingThreadID.map { ComposerRemoteThreadIDParser.parse($0).rawThreadID }
         return threads.compactMap { thread in
             let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
@@ -128,6 +128,9 @@ public enum ComposerMentionSource {
                 machineID: resolvedMachineID,
                 machineName: machine.isEmpty ? nil : machine
             )
+            // The link names another computer itself, because the registry is empty after a restart.
+            let node = parsed.remoteNodeID ?? resolvedMachineID.flatMap { here == nil || here == $0 ? nil : $0 }
+            let target = node.map { "goat2-remote:\($0):\(rawID)" } ?? rawID
             return ComposerTriggerCandidate(
                 id: "thread:\(thread.id)",
                 kind: .thread,
@@ -135,7 +138,7 @@ public enum ComposerMentionSource {
                 subtitle: subtitle.isEmpty ? nil : subtitle,
                 symbol: "text.bubble",
                 aliases: [rawID, project, machine].filter { !$0.isEmpty },
-                action: .insert("[\(safeLabel)](goat-thread://v1/\(rawID))")
+                action: .insert("[\(safeLabel)](goat-thread://v1/\(target))")
             )
         }
     }
@@ -433,6 +436,7 @@ final class ComposerMentionSearch {
 /// Mounts `ComposerTriggerMenuView` above the capsule while an `@` trigger is active.
 struct ComposerMentionMenu: View {
     @Environment(\.locale) private var locale
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @Bindable var viewModel: ThreadDetailViewModel
     let skillCatalog: ComposerSkillCatalogController
     let cursorUTF16: Int
@@ -503,9 +507,7 @@ struct ComposerMentionMenu: View {
 
     private var effectiveComputerUnavailableReason: String? {
         if ComposerPlanMode.isEnabled && viewModel.composerConfig.interactionMode == .plan {
-            return GoatL10n.isKoreanLocale(locale)
-                ? "플랜 모드에서는 컴퓨터 사용이 꺼져 있습니다."
-                : "Computer use is off in plan mode."
+            return GoatL10n.sourceText("Computer use is off in plan mode.", locale: locale)
         }
         return search.computerUnavailableReason
     }
@@ -513,7 +515,10 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
-                let allCandidates = ComposerMentionSource.capabilityCandidates(
+                let allCandidates = ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.resolvedComposerEnvironmentID, excludingThreadID: viewModel.threadID
+                )
+                + ComposerMentionSource.capabilityCandidates(
                     computerUnavailableReason: effectiveComputerUnavailableReason
                 )
                 + skillCatalog.skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
@@ -535,6 +540,7 @@ struct ComposerMentionMenu: View {
                     onDismiss: { dismissedStart = trigger.rangeStart },
                     onRetry: search.canRetry ? { Task { await search.retry() } } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: MentionCatalogKey(
                     environmentID: viewModel.resolvedComposerEnvironmentID,
                     workspaceRoot: viewModel.resolvedWorkspaceRoot,

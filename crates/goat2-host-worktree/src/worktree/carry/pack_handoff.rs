@@ -310,6 +310,23 @@ impl PackOffer {
         &self.manifest
     }
 
+    /// The whole pack, for a caller that keeps it to send the same handoff again.
+    pub fn pack(&self) -> &[u8] {
+        &self.pack
+    }
+
+    /// A kept offer read back: refused when the pack is not the one its manifest names.
+    pub fn from_saved(manifest: HandoffManifest, pack: Vec<u8>) -> Result<Self, HandoffError> {
+        manifest.validate()?;
+        if pack.len() as u64 != manifest.pack_bytes || sha256_hex(&pack) != manifest.pack_sha256 {
+            return Err(HandoffError::new(
+                HandoffRefusal::ChecksumMismatch,
+                "The saved pack does not match its manifest.",
+            ));
+        }
+        Ok(Self { manifest, pack })
+    }
+
     /// Chunk `index`, or `None` past the last one.
     pub fn chunk(&self, index: u32) -> Option<HandoffChunk> {
         let i = index as usize;
@@ -397,6 +414,24 @@ pub async fn capture_pack(
     git: &Git,
     request: CaptureRequest<'_>,
 ) -> Result<PackOffer, HandoffError> {
+    capture_pack_with(git, request, None).await
+}
+
+/// [capture_pack] while the caller holds the source's exclusive lease, so nothing else can write
+/// there between its own check and the capture.
+pub async fn capture_pack_leased(
+    git: &Git,
+    request: CaptureRequest<'_>,
+    lease: &crate::worktree::lease::WorkspaceLease,
+) -> Result<PackOffer, HandoffError> {
+    capture_pack_with(git, request, Some(lease)).await
+}
+
+async fn capture_pack_with(
+    git: &Git,
+    request: CaptureRequest<'_>,
+    lease: Option<&crate::worktree::lease::WorkspaceLease>,
+) -> Result<PackOffer, HandoffError> {
     let haves = request.destination_haves;
     if haves.is_empty() || haves.len() > MAX_DESTINATION_HAVES {
         return Err(invalid(format!(
@@ -416,7 +451,10 @@ pub async fn capture_pack(
         return Err(invalid("A destination commit id is malformed."));
     }
     validate::refuse_filtered_paths(&hardened, source).await?;
-    let mut snapshot = capture::capture_snapshot(&hardened.run, source).await?;
+    let mut snapshot = match lease {
+        Some(lease) => capture::capture_snapshot_leased(&hardened.run, source, lease).await?,
+        None => capture::capture_snapshot(&hardened.run, source).await?,
+    };
     let packed = pack_snapshot(
         &hardened,
         source,
@@ -488,6 +526,17 @@ async fn pack_snapshot(
     }
     complete(OP, source, &out)?;
     let pack = out.stdout_bytes;
+    #[cfg(test)]
+    let probed = source.to_path_buf();
+    let (pack, pack_sha256, chunk_sha256) = crate::worktree::blocking::off_worker(move || {
+        #[cfg(test)]
+        crate::worktree::blocking::step_probe::hit("pack hashes", &probed);
+        let whole = sha256_hex(&pack);
+        let chunks = pack.chunks(HANDOFF_CHUNK_BYTES).map(sha256_hex).collect();
+        (pack, whole, chunks)
+    })
+    .await
+    .map_err(|e| HandoffError::new(HandoffRefusal::Failed, e.to_string()))?;
     let branch = run_git(
         &hardened.run,
         source,
@@ -511,9 +560,9 @@ async fn pack_snapshot(
         snapshot: snapshot.to_owned(),
         source_branch,
         pack_bytes: pack.len() as u64,
-        pack_sha256: sha256_hex(&pack),
+        pack_sha256,
         chunk_bytes: HANDOFF_CHUNK_BYTES as u32,
-        chunk_sha256: pack.chunks(HANDOFF_CHUNK_BYTES).map(sha256_hex).collect(),
+        chunk_sha256,
         transcript: TranscriptSlice::tail(request.transcript),
     };
     manifest.validate()?;

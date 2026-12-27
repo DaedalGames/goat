@@ -1,6 +1,7 @@
 import { createChunkedCowMap, createStreamingDeltaDraft, type ChunkedCowMap, type StreamingDeltaDraft } from "../chunkedCow.ts";
 import type { ThreadView } from "../hostStore.ts";
 import { ThreadGroupsFeedController } from "../threadGroups.ts";
+import { GroupRollupsFeed } from "../groupRollups.ts";
 // HostClient layer 0: every piece of client state (fields in their original order) and the transport, cache and outbox.
 import { HostCapabilityFeed } from "../computerUsePermissions.ts";
 import { RemoteSettingsFeedRegistry } from "../remoteSettingsFeeds.ts";
@@ -9,7 +10,7 @@ import { HostStatusFeed } from "../hostStatus.ts";
 import { ArtifactsFeedController } from "../artifactsFeed.ts";
 import { Outbox } from "../outbox.ts";
 import type { CardWatcherEntry } from "../snapshotCache.ts";
-import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer } from "./platform.ts";
+import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer, JoinedFeed } from "./platform.ts";
 import type { TimerPort } from "../ports.ts";
 import { VcsReadGates } from "../vcsReadGate.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
@@ -42,6 +43,7 @@ export abstract class HostClientState {
     setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
     clearTimeout: (handle) => this.platform.timers.clearTimeout(handle),
   };
+  protected readonly cardsWaitForStatus: boolean;
   protected intentionallyClosed = false;
   protected snapshot!: HostSnapshot;
   protected lastNotifiedSnapshot!: HostSnapshot;
@@ -114,7 +116,13 @@ export abstract class HostClientState {
   protected usageWatchers = 0;
   protected usageSubId: string | null = null;
   protected usagePending = new Map<string, import("../feedCommands.ts").UsagePendingEntry<UsageLedgerSnapshot, HostTimer>>();
-  protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
+  /** What a feed that follows the connection needs: a way to send, and subscription ids of its own. */
+  protected readonly sendFrame = (frame: ClientFrame) => this.send(frame);
+  protected readonly connectionOpen = (): boolean => this.snapshot.connection === "open";
+  protected readonly nextSubId = (prefix: string) => `${prefix}-${++this.subCounter}`;
+  /** Feeds whose code loads after the client (HostClientConnection.joinFeed). */
+  protected readonly joinedFeeds: JoinedFeed[] = [];
+  protected readonly hostStatusFeed = new HostStatusFeed(this.sendFrame, () => this.nextSubId("host-status"));
   /** Remote thread views whose machine could not be reached: each subscribes again from its cursor after a backoff. */
   protected readonly remoteThreadRecovery = new RemoteThreadRecovery<HostTimer>(this.timers, (threadId) => this.resumeRemoteThreadView(threadId));
   /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
@@ -144,36 +152,41 @@ export abstract class HostClientState {
   protected readonly tempWebAlertListeners = new Set<(alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void>();
   protected previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
-  protected readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly phonesFeed = new PhonesFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Pull request refresh epochs (C-3b, pullRequestRefreshes.ts): subscribed while host_status says threadPrTracking. */
-  protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
-  protected readonly artifactsFeed = new ArtifactsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed, (frame) => this.command(frame));
+  protected readonly artifactsFeed = new ArtifactsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed, (frame) => this.command(frame), {
+    setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
+    clearTimeout: (timer) => this.platform.timers.clearTimeout(timer),
+  });
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
-  protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`, this.timers);
+  protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => this.nextSubId("memory"), this.timers);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
-  protected readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly fleetUsageFeed = new FleetUsageFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */
-  protected readonly attentionFeed = new AttentionFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  protected readonly attentionFeed = new AttentionFeedController(this.sendFrame, this.nextSubId);
   /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
-  protected readonly threadGroupsFeed = new ThreadGroupsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
-  protected readonly remoteProjectsFeed = new RemoteProjectsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly threadGroupsFeed = new ThreadGroupsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
+  /** Exact counts per group (groupRollups.ts): rows come with a zero-idle cards subscription and with group pages. */
+  protected readonly groupRollupsFeed = new GroupRollupsFeed((body) => this.command(body));
+  protected readonly remoteProjectsFeed = new RemoteProjectsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteSettingsSupported,
-    send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    send: this.sendFrame,
+    nextSubId: this.nextSubId,
   }, {
     sanitizeProviders: (raw) => this.platform.sanitizeProviders(raw),
     onWatcherError: (error) => this.platform.error("Remote host settings watcher failed", error),
   });
   /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
   protected readonly remoteStorage = new RemoteStorageCleanupRegistry({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteStorageSupported,
-    send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    send: this.sendFrame,
+    nextSubId: this.nextSubId,
     newKey: () => newId(),
     command: (frame, clientRequestId) => this.command(frame, clientRequestId),
   }, this.timers);
@@ -213,7 +226,8 @@ export abstract class HostClientState {
   protected threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   protected browserOwnerWatchers = new Set<(event: BrowserOwnerEvent) => void>();
   protected browserOwners = new Map<string, Map<string, FrameOf<HostFrame, "browser_tab_owner">>>();
-  protected browserOwnersReady = new Map<string, string | undefined>();
+  protected browserOwnersUnreadable = new Set<string>();
+  protected browserOwnersReady = new Map<string, FrameOf<HostFrame, "browser_tab_owners_caught_up">>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   protected lastSettings: HostSettings | null = null;
   protected clientPresenceSeq = 0;
@@ -227,6 +241,10 @@ export abstract class HostClientState {
   protected outboxLastSendEnd = 0;
   getOutboxLastSendEnd = () => this.outboxLastSendEnd;
   protected readonly cache: CacheStorage | null;
+  /** The cards subscription whose first full sync is in the cache. */
+  protected cacheSavedFor: string | null = null;
+  /** A reset dropped cards the host has not sent again yet; cards from the cache or before a reconnect are whole. */
+  protected cardsDropped = false;
   protected static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
   commandTimeoutMs = HostClientState.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
@@ -275,6 +293,7 @@ export abstract class HostClientState {
   // Implemented by the layers above; the field initializers above call them lazily.
   protected abstract send(frame: ClientFrame): void;
   protected abstract resumeRemoteThreadView(threadId: string): void;
+  protected abstract loadWatchedDescendants(opened?: string): void;
   abstract command<T extends CommandBody>(body: T, clientRequestId?: string, options?: CommandOptions): Promise<CommandResult>;
   abstract openMachine(machine: MachineRef, clientRequestId?: string): Promise<CommandResult>;
   abstract setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId?: string): Promise<CommandResult>;
@@ -283,6 +302,7 @@ export abstract class HostClientState {
   constructor(transport: HostClientTransport, opts: HostClientOptions) {
     this.transport = transport;
     this.platform = opts.platform;
+    this.cardsWaitForStatus = opts.cardsWaitForStatus === true;
     this.cache = opts.cache;
     this.machineInterest = new MachineInterestCoordinator(
       {
@@ -298,6 +318,6 @@ export abstract class HostClientState {
       },
       { initialHidden: this.platform.documentHidden() },
     );
-    this.outbox = new Outbox(opts.outbox, newId, undefined, { onTrace: (event) => this.platform.recordSendTrace(event) });
+    this.outbox = new Outbox(opts.outbox, newId, undefined, { onTrace: (event) => this.platform.recordSendTrace(event), quotedReplySupported: () => this.hostFlags.quotedReplySupported === true });
   }
 }

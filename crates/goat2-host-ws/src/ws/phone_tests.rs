@@ -77,6 +77,15 @@ fn phone_hello_serializes_with_exact_wire_rules() {
 
 #[test]
 fn phone_hello_lists_push_only_when_the_host_serves_it() {
+    // on every phone hello, whatever the host serves beside them
+    let pages = [
+        goat2_contracts::LAUNCH_PAGES_CAPABILITY,
+        goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
+        goat2_contracts::DESCENDANT_PAGES_CAPABILITY,
+        goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY,
+        goat2_contracts::ARCHIVED_PAGES_CAPABILITY,
+        goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY,
+    ];
     let services = PhoneServices::default();
     for push in [false, true] {
         let caps = phone_hello_for(&services, push, false).capabilities;
@@ -85,13 +94,31 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
             push,
             "{caps:?}"
         );
+        for page in pages {
+            assert!(caps.iter().any(|c| c == page), "{page} in {caps:?}");
+        }
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push) + 3,
+            base.len() + usize::from(push) + pages.len(),
             "nothing else changes"
         );
     }
+}
+
+#[test]
+fn phone_hello_offers_project_moves_exactly_when_the_host_serves_them() {
+    use super::live_view::{PHONE_CAP_PROJECT_MOVE, project_move_capability};
+    let served = project_move_capability(&["effective_cwd/1", PHONE_CAP_PROJECT_MOVE]);
+    assert_eq!(served.as_deref(), Some(PHONE_CAP_PROJECT_MOVE));
+    assert_eq!(project_move_capability(&["effective_cwd/1"]), None);
+
+    let caps = phone_mesh_hello_for(&PhoneServices::default()).capabilities;
+    assert_eq!(
+        caps.iter().any(|c| c == PHONE_CAP_PROJECT_MOVE),
+        crate::ws::peer::MESH_CAPABILITIES.contains(&PHONE_CAP_PROJECT_MOVE)
+    );
+    assert!(phone_mesh_hello().capabilities.is_empty());
 }
 
 #[test]
@@ -415,6 +442,9 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         json!({"type":"artifact_get","artifactId":id}),
         json!({"type":"artifact_read_text","artifactId":id}),
         json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
+        json!({"type":"artifact_query","view":"all"}),
+        json!({"type":"artifact_facets"}),
+        json!({"type":"artifact_previews","versionIds":["artv_00000000000000000000000000000000"]}),
     ];
     let frame = |mut sample: serde_json::Value| {
         sample["reqId"] = json!("r");
@@ -490,6 +520,12 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         )),
         PhoneFramePolicy::LocalUiOnly
     );
+    assert_eq!(
+        phone_frame_policy(&frame(
+            json!({"type":"artifact_share","artifactId":id,"action":{"op":"list"}})
+        )),
+        PhoneFramePolicy::LocalUiOnly
+    );
     let remote_save = frame(
         json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a","machine":{"nodeId":"peer","name":"Peer"}}),
     );
@@ -503,6 +539,9 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
         json!({"type":"artifact_update","artifactId":id,"expectedVersion":1,"text":"new"}),
         json!({"type":"artifact_set_starred","artifactId":id,"starred":true}),
+        json!({"type":"artifact_set_archived","artifactId":id,"archived":true}),
+        json!({"type":"artifact_set_purpose","artifactId":id,"purpose":null}),
+        json!({"type":"artifact_mark_opened","artifactId":id}),
     ] {
         let local = frame(sample.clone());
         assert_eq!(
@@ -814,6 +853,7 @@ fn phone_hub_send_keeps_the_owner_fence_across_the_peer_hop() {
         PeerRpcBody::UiThreadControl {
             frame,
             from_phone: false,
+            device: None,
         },
     );
     let wire = serde_json::to_value(&request).unwrap();
@@ -1800,6 +1840,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
     unlisted_srv.abort();
 
+    const PAIRED_KEY: &str = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
     // 2. Same-account verified browser client (unlisted in Phones) is admitted on /ws with Owner scopes.
     let verified = Arc::new(PhoneDeliveryClient::Client(ServiceClient {
         id: "web-acct:0123456789abcdef".into(),
@@ -1822,6 +1863,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
         seal_target: None,
+        challenge: None,
         _guard: None,
         _temp_guard: None,
     };
@@ -1836,6 +1878,35 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     .unwrap();
     assert!(session.frame_allowed(&allowed_frame));
     assert!(!session.frame_allowed(&denied_frame));
+    // Both are for a phone with its own pairing. This browser has only the account.
+    let own_phone = PhoneSession {
+        client: Arc::new(PhoneDeliveryClient::Client(ServiceClient {
+            id: "paired".into(),
+            noise_pub: PAIRED_KEY.into(),
+            account_verified: false,
+        })),
+        phones: phones.clone(),
+        temp_web: temp_web.clone(),
+        membership: phones.watch_membership(),
+        temp_web_rev: temp_web.watch_revocations(),
+        gate: gate.subscribe(),
+        mobile_live_view: MobileLiveView::Off,
+        seal_target: None,
+        challenge: None,
+        _guard: None,
+        _temp_guard: None,
+    };
+    for (kind, op) in [("machine_check", "start"), ("secret_providers", "list")] {
+        let frame: ClientFrame = serde_json::from_value(json!({
+            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op }
+        }))
+        .unwrap();
+        assert!(!session.frame_allowed(&frame), "{kind}");
+        assert!(!own_phone.frame_allowed(&frame), "{kind} before pairing");
+        phones.add_phone_for_test("paired", PAIRED_KEY);
+        assert!(own_phone.frame_allowed(&frame), "{kind}");
+        let _ = phones.remove(&["paired".to_owned()]).await;
+    }
 
     let verified_router =
         phone_router(host, phones, gate, WsOptions::default()).layer(axum::middleware::from_fn({
@@ -1933,6 +2004,10 @@ fn phone_hello_advertises_launch_pages() {
         assert!(
             caps.iter()
                 .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
+        );
+        assert!(
+            caps.iter()
+                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
         );
     }
 }

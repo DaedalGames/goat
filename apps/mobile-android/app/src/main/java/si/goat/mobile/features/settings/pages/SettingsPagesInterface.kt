@@ -62,9 +62,13 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                 add(
                     toggle(
                         SettingsControlIds.NOTIFICATIONS_ONLY_AWAY,
-                        "Only notify phone when away",
+                        "Only notify my phone when I'm away",
                         prefs.onlyWhenAway,
-                        "Avoid buzzing your phone while you are actively using GOAT on desktop.",
+                        if (prefs.onlyWhenAway) {
+                            "Alerts wait while you use your computer and arrive when you step away."
+                        } else {
+                            "Your phone gets alerts even while your computer is on or in use."
+                        },
                     ),
                 )
             }
@@ -98,17 +102,20 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     title = "Finished turns",
                 ),
             )
-            add(
-                section(
-                    choice(
-                        SettingsControlIds.NOTIFICATIONS_GRACE,
-                        "",
-                        SettingsDesktopGrace.entries.map { it.label },
-                        selected(SettingsDesktopGrace.entries, prefs.desktopGrace),
-                    ).gated(),
-                    title = "Desktop grace before phone alert",
-                ),
-            )
+            // The wait only exists while alerts wait for the person to step away.
+            if (prefs.onlyWhenAway) {
+                add(
+                    section(
+                        choice(
+                            SettingsControlIds.NOTIFICATIONS_GRACE,
+                            "",
+                            SettingsDesktopGrace.entries.map { it.label },
+                            selected(SettingsDesktopGrace.entries, prefs.desktopGrace),
+                        ).gated(),
+                        title = "Wait before sending requests",
+                    ),
+                )
+            }
         }
     }
     return page(SettingsRoute.NOTIFICATIONS, sections)
@@ -222,6 +229,18 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
         )
         add(section(*terminalControls.toTypedArray(), title = SettingsAppearanceModel.SECTION_TERMINAL))
         add(section(*codeControls.toTypedArray(), title = SettingsAppearanceModel.SECTION_CODE_DIFFS))
+        add(
+            section(
+                toggle(SettingsControlIds.APPEARANCE_HIGH_CONTRAST, "High contrast", prefs.highContrast, SettingsAppearanceModel.HIGH_CONTRAST_DETAIL),
+                choice(
+                    SettingsControlIds.APPEARANCE_DIFF_COLORS,
+                    "Diff colors",
+                    SettingsAppearanceModel.DIFF_COLOR_LABELS,
+                    prefs.diffColors.ordinal,
+                ),
+                title = SettingsAppearanceModel.SECTION_ACCESSIBILITY,
+            ),
+        )
     }
     return page(SettingsRoute.APPEARANCE, sections)
 }
@@ -301,7 +320,7 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
     }
 
     val sections = buildList {
-        add(
+        if (!snapshot.microphoneAvailable) add(
             section(
                 info("microphone.available", SettingsMicrophoneModel.UNAVAILABLE_LABEL, ""),
                 title = SettingsMicrophoneModel.SECTION_VOICE_INPUT,
@@ -398,7 +417,7 @@ internal fun localNotificationControls(prefs: SettingsNotificationPrefs, ui: Set
                 "Show alerts from paired computers while GOAT is running.",
             ),
         )
-        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference, on unless "full" was chosen here.
+        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference.
         add(
             toggle(
                 SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN,

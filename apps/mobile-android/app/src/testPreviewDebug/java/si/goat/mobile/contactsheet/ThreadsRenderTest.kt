@@ -70,12 +70,6 @@ class ThreadsRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a2-threads")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { runCatching { remove.invoke(global, it, true) } }
-    }
 
     private fun clearPersistedFilters() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -86,7 +80,7 @@ class ThreadsRenderTest {
 
     @After
     fun tearDown() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         clearPersistedFilters()
         ShadowTrace.reset()
     }
@@ -159,7 +153,7 @@ class ThreadsRenderTest {
         fun close() {
             scope.cancel()
             controller.pause().stop().destroy()
-            removeWindowsExcept(keep = null)
+            removeWindowsExceptIgnoringErrors(ui, keep = null)
         }
     }
 
@@ -202,10 +196,10 @@ class ThreadsRenderTest {
         }
         host.pump(20)
         // Connection pill shows status text, but tap target is hidden when SettingsEnvironments is unregistered.
-        ui.assertShows("Hub unreachable")
+        ui.assertShows("Computer unreachable")
         assertFalse(
             "Unregistered SettingsEnvironments must not expose a clickable tap target",
-            ui.describeClickables().contains("Hub unreachable"),
+            ui.describeClickables().contains("Computer unreachable"),
         )
         // Zero-machines Pair machine pill is hidden when SettingsEnvironmentNew is unregistered.
         assertFalse(
@@ -244,7 +238,7 @@ class ThreadsRenderTest {
             }
         }
         openHost.pump(15)
-        openHost.click("Hub unreachable")
+        openHost.click("Computer unreachable")
         ui.assertShows("Environments screen")
         openHost.close()
     }
@@ -289,7 +283,7 @@ class ThreadsRenderTest {
         ui.click("Cancel search")
         ui.assertShows("Search threads")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         ShadowTrace.reset()
 
         // 3: Select machine via FleetSwitcherSheet + project via DropdownMenu inside GoatWorkspaceApp
@@ -332,7 +326,7 @@ class ThreadsRenderTest {
         ui.assertShows("Reset thread filters")
 
         relaunchController.recreate()
-        removeWindowsExcept(keep = relaunchController.get().window.decorView)
+        removeWindowsExceptIgnoringErrors(ui, keep = relaunchController.get().window.decorView)
         runBlocking { relaunchController.get().activeCoreClient.updateAppTheme(theme) }
         ui.settle(500)
         ui.assertShows("Mac Studio (Office)")
@@ -346,7 +340,7 @@ class ThreadsRenderTest {
         assertFalse(ui.describeClickables().contains("Reset thread filters"))
 
         relaunchController.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         ShadowTrace.reset()
     }
 

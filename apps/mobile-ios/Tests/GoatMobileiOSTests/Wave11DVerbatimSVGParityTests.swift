@@ -483,7 +483,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
     }
 
     func testChannelsAndAll23MobileBotSvgChipsMatchVerbatimSSOT() throws {
-        let botChips = try readRepoFile("apps/mobile/src/features/goat-bot/MobileBotSvgChips.tsx")
+        let botChips = try readRepoFile("apps/mobile-ios/Tests/Fixtures/rn-archive/MobileBotSvgChips.txt")
 
         // Slack
         let slackBlock = try firstRegexCapture(#"const SLACK_MARK:[\s\S]*?=\s*\[([\s\S]*?)\];"#, in: botChips)
@@ -529,7 +529,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
 
     func testBrowserAppSurfaceUseEnginePillAndPinnedTablerParity() throws {
         // 2a. SurfaceUseIcons.tsx (mobile + web parity: every rect/circle/ellipse/line/path + paint & strokeWidth)
-        let mobileSurface = try readRepoFile("apps/mobile/src/components/ui/SurfaceUseIcons.tsx")
+        let mobileSurface = try readRepoFile("apps/mobile-ios/Tests/Fixtures/rn-archive/SurfaceUseIcons.txt")
         let webSurface = try readRepoFile("apps/web/src/components/icons/SurfaceUseIcons.tsx")
         let surfaceSpecs: [(fnName: String, kind: GoatBrowserAppKind)] = [
             ("ComputerUseIcon", .computer),
@@ -752,7 +752,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         )
 
         // 3c. Verify all 56 markdownFileIcons.generated.ts tokens exist in GoatFileEntryKind
-        let mdGen = try readRepoFile("apps/mobile/src/lib/markdownFileIcons.generated.ts")
+        let mdGen = try readRepoFile("apps/mobile-ios/Tests/Fixtures/rn-archive/markdownFileIcons.txt")
         let mdTokens = try allRegexCaptures(#"^\s*([a-zA-Z0-9_]+):\s*require\("#, in: mdGen)
         XCTAssertEqual(mdTokens.count, 56)
         for token in mdTokens {
@@ -783,12 +783,12 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
 
     func testContextChipsAndDirectoryFolderMatchCommittedSolarAndNodesSSOT() throws {
         // Verify 100% key coverage of apps/mobile/src/lib/contextChipIcons.generated.ts
-        let chipGen = try readRepoFile("apps/mobile/src/lib/contextChipIcons.generated.ts")
+        let chipGen = try readRepoFile("apps/mobile-ios/Tests/Fixtures/rn-archive/contextChipIcons.txt")
         let keys = try allRegexCaptures(#"^\s*(?:"([^"]+)"|([a-zA-Z0-9_]+)):\s*require\("#, in: chipGen, group: 0)
         XCTAssertEqual(keys.count, 15, "Expected all 15 CONTEXT_CHIP_ICON_SOURCES keys")
         XCTAssertEqual(GoatContextChipIconKind.allCases.count, 15)
 
-        let solarGen = try readRepoFile("apps/web/src/components/solar/solar.generated.ts")
+        let solarGen = try readRepoFile("apps/web/src/lib/solar/solar.generated.ts")
         func assertSolarIconMatches(exportName: String, asset: GoatSVGVectorAsset) throws {
             let jsonLiteral = try firstRegexCapture(#"export const "# + exportName + #": IconNode = ([^;]+);"#, in: solarGen)
             let raw = try JSONSerialization.jsonObject(with: Data(jsonLiteral.utf8))
@@ -829,8 +829,8 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         try assertSolarIconMatches(exportName: "cursorSquare", asset: GoatContextChipIconKind.mousePointerClick.vectorAsset)
         try assertSolarIconMatches(exportName: "box", asset: GoatContextChipIconKind.skill.vectorAsset)
 
-        // Terminal prompt node from apps/web/src/components/solar/nodes.ts (1.5px stroke prompt)
-        let nodesTs = try readRepoFile("apps/web/src/components/solar/nodes.ts")
+        // Terminal prompt node from apps/web/src/lib/solar/nodes.ts (1.5px stroke prompt)
+        let nodesTs = try readRepoFile("apps/web/src/lib/solar/nodes.ts")
         let termBlock = try firstRegexCapture(#"export const TERMINAL_PROMPT_NODE: IconNode = \[([\s\S]*?)\];"#, in: nodesTs)
         let termDs = try allRegexCaptures(#"\bd:\s*"([^"]+)""#, in: termBlock)
         let termAsset = GoatContextChipIconKind.terminal.vectorAsset

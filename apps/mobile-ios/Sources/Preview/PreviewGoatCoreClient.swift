@@ -6,6 +6,8 @@ import Foundation
 /// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     var previewMcpStatus = "Ready"
+    /// Set only for Demo Mode (`DemoModeFixtures.makeClient`). Nil keeps the plain preview for tests and design renders.
+    var demoMode: DemoModeScript?
     var previewBotProfiles: [SettingsBotProfile] = [
         .init(id: "main", name: "GOAT Bot", isMain: true, archived: false, sessionThreadID: "thr-ios-scaffold"),
         .init(id: "member", name: "Research", isMain: false, archived: false),
@@ -43,7 +45,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var recordedSideChatPrompts: [String] = []
     /// Capture time of the last live snapshot, shown by the offline connection notice.
     var previewSnapshotCapturedAt: Date = Date().addingTimeInterval(-4 * 60)
-    var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
+    var notificationPrivacy: NotificationPrivacyMode = .fullPreview
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
     let devSurfaces = PreviewDevSurfaceBacking()
@@ -81,6 +83,8 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var previewConnectorBots: [SettingsConnectorBot] = [
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
+    var previewConnectorBuiltIns: [SettingsConnectorBuiltIn] = []
+    var previewConnectorCatalog: SettingsConnectorCatalog = .empty
     var previewConnectorGrants: [SettingsConnectorGrant] = []
     var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
@@ -116,7 +120,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
-        self.messagesByThreadID = messagesByThreadID
+        self.messagesByThreadID = Self.addingSecretDemo(to: messagesByThreadID)
         self.composerConfigByThreadID = [:]
         self.outboxEntriesByID = [:]
         self.streamingActiveByThreadID = ["thr-ios-scaffold": true]

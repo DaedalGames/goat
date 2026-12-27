@@ -201,7 +201,9 @@ extension UniFFINativeClientBridge {
     private static func mapNativeClientError(_ error: any Error) -> any Error {
         if error is GoatCoreError || error is CancellationError { return error }
         if GoatCoreError.isTransportBackpressure(error) { return GoatCoreError.transportBackpressure }
-        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error))
+        // English, because other code sorts these errors by its words. Korean was always made here.
+        let locale = GoatL10n.isKoreanLocale() ? GoatL10n.activeLocale : Locale(identifier: "en")
+        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error, locale: locale))
     }
 
     /// Delegates through R-18A `NativeClientHandle::send_text` for transparent auto-GSB1 S0 framing.
@@ -270,6 +272,7 @@ extension UniFFINativeClientBridge {
                 topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
                 paramsJson: paramsJSON
             )
+            if topic == "subscribe_thread" { noteThreadSubscription(outbound.subscriptionId, scopeID: scopeID) }
             try handle.sendText(socketId: socketID, text: outbound.payloadJson)
         } catch {
             throw Self.mapNativeClientError(error)
@@ -299,7 +302,7 @@ extension UniFFINativeClientBridge {
             relays: request.relays, direct: request.direct, service: request.service, timeoutMs: UInt64(request.timeoutMs)
         )
         let opened = try pairingService.pairOpen(dial: dial, inviteSecretB64: request.secretB64)
-        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil)
+        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil, sasB64: opened.sasB64)
     }
 
     public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {

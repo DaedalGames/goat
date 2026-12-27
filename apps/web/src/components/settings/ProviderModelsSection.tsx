@@ -13,8 +13,8 @@ import {
   type ProviderInstanceId,
   type ServerProviderModel,
 } from "@goat2/contracts";
-import { isReasoningControl } from "@goat2/client-runtime/model-traits";
-import { type CustomModelDefinition, normalizeCustomModelSlug } from "@goat2/shared/model";
+import { isReasoningControl } from "@goat2/client/runtime/modelTraits";
+import { type CustomModelDefinition, normalizeCustomModelSlug } from "@goat2/client/runtime/shared/model";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
@@ -25,6 +25,8 @@ import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { CustomModelEditor } from "./CustomModelEditor";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, string>> = {
   [ProviderDriverKind.make("codex")]: "gpt-6.7-codex-ultra-preview",
@@ -32,6 +34,7 @@ const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, strin
   [ProviderDriverKind.make("cursor")]: "claude-sonnet-4-6",
   [ProviderDriverKind.make("opencode")]: "openai/gpt-5",
   [ProviderDriverKind.make("pi")]: "anthropic/claude-sonnet-5",
+  [ProviderDriverKind.make("omo")]: "anthropic/claude-sonnet-5",
 };
 
 const FILTER_THRESHOLD = 8;
@@ -145,6 +148,7 @@ export function ProviderModelsSection({
   onToggleFavorite,
   onModelOrderChange,
 }: ProviderModelsSectionProps) {
+  const t = useWebT();
   const gt = useGT();
   const [input, setInput] = useState("");
   const [isAdding, setIsAdding] = useState(false);
@@ -216,19 +220,19 @@ export function ProviderModelsSection({
     if (!canManageCustomModels || driverKind === "antigravity" || isSaving) return;
     const normalized = normalizeCustomModelSlug(input);
     if (!normalized) {
-      setError("Enter a model slug.");
+      setError(webT("providerSetup.enterSlug"));
       return;
     }
     if (models.some((model) => !model.isCustom && model.slug === normalized)) {
-      setError("That model is already built in.");
+      setError(webT("providerSetup.modelBuiltIn"));
       return;
     }
     if (normalized.length > MAX_CUSTOM_MODEL_LENGTH) {
-      setError(`Model slugs must be ${MAX_CUSTOM_MODEL_LENGTH} characters or less.`);
+      setError(webT("providerSetup.slugTooLong", { count: MAX_CUSTOM_MODEL_LENGTH }));
       return;
     }
     if (customModels.some((entry) => entry.slug === normalized)) {
-      setError("That custom model is already saved.");
+      setError(webT("providerSetup.modelSaved"));
       return;
     }
 
@@ -242,7 +246,7 @@ export function ProviderModelsSection({
       ]);
     } catch {
       if (attempt === addAttemptRef.current) {
-        setError("Could not save the custom model. Try again.");
+        setError(webT("providerSetup.modelSaveFailed"));
         setIsSaving(false);
       }
       return;
@@ -286,7 +290,7 @@ export function ProviderModelsSection({
       if (saved === true && attempt === editAttemptRef.current) setEditingSlug(null);
     } catch {
       if (attempt === editAttemptRef.current)
-        setError("Could not save the custom model. Try again.");
+        setError(webT("providerSetup.modelSaveFailed"));
     }
   };
 
@@ -444,13 +448,13 @@ export function ProviderModelsSection({
           return (
             <div key={`${instanceId}:${model.slug}:group`}>
               {startsGroup && favoriteCount > 0 && group === "favorite"
-                ? groupLabel("Favorites", index === 0)
+                ? groupLabel(t("providers.modelChip.favorites"), index === 0)
                 : null}
               {startsGroup && favoriteCount > 0 && group === "visible"
-                ? groupLabel("All", index === 0)
+                ? groupLabel(t("inbox.filter.all"), index === 0)
                 : null}
               {startsGroup && group === "hidden"
-                ? groupLabel("Hidden from picker", index === 0)
+                ? groupLabel(t("providerSetup.modelsHidden"), index === 0)
                 : null}
               {renderRow(model)}
               {editingEntry ? (
@@ -600,7 +604,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           >
             <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
             {model.name !== model.slug ? (
-              <code className="truncate font-mono text-[max(12px,0.75rem)] text-muted-foreground/70">
+              <code className="truncate font-mono text-[max(12px,0.75rem)] text-secondary-label">
                 {model.slug}
               </code>
             ) : null}
@@ -613,10 +617,10 @@ const ProviderModelRow = memo(function ProviderModelRow({
           </TooltipPopup>
         </Tooltip>
         {model.isCustom ? (
-          <span className="shrink-0 text-[max(12px,0.75rem)] text-muted-foreground/70">{gt("custom")}</span>
+          <span className="shrink-0 text-[max(12px,0.75rem)] text-secondary-label">{gt("custom")}</span>
         ) : null}
       </span>
-      <span className="text-[max(12px,0.75rem)] text-muted-foreground/70">
+      <span className="text-[max(12px,0.75rem)] text-secondary-label">
         {capLabels.length > 0 ? (
           <span className="hidden sm:inline">{capLabels.join(" · ")}</span>
         ) : null}

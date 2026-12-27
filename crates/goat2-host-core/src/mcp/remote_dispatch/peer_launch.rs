@@ -18,6 +18,7 @@ pub(super) async fn handle_remote_launch(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -29,6 +30,7 @@ pub(super) async fn handle_remote_launch(
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     personal_origin: bool,
+    inside_origin: bool,
     files: AgentFiles,
 ) -> SurfaceResult {
     // Tests hold a launch here, received but not yet answered (a slow or silent peer).
@@ -130,6 +132,12 @@ pub(super) async fn handle_remote_launch(
         Some(kind) => format!("{fingerprint}|botWorkKind={}", json!(kind)),
         None => fingerprint,
     };
+    let fingerprint = match &account_selector {
+        Some(selector) => format!("{fingerprint}|accountSelector={}", json!(selector)),
+        None => fingerprint,
+    };
+    // `inside_origin` is left out on purpose: it may change between two attempts of one launch, and a
+    // recovered launch keeps the vouch of its first binding.
     // Likewise a key reused with another launch provenance is a mismatch (added only when set).
     let fingerprint = if personal_origin {
         format!("{fingerprint}|personalOrigin=true")
@@ -273,6 +281,7 @@ pub(super) async fn handle_remote_launch(
                     scratch,
                     model_selection,
                     fallback_model_selection,
+                    account_selector,
                     runtime_mode,
                     interaction_mode,
                     workspace_strategy,
@@ -284,6 +293,7 @@ pub(super) async fn handle_remote_launch(
                     incoming_launched_by,
                     incoming_bot_work_kind,
                     personal_origin,
+                    inside_origin,
                     Some(&key_bg),
                     &fp_bg,
                     files,
@@ -340,6 +350,7 @@ pub(super) async fn handle_remote_launch(
         scratch,
         model_selection,
         fallback_model_selection,
+        account_selector,
         runtime_mode,
         interaction_mode,
         workspace_strategy,
@@ -351,6 +362,7 @@ pub(super) async fn handle_remote_launch(
         incoming_launched_by,
         incoming_bot_work_kind,
         personal_origin,
+        inside_origin,
         None,
         &fingerprint,
         files,
@@ -371,14 +383,26 @@ pub async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &
     }
 }
 
-/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6).
+pub fn projects_unavailable(reason: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "projects_unavailable",
+        format!("Projects service unavailable: {reason}"),
+        false,
+    )
+}
+
+/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6). A named project
+/// whose folder cannot be read is refused: a caller would otherwise go on in its own (#7236).
 pub fn place_project(
     host: &Host,
     explicit: Option<ProjectId>,
     cwd: Option<&str>,
 ) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
-    let Ok(projects) = host.inner.forge.projects() else {
-        return Ok(explicit);
+    let projects = match host.inner.forge.projects() {
+        Ok(projects) => projects,
+        Err(_) if explicit.is_none() => return Ok(None),
+        Err(reason) => return Err(Box::new(projects_unavailable(reason))),
     };
     let refusal = |m| {
         Box::new(SurfaceResult::err(
@@ -405,6 +429,7 @@ pub(super) async fn execute_remote_launch(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -416,11 +441,13 @@ pub(super) async fn execute_remote_launch(
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     personal_origin: bool,
+    inside_origin: bool,
     dedupe_key: Option<&str>,
     fingerprint: &str,
     files: AgentFiles,
 ) -> SurfaceResult {
-    if work_kind == RemoteWorkKind::Launch
+    if (work_kind == RemoteWorkKind::Launch
+        || matches!(workspace_strategy, Some(WorkspaceStrategy::Snapshot {})))
         && let Err(refusal) = require_remote_launch_folder(
             project_id.as_ref(),
             cwd.as_deref(),
@@ -466,7 +493,7 @@ pub(super) async fn execute_remote_launch(
             Err(refused) => return *refused,
         },
     };
-    let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
+    let wants_worktree = (workspace_strategy.as_ref()).is_some_and(|s| s.makes_worktree());
     let has_managed_repo = managed_repo_root.is_some();
     let mut resolved_cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())
@@ -492,13 +519,44 @@ pub(super) async fn execute_remote_launch(
     }
     let defaulted_cwd = resolved_cwd.is_none();
     let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
-    let selection = model_selection
-        .or_else(|| fallback_model_selection.map(|s| s.without_persistence()))
-        .unwrap_or_else(|| ModelSelection {
-            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
-            model: "default".to_owned(),
-            options: None,
-        });
+    // A keyed launch has a thread id of its key: a retry after a crash or a refused first input finds that thread
+    // and finishes it (PR 2 review), on the account the thread already has.
+    let launch_id = dedupe_key.map(|key| {
+        let digest: String = Sha256::digest(format!("remote-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    let started = launch_id
+        .as_ref()
+        .and_then(|id| host.inner.store.card(id))
+        .map(|card| card.engine.model_selection);
+    let selection = match started {
+        Some(selection) => selection,
+        None => {
+            // Without a selector only a selection the sender names is a named account: an older sender's fallback is
+            // what its thread would have inherited.
+            let start = StartAccount {
+                named: account_selector.is_none() && model_selection.is_some(),
+                selection: model_selection
+                    .or_else(|| fallback_model_selection.map(|s| s.without_persistence()))
+                    .unwrap_or_else(|| ModelSelection {
+                        instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+                        model: "default".to_owned(),
+                        options: None,
+                    }),
+                selector: account_selector,
+            };
+            accounts_ready(host, &start).await;
+            let runs = message.as_deref().is_some_and(|m| !m.trim().is_empty())
+                || !files.attachments.is_empty();
+            match resolve_start(&host.inner.providers, start, runs) {
+                Ok(selection) => selection,
+                Err(refused) => return refused,
+            }
+        }
+    };
     if let Some(why) = unoffered_model(host.inner.providers.current().as_deref(), &selection) {
         return SurfaceResult::err(ErrorCode::Unavailable, "model_unavailable", why, false);
     }
@@ -586,15 +644,6 @@ pub(super) async fn execute_remote_launch(
     });
 
     let workspace_root = goat2_host_worktree::home_path::expand_home_path(&resolved_cwd);
-    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
-    // a retry after a crash or a refused first input finds that thread and finishes it (PR 2 review).
-    let launch_id = dedupe_key.map(|key| {
-        let digest: String = Sha256::digest(format!("remote-launch\n{key}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ThreadId::new(format!("thr_{}", &digest[..32]))
-    });
     if wants_worktree
         && !has_managed_repo
         && launch_id
@@ -743,6 +792,7 @@ pub(super) async fn execute_remote_launch(
         created_at: now_rfc3339(),
         completion_seq: None,
         personal_origin,
+        inside_origin,
     };
     if kept.is_none() {
         {
@@ -826,6 +876,7 @@ pub(super) async fn execute_remote_launch(
             mode: None,
             client_request_id: first_key.clone(),
             model_override: None,
+            quoted_message: None,
         };
         match crate::mcp::agent_attachments::deliver(
             host,

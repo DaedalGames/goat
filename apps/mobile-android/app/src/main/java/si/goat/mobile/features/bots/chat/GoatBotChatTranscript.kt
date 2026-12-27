@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -37,8 +38,18 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.quotes.quoteHighlight
+import si.goat.mobile.features.threads.detail.JumpToBottomPill
+import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
+import si.goat.mobile.features.threads.detail.ThreadOlderHistory
+import si.goat.mobile.features.threads.detail.ThreadOlderHistoryRow
 import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
+
+private const val TRAILING_STEPS_KEY = "goat-bot-steps-trailing"
+private const val STREAMING_TAIL_KEY = "streaming-tail"
+private const val OLDER_FAILED_KEY = "older-history-failed"
+private const val OLDER_LOADING_KEY = "loading-older-history"
 
 private sealed interface TranscriptRenderSlot {
     val key: String
@@ -61,12 +72,13 @@ internal fun GoatBotTranscript(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: (String, String) -> Unit,
+    onAnswerForm: (String, Map<String, List<String>>) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     onRecordVisit: (Long) -> Unit,
@@ -162,6 +174,8 @@ internal fun GoatBotTranscript(
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= GOAT_BOT_END_SLOP_PX
         }
     }
+    val awayFromEndPx = with(LocalDensity.current) { ThreadFeedEndFollow.DEFAULT_THRESHOLD_DP.roundToPx() }
+    val isAwayFromEnd by remember(listState, awayFromEndPx) { derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, awayFromEndPx) } }
     LaunchedEffect(atEnd) {
         newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.Scroll(atEnd))
     }
@@ -193,9 +207,21 @@ internal fun GoatBotTranscript(
             entry?.tone == GoatBotBotTone.REPLY
         }
     }
+    val hasTrailingSteps = transcript.showsTaskSteps && transcript.activityPlacement.trailing != null
+    // In the order of the list below.
+    val listKeys = remember(reversedSlots, hasTrailingSteps, transcript.streamingId, transcript.hasStreaming, transcript.olderHistoryFailed, transcript.isLoadingOlderHistory) {
+        buildList(reversedSlots.size + 4) {
+            if (hasTrailingSteps) add(TRAILING_STEPS_KEY)
+            if (transcript.hasStreaming) add(transcript.streamingId ?: STREAMING_TAIL_KEY)
+            reversedSlots.mapTo(this) { it.key }
+            if (transcript.olderHistoryFailed) add(OLDER_FAILED_KEY)
+            if (transcript.isLoadingOlderHistory) add(OLDER_LOADING_KEY)
+        }
+    }
     GoatBotScrollAnchorEffects(
         anchor = anchor,
         list = listState,
+        keys = listKeys,
         tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
         streamingKey = transcript.streamingId,
         replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
@@ -235,33 +261,7 @@ internal fun GoatBotTranscript(
         }
     }
 
-    var lastRequestedOlderKey by remember { mutableStateOf<String?>(null) }
-    val oldestKey = rows.firstOrNull()?.key
-
-    val nearTop by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            total > 0 && lastVisible >= (total - 2).coerceAtLeast(0) &&
-                (listState.firstVisibleItemIndex > 0 || info.visibleItemsInfo.size >= total)
-        }
-    }
-    LaunchedEffect(nearTop) {
-        if (!nearTop) lastRequestedOlderKey = null
-    }
-    LaunchedEffect(nearTop, transcript.hasMoreHistory, oldestKey) {
-        if (
-            nearTop &&
-            transcript.hasMoreHistory &&
-            !transcript.isLoadingOlderHistory &&
-            oldestKey != null &&
-            oldestKey != lastRequestedOlderKey
-        ) {
-            lastRequestedOlderKey = oldestKey
-            onLoadOlderHistory()
-        }
-    }
+    GoatBotOlderHistoryEffect(listState, transcript, onLoadOlderHistory)
 
     val effectiveFocusedId = focusedFindMatch?.entryId ?: focusedEntryId
     LaunchedEffect(effectiveFocusedId, focusedFindMatch?.occurrence) {
@@ -290,6 +290,10 @@ internal fun GoatBotTranscript(
         clearedAwayCount = awayIntervals.size
         onAnswerFreeform(id, text)
     }
+    val wrappedAnswerForm: (String, Map<String, List<String>>) -> Unit = { id, answers ->
+        clearedAwayCount = awayIntervals.size
+        onAnswerForm(id, answers)
+    }
 
     val transcriptBody: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -300,7 +304,7 @@ internal fun GoatBotTranscript(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
-                item(key = "goat-bot-steps-trailing") {
+                item(key = TRAILING_STEPS_KEY) {
                     GoatBotStepsAbove(
                         mark = placement.trailing,
                         conversationKey = conversationKey,
@@ -310,15 +314,16 @@ internal fun GoatBotTranscript(
                 }
             }
             if (transcript.hasStreaming) {
-                item(key = transcript.streamingId ?: "streaming-tail") {
+                item(key = transcript.streamingId ?: STREAMING_TAIL_KEY) {
                     GoatBotStreamingTailRow(
                         streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
+                        position = transcript.streamingPosition,
                         bodyState = bodyState, placement = placement, stepsOpenState = stepsOpenState,
                         conversationKey = conversationKey, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
+                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform, onAnswerForm = wrappedAnswerForm,
                         onRespond = onRespond, onResolve = onResolve,
                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+                        quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                     )
                 }
             }
@@ -329,7 +334,6 @@ internal fun GoatBotTranscript(
                         when (val row = slot.row) {
                             is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
                             is GoatBotChatRow.Item -> {
-                                val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                                 val stepsMark = placement.beforeRow[row.entry.id]
                                 val isOpen = longReplies.isOpen(row.entry.id)
                                 val replyFold = remember(longReplies, anchor, row.entry.id, isOpen) {
@@ -338,7 +342,7 @@ internal fun GoatBotTranscript(
                                         else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
                                     }
                                 }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = top)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.gapAbove).quoteHighlight(row.entry.id)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
                                             mark = stepsMark,
@@ -347,14 +351,15 @@ internal fun GoatBotTranscript(
                                         )
                                     }
                                     GoatBotEntryBody(
-                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt,
+                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter, footerReply = row.footerReply,
                                         botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
                                         loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-                                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
+                                        onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform, onAnswerForm = wrappedAnswerForm,
                                         onRespond = onRespond, onResolve = onResolve,
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-                                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+                                        quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                                         replyFold = replyFold,
+                                        isFound = focusedFindMatch?.entryId == row.entry.id, onReadGap = onRefresh,
                                     )
                                 }
                             }
@@ -362,8 +367,11 @@ internal fun GoatBotTranscript(
                     }
                 }
             }
+            if (transcript.olderHistoryFailed) {
+                item(key = OLDER_FAILED_KEY) { ThreadOlderHistoryRow(ThreadOlderHistory.FAILED, onRetry = onLoadOlderHistory) }
+            }
             if (transcript.isLoadingOlderHistory) {
-                item(key = "loading-older-history") {
+                item(key = OLDER_LOADING_KEY) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -400,12 +408,18 @@ internal fun GoatBotTranscript(
             )
         }
 
+        if (newBelow.pillCount == 0 && isAwayFromEnd) {
+            JumpToBottomPill(
+                onClick = { scope.launch { anchor.goToNewest() } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
         if (newBelow.pillCount > 0) {
             GoatBotNewBelowPill(
                 count = newBelow.pillCount,
                 onJumpToNewest = {
                     newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.CaughtUp)
-                    scope.launch { listState.animateScrollToItem(0) }
+                    scope.launch { anchor.goToNewest() }
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -443,6 +457,7 @@ internal fun deduplicateBotRowKeys(rows: List<GoatBotChatRow>): List<Pair<String
 @Composable
 private fun GoatBotStreamingTailRow(
     streamingFlow: StateFlow<GoatBotEntry.Bot?>,
+    position: GoatBotGroupPosition,
     botName: String,
     canAnswer: Boolean,
     bodyState: GoatBotFullUiState,
@@ -453,19 +468,20 @@ private fun GoatBotStreamingTailRow(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: (String, String) -> Unit,
+    onAnswerForm: (String, Map<String, List<String>>) -> Unit,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
 ) {
     val entry by streamingFlow.collectAsStateWithLifecycle()
     val current = entry ?: return
     val stepsMark = placement.beforeRow[current.id]
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = position.gapAbove)) {
         if (stepsMark != null) {
             GoatBotStepsAbove(
                 mark = stepsMark,
@@ -474,13 +490,13 @@ private fun GoatBotStreamingTailRow(
             )
         }
         GoatBotEntryBody(
-            entry = current, position = GoatBotGroupPosition.SINGLE, showReceipt = false,
+            entry = current, position = position, showReceipt = false, hasFooter = true,
             botName = botName, canAnswer = canAnswer, state = bodyState,
             loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
-            onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform,
+            onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform, onAnswerForm = onAnswerForm,
             onRespond = onRespond, onResolve = onResolve,
             onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-            onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+            quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
         )
     }
 }

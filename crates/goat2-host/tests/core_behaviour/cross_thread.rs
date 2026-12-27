@@ -236,6 +236,7 @@ async fn stopping_an_observers_run_never_stops_the_thread_it_watched() {
             req_id: "r-xt-stop".into(),
             client_request_id: "xt-stop".into(),
             thread_id: other.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -298,6 +299,38 @@ async fn a_child_waiting_for_its_parent_to_settle_never_waits_on_itself() {
     let settled = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
     assert_eq!(value(&settled)["delegatedWorkSettled"], true, "{settled:?}");
     assert!(running(&t, &kid));
+}
+
+/// A run's last line is published before its thread stops being busy, and the end of busy writes no
+/// line. A wait that starts in between must still see it, not sleep until its deadline.
+#[tokio::test]
+async fn a_wait_ends_when_its_thread_goes_idle_with_no_further_line() {
+    let t = setup(manual()).await;
+    let a = start_user_thread(&t, "xt-quiet-a", Some("go")).await;
+    eventually("a running", || running(&t, &a)).await;
+    let me = caller(&t, &a).await;
+    let b = start_user_thread(&t, "xt-quiet-b", Some("go")).await;
+    eventually("b running", || running(&t, &b)).await;
+    t.fake.finish_turn(&b, "done");
+    let busy = || t.host.runtime_of(&b).is_some_and(|rt| rt.busy);
+    eventually("b idle", || count(&t, &b, "run.finished") == 1 && !busy()).await;
+
+    let run_end = wait_args(&b, 4_000);
+    let reply = ThreadWaitArgs {
+        return_reply: Some(true),
+        ..wait_args(&b, 4_000)
+    };
+    for (args, field) in [(run_end, "released"), (reply, "outcome")] {
+        t.host.runtime_update(&b, |rt| rt.busy = true);
+        let (host, watcher) = (t.host.clone(), me.clone());
+        let waiting = tokio::spawn(async move { host.mcp().thread_wait(&watcher, args).await });
+        // discipline-allow: test-fixed-sleep lets the wait begin; if it begins later it finds the thread idle and still passes
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "the thread is still busy");
+        t.host.runtime_update(&b, |rt| rt.busy = false);
+        let observed = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+        assert_eq!(value(&observed)[field], "idle", "{observed:?}");
+    }
 }
 
 #[tokio::test]
@@ -516,6 +549,7 @@ async fn another_threads_message_never_undoes_a_persons_stop() {
             req_id: "r-xs-stop".into(),
             client_request_id: "xs-stop".into(),
             thread_id: b.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

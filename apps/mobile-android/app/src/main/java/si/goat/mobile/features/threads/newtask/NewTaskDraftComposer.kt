@@ -19,7 +19,6 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -37,6 +36,7 @@ import si.goat.mobile.core.models.NewTaskInteractionMode
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -55,14 +55,16 @@ import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ThreadComposerPopover
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.designsystem.l10n.appCopy
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 
 /**
  * Floating draft composer capsule matching RN `Thread--new-thread-draft` (`W5-P0-9`):
  * `+`, `$`/`@`/`/` floating trigger popover, borderless field, voice dictation trigger,
- * compact or expanded `ComposerModelChip`, and primary Send action.
+ * `ComposerCompactModelTrigger`, and primary Send action.
  */
 @Composable
 internal fun NewTaskDraftComposerBar(
@@ -94,29 +96,26 @@ internal fun NewTaskDraftComposerBar(
         wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
     },
 ) {
-    var cursor by remember(requestId) { mutableIntStateOf(text.length) }
-    var lastObservedText by remember(requestId) { mutableStateOf(text) }
+    val tr = appCopy()
+    // The text the field holds and the caret in it, as the field reports them.
+    var fieldText by remember(requestId) { mutableStateOf(text) }
+    var caret by remember(requestId) { mutableIntStateOf(text.length) }
     var externalRevision by remember(requestId) { mutableLongStateOf(0L) }
     var dismissedTriggerKey by remember(requestId) { mutableStateOf<String?>(null) }
-    var wrappedLineCount by remember(requestId) { mutableIntStateOf(1) }
-    var latchedWrapLength by remember(requestId) { mutableStateOf<Int?>(null) }
+    val lineFit = rememberComposerLineFit()
+    val mentionLabels = rememberMentionLabels()
 
-    if (text != lastObservedText) {
-        cursor = NewTaskTriggerSupport.caretAfterEdit(lastObservedText, text)
-        lastObservedText = text
+    // Text that did not come from the field, such as a restored draft, puts the field's caret at its end.
+    LaunchedEffect(text) {
+        if (text != fieldText) {
+            fieldText = text
+            caret = text.length
+        }
     }
+    val cursor = if (text == fieldText) caret.coerceIn(0, text.length) else text.length
 
-    val nextLatch = when {
-        text.isEmpty() -> null
-        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
-        latchedWrapLength != null && text.length < (latchedWrapLength!! - 4).coerceAtLeast(1) -> null
-        else -> latchedWrapLength
-    }
-    SideEffect {
-        if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
-    }
     val dictationActive = voiceTranscriber != null && isNewTaskDictationActive(requestId)
-    val expanded = attachments.isNotEmpty() || text.contains('\n') || nextLatch != null || dictationActive
+    val expanded = attachments.isNotEmpty() || dictationActive || lineFit.needsSeveralLines(text, mentionLabels)
 
     val detectedTrigger = remember(text, cursor, submitting) {
         if (submitting) null else NewTaskTriggerSupport.detectTrigger(text, cursor)
@@ -279,24 +278,24 @@ internal fun NewTaskDraftComposerBar(
                                 insert = "",
                                 trailingSpace = false,
                             )
-                            cursor = nextCursor
-                            lastObservedText = nextText
+                            caret = nextCursor
+                            fieldText = nextText
                             externalRevision += 1L
                             onTextChange(nextText)
                             onOpenModelPicker()
                         }
                         ComposerTriggerAction.SET_PLAN_MODE -> {
                             val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(text, activeTrigger, "", trailingSpace = false)
-                            cursor = nextCursor
-                            lastObservedText = nextText
+                            caret = nextCursor
+                            fieldText = nextText
                             externalRevision += 1L
                             onTextChange(nextText)
                             onSetInteractionMode?.invoke(NewTaskInteractionMode.PLAN)
                         }
                         ComposerTriggerAction.SET_DEFAULT_MODE -> {
                             val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(text, activeTrigger, "", trailingSpace = false)
-                            cursor = nextCursor
-                            lastObservedText = nextText
+                            caret = nextCursor
+                            fieldText = nextText
                             externalRevision += 1L
                             onTextChange(nextText)
                             onSetInteractionMode?.invoke(NewTaskInteractionMode.DEFAULT)
@@ -311,8 +310,8 @@ internal fun NewTaskDraftComposerBar(
                                 insert = row.insertText,
                                 trailingSpace = !row.keepsMenuOpen,
                             )
-                            cursor = nextCursor
-                            lastObservedText = nextText
+                            caret = nextCursor
+                            fieldText = nextText
                             externalRevision += 1L
                             dismissedTriggerKey = null
                             onTextChange(nextText)
@@ -360,22 +359,20 @@ internal fun NewTaskDraftComposerBar(
                 field = {
                     GoatComposerFieldText(
                         value = text,
-                        visualTransformation = rememberMentionLabels(),
+                        visualTransformation = mentionLabels,
                         reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = { updated ->
-                            cursor = NewTaskTriggerSupport.caretAfterEdit(text, updated)
-                            lastObservedText = updated
+                            fieldText = updated
                             dismissedTriggerKey = null
                             onTextChange(updated)
                         },
-                        placeholder = "Ask anything",
+                        onSelectionChange = { caret = it },
+                        placeholder = stringResource(R.string.b29_composer_ask_anything),
                         enabled = !submitting,
                         externalRevision = externalRevision,
                         resetKey = requestId,
                         onPasteImageUris = onPasteImageUris.takeIf { !submitting },
-                        onTextLayout = { layout ->
-                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
-                        },
+                        onTextLayout = { lineFit.onTextLayout(it, expanded) },
                         modifier = Modifier.adaptiveComposerInput(),
                     )
                 },
@@ -384,20 +381,14 @@ internal fun NewTaskDraftComposerBar(
                 } else {
                     {
                         if (hasModels && !dictationActive) {
-                            if (expanded) {
-                                ComposerModelChip(
-                                    selection = selection,
-                                    model = model,
-                                    onClick = { if (!submitting) onOpenModelPicker() },
-                                )
-                            } else {
-                                ComposerCompactModelTrigger(
-                                    selection = selection,
-                                    model = model,
-                                    enabled = !submitting,
-                                    onClick = onOpenModelPicker,
-                                )
-                            }
+                            ComposerCompactModelTrigger(
+                                selection = selection,
+                                model = model,
+                                enabled = !submitting,
+                                onClick = onOpenModelPicker,
+                                modifier = Modifier.weight(1f, fill = false),
+                                expanded = expanded,
+                            )
                         }
                         if (voiceTranscriber != null) {
                             NewTaskDictationControl(
@@ -405,9 +396,10 @@ internal fun NewTaskDraftComposerBar(
                                 transcriber = voiceTranscriber,
                                 draftText = text,
                                 disabled = submitting,
-                                onDraftChange = { updated ->
-                                    cursor = updated.length
-                                    lastObservedText = updated
+                                caret = cursor,
+                                onDraftChange = { updated, next ->
+                                    caret = next
+                                    fieldText = updated
                                     externalRevision += 1L
                                     onTextChange(updated)
                                 },
@@ -423,7 +415,7 @@ internal fun NewTaskDraftComposerBar(
                         isRunning = false,
                         onSend = onSend,
                         onStop = {},
-                        sendContentDescription = sendBlockedReason ?: if (deferred) "Queue message" else "Send message",
+                        sendContentDescription = sendBlockedReason ?: if (deferred) tr("Queue message") else tr("Send message"),
                     )
                 },
             )

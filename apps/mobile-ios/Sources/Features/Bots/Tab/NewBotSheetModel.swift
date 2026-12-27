@@ -49,7 +49,6 @@ public final class NewBotSheetModel: Identifiable {
     private(set) var imagePath: String?
     private(set) var isPreparingPicture = false
     private(set) var pictureError: String?
-    private var hasChosenColor = false
     /// Moves on when the picks are dropped, so an answer for the earlier ones is ignored.
     private var pickGeneration = 0
 
@@ -191,7 +190,6 @@ public final class NewBotSheetModel: Identifiable {
         let face = BotFaceContractBridge.deriveBotFace(botID: seed)
         shapeIndex = face.shapeIndex
         colorHex = face.colorHex
-        hasChosenColor = true
     }
 
     public func selectMachine(_ choice: MachineChoice) {
@@ -203,7 +201,6 @@ public final class NewBotSheetModel: Identifiable {
 
     func selectColor(_ hex: String) {
         colorHex = hex
-        hasChosenColor = true
     }
 
     /// Reads the models of the computer the bot will live on. Without them the bot starts on the usual one.
@@ -293,7 +290,7 @@ public final class NewBotSheetModel: Identifiable {
             name: trimmedName,
             purpose: purpose.trimmingCharacters(in: .whitespacesAndNewlines),
             shapeID: preset.id,
-            colorHex: hasChosenColor ? colorHex : nil,
+            colorHex: colorHex,
             model: modelChoices.first { $0.id == modelChoiceID },
             imagePath: imagePath
         )
@@ -309,7 +306,7 @@ public final class NewBotSheetModel: Identifiable {
         } catch {
             inFlight = nil
             busy = false
-            errorText = error.localizedDescription
+            errorText = GoatBotClientSentence.text(for: error) ?? error.localizedDescription
             if case NewBotError.computerChanged(let id, let name) = error { follow(MachineChoice(id: id, name: name, isHub: true)) }
             return .failure(error)
         }

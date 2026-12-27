@@ -11,8 +11,8 @@ use std::cmp::Reverse;
 
 use goat2_contracts::{
     ClientFrame, CommandError, CommandValue, GoatBotAlerts, HostSettings, McpSecretInput,
-    McpSecretSlot, McpServerConfig, McpServerInput, ProviderAuthInteraction, ProviderCodeMode,
-    ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionSelectionValue,
+    McpSecretSlot, McpServerConfig, McpServerInput, ProviderAccountEdit, ProviderAuthInteraction,
+    ProviderCodeMode, ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionSelectionValue,
     ServerProviderEntry, ServerProviderSkill, ServerProviderSlashCommand, SnoozePreset,
     SnoozePresetDay, WorktreeCleanup, WorktreeKeepWhen,
 };
@@ -215,6 +215,9 @@ impl<'a> PeerSecretFilter<'a> {
     fn sanitize_auth_state(&self, auth_flow: &mut goat2_contracts::ProviderAuthState) {
         self.redact_opt(&mut auth_flow.flow_id);
         self.redact_opt(&mut auth_flow.message);
+        if let Some(failure) = auth_flow.failure.as_mut() {
+            self.redact_opt(&mut failure.alias);
+        }
         if let Some(url) = auth_flow.authorization_url.as_deref()
             && !self.is_identifier_safe(url)
         {
@@ -569,6 +572,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::DeviceSettings {
         client_request_id, ..
     }
+    | ClientFrame::CloudAgent {
+        client_request_id, ..
+    }
     | ClientFrame::MemoryListFiles {
         client_request_id, ..
     }
@@ -689,6 +695,15 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::CodexHooks {
         client_request_id, ..
     }
+    | ClientFrame::ListCodexThreads {
+        client_request_id, ..
+    }
+    | ClientFrame::ImportCodexThreads {
+        client_request_id, ..
+    }
+    | ClientFrame::SecretProviders {
+        client_request_id, ..
+    }
     | ClientFrame::RevokeSecret {
         client_request_id, ..
     } = &mut *frame
@@ -715,7 +730,8 @@ pub(crate) async fn execute_peer_settings_frame(
         restore_peer_hidden_mcp_values(&filter, stored.as_ref(), server)
             .map_err(|message| command_error(Reason::InvalidRequest, message))?;
     }
-    let result: Result<Value, CommandError> = async {
+    // On the heap: each settings field would otherwise grow every future that awaits this one.
+    let result: Result<Value, CommandError> = Box::pin(async {
         match *frame {
             ClientFrame::SubscribeSettings { .. } => {
                 let mut settings = host.settings_store().get();
@@ -775,6 +791,15 @@ pub(crate) async fn execute_peer_settings_frame(
                     "value": value_json,
                 }))
             }
+            // A linked machine proves which machine it is, and nothing about who sends from there. An agent that runs
+            // without a fence on it could turn this machine's fence off, so the person does it here or on a phone.
+            ClientFrame::UpdateSettings {
+                vault_fence_enabled: Some(_),
+                ..
+            } => Err(command_error(
+                Reason::NotAllowed,
+                "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it",
+            )),
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {
@@ -860,6 +885,9 @@ pub(crate) async fn execute_peer_settings_frame(
                 };
                 run_filtered_codex_hooks(host, own_request).await
             }
+            // Import from Codex (MESH_CAP_UI_REMOTE_CODEX_IMPORT): this machine reads its own Codex home.
+            own @ (ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ImportCodexThreads { .. }) => run_filtered(host, &filter, own).await,
             // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
             // text in either direction (the answer is empty; the settings feed shows the result,
             // sanitized). Deduped by request key like any command here.
@@ -895,6 +923,8 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::RevokeComputerUseApp { .. }
             // Install driver there: the target installs its own pinned, verified driver.
             | ClientFrame::ComputerUseInstallDriver { .. }) => run_filtered(host, &filter, own).await,
+            // Cloud agents (MESH_CAP_CLOUD_AGENTS): this machine's accounts and sessions.
+            own @ ClientFrame::CloudAgent { .. } => run_filtered(host, &filter, own).await,
             // Settings > Devices and the phone relay: every string passes the filter except a phone
             // picture, which is pixels the device service decoded and re-encoded as a bare JPEG
             // (`phone_relay::reencode_frame`), not text.
@@ -958,7 +988,8 @@ pub(crate) async fn execute_peer_settings_frame(
             own @ (ClientFrame::ListSecrets { .. }
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
-            | ClientFrame::RevokeSecret { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.
@@ -1029,7 +1060,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 "unsupported remote settings frame",
             )),
         }
-    }
+    })
     .await;
     result.map_err(|err| filter.redact_error(err))
 }
@@ -1669,6 +1700,32 @@ pub(crate) async fn execute_peer_patch_provider_instance(
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
+}
+
+/// One account edit from another machine, applied here under this host's command lock. The answer is the
+/// CommandValue the same edit gets on this machine, with this host's secrets taken out.
+pub(crate) async fn execute_peer_patch_provider_accounts(
+    host: &Host,
+    client_request_id: String,
+    driver: String,
+    edit: ProviderAccountEdit,
+) -> Result<Value, CommandError> {
+    let filter = PeerSecretFilter::new(host);
+    let edited = Box::pin(
+        goat2_host_core::core::commands::patch_provider_accounts_for_peer(
+            host,
+            client_request_id,
+            driver,
+            edit,
+        ),
+    )
+    .await
+    .map_err(|err| filter.redact_error(err))?;
+    let mut value =
+        serde_json::to_value(edited).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    crate::control::redact_host_value(host, &mut value);
+    filter.redact_value_strings(&mut value);
+    Ok(value)
 }
 
 #[cfg(test)]

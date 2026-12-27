@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +26,13 @@ internal fun localizedSettingsText(canonical: String): String {
     }
     val filled = remember(canonical) { SettingsTextCatalog.template(canonical) } ?: return canonical
     return stringResource(filled.textRes, *filled.values.toTypedArray())
+}
+
+/** [localizedSettingsText] outside composition. */
+internal fun settingsText(resources: Resources, canonical: String): String {
+    SettingsTextCatalog.exact(canonical)?.let { return resources.getString(it) }
+    val filled = SettingsTextCatalog.template(canonical) ?: return canonical
+    return resources.getString(filled.textRes, *filled.values.toTypedArray())
 }
 
 /** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */
@@ -143,7 +151,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     // Routes & Hub rows
     "Account" to R.string.settings_suite_route_account,
     "Delete account" to R.string.settings_suite_route_account_delete,
-    "Hub devices" to R.string.settings_suite_route_hub_devices,
+    "Linked computers" to R.string.settings_suite_route_hub_devices,
     "Paired hosts" to R.string.settings_suite_route_paired_hosts,
     "Machines" to R.string.settings_suite_route_machines,
     "Notifications" to R.string.settings_suite_route_notifications,
@@ -170,7 +178,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Source control" to R.string.settings_suite_route_source_control,
     "Agent behavior" to R.string.settings_suite_route_agent_behavior,
     "Maintenance" to R.string.settings_suite_route_maintenance,
-    "About GOAT 2" to R.string.settings_suite_route_about,
+    "About GOAT2" to R.string.settings_suite_route_about,
     "Storage on this device" to R.string.settings_suite_route_client_storage,
     "Open source licenses" to R.string.settings_suite_route_open_source_licenses,
     "Legal" to R.string.settings_suite_route_legal,
@@ -199,7 +207,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Unbinding mesh\u2026" to R.string.settings_suite_account_unbinding_mesh,
     "Permanently delete your GOAT Cloud account, relay access, and bindings." to R.string.settings_suite_account_delete_subtitle,
     "No paired machine connected" to R.string.settings_suite_account_no_machine_title,
-    "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account." to R.string.settings_suite_account_no_machine_detail,
+    "Pair a GOAT 2 computer first to view your account or manage mesh binding. You can delete your account without one." to R.string.settings_suite_account_no_machine_detail,
     "Pair a machine" to R.string.settings_suite_account_pair_machine,
     "Checking account status\u2026" to R.string.settings_suite_account_checking,
     "Could not load account status." to R.string.settings_suite_account_load_error,
@@ -233,10 +241,10 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Word break" to R.string.settings_suite_word_break,
     "Quiet hours" to R.string.settings_suite_quiet_hours,
     "Needs you bypasses quiet hours" to R.string.settings_suite_needs_you_bypasses,
-    "Only notify phone when away" to R.string.settings_suite_only_when_away,
+    "Only notify my phone when I'm away" to R.string.settings_suite_only_when_away,
     "Delivery & quiet hours" to R.string.settings_suite_delivery_quiet_hours,
     "Finished turns" to R.string.settings_suite_finished_turns,
-    "Desktop grace before phone alert" to R.string.settings_suite_desktop_grace,
+    "Wait before sending requests" to R.string.settings_suite_desktop_grace,
     "Allow notifications" to R.string.settings_suite_allow_notifications,
     "Send test notification" to R.string.settings_suite_send_test_notification,
     "Open system notification settings" to R.string.settings_suite_open_system_notifications,
@@ -295,12 +303,11 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Copied" to R.string.settings_suite_copied,
     "Clear caches" to R.string.settings_suite_clear_caches,
     "Version" to R.string.settings_suite_version,
-    "Check beta builds" to R.string.settings_about_beta_builds,
     "Connection" to R.string.settings_suite_connection,
     "Reconnect" to R.string.settings_suite_reconnect,
-    "Hub role" to R.string.settings_suite_hub_role,
-    "Set as Hub" to R.string.settings_suite_set_as_hub,
-    "Current Hub" to R.string.settings_suite_current_hub,
+    "Main computer role" to R.string.settings_suite_hub_role,
+    "Set as main computer" to R.string.settings_suite_set_as_hub,
+    "Current main computer" to R.string.settings_suite_current_hub,
     "Worktree cleanup" to R.string.settings_suite_worktree_cleanup,
     "Check for updates" to R.string.settings_suite_check_for_updates,
     "Providers" to R.string.settings_suite_providers,

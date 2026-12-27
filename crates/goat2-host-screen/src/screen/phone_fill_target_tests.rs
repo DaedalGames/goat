@@ -151,7 +151,8 @@ async fn fill_secret_sends_the_target_ref_and_snapshot_and_keeps_the_targetless_
             json!({ "handle": "iphone.passcode", "mode": "text", "refId": "@e2", "snapshotId": "snap-1" }),
             json!({ "handle": "iphone.passcode", "mode": "ax_press", "refId": "@e1", "snapshotId": "snap-1" }),
             json!({ "handle": "iphone.passcode", "mode": "text", "refId": "@e2", "snapshotId": "snap-1" }),
-            json!({ "handle": "iphone.passcode", "mode": "keypad", "snapshotId": "snap-1" }),
+            // No mode given: the host picks it.
+            json!({ "handle": "iphone.passcode", "snapshotId": "snap-1" }),
         ]
     );
 }
@@ -230,6 +231,7 @@ fn ctx(call_id: u64) -> PhoneCallCtx {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     }
 }
 

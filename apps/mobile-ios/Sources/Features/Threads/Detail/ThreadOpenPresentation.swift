@@ -33,6 +33,8 @@ public struct ThreadOpenFailure: Sendable, Equatable {
         case unreachable
         case signInRequired
         case deleted
+        /// The thread's machine runs a GOAT 2 that cannot show its threads elsewhere.
+        case outdated
         case hostError
     }
 
@@ -46,7 +48,7 @@ public struct ThreadOpenFailure: Sendable, Equatable {
 
     public init(_ error: any Error) {
         let refusal = error as? LiveStructuredRPCError
-        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.localizedDescription
+        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.englishDescription
         switch error {
         case ThreadOpenError.timedOut: kind = .slow
         case ThreadOpenError.signInRequired, GoatCoreError.authExpired: kind = .signInRequired
@@ -55,6 +57,8 @@ public struct ThreadOpenFailure: Sendable, Equatable {
             let text = details.lowercased()
             if refusal?.reason == "remote_unreachable" {
                 kind = .unreachable
+            } else if refusal?.reason == "remote_outdated" {
+                kind = .outdated
             } else if text.contains("thread"), text.contains("does not exist") {
                 // `StoreError::ThreadMissing` (crates/goat2-thread-store/src/error.rs) has no code of its own on the wire.
                 kind = .deleted
@@ -228,7 +232,7 @@ struct ThreadOpenPresentation: Equatable {
         let saved = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved
         return switch link {
         case .quiet, .syncing: nil
-        case .slow: Row(text: "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: false, needsSignIn: false)
+        case .slow: Row(text: "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .stale: Row(text: "\(copy.couldNotUpdate) · \(saved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .offline: Row(text: "\(copy.isOffline) · \(saved)", symbolName: "wifi.slash", showsSpinner: false, showsRetry: false, needsSignIn: false)
         case .reconnecting: Row(text: copy.reconnectingToMachine, symbolName: nil, showsSpinner: true, showsRetry: false, needsSignIn: false)
@@ -242,6 +246,7 @@ struct ThreadOpenPresentation: Equatable {
         case .offline, .unreachable: "wifi.slash"
         case .signInRequired: "person.crop.circle.badge.exclamationmark"
         case .deleted: "text.bubble"
+        case .outdated: "arrow.down.circle"
         case .hostError: "exclamationmark.triangle"
         }
         return Failure(

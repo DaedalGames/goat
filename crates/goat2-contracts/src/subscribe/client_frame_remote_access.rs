@@ -199,6 +199,40 @@ macro_rules! client_frame_remote_access {
                 #[schemars(length(max = 65536))]
                 body: Option<String>,
             },
+            /// Run a routine's gate script once, in the folder and mode of a real run, without running the
+            /// routine: no record, no thread, no model. `gateScript` and `gateTimeoutMs` replace the stored ones.
+            #[serde(deserialize_with = "closed_test_gate_script")]
+            #[schemars(extend("additionalProperties" = false))]
+            TestGateScript {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 4000))]
+                gate_script: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(range(min = 100, max = 120_000))]
+                gate_timeout_ms: Option<u32>,
+            },
+            /// Pause every enabled routine bound to one thread at once.
+            #[serde(deserialize_with = "closed_pause_thread_automations")]
+            #[schemars(extend("additionalProperties" = false))]
+            PauseThreadAutomations {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+            },
             /// Send a recorded request of a webhook routine again as a new request.
             #[serde(deserialize_with = "closed_replay_webhook_delivery")]
             #[schemars(extend("additionalProperties" = false))]
@@ -714,6 +748,50 @@ macro_rules! client_frame_remote_access {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 dry_run: bool,
+            },
+            /// List the Codex conversations of the target machine that are not in GOAT 2 yet
+            /// (#7315). The Codex home is only read. Answers `codexCatalog`.
+            #[serde(deserialize_with = "closed_list_codex_threads")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListCodexThreads {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Only archived conversations, or only active ones; absent lists both.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                archived: Option<bool>,
+                /// Rows after this one (`codexCatalog.next`); absent for the first page.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::CodexCatalogCursor")]
+                before: Option<crate::CodexCatalogCursor>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Import Codex conversations of the target machine by id (#7315). The Codex home is only
+            /// read, and a conversation GOAT 2 already has is left alone. Answers `codexImport`.
+            #[serde(deserialize_with = "closed_import_codex_threads")]
+            #[schemars(extend("additionalProperties" = false))]
+            ImportCodexThreads {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 50))]
+                thread_ids: Vec<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
         }
     };

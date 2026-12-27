@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 @MainActor
-final class UsageSnapshotTests: XCTestCase {
+final class UsageSnapshotTests: XCTestCase, SettingsSnapshotRendering {
     func testWriteUsageSnapshots() async throws {
         #if canImport(UIKit) && DEBUG
         guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
@@ -41,7 +41,7 @@ final class UsageSnapshotTests: XCTestCase {
             if name == "usage-tokens-1d" { model.selectRange(.oneDay) }
             for scheme in [ColorScheme.light, .dark] {
                 let palette = GoatColorPalette.resolved(for: scheme)
-                let view = NavigationStack { UsageScreenView(viewModel: model, onSelectMachine: { _ in }, onManageChatGPTUsage: {}) }
+                let view = NavigationStack { UsageScreenView(viewModel: model, onSelectMachine: { _ in }) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color)
                 let suffix = scheme == .dark ? "dark" : "light"
@@ -70,27 +70,4 @@ final class UsageSnapshotTests: XCTestCase {
         throw XCTSkip("Snapshot rendering needs a Debug iOS Simulator build")
         #endif
     }
-
-    #if canImport(UIKit)
-    private func render<V: View>(_ view: V, size: CGSize, scheme: ColorScheme, to url: URL) throws {
-        let controller = UIHostingController(rootView: view)
-        controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        controller.view.frame = window.bounds
-        controller.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
-        controller.view.layoutIfNeeded()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
-        }
-        try XCTUnwrap(image.pngData()).write(to: url)
-        window.isHidden = true
-    }
-    #endif
 }

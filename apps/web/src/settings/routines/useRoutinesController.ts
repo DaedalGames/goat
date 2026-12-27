@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import { useWebLocale } from "../../i18n/index.ts";
+import { useWebLocale, webT } from "../../i18n/index.ts";
 import { getRoutinesCopy } from "./copy.ts";
 import { createHostRoutinesStore } from "./hostAdapter.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
@@ -24,6 +25,8 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
+import { keptPlace, readKept, useKeptText } from "../../ui-state/keptText.ts";
+import { routineFormPlace } from "./routineFormPlace.ts";
 import { createWebhookControllerActions } from "./webhookControllerActions.ts";
 import {
   fetchLatestCapturedSampleForTask,
@@ -92,6 +95,7 @@ export interface RoutinesController {
     id: string,
     captureMode: boolean,
   ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly handleTestGateScript: NonNullable<RoutinesStorePort["testGateScript"]>;
   readonly handleSendWebhookTestEvent: (
     id: string,
   ) => Promise<RoutinesMutationResult<WebhookTestEventResult>>;
@@ -124,8 +128,11 @@ export function useRoutinesController({
   const [statusFilter, setStatusFilterState] = useState<RoutineStatusFilter>("active");
   const [searchQuery, setSearchQueryState] = useState("");
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
-  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(null);
+  // The form that was open when the page was left: with something in it, it is open again on return.
+  const [leftForm, setLeftForm] = useKeptText<{ readonly template: RoutineStarterTemplate | null }>(keptPlace("open-routine-form"));
+  const [reopen] = useState(() => draftBotThreadId === null && leftForm !== undefined && readKept(hostClient, routineFormPlace(null, leftForm.template?.id ?? null)) !== undefined);
+  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null || reopen);
+  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(reopen ? leftForm?.template ?? null : null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // The draft's bot can resolve after mount (reload restores Routines before bots load): open the form bound to it.
@@ -141,6 +148,7 @@ export function useRoutinesController({
   const closeCreate = () => {
     setCreateOpen(false);
     setSelectedTemplate(null);
+    setLeftForm(undefined);
     if (draftBotThreadId !== null) onDraftDone?.();
   };
 
@@ -148,12 +156,14 @@ export function useRoutinesController({
     setStatusNotice(null);
     setSelectedTemplate(null);
     setCreateOpen(true);
+    setLeftForm({ template: null });
   };
 
   const openCreateWithTemplate = (template: RoutineStarterTemplate) => {
     setStatusNotice(null);
     setSelectedTemplate(template);
     setCreateOpen(true);
+    setLeftForm({ template });
   };
 
   const toggleCreate = () => {
@@ -383,7 +393,7 @@ export function useRoutinesController({
     // #5704: the host sends no routine frame, so while a listed routine runs the page asks again, one request at a time;
     // an answer that was out across a mutation is older than that mutation's and is dropped.
     let refreshing = false;
-    const refresh = setInterval(() => {
+    const stopRefresh = visibleInterval(() => {
       if (!hasRunning.current || refreshing) return;
       refreshing = true;
       const generation = mutationGeneration.current;
@@ -434,7 +444,7 @@ export function useRoutinesController({
     }, ROUTINE_RUNNING_REFRESH_MS);
     return () => {
       active = false;
-      clearInterval(refresh);
+      stopRefresh();
       storeEpochRef.current += 1;
       transientCredentialsRef.current.clear();
       capturedSamplesRef.current.clear();
@@ -684,6 +694,9 @@ export function useRoutinesController({
     getWebhookActions().handleReplaceWebhookSigningSecret(id, secret);
   const handleToggleCaptureMode = (id: string, captureMode: boolean) =>
     getWebhookActions().handleToggleCaptureMode(id, captureMode);
+  const handleTestGateScript: RoutinesController["handleTestGateScript"] = async (id, input) =>
+    (await activeStore.testGateScript?.(id, input))
+    ?? { ok: false, message: webT("settings.routines.gate.testError"), code: "unavailable" };
   const handleSendWebhookTestEvent = (id: string) =>
     getWebhookActions().handleSendWebhookTestEvent(id);
   const handleListWebhookDeliveries = (id: string, limit?: number) =>
@@ -764,6 +777,7 @@ export function useRoutinesController({
     handleRotateWebhookSecret,
     handleReplaceWebhookSigningSecret,
     handleToggleCaptureMode,
+    handleTestGateScript,
     handleSendWebhookTestEvent,
     handleListWebhookDeliveries,
     handleGetWebhookDelivery,

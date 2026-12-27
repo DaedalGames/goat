@@ -432,7 +432,10 @@ extension LiveGoatCoreClient {
                     isLegacy: option.isLegacy,
                     isHidden: option.isHidden,
                     canHide: option.canHide,
-                    isUnavailable: option.isUnavailable
+                    isUnavailable: option.isUnavailable,
+                    providerDriver: option.providerDriver,
+                    providerAccentColor: option.providerAccentColor,
+                    providerAccountLabel: option.providerAccountLabel
                 )
             } else {
                 enrichedOption = option
@@ -575,7 +578,7 @@ extension LiveGoatCoreClient {
             return true
         }
         guard !alreadyPresent else { return models }
-        let fallbackProvider = providerID.map { GoatProviderKind.resolve($0).displayName } ?? "Provider"
+        let fallbackProvider = providerID.map { GoatProviderKind.resolve($0).displayName } ?? GoatL10n.sourceText("Provider")
         return [ComposerModelOption(
             id: config.modelID,
             displayName: config.modelLabel,

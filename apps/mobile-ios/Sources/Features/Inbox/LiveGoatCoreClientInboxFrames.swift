@@ -214,21 +214,21 @@ extension LiveGoatCoreClientFrames {
         let routedToParent = ((obj["routedTo"] as? String)?.lowercased() == "parent")
         let escalation: InboxEscalation? = (obj["escalation"] as? [String: Any]).flatMap { esc in
             guard let reason = (esc["reason"] as? String)?.trimmedNonEmpty else { return nil }
-            let by = (esc["by"] as? String)?.trimmedNonEmpty ?? "Agent"
+            let by = (esc["by"] as? String)?.trimmedNonEmpty ?? GoatL10n.sourceText("Agent")
             return InboxEscalation(by: by, reason: reason)
         }
 
         let title = (obj["title"] as? String)?.trimmedNonEmpty
             ?? projected.summary.trimmedNonEmpty
             ?? threadTitle
-            ?? "Attention needed"
+            ?? GoatL10n.sourceText("Attention needed")
         let summary = (obj["context"] as? String)?.trimmedNonEmpty
             ?? (approvalObj?["prompt"] as? String)?.trimmedNonEmpty
             ?? (firstQuestion?["question"] as? String)?.trimmedNonEmpty
             ?? (handoffObj?["reason"] as? String)?.trimmedNonEmpty
             ?? (secretObj?["reason"] as? String)?.trimmedNonEmpty
             ?? projected.summary.trimmedNonEmpty
-            ?? "Action required on \(resolvedMachineName)"
+            ?? GoatL10n.sourceText("Action required on \(resolvedMachineName)")
         let createdRaw = (obj["createdAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let createdAt = Self.parseRFC3339Ms(createdRaw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let effectiveRawThreadID = rawThreadID.isEmpty ? itemID : rawThreadID
@@ -297,6 +297,7 @@ extension LiveGoatCoreClientFrames {
             handoff: handoffRequest,
             secret: secretRequest,
             canOperate: canOperate,
+            isIncomplete: isTruncated || isLegacyClamped || (kind == .approval && (approvalObj?["prompt"] as? String)?.trimmedNonEmpty == nil),
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(
@@ -312,18 +313,6 @@ extension LiveGoatCoreClientFrames {
             remoteMachineName: isDirectPairedHost ? nil : remoteMachineName,
             secretRequestKind: secretRequest?.requestKind
         )
-        InboxRelayOriginRegistry.record(InboxRelayOriginRecord(
-            itemID: itemID,
-            transportEnvironmentID: environmentID,
-            canonicalOwnerID: resolvedMachineID,
-            fromHost: isDirectPairedHost ? nil : remoteMachineNodeID,
-            remoteMachineName: isDirectPairedHost ? nil : resolvedMachineName,
-            rawThreadID: effectiveRawThreadID,
-            requestID: requestID,
-            isDirectToOwner: isDirectPairedHost,
-            isSynthesizedRemote: isSynthesizedRemote,
-            canOperate: canOperate
-        ), on: self)
         return (item, meta)
     }
 
@@ -416,7 +405,8 @@ extension LiveGoatCoreClientFrames {
                 question: qText,
                 options: qOpts,
                 multiSelect: (qObj["multiSelect"] as? Bool) ?? false,
-                allowsCustomAnswer: allowsCustom
+                allowsCustomAnswer: allowsCustom,
+                required: (qObj["required"] as? Bool) ?? true
             )
         }
         if !projected.isEmpty { return projected }
@@ -478,13 +468,11 @@ extension LiveGoatCoreClientFrames {
                 return InboxApprovalOption(decision: decision, label: label)
             }
         }
-        let fallbackOptions: [InboxApprovalOption] = isSignin
-            ? [InboxApprovalOption(decision: .accept, label: "Continue"), InboxApprovalOption(decision: .cancel, label: "Cancel")]
-            : InboxApprovalRequest.defaultOptions
+        let facts = FfiInboxRequestFacts(kind: isSignin ? .signin : .approval, approvalDecisions: [], hasOptions: false, secretKind: nil)
         return InboxApprovalRequest(
             detail: (approvalObj?["prompt"] as? String)?.trimmedNonEmpty ?? fallbackSummary,
             reason: (approvalObj?["reason"] as? String)?.trimmedNonEmpty,
-            options: parsedOptions.isEmpty ? fallbackOptions : parsedOptions,
+            options: InboxRequestContent.options(parsedOptions, facts: facts),
             isLive: isLive,
             appName: (approvalObj?["appName"] as? String)?.trimmedNonEmpty ?? (isSignin ? "Sign in" : nil),
             externalSendWarning: externalSendWarning

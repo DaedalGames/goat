@@ -195,6 +195,8 @@ impl World {
                     execution_fence: Default::default(),
                     bot_api_origin: None,
                     cache_keep_warm: None,
+                    origin_client: None,
+                    external_job_id: None,
                     active_background_processes: None,
                     has_delivered_conversation: None,
                     goal: None,
@@ -226,6 +228,7 @@ impl World {
                     needs_you: needs_you.then(|| NeedsYou {
                         kind: RequestKind::Question,
                         summary: format!("Machine {:02} asks a question", m + 1),
+                        request_id: None,
                     }),
                     latest_answer_excerpt: String::new(),
                     children: ChildCounts::default(),

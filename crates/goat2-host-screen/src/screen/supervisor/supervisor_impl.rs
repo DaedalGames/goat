@@ -1,5 +1,8 @@
 //! The inherent [`Supervisor`] methods: builders, admission, cancellation and running cells.
 use super::*;
+use goat2_host_kit::locked::Locked as _;
+
+const SUPERVISOR_SHUTDOWN_WAIT: Duration = Duration::from_millis(1500);
 
 impl Supervisor {
     pub fn new(path: PathBuf) -> Self {
@@ -136,20 +139,20 @@ impl Supervisor {
         self,
         secret_requests: Option<Arc<crate::secrets::SecretRequests>>,
     ) -> Self {
-        *self.secret_requests.lock().unwrap() = secret_requests;
+        *self.secret_requests.locked() = secret_requests;
         self
     }
     /// Attaches the host-owned secret request service after construction (once initialized).
     pub fn set_secret_requests(&self, secret_requests: Arc<crate::secrets::SecretRequests>) {
-        *self.secret_requests.lock().unwrap() = Some(secret_requests);
+        *self.secret_requests.locked() = Some(secret_requests);
     }
     /// Installs the host's per-thread vault authorization check.
     pub fn set_vault_policy(&self, policy: VaultPolicy) {
-        *self.vault_policy.lock().unwrap() = Some(policy);
+        *self.vault_policy.locked() = Some(policy);
     }
     /// Installs the host's per-call check of which screen surfaces are turned off.
     pub fn set_surface_policy(&self, policy: SurfacePolicy) {
-        *self.surface_policy.lock().unwrap() = Some(policy);
+        *self.surface_policy.locked() = Some(policy);
     }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
@@ -174,20 +177,27 @@ impl Supervisor {
             vault_policy: Mutex::new(None),
             surface_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
+            shutting_down: AtomicBool::new(false),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
             concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate::new(),
-            single_screen_exclusion: true,
+            lanes: Some(Default::default()),
+            screen_wait: super::super::lanes::SCREEN_WAIT,
             idle_ready: Arc::new(Notify::new()),
             path,
             idle,
         }
     }
 
-    /// Enable strict single-screen exclusion (`CellMode::Screen` serialized to 1 active cell at a
-    /// time while non-screen `CellMode::Code` cells continue up to parallel cap 4).
+    /// Whether a cell keeps a surface (desktop, browser, phone) to itself from its first input there.
     pub fn with_single_screen_exclusion(mut self, enabled: bool) -> Self {
-        self.single_screen_exclusion = enabled;
+        self.lanes = enabled.then(Default::default);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_screen_wait(mut self, wait: Duration) -> Self {
+        self.screen_wait = wait;
         self
     }
 
@@ -196,11 +206,81 @@ impl Supervisor {
         &self.concurrency_gate
     }
 
+    /// Whether [`Supervisor::shutdown`] has started.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Stops all active, pending and idle screen-cell children and rejects new admissions.
+    pub async fn shutdown(&self) {
+        self.stop_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        let entries: Vec<(String, Arc<Thread>)> = {
+            let mut threads = self.threads.locked();
+            self.shutting_down.store(true, Ordering::SeqCst);
+            threads.drain().collect()
+        };
+        let mut sessions = Vec::new();
+        for (thread_id, thread) in &entries {
+            let mut state = thread.state.locked();
+            thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+            if let Some(child) = state.child.take() {
+                state.lost = true;
+                sessions.push(child);
+            }
+            drop(state);
+            let cursor_targets: Vec<_> = {
+                let mut bindings = thread
+                    .bindings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut bindings.cursor_targets)
+            };
+            if let Some(phases) = &self.cursor_phases {
+                for target in &cursor_targets {
+                    phases.ended(target, crate::cursor::CursorHideReason::Ended);
+                }
+            }
+            if let Some(engine) = &self.app_engine {
+                engine.clear_thread_cursors(thread_id);
+            }
+        }
+        self.idle_ready.notify_waiters();
+        futures_util::future::join_all(sessions.iter_mut().map(Session::kill)).await;
+        drop(sessions);
+        // Wait bounded for any in-flight `run_with_secret_policy` or `Startup` task to kill and
+        // reap its child and release its `live_slots` permit.
+        let _ = tokio::time::timeout(
+            SUPERVISOR_SHUTDOWN_WAIT,
+            self.live_slots.acquire_many(CAPACITY as u32),
+        )
+        .await;
+        // Final drain pass for any straggler stored concurrently before shutdown completed.
+        let mut stragglers = Vec::new();
+        for (_, thread) in entries {
+            let mut state = thread.state.locked();
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+            if let Some(child) = state.child.take() {
+                state.lost = true;
+                stragglers.push(child);
+            }
+        }
+        futures_util::future::join_all(stragglers.iter_mut().map(Session::kill)).await;
+    }
+
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
-        let mut threads = self.threads.lock().unwrap();
+        let mut threads = self.threads.locked();
+        if self.is_shutting_down() {
+            return Err(SupervisorError::Stopped);
+        }
         prune_dead_threads(&mut threads, Some(thread_id));
         let thread = threads.entry(thread_id.to_owned()).or_default().clone();
-        let mut state = thread.state.lock().unwrap();
+        let mut state = thread.state.locked();
         if state.busy {
             return Err(SupervisorError::PendingLimit);
         }
@@ -233,8 +313,8 @@ impl Supervisor {
     }
 
     pub fn cancel(&self, thread_id: &str) {
-        if let Some(thread) = self.threads.lock().unwrap().get(thread_id) {
-            let _state = thread.state.lock().unwrap();
+        if let Some(thread) = self.threads.locked().get(thread_id) {
+            let _state = thread.state.locked();
             thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(phases) = &self.cursor_phases {
                 let targets: Vec<_> = {
@@ -263,15 +343,14 @@ impl Supervisor {
             .send_modify(|generation| *generation = generation.wrapping_add(1));
         let entries: Vec<(String, Arc<Thread>)> = self
             .threads
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .map(|(id, thread)| (id.clone(), thread.clone()))
             .collect();
         let mut cancelled = Vec::new();
         for (thread_id, thread) in entries {
             let cancel_cell = {
-                let state = thread.state.lock().unwrap();
+                let state = thread.state.locked();
                 let is_screen_cell = state.active_mode
                     == Some(super::super::goat_port::CellMode::Screen)
                     || (state.busy
@@ -313,23 +392,27 @@ impl Supervisor {
         }
     }
 
-    /// Cleans up any residual native desktop overlay belonging to a finished run.
+    /// Cleans up any residual native desktop overlay belonging to a finished run, and the
+    /// fingerprints of the window and phone screenshots it took.
     pub fn finish_cursor_run(&self, run_id: &str) {
         if let Some(engine) = &self.app_engine {
             engine.finish_cursor_run(run_id);
+        }
+        if let Some(engine) = &self.phone_engine {
+            engine.finish_run(run_id);
         }
     }
 
     /// Take the least recently used idle child, retaining its live permit until it is reaped.
     pub(super) fn evict_idle(&self) -> Option<Session> {
-        let mut threads = self.threads.lock().unwrap();
+        let mut threads = self.threads.locked();
         // Inspect each thread sequentially (at most one `thread.state` lock held at a time) so we
         // never hold O(N) mutexes simultaneously. If the selected victim's child is taken or
         // reserved by its own cell between scan and removal, retry to pick the next evictable one.
         let evicted = loop {
             let mut oldest: Option<(Instant, String)> = None;
             for (id, thread) in threads.iter() {
-                let state = thread.state.lock().unwrap();
+                let state = thread.state.locked();
                 if state.reserved {
                     continue;
                 }
@@ -346,7 +429,7 @@ impl Supervisor {
             let Some(victim) = threads.get(&victim_id) else {
                 continue;
             };
-            let mut state = victim.state.lock().unwrap();
+            let mut state = victim.state.locked();
             if state.reserved {
                 continue;
             }
@@ -377,6 +460,9 @@ impl Supervisor {
         request: CellRequest<'_>,
         secret_policy: SecretVaultPolicy,
     ) -> Result<CellResult, SupervisorError> {
+        if self.is_shutting_down() {
+            return Err(SupervisorError::Stopped);
+        }
         let mode = request.mode;
         let cancel_error = || {
             if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
@@ -388,63 +474,75 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
-        ticket.thread.state.lock().unwrap().active_mode = Some(mode);
+        ticket.thread.state.locked().active_mode = Some(mode);
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
-        // Strict single global lock order (deadlock-free DAG + preserves `admit()` FIFO order):
-        //   1. `self.slots` (cap 4, queued in admission order by `admit()`)
-        //   2. `self.concurrency_gate` (`ExecutionLane::Screen` cap 1 for `Screen` when
-        //      `single_screen_exclusion` is enabled; `ExecutionLane::NonScreen` cap 4 for `Code`).
-        // Because every task acquires `self.slots` BEFORE `concurrency_gate` and never acquires
-        // `self.slots` while holding a lane permit, AB-BA deadlock is impossible under any mix of
-        // concurrent `Screen` and `Code` tickets or reverse-polled FIFO admissions.
+        let entered = Instant::now();
+        // Lock order: a cell slot (cap 4, in admission order), then for code the non-screen gate.
+        // A surface comes last, at the cell's first input there, and its wait has a limit, so two
+        // cells that want each other's surface both end.
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
             Slot::Waiting(acquire) => {
+                let limit =
+                    (mode == super::super::goat_port::CellMode::Screen).then_some(self.screen_wait);
                 let permit = tokio::select! { biased;
                     _ = ticket.cancel.changed() => return Err(cancel_error()),
                     permit = acquire => permit.expect("supervisor semaphore remains open"),
+                    _ = async {
+                        match limit {
+                            Some(limit) => tokio::time::sleep(limit).await,
+                            None => std::future::pending().await,
+                        }
+                    } => return Err(SupervisorError::ScreenBusy),
                 };
                 (permit, true)
             }
         };
-        let _lane_permit =
-            if self.single_screen_exclusion && mode == super::super::goat_port::CellMode::Screen {
-                let screen_permit = self
-                    .concurrency_gate
-                    .acquire_cancellable(
-                        goat2_host_kit::exec_concurrency::ExecutionLane::Screen,
-                        &mut ticket.cancel,
-                    )
-                    .await
-                    .map_err(|_| cancel_error())?;
-                if self.is_emergency_stopped() {
-                    return Err(SupervisorError::EmergencyStopped);
-                }
-                Some(screen_permit)
-            } else if mode == super::super::goat_port::CellMode::Code {
-                let ns_permit = self
-                    .concurrency_gate
-                    .acquire_cancellable(
-                        goat2_host_kit::exec_concurrency::ExecutionLane::NonScreen,
-                        &mut ticket.cancel,
-                    )
-                    .await
-                    .map_err(|_| cancel_error())?;
-                Some(ns_permit)
-            } else {
-                None
-            };
-        ticket.thread.state.lock().unwrap().reserved = true;
+        let _lane_permit = if mode == super::super::goat_port::CellMode::Code {
+            let ns_permit = self
+                .concurrency_gate
+                .acquire_cancellable(
+                    goat2_host_kit::exec_concurrency::ExecutionLane::NonScreen,
+                    &mut ticket.cancel,
+                )
+                .await
+                .map_err(|_| cancel_error())?;
+            Some(ns_permit)
+        } else {
+            None
+        };
+        let slot_ms = millis(entered.elapsed());
+        let starting = Instant::now();
+        ticket.thread.state.locked().reserved = true;
         if ticket.cancel.has_changed().unwrap_or(true) {
             return Err(cancel_error());
         }
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
+        // A cancelled cell can still be returning a tab to its original state.
+        // Do not run the next cell under an inherited script policy.
+        let cleanup = ticket
+            .thread
+            .cleanup
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| SupervisorError::ScreenBusy)?;
+        if !ticket.thread.bindings.locked().script_overrides.is_empty() {
+            super::super::tabs::reset_cell_emulation(
+                self.tab_port.as_deref(),
+                &ticket.thread_id,
+                &ticket.thread.bindings,
+            )
+            .await;
+            if !ticket.thread.bindings.locked().script_overrides.is_empty() {
+                return Err(SupervisorError::ScreenBusy);
+            }
+        }
         let mut child = {
-            let mut state = ticket.thread.state.lock().unwrap();
+            let mut state = ticket.thread.state.locked();
             let mut child = state.child.take();
             if let Some(existing) = child.as_mut() {
                 match existing.child().is_alive() {
@@ -515,14 +613,23 @@ impl Supervisor {
         child.child().set_phone_engine(self.phone_engine.clone());
         child
             .child()
-            .set_surface_policy(self.surface_policy.lock().unwrap().clone());
+            .set_surface_policy(self.surface_policy.locked().clone());
+        let lanes = self.lanes.as_ref().map(|lanes| {
+            Arc::new(super::super::lanes::CellLanes::new(
+                lanes.clone(),
+                self.screen_wait,
+            ))
+        });
+        child.child().set_lanes(lanes.clone());
+        let start_ms = millis(starting.elapsed());
+        let running = Instant::now();
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = match secret_policy {
-            SecretVaultPolicy::Allowed => self.secret_requests.lock().unwrap().clone(),
+            SecretVaultPolicy::Allowed => self.secret_requests.locked().clone(),
             SecretVaultPolicy::Disabled { .. } => None,
         };
-        let vault_policy = self.vault_policy.lock().unwrap().clone();
+        let vault_policy = self.vault_policy.locked().clone();
         let emergency_stop_watch = super::super::child::EmergencyStopWatch {
             state: self.emergency_stop.clone(),
             generation: self.stop_generation.subscribe(),
@@ -533,6 +640,7 @@ impl Supervisor {
                 // Emulation is cell-scoped, a stopped cell included; detached so a stop is never delayed.
                 let (port, thread, bindings) = (self.tab_port.clone(), ticket.thread_id.clone(), ticket.thread.bindings.clone());
                 tokio::spawn(async move {
+                    let _cleanup = cleanup;
                     super::super::tabs::reset_cell_routes(port.as_deref(), &thread, &bindings).await;
                     super::super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await
                 });
@@ -540,6 +648,14 @@ impl Supervisor {
             },
             result = Box::pin(child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone())) => result,
         };
+        child.child().set_lanes(None);
+        if self.is_shutting_down() {
+            child.kill().await;
+            return Err(SupervisorError::Stopped);
+        }
+        let lane_ms = lanes.as_ref().map_or(0, |lanes| lanes.waited_ms());
+        let run_ms = millis(running.elapsed()).saturating_sub(lane_ms);
+        let finishing = Instant::now();
         // Routes and emulation are cell-scoped: clear them on every tab this cell touched, however
         // the cell ended (routes first, so a held request is let go before anything else).
         super::super::tabs::reset_cell_routes(
@@ -571,7 +687,7 @@ impl Supervisor {
                 )
             }
             Err(ChildError::Deadline) => {
-                let has_landed = !ticket.landed.lock().unwrap().is_empty();
+                let has_landed = !ticket.landed.locked().is_empty();
                 let synthetic = if has_landed {
                     serde_json::json!({
                         "t": "result",
@@ -602,8 +718,9 @@ impl Supervisor {
         if poisoned {
             child.kill().await;
         }
-        let (context_reset, generation, state_restored_to) = {
-            let mut state = ticket.thread.state.lock().unwrap();
+        let (context_reset, generation, state_restored_to, shutdown_child) = {
+            let mut state = ticket.thread.state.locked();
+            let shutting_down = self.is_shutting_down();
             let context_reset = state.lost && !reset;
             let state_restored_to = if poisoned {
                 state.last_good_cell_id.clone()
@@ -613,8 +730,17 @@ impl Supervisor {
                 }
                 None
             };
-            state.lost = poisoned;
-            state.child = if poisoned { None } else { Some(child) };
+            state.lost = poisoned || shutting_down;
+            let shutdown_child = if poisoned {
+                state.child = None;
+                None
+            } else if shutting_down {
+                state.child = None;
+                Some(child)
+            } else {
+                state.child = Some(child);
+                None
+            };
             state.last_used = Some(Instant::now());
             if let Some(timer) = state.timer.take() {
                 timer.abort();
@@ -623,17 +749,26 @@ impl Supervisor {
             state.busy = false;
             state.reserved = false;
             state.active_mode = None;
-            (context_reset, state.idle_generation, state_restored_to)
+            (
+                context_reset,
+                state.idle_generation,
+                state_restored_to,
+                shutdown_child,
+            )
         };
+        let keep_idle = !poisoned && shutdown_child.is_none();
+        if let Some(mut child) = shutdown_child {
+            child.kill().await;
+        }
         ticket.finished = true;
         self.idle_ready.notify_waiters();
+        drop(lanes);
         drop(permit);
-        let possibly_landed_call_ids: Vec<u64> =
-            ticket.landed.lock().unwrap().iter().copied().collect();
+        let possibly_landed_call_ids: Vec<u64> = ticket.landed.locked().iter().copied().collect();
         let thread_id = ticket.thread_id.clone();
         let thread_arc = ticket.thread.clone();
         drop(ticket);
-        if !poisoned {
+        if keep_idle {
             let thread = Arc::downgrade(&thread_arc);
             let threads_weak = Arc::downgrade(&self.threads);
             let timer_thread_id = thread_id.clone();
@@ -644,7 +779,7 @@ impl Supervisor {
                     return;
                 };
                 let child = {
-                    let mut state = thread.state.lock().unwrap();
+                    let mut state = thread.state.locked();
                     if state.idle_generation != generation {
                         return;
                     }
@@ -662,12 +797,12 @@ impl Supervisor {
                 if is_ephemeral_repl_key(&timer_thread_id)
                     && let Some(threads) = threads_weak.upgrade()
                 {
-                    let mut map = threads.lock().unwrap();
+                    let mut map = threads.locked();
                     prune_thread_if_dead(&mut map, &timer_thread_id);
                 }
             });
-            let mut state = thread_arc.state.lock().unwrap();
-            if state.idle_generation == generation {
+            let mut state = thread_arc.state.locked();
+            if state.idle_generation == generation && !self.is_shutting_down() {
                 state.timer = Some(timer);
             } else {
                 timer.abort();
@@ -676,7 +811,7 @@ impl Supervisor {
         }
         drop(thread_arc);
         if is_ephemeral_repl_key(&thread_id) {
-            let mut map = self.threads.lock().unwrap();
+            let mut map = self.threads.locked();
             prune_thread_if_dead(&mut map, &thread_id);
         }
         Ok(CellResult {
@@ -688,6 +823,17 @@ impl Supervisor {
             state_restored_to,
             needs_human,
             unknown_outcome,
+            timing: super::super::lanes::CellTiming {
+                slot_ms,
+                start_ms,
+                lane_ms,
+                run_ms,
+                finish_ms: millis(finishing.elapsed()),
+            },
         })
     }
+}
+
+fn millis(time: Duration) -> u64 {
+    time.as_millis().min(u128::from(u64::MAX)) as u64
 }

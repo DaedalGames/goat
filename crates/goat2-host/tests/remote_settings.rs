@@ -1085,6 +1085,14 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             provider_order: None,
             set_model_favorites: None,
             allowed_model_providers: None,
+            driver_default_accounts: None,
+            provider_account_order: None,
+            paused_accounts: None,
+            automatic_account_switching: None,
+            exclude_api_keys_from_auto_switch: None,
+            codex_allow_extra_credits: None,
+            running_session_switch_policy: None,
+            claude_oauth_usage_checks: None,
             remote_live_access: None,
             notifications: None,
             machine: None,
@@ -1099,6 +1107,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
+            artifact_storage_limit_gib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,
@@ -1107,14 +1116,17 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             pen_impl: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
+            automatic_update_window: None,
             computer_use_enabled: Some(false),
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            vault_fence_enabled: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -1727,4 +1739,78 @@ async fn watch_policy_write_to_old_settings_peer_fails_closed() {
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     a.host.shutdown().await;
     server.abort();
+}
+
+fn vault_fence(host: &goat2_host::core::Host) -> bool {
+    host.settings_store().get().vault_fence_enabled
+}
+
+async fn set_vault_fence(
+    ws: &mut UiSocket,
+    req_id: &str,
+    on: bool,
+    machine: Option<Value>,
+) -> Value {
+    let mut frame = json!({"type": "update_settings", "reqId": req_id, "clientRequestId": req_id, "vaultFenceEnabled": on});
+    if let Some(machine) = machine {
+        frame["machine"] = machine;
+    }
+    send_json(ws, frame).await;
+    read_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_window_turns_the_vault_fence_on_and_off_for_its_own_machine() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    assert!(!vault_fence(&mesh.a.host));
+    // A build that cannot put agents behind the fence does not save that somebody wants it. Off always works.
+    let is_offered = goat2_host_projects::vault_fence::is_offered();
+    for on in [true, false] {
+        let reply = set_vault_fence(&mut ws, &format!("own-{on}"), on, None).await;
+        assert_eq!(reply["ok"], !on || is_offered, "{reply}");
+        assert_eq!(vault_fence(&mesh.a.host), on && is_offered);
+    }
+    mesh.close().await;
+}
+
+/// A linked machine is refused twice: this window does not send the change, and the other machine does not take it.
+#[tokio::test]
+async fn the_vault_fence_of_a_linked_machine_cannot_be_changed_from_here() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    let reply = set_vault_fence(&mut ws, "far", true, Some(remote_machine())).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    assert!(!vault_fence(&mesh.a.host));
+    assert!(!vault_fence(&mesh.b.host));
+    mesh.close().await;
+}
+
+/// Behind a proxy the host cannot tell whose browser it is. Its other settings changes work as before.
+#[tokio::test]
+async fn a_browser_that_the_host_cannot_place_cannot_change_the_vault_fence() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mesh = Mesh::new().await;
+    let mut request = format!("{}?token=ui-token", mesh.url)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    let reply = set_vault_fence(&mut ws, "browser", true, None).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    assert!(!vault_fence(&mesh.a.host));
+    send_json(&mut ws, json!({"type": "update_settings", "reqId": "other", "clientRequestId": "other", "promptSuggestions": false})).await;
+    let other = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "other"
+    })
+    .await;
+    assert_eq!(other["ok"], true, "{other}");
+    mesh.close().await;
 }

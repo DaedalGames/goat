@@ -1,7 +1,9 @@
 //! The Codex engine factory: per-instance options, Codex home layout and the launch for one
 //! `codex app-server`.
 
+use super::fence::{self, Purpose};
 use super::*;
+use goat2_engine_api::vault_fence::ProgramFence;
 
 /// Starts one `codex app-server` per thread.
 #[derive(Clone, Default)]
@@ -181,6 +183,13 @@ impl EngineFactory for CodexEngineFactory {
         super::fork::fork_thread(self.options.clone(), spec).await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::remove::remove_thread(self.options.clone(), removal).await
+    }
+
     /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
     /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
     /// (with any frozen <goat_memory>) stay in the session and go out as turn/start
@@ -232,7 +241,10 @@ impl EngineFactory for CodexEngineFactory {
             .as_ref()
             .map(HomeLayout::launch_args)
             .unwrap_or_default();
-        args.extend(config_overrides(&options.extra_args));
+        args.extend(config_overrides(&crate::launch_control::config_form(
+            &options.extra_args,
+            Path::new(&engine.cwd),
+        )));
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
@@ -402,6 +414,45 @@ impl EngineFactory for CodexEngineFactory {
             .await
     }
 
+    /// The instance's CODEX_HOME: an instance with a private home shares the rest of the shared home but keeps its own
+    /// auth.json. No system store is shared between two homes: with cli_auth_credentials_store set to keyring, Codex
+    /// names the keyring entry after a hash of the canonical CODEX_HOME.
+    fn credential_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        const ELSEWHERE: [&str; 6] = [
+            "CODEX_HOME",
+            "HOME",
+            "USERPROFILE",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+        ];
+        if target.launch_sets(&ELSEWHERE) {
+            return None;
+        }
+        let home = match target.home {
+            Some(_) => instance_layout(&self.options, Some(target))?
+                .codex_home()?
+                .to_path_buf(),
+            None => crate::hooks::resolved_config_home(&self.options, Some(target)),
+        };
+        goat2_engine_api::private_fs::is_unshared_file(&home.join("auth.json")).then_some(home)
+    }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        let system = Path::new(account_files::SYSTEM_FOLDER);
+        account_files::account_files(&self.options, target, system)
+    }
+
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        fence::support(&self.options, target)
+    }
+
     fn codex_config_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
         Some(crate::hooks::resolved_config_home(
             &self.options,
@@ -478,7 +529,10 @@ pub(crate) fn base_launch(
     if let Some(layout) = layout {
         launch.args.extend(layout.launch_args());
     }
-    launch.args.extend(options.extra_args.iter().cloned());
+    launch.args.extend(crate::launch_control::config_form(
+        &options.extra_args,
+        &cwd,
+    ));
     launch.cwd = Some(cwd);
     launch.kill_grace = options.kill_grace;
     // v1 codexAppServerEnvironment: the originator first, the supplied environment may override.
@@ -576,10 +630,11 @@ pub(crate) fn materialize(layout: &HomeLayout) -> Result<(), String> {
 /// settings so an instance's environment cannot move the shared home) and options
 /// ([instance_options]) through [base_launch], with the redactor for its private home.
 pub(super) fn launch_for(
-    options: &CodexEngineOptions,
+    own: &CodexEngineOptions,
     spec: &SessionSpec,
+    purpose: Purpose,
 ) -> Result<(Launch, Redactor), EngineError> {
-    let layout = instance_layout(options, spec.instance.as_ref());
+    let layout = instance_layout(own, spec.instance.as_ref());
     if let Some(layout) = &layout {
         materialize(layout).map_err(EngineError::StartFailed)?;
     }
@@ -592,7 +647,7 @@ pub(super) fn launch_for(
             .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
             .map(str::to_owned),
     );
-    let mut options = options.clone();
+    let mut options = own.clone();
     options.env_set.extend(
         spec.skills
             .safe_env()
@@ -600,12 +655,17 @@ pub(super) fn launch_for(
             .map(|(k, v)| (OsString::from(k), OsString::from(v))),
     );
     let options = instance_options(&options, spec.launch());
-    let launch = base_launch(
+    let mut launch = base_launch(
         &options,
         &options.program,
         PathBuf::from(&spec.engine.cwd),
         layout.as_ref(),
     );
+    match &spec.vault_fence {
+        Some(request) => launch.fence = ProgramFence::Session(request.clone()),
+        None => fence::set(&mut launch, own, spec.instance.as_ref(), purpose)
+            .map_err(EngineError::StartFailed)?,
+    }
     Ok((launch, redact))
 }
 
@@ -614,8 +674,8 @@ mod originator_tests {
     use super::*;
 
     #[test]
-    fn app_server_keeps_t3_code_originator() {
-        assert_eq!(CODEX_ORIGINATOR, "T3 Code");
+    fn app_server_sends_the_goat2_originator() {
+        assert_eq!(CODEX_ORIGINATOR, "goat2");
         let launch = base_launch(
             &CodexEngineOptions::default(),
             Path::new("codex"),
@@ -623,7 +683,63 @@ mod originator_tests {
             None,
         );
         assert!(launch.env_set.iter().any(|(key, value)| {
-            key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "T3 Code"
+            key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "goat2"
         }));
+    }
+}
+
+#[cfg(test)]
+mod credential_home_tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_lives_in_the_private_home_and_not_in_the_shared_one() {
+        let root =
+            std::env::temp_dir().join(format!("goat2-codex-cred-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let (shared, own) = (root.join("shared"), root.join("own"));
+        for home in [&shared, &own] {
+            std::fs::create_dir(home).unwrap();
+        }
+        let options = CodexEngineOptions {
+            env_set: vec![("CODEX_HOME".into(), shared.clone().into_os_string())],
+            ..CodexEngineOptions::default()
+        };
+        let factory = CodexEngineFactory::new(options);
+        let target = |home: Option<&Path>| ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("codex-work"),
+            launch: None,
+            home: home.map(Path::to_path_buf),
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let private = target(Some(&own));
+        assert_eq!(factory.credential_home(&private), Some(own.clone()));
+        let default = target(None);
+        assert_eq!(factory.credential_home(&default), Some(shared.clone()));
+
+        for name in ["CODEX_HOME", "OPENAI_API_KEY"] {
+            let mut elsewhere = private.clone();
+            elsewhere.launch = Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: [(name.to_owned(), "x".to_owned())].into(),
+            });
+            assert_eq!(factory.credential_home(&elsewhere), None, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::write(shared.join("auth.json"), "{}").unwrap();
+            std::fs::hard_link(shared.join("auth.json"), own.join("auth.json")).unwrap();
+            assert_eq!(
+                factory.credential_home(&private),
+                None,
+                "one file, two homes"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

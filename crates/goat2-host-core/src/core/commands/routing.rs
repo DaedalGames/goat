@@ -31,8 +31,26 @@ pub(super) fn box_bot_channel_command<'a>(
 pub(super) fn box_managed_secret_command<'a>(
     host: &'a Host,
     frame: Command,
+    caller_run: Option<CallerRun>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(handle_managed_secret_command(host, frame))
+    Box::pin(async move {
+        let person = secrets::NotFromRun::check(caller_run.as_ref())?;
+        if let Command::SecretProviders {
+            machine: None,
+            request,
+            ..
+        } = frame
+        {
+            let users = crate::projects::secret_providers::Users {
+                projects: host.inner.forge.projects().as_deref().ok(),
+                settings: &host.settings_store().get(),
+                reader: &**host.secret_reader(),
+            };
+            let accounts = host.inner.secrets.provider_accounts();
+            return crate::projects::secret_providers::answer(accounts, users, request).await;
+        }
+        handle_managed_secret_command(host, person, frame).await
+    })
 }
 
 /// Defense in depth: a settings/provider command targeting another machine must be routed via
@@ -77,6 +95,13 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         frame,
         Command::ArtifactList { .. }
             | Command::ArtifactGet { .. }
+            | Command::ArtifactQuery { .. }
+            | Command::ArtifactFacets { .. }
+            | Command::ArtifactPreviews { .. }
+            | Command::ArtifactSetArchived { .. }
+            | Command::ArtifactSetPurpose { .. }
+            | Command::ArtifactMarkOpened { .. }
+            | Command::ArtifactShare { .. }
             | Command::ArtifactReadText { .. }
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }
@@ -150,6 +175,26 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         && is_remote_control(host, &frame)
     {
         return Box::pin(forward_thread_command(host, frame, restrict_workspace));
+    }
+    // The thread's machine moves it and keeps the move's own record: never a cached reply, and
+    // never under the command lock (it waits on another machine). A finished-thread delete checks each
+    // thread itself, and a repeated request answers the same without a cached reply.
+    if matches!(
+        frame,
+        Command::OffloadThread { .. } | Command::DeleteFinishedThreads { .. }
+    ) {
+        if caller_run.is_none() && is_remote_control(host, &frame) {
+            return Box::pin(forward_thread_command(host, frame, restrict_workspace));
+        }
+        return Box::pin(async move {
+            match host.mcp_tools() {
+                Ok(tools) if caller_run.is_none() => tools.person_thread_command(frame).await,
+                _ => Err(command_error(
+                    Reason::NotAllowed,
+                    "only a person can do this",
+                )),
+            }
+        });
     }
     // An approval lets repository code run on the thread's machine: that machine checks the
     // sender's trust and keeps the receipt (peer-scoped), so a replay is never answered from this
@@ -293,11 +338,14 @@ pub(super) fn box_remote_secret_answer<'a>(
 #[inline(never)]
 pub(super) fn box_answer_secret_request<'a>(
     host: &'a Host,
+    person: secrets::NotFromRun,
     thread_id: ThreadId,
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(answer_secret_request(host, thread_id, request_id, answer))
+    Box::pin(answer_secret_request(
+        host, person, thread_id, request_id, answer,
+    ))
 }
 
 #[inline(never)]
@@ -346,7 +394,6 @@ pub(super) fn spawn_memory_command_task(
             host: &owned_host,
             key: &key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -412,7 +459,6 @@ pub(super) fn spawn_change_or_send_task(
             host: &owned_host,
             key: &task_key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -430,6 +476,7 @@ pub(super) fn is_managed_secret_command(frame: &Command) -> bool {
             | Command::CreateSecret { .. }
             | Command::RotateSecret { .. }
             | Command::RevokeSecret { .. }
+            | Command::SecretProviders { .. }
     )
 }
 
@@ -438,6 +485,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         frame,
         Command::ListWorktrees { .. }
             | Command::ListDeleteReceipts { .. }
+            | Command::ListCodexThreads { .. }
             | Command::GetMachineNewThreadOptions { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
@@ -448,6 +496,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         // Settings > Devices reads rerun on a repeat; its setup changes are keyed writes (a late
         // repeat replays the first answer and never undoes a later change).
         || matches!(frame, Command::DeviceSettings { request, .. } if !request.changes_setup())
+        || matches!(frame, Command::CloudAgent { request, .. } if !request.is_write())
         // Settings > Bots & Channels for another machine: this machine's bots.
         || matches!(frame, Command::ListBots { .. })
 }
@@ -489,7 +538,7 @@ pub(crate) fn handle_for_connection<'a>(
             return box_bot_channel_command(host, frame).await;
         }
         if is_managed_secret_command(&frame) {
-            return box_managed_secret_command(host, frame).await;
+            return box_managed_secret_command(host, frame, None).await;
         }
         box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
             .await
@@ -576,7 +625,7 @@ pub fn handle_merge_back_for<'a>(
         return box_bot_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame);
+        return box_managed_secret_command(host, frame, caller_run);
     }
     box_handle_merge_back_inner(host, frame, caller_run, 0, None, false)
 }
@@ -645,9 +694,23 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
             ..CommandValue::default()
         });
     }
+    if let Command::ListCodexThreads {
+        archived, before, ..
+    } = &frame
+    {
+        use goat2_host_ports::core::codex_import::Step;
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let (archived, before) = (*archived, before.clone());
+        let listed = super::execute_11_13::codex_import(host, Step::List { archived, before });
+        return Box::pin(listed).await.map_err(|refused| refused.error);
+    }
     if matches!(frame, Command::ListBots { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Ok(super::execute_2_3::list_bots_value(host));
+    }
+    if let Command::CloudAgent { request, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(super::cloud_agent::run(host, request)).await;
     }
     if let Command::DeviceSettings { request, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
@@ -738,7 +801,7 @@ pub(super) async fn remote_control_command(
         ..
     } = &frame
     {
-        goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(s)
+        goat2_host_ports::mcp::remote_dispatch::reject_forwarded_send_input_strategy(s)
             .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
     }
     if let Command::RewindBranch {
@@ -760,7 +823,7 @@ pub(super) async fn remote_control_command(
     {
         send_owner::check_forwarded_owner(host, &machine.node_id, expected)?;
     }
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone, None)
         .await
         .map_err(Refused::passing_error)
 }

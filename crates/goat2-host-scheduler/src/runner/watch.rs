@@ -1,7 +1,10 @@
 //! The run watcher that settles a dispatched firing once its run ends. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
+use goat2_contracts::account_move;
+
 use super::*;
+use goat2_host_kit::inline_marks::strip_inline_marks;
 
 impl Runner {
     #[allow(clippy::too_many_arguments)] // reason: one watcher task owns the firing, its input, run id and both live receivers; a struct would only rename them
@@ -9,7 +12,7 @@ impl Runner {
         &self,
         host: &Host,
         firing: WatchedFiring,
-        input_id: InputId,
+        mut input_id: InputId,
         initial_run_id: Option<RunId>,
         mut live_rx: broadcast::Receiver<ThreadLive>,
         mut card_rx: broadcast::Receiver<CardUpdate>,
@@ -25,9 +28,11 @@ impl Runner {
 
             // An idle card only tells us when to check. It can already describe a
             // later turn, even if we saw this firing's RunStarted.
-            let settle_from_store = async |tracked: Option<&RunId>| {
+            let settle_from_store = async |input_id: &InputId, tracked: Option<&RunId>| {
                 let log = watch_host.store().clone();
-                if check_already_settled(log.as_ref(), &thread_id, &input_id, tracked).is_none() {
+                let providers = watch_host.providers_service();
+                providers.failover_decided(&thread_id).await;
+                if check_already_settled(log.as_ref(), &thread_id, input_id, tracked).is_none() {
                     return false;
                 }
                 let thread = thread_id.clone();
@@ -60,7 +65,7 @@ impl Runner {
                 .await;
                 true
             };
-            if settle_from_store(tracked_run_id.as_ref()).await {
+            if settle_from_store(&input_id, tracked_run_id.as_ref()).await {
                 return;
             }
 
@@ -121,6 +126,19 @@ impl Runner {
                                     LogEvent::RunFinished(finished)
                                         if tracked_run_id.as_ref() == Some(&finished.run_id) =>
                                     {
+                                        // With another account the firing ends with the run that carries it on.
+                                        let ended = (&finished.run_id, &finished.outcome);
+                                        let next = watch_host.providers_service().carried_on(
+                                            watch_host.store(),
+                                            &thread_id,
+                                            ended,
+                                            Some(&input_id),
+                                        );
+                                        if let Some(next) = next.await {
+                                            input_id = next;
+                                            tracked_run_id = None;
+                                            continue;
+                                        }
                                         let outcome = finish_outcome(finished);
                                         finish_watched_run(
                                             &watch_host,
@@ -138,12 +156,12 @@ impl Runner {
                             }
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
-                                if settle_from_store(tracked_run_id.as_ref()).await {
+                                if settle_from_store(&input_id, tracked_run_id.as_ref()).await {
                                     return;
                                 }
                             }
                             Err(broadcast::error::RecvError::Closed) => {
-                                settle_from_store(tracked_run_id.as_ref()).await;
+                                settle_from_store(&input_id, tracked_run_id.as_ref()).await;
                                 return;
                             }
                         }
@@ -164,9 +182,11 @@ impl Runner {
                                 .await;
                                 return;
                             }
-                            Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card))
-                                if card.id == thread_id =>
-                            {
+                            Ok(update) => {
+                                let mut cards = update.cards().iter();
+                                let Some(card) = cards.find(|card| card.id == thread_id) else {
+                                    continue;
+                                };
                                 if card.active_run_id.is_some()
                                     && tracked_run_id.is_none()
                                     && let Some(fold) = watch_host.store().fold(&thread_id)
@@ -185,12 +205,12 @@ impl Runner {
                                         ThreadStatus::Running | ThreadStatus::Queued
                                     )
                                     // A queued card update can predate the run we just saw.
-                                    && settle_from_store(tracked_run_id.as_ref()).await
+                                    && settle_from_store(&input_id, tracked_run_id.as_ref()).await
                                 {
                                     return;
                                 }
                             }
-                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => return,
                         }
                     }
@@ -205,19 +225,23 @@ impl Runner {
 enum FiringOutcome {
     Succeeded,
     Failed(String),
+    /// Someone stopped the run: recorded as failed, but nobody has to hear of it.
+    Stopped(String),
     Cancelled,
 }
 
 fn finish_outcome(finished: &goat2_contracts::RunFinished) -> FiringOutcome {
     if finished.outcome == RunOutcome::Completed {
-        FiringOutcome::Succeeded
+        return FiringOutcome::Succeeded;
+    }
+    let reason = finished
+        .reason
+        .clone()
+        .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str()));
+    if finished.outcome == RunOutcome::Interrupted {
+        FiringOutcome::Stopped(reason)
     } else {
-        FiringOutcome::Failed(
-            finished
-                .reason
-                .clone()
-                .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str())),
-        )
+        FiringOutcome::Failed(reason)
     }
 }
 
@@ -226,6 +250,24 @@ type Settlement = (Option<RunId>, FiringOutcome);
 /// Match a known run directly or recover a missed start by input. A queued
 /// cancellation has no run. Never borrow the outcome of another firing.
 fn recover_settlement(
+    store: &dyn goat2_host_store::ThreadStore,
+    thread: &ThreadId,
+    input: &InputId,
+    tracked: Option<&RunId>,
+) -> goat2_host_store::StoreResult<Option<Settlement>> {
+    let settled = own_settlement(store, thread, input, tracked)?;
+    let Some((Some(run), FiringOutcome::Failed(_) | FiringOutcome::Stopped(_))) = &settled else {
+        return Ok(settled);
+    };
+    // The run failed or was stopped. When its thread moved to another account, the firing ends with the run there.
+    let lines = store.read_after(thread, 0)?;
+    match account_move::carried_on(&lines, run, Some(input)) {
+        Some(next) => recover_settlement(store, thread, &next, None),
+        None => Ok(settled),
+    }
+}
+
+fn own_settlement(
     store: &dyn goat2_host_store::ThreadStore,
     thread: &ThreadId,
     input: &InputId,
@@ -280,6 +322,19 @@ fn recover_settlement(
     }
 }
 
+/// Tells the person's phone how a firing ended, when the thread it belongs to still exists.
+pub(super) fn ring_routine(host: &Host, thread: &ThreadId, end: RoutineEnd<'_>) {
+    if let (Some(doorbell), Some(card)) = (host.doorbell(), host.store().card(thread)) {
+        // A firing that never started wrote nothing to the thread, so reading the thread says nothing about it: 0 goes by
+        // time.
+        let seq = match end.run_id {
+            Some(_) => host.store().last_seq(thread).unwrap_or(card.applied_seq),
+            None => 0,
+        };
+        ring_for_routine(doorbell, &card, end, seq);
+    }
+}
+
 async fn finish_watched_run(
     host: &Host,
     store: &Arc<Mutex<ScheduleStore>>,
@@ -290,9 +345,10 @@ async fn finish_watched_run(
 ) {
     let succeeded = outcome == FiringOutcome::Succeeded;
     let cancelled = outcome == FiringOutcome::Cancelled;
+    let stopped = matches!(outcome, FiringOutcome::Stopped(_));
     let error = match outcome {
         FiringOutcome::Succeeded => None,
-        FiringOutcome::Failed(reason) => Some(reason),
+        FiringOutcome::Failed(reason) | FiringOutcome::Stopped(reason) => Some(reason),
         FiringOutcome::Cancelled => Some("scheduled input was cancelled".into()),
     };
     let thread_id = &firing.thread_id;
@@ -326,7 +382,7 @@ async fn finish_watched_run(
                     if bot {
                         s.to_owned()
                     } else {
-                        clamp_chars(s, 400)
+                        clamp_chars(&strip_inline_marks(s), 400)
                     }
                 })
                 .unwrap_or_else(|| format!("Scheduled task '{}' completed.", firing.task_title))
@@ -355,6 +411,20 @@ async fn finish_watched_run(
         }
     }
     drop(fence);
+    if notify && !stopped {
+        let result = match &error {
+            Some(reason) => Err(reason.as_str()),
+            None => Ok(reply_text.as_deref()),
+        };
+        let end = RoutineEnd {
+            title: &firing.task_title,
+            run_id,
+            result,
+            important_updates: firing.notification_policy
+                == StoredNotificationPolicy::ImportantUpdates,
+        };
+        ring_routine(host, thread_id, end);
+    }
     if nothing_to_do {
         quiet::keep_read_after_silent_run(host, thread_id, firing_id, run_id).await;
     }
@@ -477,6 +547,7 @@ mod tests {
                         request_hash: None,
                         starts_run: false,
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::InputChanged(goat2_contracts::InputChanged {
                         input_id: queued.clone(),

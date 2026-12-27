@@ -325,3 +325,28 @@ fn outputs_over_the_read_bound_are_omitted() {
     assert!(image.get("output").is_none());
     assert_eq!(image["outputOmitted"], true);
 }
+
+/// Their output must never be stored, and the store knows them by the tool's name only.
+#[test]
+fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
+    for name in [
+        "gmail_goat_edit_draft",
+        "google-docs_goat_write_text",
+        "google_drive_goat_web_view",
+        "gmail_goat_shell",
+    ] {
+        let row = result(&success(text("x"), None), &with(name, json!({})));
+        assert_eq!(row["type"], "dynamic_tool", "{name}");
+        assert_eq!(row["toolName"], name);
+    }
+}
+#[test]
+fn a_generic_tools_input_never_carries_a_credential() {
+    let input = json!({"query": "x", "token": "t-1", "nested": [{"password": "p-1", "Cookie": "c-1"}],
+        "secret": {"deep": "s-1"}, "authorization": "a-1", "apiKey": "k-1", "api_key": "k-2", "count": 3, "none": null});
+    let shown = json!({"query": "x", "token": "[REDACTED]", "nested": [{"password": "[REDACTED]", "Cookie": "[REDACTED]"}],
+        "secret": "[REDACTED]", "authorization": "[REDACTED]", "apiKey": "[REDACTED]", "api_key": "[REDACTED]", "count": 3, "none": null});
+    let context = with("mcp__srv__call", input);
+    assert_eq!(result(&success(text("ok"), None), &context)["input"], shown);
+    assert_eq!(result(&failed("unknown", "no"), &context)["input"], shown);
+}

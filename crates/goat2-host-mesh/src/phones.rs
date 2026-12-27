@@ -13,7 +13,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use goat2_contracts::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneInvite, PhoneInviteEndReason,
@@ -436,6 +437,25 @@ fn rfc3339_ms(ms: u64) -> String {
     goat2_engine_api::rfc3339_ms(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
+/// Called with the ids of the listed phones, or None while the list says nothing about removed ones.
+pub type ListChange = Box<dyn Fn(Option<&std::collections::BTreeSet<String>>) + Send + Sync>;
+
+/// Minimum interval between disk writes to persist `lastSeenAt` for repeated connects from the
+/// same phone (final disconnects flush promptly so `phones.json` stays current).
+const LAST_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Coordinated throttled disk persistence state for `lastSeenAt` updates.
+/// Lock order: NEVER acquire `list` or `connected` while holding `last_seen_persist`.
+#[derive(Default)]
+struct LastSeenPersist {
+    last_persisted: BTreeMap<String, tokio::time::Instant>,
+    dirty_phones: BTreeSet<String>,
+    flush_at: Option<tokio::time::Instant>,
+    worker_running: bool,
+    #[cfg(test)]
+    flush_count: u64,
+}
+
 /// This machine's phones: the store, the feed the local UI subscribes to, and the current Pen registration.
 pub struct Phones {
     store: Store,
@@ -468,6 +488,8 @@ pub struct Phones {
     /// phone the list does not name that it is no longer listed (GOAT 1 #3472/#3473). An unreadable or moved-aside
     /// phones.json is not (the phones it named were never removed), until this host saves a list itself.
     own_list: std::sync::atomic::AtomicBool,
+    /// Told after every change of the list ([Self::on_list_change]).
+    list_change: std::sync::OnceLock<ListChange>,
     /// Guards mesh/phones.room-revocations.json (phones_room_revocations.rs).
     room_revocations: Mutex<()>,
     /// Revocations the journal file could not hold, retried like the journal until Pen takes them.
@@ -479,9 +501,16 @@ pub struct Phones {
     /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
     /// already-paired phones (eliminating silent TOFU first-bind race).
     sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
+    /// The check with six digits. None on a host that does not serve it.
+    machine_checks: std::sync::OnceLock<crate::machine_check::MachineChecks>,
     /// Removed phones the offline trust store took neither in its journal nor its database; retried
     /// with every later removal (offline_trust/tombstone.rs).
     offline_unrevoked: Mutex<Vec<String>>,
+    /// Throttled persistence for `lastSeenAt` updates from `connect`/`disconnect`.
+    last_seen_persist: Mutex<LastSeenPersist>,
+    last_seen_wake: tokio::sync::Notify,
+    #[cfg(test)]
+    last_seen_flushed: tokio::sync::Notify,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -549,6 +578,11 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Whether a paired phone with this grant ([Phones::session_grant]) may act for the person on this machine.
+pub fn may_operate(trust: &PhoneTrustLevel, scopes: &[String]) -> bool {
+    *trust == PhoneTrustLevel::Owner && scopes.iter().any(|s| s == "orchestration:operate")
 }
 
 impl Phones {
@@ -663,6 +697,7 @@ impl Phones {
             last_gen: Mutex::new(last_gen),
             feed,
             list_rev,
+            list_change: std::sync::OnceLock::new(),
             registration: Mutex::new(None),
             change: tokio::sync::Mutex::new(()),
             node: Mutex::new(None),
@@ -677,7 +712,12 @@ impl Phones {
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
             sign_key_binds: Mutex::new(BTreeMap::new()),
+            machine_checks: std::sync::OnceLock::new(),
             offline_unrevoked: Mutex::new(Vec::new()),
+            last_seen_persist: Mutex::new(LastSeenPersist::default()),
+            last_seen_wake: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            last_seen_flushed: tokio::sync::Notify::new(),
         }
     }
 
@@ -723,32 +763,246 @@ impl Phones {
             rows(&list, &connected)
         };
         self.feed.send_replace(snapshot);
+        self.schedule_last_seen_persist(id, false);
         Some(PhoneConnectionGuard {
             phones: self.clone(),
             phone_id: id.to_owned(),
         })
     }
 
-    fn disconnect(&self, id: &str) {
-        let snapshot = {
+    fn disconnect(self: &Arc<Self>, id: &str) {
+        let (snapshot, final_close) = {
             let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
             let mut connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(count) = connected.get_mut(id) {
-                if *count <= 1 {
+            let final_close = match connected.get_mut(id) {
+                Some(count) if *count <= 1 => {
                     connected.remove(id);
-                } else {
-                    *count -= 1;
+                    true
                 }
-            }
-            if let Some(phone) = list.iter_mut().find(|p| p.id == id) {
+                Some(count) => {
+                    *count -= 1;
+                    false
+                }
+                None => true,
+            };
+            let snapshot = if let Some(phone) = list.iter_mut().find(|p| p.id == id) {
                 phone.last_seen_at = Some(rfc3339_ms(now_ms()));
                 Some(rows(&list, &connected))
             } else {
                 None
-            }
+            };
+            (snapshot, final_close)
         };
         if let Some(snapshot) = snapshot {
             self.feed.send_replace(snapshot);
+            self.schedule_last_seen_persist(id, final_close);
+        }
+    }
+
+    /// Schedules throttled persistence of `lastSeenAt` to `phones.json` without blocking the caller.
+    /// Repeated connects from the same phone coalesce to at most one write per
+    /// [`LAST_SEEN_PERSIST_INTERVAL`] (60s); a final disconnect (`immediate = true`) flushes promptly.
+    /// Never runs when `own_list` is false (e.g. after an unreadable `phones.json` was moved aside).
+    fn schedule_last_seen_persist(self: &Arc<Self>, id: &str, immediate: bool) {
+        if !matches!(self.store, Store::File { .. })
+            || !self.own_list.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let spawn = {
+                let mut state = self
+                    .last_seen_persist
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                state.dirty_phones.insert(id.to_owned());
+                let target = if immediate {
+                    now
+                } else {
+                    match state.last_persisted.get(id) {
+                        Some(&prev)
+                            if now.saturating_duration_since(prev) < LAST_SEEN_PERSIST_INTERVAL =>
+                        {
+                            prev + LAST_SEEN_PERSIST_INTERVAL
+                        }
+                        _ => now,
+                    }
+                };
+                state.flush_at = Some(state.flush_at.map_or(target, |cur| cur.min(target)));
+                if state.worker_running {
+                    false
+                } else {
+                    state.worker_running = true;
+                    true
+                }
+            };
+            if spawn {
+                let weak = Arc::downgrade(self);
+                handle.spawn(async move {
+                    Phones::run_last_seen_flusher(weak).await;
+                });
+            }
+            self.last_seen_wake.notify_one();
+            return;
+        }
+        // Outside a Tokio runtime (synchronous unit tests): best-effort throttled persist without
+        // blocking on `change` or setting `worker_running`.
+        let due = {
+            let state = self
+                .last_seen_persist
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            immediate
+                || state.last_persisted.get(id).is_none_or(|&prev| {
+                    now.saturating_duration_since(prev) >= LAST_SEEN_PERSIST_INTERVAL
+                })
+        };
+        if !due {
+            return;
+        }
+        let Ok(_change) = self.change.try_lock() else {
+            return;
+        };
+        if !self.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Err(e) = self.save() {
+            tracing::warn!(%e, "phone lastSeenAt could not be saved");
+        }
+        let live_ids: BTreeSet<String> = self
+            .list
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut state = self
+            .last_seen_persist
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.last_persisted.retain(|k, _| live_ids.contains(k));
+        if live_ids.contains(id) {
+            state.last_persisted.insert(id.to_owned(), now);
+        }
+    }
+
+    async fn run_last_seen_flusher(weak: std::sync::Weak<Self>) {
+        loop {
+            let Some(phones) = weak.upgrade() else {
+                return;
+            };
+            let wait_until = {
+                let mut state = phones
+                    .last_seen_persist
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if !phones.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+                    state.dirty_phones.clear();
+                    state.flush_at = None;
+                    state.worker_running = false;
+                    return;
+                }
+                match state.flush_at {
+                    None => {
+                        state.worker_running = false;
+                        return;
+                    }
+                    Some(deadline) => {
+                        let now = tokio::time::Instant::now();
+                        if now < deadline { Some(deadline) } else { None }
+                    }
+                }
+            };
+            if let Some(deadline) = wait_until {
+                tokio::select! {
+                    () = tokio::time::sleep_until(deadline) => {}
+                    () = phones.last_seen_wake.notified() => {}
+                }
+                continue;
+            }
+            // Serialize disk writes with pairing/revocation mutations under `change`.
+            let _change = phones.change.lock().await;
+            if !phones.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut state = phones
+                    .last_seen_persist
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                state.dirty_phones.clear();
+                state.flush_at = None;
+                continue;
+            }
+            // Atomically claim the dirty batch BEFORE `save()` snapshots `self.list` so any
+            // connect/disconnect arriving while `fsync` is in flight schedules a follow-up write.
+            let flushed_ids = {
+                let mut state = phones
+                    .last_seen_persist
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if state.dirty_phones.is_empty() {
+                    state.flush_at = None;
+                    continue;
+                }
+                state.flush_at = None;
+                std::mem::take(&mut state.dirty_phones)
+            };
+            let save_phones = Arc::clone(&phones);
+            match tokio::task::spawn_blocking(move || save_phones.save()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!(%e, "phone lastSeenAt could not be saved"),
+                Err(e) => tracing::warn!(%e, "phone lastSeenAt save task failed"),
+            }
+            // Lock order: read live ids from `list` BEFORE locking `last_seen_persist`.
+            let live_ids: BTreeSet<String> = phones
+                .list
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            let finished_at = tokio::time::Instant::now();
+            {
+                let mut state = phones
+                    .last_seen_persist
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                state.last_persisted.retain(|id, _| live_ids.contains(id));
+                for id in flushed_ids {
+                    if live_ids.contains(&id) {
+                        state.last_persisted.insert(id, finished_at);
+                    }
+                }
+                #[cfg(test)]
+                {
+                    state.flush_count += 1;
+                }
+            }
+            #[cfg(test)]
+            phones.last_seen_flushed.notify_waiters();
+        }
+    }
+
+    /// Tests: current number of completed background `lastSeenAt` flushes.
+    #[cfg(test)]
+    fn last_seen_flush_count(&self) -> u64 {
+        self.last_seen_persist
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .flush_count
+    }
+
+    /// Tests: waits until at least one background `lastSeenAt` flush completes beyond `prev`.
+    #[cfg(test)]
+    async fn wait_last_seen_flush_after(&self, prev: u64) -> u64 {
+        loop {
+            let notified = self.last_seen_flushed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let cur = self.last_seen_flush_count();
+            if cur > prev {
+                return cur;
+            }
+            notified.await;
         }
     }
 
@@ -910,6 +1164,33 @@ impl Phones {
         });
     }
 
+    /// Installs the one listener for changes of the list, and calls it once with the list as it is now. It runs before
+    /// the change is reported as done, so a removed phone's secrets are blocked by then.
+    pub fn on_list_change(&self, listener: ListChange) {
+        if self.list_change.set(listener).is_ok() {
+            self.tell_list_change();
+        }
+    }
+
+    fn tell_list_change(&self) {
+        let Some(listener) = self.list_change.get() else {
+            return;
+        };
+        if !self.own_list.load(std::sync::atomic::Ordering::SeqCst) {
+            return listener(None);
+        }
+        let ids = {
+            let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.iter().map(|phone| phone.id.clone()).collect()
+        };
+        listener(Some(&ids));
+    }
+
+    fn list_changed(&self) {
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.tell_list_change();
+    }
+
     /// Returns the live trust level and host-authoritative scopes for `(id, noise_pub)`, or `None`
     /// if the device is not currently listed (unpaired or revoked).
     pub fn session_grant(
@@ -958,7 +1239,7 @@ impl Phones {
             newer_fields: serde_json::Map::new(),
         });
         drop(list);
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
     }
 
@@ -1019,7 +1300,7 @@ impl Phones {
                 Ok(())
             };
         }
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         let at_node = self.send().await;
         let saved = self.save().map_err(|e| {
@@ -1050,6 +1331,23 @@ impl Phones {
         list.iter()
             .find(|p| p.id == id && p.noise_pub == noise_pub)
             .and_then(|p| p.sign_pub.clone())
+    }
+
+    /// The name of a phone that is still listed.
+    pub fn name_for(&self, id: &str, noise_pub: &str) -> Option<String> {
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        list.iter()
+            .find(|p| p.id == id && p.noise_pub == noise_pub)
+            .map(|p| p.name.clone())
+    }
+
+    /// Lets phones check this machine with six digits. False: that was set already.
+    pub fn serve_machine_checks(&self, checks: crate::machine_check::MachineChecks) -> bool {
+        self.machine_checks.set(checks).is_ok()
+    }
+
+    pub fn machine_checks(&self) -> Option<&crate::machine_check::MachineChecks> {
+        self.machine_checks.get()
     }
 
     /// Current phone-list generation counter (used to bind pending sign-key confirmations).
@@ -1788,7 +2086,7 @@ impl Phones {
                 }
                 // Fail toward revoking (matching Phones::remove): keep memory & Pen revoked even
                 // if persisting phones.json fails.
-                self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+                self.list_changed();
                 self.feed.send_replace(self.rows());
                 if !self.send().await {
                     self.resend_later();
@@ -1954,7 +2252,7 @@ impl Phones {
                 .is_some_and(|i| i.id == view.invite_id)
         };
         let used = self.expire_invite_inner(&view.invite_id, PhoneInviteEndReason::Used);
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         if !self.send().await {
             self.resend_later();
@@ -2055,7 +2353,7 @@ impl Phones {
             tracing::warn!(%e, "approved OAuth phone could not be saved; not added");
             return Err(AccountAdmitError::NotSaved);
         }
-        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.list_changed();
         self.feed.send_replace(self.rows());
         if !self.send().await {
             self.resend_later();
@@ -2100,8 +2398,12 @@ impl Phones {
         let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
         write_atomic(path, &bytes)?;
         // saved by this host: its own list from now on, also after a restart (phones.json exists again)
-        self.own_list
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if !self
+            .own_list
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.tell_list_change();
+        }
         Ok(())
     }
 }

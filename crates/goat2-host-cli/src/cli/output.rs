@@ -12,6 +12,7 @@ use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
 mod connect;
 mod domains;
+pub(crate) mod provider;
 
 use connect::*;
 use domains::*;
@@ -29,12 +30,12 @@ pub fn format_outcome(
     }
 }
 
-fn redact_output_text(text: &str) -> String {
+pub(super) fn redact_output_text(text: &str) -> String {
     let redacted = crate::secrets::redact::redact_text(text);
     crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
-fn redact_output_value(value: &mut Value) {
+pub(super) fn redact_output_value(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
@@ -111,7 +112,9 @@ fn format_json(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput 
                 .get("timedOut")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let code = if timed_out {
+            let code = if matches!(command, Some(CliCommand::Doctor(_))) {
+                "problems_found"
+            } else if timed_out {
                 "slot_timeout"
             } else {
                 "command_failed"
@@ -185,7 +188,12 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
         CliOutcome::Exited { exit_code, payload } => {
             let mut redacted = payload.clone();
             redact_output_value(&mut redacted);
-            let (stdout, stderr) = render_slot_human(&redacted);
+            let (stdout, stderr) = match command {
+                Some(CliCommand::Doctor(_)) => {
+                    (render_applied_human(&redacted, command), String::new())
+                }
+                _ => render_slot_human(&redacted),
+            };
             CliOutput {
                 stdout: redact_output_text(&stdout),
                 stderr: redact_output_text(&stderr),
@@ -205,7 +213,7 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
 
 fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
     match command {
-        Some(CliCommand::ThreadWait(_)) => {
+        Some(CliCommand::ThreadWait(_) | CliCommand::ThreadDeleteFinished(_)) => {
             let thread_id = value.get("threadId").and_then(Value::as_str).unwrap_or("-");
             let outcome = value
                 .get("outcome")
@@ -220,6 +228,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 out.push_str(answer);
             }
             return out;
+        }
+        Some(CliCommand::Dispatch(_)) => {
+            if let Some(text) = super::domains::dispatch_cmd::render(value) {
+                return text;
+            }
         }
         Some(CliCommand::Board(BoardCommand::Status { .. })) => {
             if let Some(rendered) = super::domains::board_cmd::render_status_human_value(value) {
@@ -255,7 +268,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Updated {k} = {}", format_scalar_or_json(v));
             }
         }
-        Some(CliCommand::ProviderList | CliCommand::ProviderCheck { .. }) => {
+        Some(CliCommand::ProviderCheck { .. }) => {
             if let Some(providers) = value.get("providers").and_then(Value::as_array) {
                 if providers.is_empty() {
                     return "No providers found.".to_owned();
@@ -281,6 +294,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                     })
                     .collect();
                 return lines.join("\n");
+            }
+        }
+        Some(CliCommand::Provider(cmd)) => {
+            if let Some(rendered) = provider::render_human(value, cmd) {
+                return rendered;
             }
         }
         Some(CliCommand::ProviderEnable { .. } | CliCommand::ProviderDisable { .. }) => {
@@ -429,6 +447,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        Some(CliCommand::Pr(cmd)) => return super::domains::pr_cmd::render_human(value, cmd),
         Some(CliCommand::Connect(connect_cmd)) => {
             if let Some(rendered) = render_connect_human(value, connect_cmd) {
                 return rendered;
@@ -444,6 +463,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return format!("{stdout}\n{stderr}");
         }
+        Some(CliCommand::HostRestart { .. }) => return super::host_cmd::render(value),
         Some(CliCommand::ServiceInstall { .. }) => {
             let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
             let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
@@ -553,7 +573,28 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                     lines.push(format!("  - {name}: {bytes} B ({files} file(s))"));
                 }
             }
+            if let Some(details) = value.get("details").and_then(Value::as_object) {
+                for (name, entry) in details {
+                    let bytes = entry.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let counted = entry.get("inTotal").and_then(Value::as_bool) == Some(true);
+                    let truncated = entry.get("truncated").and_then(Value::as_bool) == Some(true);
+                    lines.push(format!(
+                        "  · {name}: {bytes} B{} ({})",
+                        if truncated { " or more" } else { "" },
+                        if counted {
+                            "part of the above"
+                        } else {
+                            "not in the total"
+                        },
+                    ));
+                }
+            }
             return lines.join("\n");
+        }
+        Some(CliCommand::Storage(StorageCommand::BuildOutputs { .. })) => {
+            if let Some(text) = super::domains::storage_build_outputs::render_human(value) {
+                return text;
+            }
         }
         Some(CliCommand::Storage(StorageCommand::Reclaim { .. })) => {
             let dry_run = value.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
@@ -622,6 +663,8 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        // Prints its own output (cli::domains::cloud_cmd).
+        Some(CliCommand::Cloud(_)) => {}
         Some(CliCommand::Channel(cmd)) => {
             if let Some(rendered) = render_channel_human(value, cmd) {
                 return rendered;
@@ -629,6 +672,12 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
         }
         Some(CliCommand::Doctor(cmd)) => {
             let rendered = match cmd {
+                crate::cli::args::DoctorCommand::Check => {
+                    super::domains::doctor_check::render_human(value)
+                }
+                crate::cli::args::DoctorCommand::Audit { .. } => {
+                    super::domains::doctor_check::audits::render_human(value)
+                }
                 crate::cli::args::DoctorCommand::ReindexThreads => {
                     super::domains::history_cmd::render_doctor_human(value)
                 }
@@ -648,8 +697,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
         Some(
             CliCommand::Help
             | CliCommand::Version
+            | CliCommand::UsageReceipt(_)
+            | CliCommand::Schema(_)
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
+            | CliCommand::Uninstall(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}

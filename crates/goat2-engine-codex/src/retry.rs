@@ -69,6 +69,26 @@ pub(crate) fn active_writer_message(rpc: &crate::protocol::RpcError) -> Option<&
     is_active_writer_conflict(rpc).then_some(ACTIVE_WRITER_CONFLICT_MESSAGE)
 }
 
+const ARCHIVED_MESSAGE: &str =
+    "This conversation is archived in Codex. Unarchive it in Codex, then send your message again.";
+
+const GONE_MESSAGE: &str = "This conversation is no longer in Codex, so it cannot continue here. Start a new thread to go on.";
+
+/// What to do about a session the person archived or deleted in Codex (#7315): Codex refuses to resume
+/// or fork it with `-32600`, and unarchiving it here would move the person's file.
+pub(crate) fn put_away_message(rpc: &crate::protocol::RpcError) -> Option<&'static str> {
+    let message = rpc.message.to_ascii_lowercase();
+    if rpc.code != -32600 {
+        None
+    } else if message.contains("is archived") {
+        Some(ARCHIVED_MESSAGE)
+    } else if message.contains("no rollout found") {
+        Some(GONE_MESSAGE)
+    } else {
+        None
+    }
+}
+
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
 /// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
@@ -188,6 +208,36 @@ pub(crate) fn progress(message: &str) -> Option<(u32, u32)> {
 /// spent until its reset. A rate limit (`rateLimitExceeded`, HTTP 429) is not one.
 pub(crate) fn is_usage_limit(error: &TurnError) -> bool {
     error_code(error.codex_error_info.as_ref()).as_deref() == Some("usageLimitExceeded")
+}
+
+/// What `error` says about the account, None when nothing. The reset the caller resolved from the account's
+/// own limits wins over one the text names.
+pub(crate) fn account_signal(
+    error: &TurnError,
+    reset_at: Option<&str>,
+    now_ms: i64,
+) -> Option<goat2_engine_api::AccountSignal> {
+    let info = error.codex_error_info.as_ref();
+    let status = if error.is_unauthorized() {
+        Some(401)
+    } else {
+        http_status(info).and_then(|s| u16::try_from(s).ok())
+    };
+    let code = error_code(info);
+    let mut signal = goat2_engine_api::AccountSignal::from_error(
+        status,
+        &[
+            code.as_deref().unwrap_or_default(),
+            &error.message,
+            error.additional_details.as_deref().unwrap_or_default(),
+        ],
+        None,
+        now_ms,
+    )?;
+    if let Some(at) = reset_at.and_then(goat2_engine_api::parse_rfc3339_ms) {
+        signal.reset_at_ms = Some(at);
+    }
+    Some(signal)
 }
 
 /// True when `info` is a rate limit: `rateLimitExceeded`, or an upstream HTTP 429.
@@ -338,6 +388,36 @@ mod tests {
                 json!({"httpConnectionFailed": {"httpStatusCode": 502}})
             ),
             ProviderFailureClass::TransportError
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_says_what_happened_to_the_account() {
+        use goat2_engine_api::AccountErrorCode as C;
+        let read = |e: &TurnError, reset: Option<&str>| account_signal(e, reset, 0);
+        let limit = read(
+            &err(
+                "You hit your limit. Try again in 2 hours",
+                json!("usageLimitExceeded"),
+            ),
+            Some("1970-01-01T01:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(limit.code, Some(C::UsageLimit));
+        assert_eq!(
+            limit.reset_at_ms,
+            Some(3_600_000),
+            "the account's own reset wins"
+        );
+        let refused = read(&err("x", json!("unauthorized")), None).unwrap();
+        assert_eq!(refused.http_status, Some(401));
+        let spend = read(&err("x", json!("projectSpendLimitExceeded")), None).unwrap();
+        assert_eq!(spend.code, Some(C::SpendLimit));
+        let revoked = read(&err("refresh_token_reused", json!("other")), None).unwrap();
+        assert_eq!(revoked.code, Some(C::CredentialsRevoked));
+        assert_eq!(
+            read(&err("stream closed", json!("serverOverloaded")), None),
+            None
         );
     }
 

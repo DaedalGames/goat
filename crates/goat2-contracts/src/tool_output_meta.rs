@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::card::ThreadKind;
 use crate::serde_util::present_nonnull;
 
 /// v1 `MAX_METADATA_BYTES`: the most bytes `outputMeta` may take as compact JSON.
@@ -240,6 +241,61 @@ pub struct CompactThreadEntry {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub peer_node_id: Option<String>,
+    /// GOAT 2: the message a `thread.send` delivered to this thread.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub message_id: Option<String>,
+    /// GOAT 2: the thread's title when a `thread.send` reached it, secrets removed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    /// GOAT 2: what the thread is. `bot` means the message went to a bot's own chat.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadKind")]
+    pub thread_kind: Option<ThreadKind>,
+    /// GOAT 2: the bot whose own chat this thread is. Absent on a thread a bot only started.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub bot_id: Option<String>,
+    /// GOAT 2: that bot's name at the time, secrets removed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub bot_name: Option<String>,
+    /// GOAT 2: the sent message on one line, secrets removed, at most
+    /// [crate::MESSAGE_PREVIEW_MAX_CHARS] characters.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub message_preview: Option<String>,
     /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
     #[serde(flatten)]
     #[ts(skip)]
@@ -462,6 +518,15 @@ pub struct ScreenRunMeta {
     #[ts(optional, type = "number")]
     #[schemars(with = "f64")]
     pub duration_ms: Option<serde_json::Number>,
+    /// The part of duration_ms the cell spent waiting for other cells.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub waited_ms: Option<serde_json::Number>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -1,231 +1,58 @@
-//! Cached zoom and the desktop input methods.
+//! The desktop input methods.
 
 use super::input_reply::verified_type_text_refusal_reply;
 use super::*;
+use crate::cua::desktop::shot_delivery::capture_args;
 
 impl CuaAppEngine {
-    /// Opt-in `0.73.1-goat.2` cached zoom path (`zoom` with `cached_zoom: true`).
-    ///
-    /// Fails closed with `screenshot_required` (`Effect::NotSent`) if the bound window has no
-    /// screenshot at the current `connection_generation` or if the driver reports cache eviction /
-    /// resize, without ever substituting a stale frame.
-    pub(super) async fn cached_zoom(
-        &self,
-        inner: &mut Inner,
-        ctx: &AppCallCtx,
-        args: &Map<String, Value>,
-        generation: u64,
-    ) -> Result<AppReply, AppError> {
-        let key = Self::bound_key(ctx).ok_or_else(|| {
-            not_sent(
-                "stale_reference",
-                "The target is not bound on this host.",
-                "Bind the window again with screen.app(...).",
-            )
-        })?;
-        let (pid, window_id, bundle_id, source_snapshot_id, shot_basis, fresh_frame) = {
-            let Some(bound) = inner.bound.get(&key) else {
-                return Err(not_sent(
-                    "stale_reference",
-                    "The target is not bound on this host.",
-                    "Bind the window again with screen.app(...).",
-                ));
-            };
-            let fresh =
-                bound.connection_generation == generation && bound.latest_screenshot.is_some();
-            let shot_basis = bound
-                .latest_screenshot
-                .as_ref()
-                .map(|s| s.basis)
-                .or(bound.window_bounds)
-                .or(bound.frames_basis);
-            (
-                bound.pid,
-                bound.window_id,
-                bound.bundle_id.clone(),
-                bound.snapshot_id.clone(),
-                shot_basis,
-                fresh,
-            )
-        };
-        let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
-            .with_allowed_pids(u32::try_from(pid).ok());
-        let (bound_secure_rects, bound_focused_secure, bound_basis_unknown) =
-            collect_bound_window_secure_state(inner.bound.get(&key), shot_basis);
-        match evaluate_capture_privacy(
-            &mask_policy,
-            pid,
-            bundle_id.as_deref(),
-            None,
-            bound_focused_secure || self.is_secure_input_active(),
-        ) {
-            CapturePrivacyVerdict::Allowed => {}
-            CapturePrivacyVerdict::Refused {
-                code: "appNotApproved",
-                ..
-            } => {
-                self.suppress_overlay_for_privacy("app_excluded");
-                return Err(not_sent(
-                    "app_excluded",
-                    "This window is excluded from screen capture by privacy mask policy.",
-                    "Capture only approved, non-excluded application windows.",
-                ));
-            }
-            CapturePrivacyVerdict::Refused { .. } => {
-                self.suppress_overlay_for_privacy("secure_input");
-                return Err(secure_refusal());
-            }
-        }
-        if !bound_secure_rects.is_empty() || bound_basis_unknown {
-            // Driver's cached backing frame is unredacted; refuse cached_zoom fail-closed rather
-            // than returning an unredacted crop over a window containing secure fields.
-            return Err(redaction_failed_refusal("cached_zoom_secure_window"));
-        }
-        if !fresh_frame {
-            return Err(not_sent(
-                "screenshot_required",
-                "Screenshot required",
-                "No cached backing frame matches this window; take a fresh screenshot before zooming or acting on pixels.",
-            ));
-        }
-        let region_coords = if let Some(region) = args.get("region").and_then(Value::as_object) {
-            let x = region.get("x").and_then(Value::as_f64);
-            let y = region.get("y").and_then(Value::as_f64);
-            let w = region
-                .get("w")
-                .or_else(|| region.get("width"))
-                .and_then(Value::as_f64);
-            let h = region
-                .get("h")
-                .or_else(|| region.get("height"))
-                .and_then(Value::as_f64);
-            match (x, y, w, h) {
-                (Some(x), Some(y), Some(w), Some(h))
-                    if x.is_finite()
-                        && y.is_finite()
-                        && w.is_finite()
-                        && h.is_finite()
-                        && w > 0.0
-                        && h > 0.0 =>
-                {
-                    Some((x, y, x + w, y + h))
-                }
-                _ => None,
-            }
-        } else {
-            let x1 = args.get("x1").and_then(Value::as_f64);
-            let y1 = args.get("y1").and_then(Value::as_f64);
-            let x2 = args.get("x2").and_then(Value::as_f64);
-            let y2 = args.get("y2").and_then(Value::as_f64);
-            match (x1, y1, x2, y2) {
-                (Some(x1), Some(y1), Some(x2), Some(y2))
-                    if x1.is_finite()
-                        && y1.is_finite()
-                        && x2.is_finite()
-                        && y2.is_finite()
-                        && x2 > x1
-                        && y2 > y1 =>
-                {
-                    Some((x1, y1, x2, y2))
-                }
-                _ => None,
-            }
-        };
-        let Some((x1, y1, x2, y2)) = region_coords else {
-            return Err(not_sent(
-                "invalid_argument",
-                "cached_zoom requires finite x1/y1/x2/y2 (or region {x, y, w, h}).",
-                "Pass a valid crop rectangle with cached_zoom: true.",
-            ));
-        };
-        let mut zoom_args = json!({
-            "pid": pid,
-            "window_id": window_id,
-            "x1": x1,
-            "y1": y1,
-            "x2": x2,
-            "y2": y2,
-            "cached_zoom": true,
-        });
-        if let (Some(map), Some(snap)) = (zoom_args.as_object_mut(), source_snapshot_id) {
-            map.insert("source_snapshot_id".into(), json!(snap));
-        }
-        let session = host_cursor_session_for_generation(inner.generation);
-        let Some(driver) = inner.driver.as_ref() else {
-            return Err(Self::driver_unavailable_error());
-        };
-        let forwarded = with_cursor_session_for(zoom_args, &session);
-        let mut reply = driver
-            .call_envelope("zoom", forwarded.clone(), ctx.deadline)
-            .await;
-        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
-        Self::record_driver_call_outcome(inner, &reply.envelope);
-        if is_driver_connection_lost(&reply.envelope)
-            || inner
-                .driver
-                .as_ref()
-                .is_some_and(CuaDriver::is_connection_lost)
+    pub(super) fn invalidate_foreground_lease(&self, inner: &mut Inner, ctx: &AppCallCtx) {
+        inner
+            .foreground_window_leases
+            .retain(|(thread, run, _)| thread != &ctx.thread || run != &ctx.run_id);
+        if inner
+            .foreground_mark
+            .clear_if(|mark| mark.thread == ctx.thread && mark.run == ctx.run_id)
         {
-            self.handle_driver_drop_locked(inner).await;
-        } else if !person_stopped
-            && self
-                .recover_dead_session_locked(
-                    inner,
-                    &reply.envelope,
-                    Some(&ctx.thread),
-                    ctx.deadline,
-                )
-                .await
-                == SessionRecoveryOutcome::RevivedOnExistingTransport
-            && let Some(live_driver) = inner.driver.as_ref()
-        {
-            reply = live_driver
-                .call_envelope("zoom", forwarded.clone(), ctx.deadline)
-                .await;
-            person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
-            Self::record_driver_call_outcome(inner, &reply.envelope);
-            if is_driver_connection_lost(&reply.envelope)
-                || inner
-                    .driver
-                    .as_ref()
-                    .is_some_and(CuaDriver::is_connection_lost)
-            {
-                self.handle_driver_drop_locked(inner).await;
-            }
+            self.publish_activity();
         }
-        if person_stopped {
-            return Err(Self::emergency_stopped_error());
-        }
-        if let Some(error) = driver_error(&reply.envelope, Some("zoom"), Some(&forwarded)) {
-            return Err(app_error(&error));
-        }
-        let mut value = driver_value(&reply.envelope)
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let image = reply.images.first().and_then(|picture| {
-            let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
-                .into_iter()
-                .find(|m| *m == picture.mime_type)?;
-            use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&picture.data_base64)
-                .ok()?;
-            let image_ref = format!("zoom-{}-{}", ctx.cell_id, ctx.call_id);
-            if let Some(map) = value.as_object_mut() {
-                map.insert("imageRef".into(), json!(image_ref));
-                map.insert("cached_zoom".into(), json!(true));
-            }
-            Some(AppImage {
-                image_ref,
-                mime_type,
-                bytes,
+    }
+
+    pub(super) fn refusal_clears_foreground(value: &Value) -> bool {
+        let nested = value
+            .get("refusal")
+            .and_then(Value::as_object)
+            .and_then(|refusal| refusal.get("refusalCode").or_else(|| refusal.get("code")))
+            .and_then(Value::as_str);
+        matches!(
+            nested
+                .or_else(|| value.get("refusalCode").and_then(Value::as_str))
+                .or_else(|| driver_refusal_code(value)),
+            Some("window_not_key" | "panel_key_not_bound")
+        )
+    }
+
+    pub(super) fn result_names_sheet(value: &Value) -> bool {
+        let payload = crate::cua::desktop::driver_replies::driver_value(value)
+            .or_else(|| {
+                value
+                    .get("structuredContent")
+                    .filter(|structured| structured.is_object())
             })
-        });
-        Ok(AppReply {
-            value,
-            effect: Effect::NotSent,
-            image,
-        })
+            .or(Some(value));
+        let Some(payload) = payload else {
+            return false;
+        };
+        payload
+            .get("active_sheet")
+            .is_some_and(|sheet| !sheet.is_null())
+            || payload
+                .get("opened_surfaces")
+                .and_then(Value::as_array)
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface.get("kind").and_then(Value::as_str) == Some("sheet"))
+                })
     }
 
     pub(super) async fn input(
@@ -263,28 +90,50 @@ impl CuaAppEngine {
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
         let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
+        // Pixels of the picture the agent was given become capture pixels before anything reads them.
         let empty = Map::new();
-        let args_map = args.as_object().unwrap_or(&empty);
+        let given = args.as_object().unwrap_or(&empty);
+        let mapped = match inner.bound.get(&key) {
+            Some(bound) if [0, inner.generation].contains(&bound.connection_generation) => {
+                Some(capture_args(bound, given).map_err(|e| app_error(&e))?)
+            }
+            _ => None,
+        };
+        let args_map = mapped.as_ref().unwrap_or(given);
         let verify = args_map.get("verify") == Some(&Value::Bool(true));
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
-        let active_foreground_lease = target_window_id > 0
+        let mut resend_allowed = true;
+        let mut active_foreground_lease = target_window_id > 0
             && inner.foreground_window_leases.contains(&(
                 ctx.thread.clone(),
                 ctx.run_id.clone(),
                 target_window_id,
             ));
-        let foreground_granted = if wants_foreground || active_foreground_lease {
+        let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
-            // run when `end_foreground` is called. In a person-started FullAccess turn,
-            // `end_foreground` releases the active foreground lease/focus hold without stripping
-            // the turn's ability to re-enter foreground on a later `bring_to_front`, while still
-            // respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
+            // run when `end_foreground` is called. In a FullAccess run, whoever started it (owner
+            // 2026-12-26), `end_foreground` releases the active foreground lease/focus hold without
+            // stripping the run's ability to re-enter foreground on a later `bring_to_front`, while
+            // still respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
-                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
-            explicit_foreground || full_access_foreground
+            if explicit_foreground {
+                true
+            } else if self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await {
+                false
+            } else if self.desk.full_access_run(&ctx.thread, &ctx.run_id).await {
+                true
+            } else {
+                let unattended = self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await;
+                if unattended {
+                    inner.raised_unattended.insert(target_pid);
+                }
+                unattended
+            }
         } else {
             false
         };
@@ -295,15 +144,7 @@ impl CuaAppEngine {
                 "Request foreground approval with computer_use.request({ foreground: true }) first.",
             ));
         }
-        let settle_opts = WindowSettleOptions::from_args(args_map).or_else(|| {
-            (tool == "bring_to_front"
-                && args_map.get("settle") != Some(&Value::Bool(false))
-                && args_map.get("fast") != Some(&Value::Bool(true)))
-            .then_some(WindowSettleOptions {
-                quiet_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_QUIET_MS,
-                timeout_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_TIMEOUT_MS,
-            })
-        });
+        let settle = SettleRequest::from_args(tool, args_map);
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let driver_version = inner
             .driver
@@ -330,6 +171,7 @@ impl CuaAppEngine {
                 observations: obs_map,
                 cell_trackers,
                 generation,
+                foreign,
                 ..
             } = inner;
             let observations = obs_map.entry(ctx.thread.clone()).or_default();
@@ -358,6 +200,7 @@ impl CuaAppEngine {
                 .get_mut(&key)
                 .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
+            foreign.check(&ctx.thread, bound, tool, args_map)?;
             let has_coordinate_args = [
                 "x",
                 "y",
@@ -395,13 +238,37 @@ impl CuaAppEngine {
                     window_id: bound_window_id,
                     connection_generation: generation.to_string(),
                 });
-            let prepared = prepare_desktop_input(
+            let path_return = if grouped || requests_foreground_delivery(args_map) {
+                None
+            } else {
+                let target = args_map
+                    .get("elementRef")
+                    .and_then(Value::as_object)
+                    .and_then(|element| resolve(element, bound));
+                crate::cua::desktop::panels::go_to_folder_return(
+                    tool,
+                    &normalized_args,
+                    bound,
+                    target.as_deref(),
+                    *generation,
+                    (self.person_idle)(),
+                )
+            };
+            if path_return.is_some() {
+                // This Return went past the chat guard for one proven field, so it is sent once, in
+                // the background, and never again to an element found by a later read.
+                foreground_granted = false;
+                active_foreground_lease = false;
+                resend_allowed = false;
+            }
+            let prepared = crate::cua::desktop::input_plan::prepare_with_path_return(
                 tool,
                 &normalized_args,
                 bound,
                 &resolve,
                 Some(tracker),
                 driver_versions_for_input(&driver_version),
+                path_return.as_deref(),
             )
             .map_err(|e| app_error(&e))?;
             let mut forwarded = if cfg!(target_os = "macos") {
@@ -519,12 +386,20 @@ impl CuaAppEngine {
         }
         .and_then(Value::as_str)
         .map(str::to_owned);
+        let mut raise_guard = None;
         if tool == "bring_to_front" {
             // Clear any prior foreground lease for this run BEFORE dispatching so early returns
             // (`Err` / unknown outcome or `PassThroughRefusal`) never leave a stale window leased.
             inner
                 .foreground_window_leases
                 .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+            raise_guard = (!inner.quiet_raise).then(|| {
+                foreground_mark::RaiseGuard::new(
+                    inner.foreground_mark.clone(),
+                    &ctx.thread,
+                    &ctx.run_id,
+                )
+            });
         }
         // An input meant to close its window or reshape its control hides its own target from
         // the driver's check; its ambiguous answer may then be proven by the host's own read.
@@ -540,10 +415,15 @@ impl CuaAppEngine {
                 let tok = prepared.element_token.as_deref();
                 (
                     Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
-                    Self::capture_element_fingerprint(b, tok),
+                    Self::capture_element_fingerprint(
+                        b,
+                        tok,
+                        super::stale_relocation::anchor_of(args_map),
+                    ),
                 )
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
+        let mut activation_warning = None;
         let (dispatch, recovered_evidence_tag, recovered_token) = self
             .send_input_with_stale_recovery_locked(
                 inner,
@@ -555,7 +435,7 @@ impl CuaAppEngine {
                 forwarded,
                 &app,
                 window_point,
-                stale_fingerprint.as_ref(),
+                stale_fingerprint.as_ref().filter(|_| resend_allowed),
                 &normalized_args,
                 args_map,
                 &forwarding_opts,
@@ -567,17 +447,45 @@ impl CuaAppEngine {
         if let (Some(pre), Some(new_tok)) = (pre_write_ax.as_mut(), recovered_token) {
             pre.element_token = new_tok;
         }
-        let reply = match dispatch {
+        let mut reply = match dispatch {
             InputDispatch::Envelope(envelope) => envelope,
-            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
-            InputDispatch::Ambiguous { envelope, error } => {
-                if expected_intent.is_none() && !hit_close_button(tool, driver_value(&envelope)) {
-                    return Err(app_error(&error));
+            InputDispatch::PassThroughRefusal(refused) => {
+                if Self::refusal_clears_foreground(&refused.value) {
+                    self.invalidate_foreground_lease(inner, ctx);
                 }
-                ambiguous_error = Some(error);
+                return Ok(refused);
+            }
+            InputDispatch::Ambiguous { envelope, error } => {
+                if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope)
+                {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                if crate::cua::driver_outcome::activation_accepted_unverified(
+                    tool,
+                    driver_value(&envelope),
+                ) {
+                    // Nothing was typed or clicked, so the cell can go on and read the window.
+                    activation_warning = Some(super::input_reply::unverified_activation_warning(
+                        driver_value(&envelope),
+                        bound_window_id,
+                    ));
+                } else if expected_intent.is_none()
+                    && !hit_close_button(tool, driver_value(&envelope))
+                {
+                    return Err(app_error(&error));
+                } else {
+                    ambiguous_error = Some(error);
+                }
                 envelope
             }
         };
+        if tool == "bring_to_front" {
+            crate::cua::driver_outcome::sanitize_bring_to_front_envelope(
+                &mut reply,
+                bound_pid,
+                bound_window_id,
+            );
+        }
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();
             let sent = driver_error(&reply, Some(tool), None).is_none();
@@ -592,6 +500,9 @@ impl CuaAppEngine {
                 .finish_copy(before, after);
         }
         let replied = driver_value(&reply);
+        if Self::result_names_sheet(&reply) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         let focused = replied.is_some_and(focus_landed);
         if clear_clicked
             && focused
@@ -600,6 +511,7 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        result.warnings.extend(activation_warning);
         if let Some(tag) = recovered_evidence_tag {
             result.evidence.push(tag.to_owned());
         }
@@ -609,15 +521,38 @@ impl CuaAppEngine {
             && result.category == DispatchCategory::Confirmed
             && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
         {
-            if inner.foreground_window_leases.len() >= 4096 {
-                inner.foreground_window_leases.clear();
+            let sheet_focus =
+                crate::cua::driver_outcome::active_sheet_targets_window(replied, bound_window_id);
+            let has_active_sheet = replied.is_some_and(|value| {
+                value
+                    .get("active_sheet")
+                    .is_some_and(|sheet| !sheet.is_null())
+            });
+            if !has_active_sheet || sheet_focus == Some(true) {
+                if inner.foreground_window_leases.len() >= 4096 {
+                    inner.foreground_window_leases.clear();
+                }
+                inner.foreground_window_leases.insert((
+                    ctx.thread.clone(),
+                    ctx.run_id.clone(),
+                    bound_window_id,
+                ));
+            } else {
+                self.invalidate_foreground_lease(inner, ctx);
             }
-            inner.foreground_window_leases.insert((
-                ctx.thread.clone(),
-                ctx.run_id.clone(),
-                bound_window_id,
-            ));
+            if sheet_focus == Some(true) || !has_active_sheet {
+                if let (Some(guard), Ok(pid)) = (raise_guard.take(), u32::try_from(bound_pid)) {
+                    guard.confirm(ForegroundWindow {
+                        pid,
+                        window_id: bound_window_id,
+                    });
+                    self.publish_activity();
+                }
+            } else {
+                drop(raise_guard.take());
+            }
         }
+        drop(raise_guard);
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
         let mut verify_window_changed = false;
@@ -954,43 +889,9 @@ impl CuaAppEngine {
                 inner.cell_trackers.remove(&tracker_key);
             }
         }
-        if let Some(opts) = settle_opts
-            && !self.is_emergency_stopped()
-            && !self.pause().is_paused()
-            && let Some(driver) = inner.driver.as_ref()
-            && !driver.is_connection_lost()
-        {
-            let settle_json = match wait_for_window_settle(
-                &SettleVia {
-                    engine: self,
-                    driver,
-                },
-                bound_pid,
-                bound_window_id,
-                opts,
-                deadline_ms(ctx.deadline),
-            )
-            .await
-            {
-                Ok(settled) => settled.to_json(),
-                Err(err) if err.code == "stopped_by_person" => {
-                    return Err(AppError::new(
-                        "stopped_by_person",
-                        "A person stopped computer use.",
-                        Effect::Unknown,
-                    ));
-                }
-                Err(err) => json!({
-                    "settled": false,
-                    "outcome": "pending",
-                    "reason": err.code,
-                    "observed_quiet_ms": 0,
-                    "samples": 0,
-                }),
-            };
-            if let Some(map) = out.value.as_object_mut() {
-                map.insert("settle".into(), settle_json);
-            }
+        if let Some(settle) = settle {
+            self.settle_after_input(inner, ctx, &key, settle, &mut out)
+                .await?;
         }
         Ok(out)
     }

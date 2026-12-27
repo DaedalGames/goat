@@ -70,12 +70,12 @@ public struct NewTaskEnvironmentScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Environment")
+        .navigationTitle(GoatL10n.sourceText("Environment"))
         .task {
             await flow.reloadIfNeeded()
         }
         .alert(flow.alert?.title ?? "", isPresented: flowAlertPresented) {
-            Button("OK", role: .cancel) { flow.alert = nil }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { flow.alert = nil }
         } message: {
             if let message = flow.alert?.message {
                 Text(message)
@@ -156,7 +156,7 @@ public struct NewTaskEnvironmentScreen: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .accessibilityLabel("\(isExpanded ? "Hide" : "Show") connection details for \(row.label)")
+                    .accessibilityLabel(isExpanded ? GoatL10n.sourceText("Hide connection details for \(row.label)") : GoatL10n.sourceText("Show connection details for \(row.label)"))
                 }
             }
 
@@ -166,7 +166,7 @@ public struct NewTaskEnvironmentScreen: View {
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     if row.canReconnect {
-                        GoatSecondaryButton(isReconnecting ? "Reconnecting…" : "Reconnect now") {
+                        GoatSecondaryButton(isReconnecting ? GoatL10n.sourceText("Reconnecting…") : GoatL10n.sourceText("Reconnect now")) {
                             reconnect(row.id)
                         }
                         .disabled(isReconnecting)
@@ -183,11 +183,11 @@ public struct NewTaskEnvironmentScreen: View {
             if flow.isLoadingContext {
                 ProgressView()
                     .tint(palette.iconMuted.color)
-                Text("Loading environments")
+                Text(GoatL10n.sourceText("Loading environments"))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text(flow.contextLoadError ?? "No environments available")
+                Text(flow.contextLoadError ?? GoatL10n.sourceText("No environments available"))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
@@ -237,8 +237,29 @@ public struct NewTaskEnvironmentScreen: View {
         reconnectingEnvironmentIDs.insert(environmentId)
         Task {
             defer { reconnectingEnvironmentIDs.remove(environmentId) }
-            _ = try? await flow.client.reconnectMachine(id: environmentId)
-            _ = await flow.refreshContext()
+            await flow.reconnect(environmentId: environmentId)
         }
+    }
+}
+
+extension NewTaskFlowStore {
+    /// "Reconnect now" in the computer picker. A failure is shown over the picker, and the list is read again either way.
+    func reconnect(environmentId: String) async {
+        do {
+            _ = try await client.reconnectMachine(id: environmentId)
+        } catch is CancellationError {
+            // Nobody waits for the answer any more.
+        } catch {
+            alert = NewTaskFlowAlert(title: NewTaskReconnectCopy.failedTitle(), message: SettingsHostErrorText.message(error))
+        }
+        await refreshContext()
+    }
+}
+
+enum NewTaskReconnectCopy {
+    static func failedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        BotL10n.text(locale, en: "Could not reconnect", de: "Verbindung nicht wiederhergestellt", es: "No se pudo reconectar",
+                     fr: "Reconnexion impossible", ja: "再接続できませんでした", ko: "다시 연결하지 못했습니다", ptBR: "Não foi possível reconectar",
+                     ru: "Не удалось подключиться снова", zh: "无法重新连接")
     }
 }

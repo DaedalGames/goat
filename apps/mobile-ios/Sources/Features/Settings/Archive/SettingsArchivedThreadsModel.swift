@@ -13,8 +13,13 @@ public struct SettingsArchivedThread: Identifiable, Equatable, Sendable {
     /// Nil when the client does not report when the thread was archived (ThreadSummary has no archive date).
     public var archivedAt: Date?
     public var remoteMachineName: String?
+    /// The paired computer forwards Unarchive and Delete to that machine (HostStatus.remoteDeleteArchive).
+    public var forwardsActions: Bool
 
-    public init(id: String, title: String, projectTitle: String, machineID: String, machineLabel: String, branch: String?, archivedAt: Date?, remoteMachineName: String?) {
+    public init(
+        id: String, title: String, projectTitle: String, machineID: String, machineLabel: String, branch: String?,
+        archivedAt: Date?, remoteMachineName: String?, forwardsActions: Bool = false
+    ) {
         self.id = id
         self.title = title
         self.projectTitle = projectTitle
@@ -23,9 +28,11 @@ public struct SettingsArchivedThread: Identifiable, Equatable, Sendable {
         self.branch = branch
         self.archivedAt = archivedAt
         self.remoteMachineName = remoteMachineName
+        self.forwardsActions = forwardsActions
     }
 
     public var isRemote: Bool { remoteMachineName != nil }
+    public var hasActions: Bool { !isRemote || forwardsActions }
 }
 
 public struct SettingsArchiveEnvironment: Identifiable, Equatable, Sendable {
@@ -97,7 +104,7 @@ public struct SettingsDeletedThreadReceipt: Identifiable, Equatable, Sendable {
     public func displayTitle(locale: Locale = .current) -> String {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty { return trimmed }
-        return GoatL10n.isKoreanLocale(locale) ? "제목 없는 스레드" : "Untitled thread"
+        return GoatL10n.string(forKey: "threads_untitled", defaultValue: "Untitled thread", locale: locale)
     }
 
     public func subtitle(locale: Locale = .current) -> String {
@@ -109,16 +116,15 @@ public struct SettingsDeletedThreadReceipt: Identifiable, Equatable, Sendable {
     }
 
     public func expiryLabel(now: Date = Date(), locale: Locale = .current) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         guard let expiresAt else {
-            return isKo ? "7일 보관 후 자동 삭제" : "Expires after 7 days"
+            return GoatL10n.sourceText("Expires after 7 days", locale: locale)
         }
         let remainingMs = expiresAt.timeIntervalSince(now) * 1000
         if remainingMs <= 0 {
-            return isKo ? "곧 영구 삭제됨" : "Expiring soon"
+            return GoatL10n.sourceText("Expiring soon", locale: locale)
         }
-        let formatted = UsageFormatting.formatDuration(remainingMs)
-        return isKo ? "영구 삭제까지 \(formatted) 남음" : "Expires in \(formatted)"
+        let formatted = UsageFormatting.formatDuration(remainingMs, locale: locale)
+        return GoatL10n.sourceText("Expires in \(formatted)", locale: locale)
     }
 }
 
@@ -207,7 +213,7 @@ public extension SettingsArchivedThreadsSourcing {
     }
 
     func delete(_ thread: SettingsArchivedThread) async throws {
-        throw GoatCoreError.rpcFailure(message: "Deleting threads is unavailable on this connection.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleting threads is unavailable on this connection."))
     }
 
     func loadDeleteReceipts(machineID: String?, machines: [SettingsMachineRecord]) async throws -> [SettingsDeletedThreadReceipt] {
@@ -217,12 +223,12 @@ public extension SettingsArchivedThreadsSourcing {
 
     func restoreDeletedThread(receiptID: String, machineID: String) async throws {
         _ = (receiptID, machineID)
-        throw GoatCoreError.rpcFailure(message: "Deleted thread recovery is unavailable on this connection.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleted thread recovery is unavailable on this connection."))
     }
 
     func purgeDeleteReceipt(receiptID: String, machineID: String) async throws {
         _ = (receiptID, machineID)
-        throw GoatCoreError.rpcFailure(message: "Permanent deletion of recovery receipts is unavailable on this connection.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Permanent deletion of recovery receipts is unavailable on this connection."))
     }
 }
 
@@ -260,7 +266,20 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
             guard page.hasMore, let next = page.nextCursor else { break }
             cursor = next
         }
-        return archived
+        return await markingRemote(archived)
+    }
+
+    /// Names the machine of each thread that runs behind a paired computer, and whether that computer forwards its actions.
+    private func markingRemote(_ archived: [SettingsArchivedThread]) async -> [SettingsArchivedThread] {
+        guard !archived.isEmpty, let list = ThreadListClientResolver.resolve(client),
+              let snapshot = try? await list.loadThreadListLifecycle(threadIDs: archived.map(\.id)) else { return archived }
+        return archived.map { thread in
+            guard let name = snapshot.lifecycle(for: thread.id).remoteMachineName else { return thread }
+            var remote = thread
+            remote.remoteMachineName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? thread.machineLabel : name
+            remote.forwardsActions = snapshot.capabilities(forMachine: thread.machineID).contains(.remoteDeleteArchive)
+            return remote
+        }
     }
 
     public func unarchive(threadID: String) async throws {
@@ -284,7 +303,7 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
 
     public func delete(_ thread: SettingsArchivedThread) async throws {
         guard let list = ThreadListClientResolver.resolve(client) else {
-            throw GoatCoreError.rpcFailure(message: "Deleting threads is unavailable on this connection.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleting threads is unavailable on this connection."))
         }
         try await list.deleteThread(threadID: thread.id)
     }
@@ -332,14 +351,14 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
 
     public func restoreDeletedThread(receiptID: String, machineID: String) async throws {
         guard let rpcs = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Deleted thread recovery is unavailable on this connection.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleted thread recovery is unavailable on this connection."))
         }
         _ = try await rpcs.restoreDeletedThread(environmentID: machineID.isEmpty ? nil : machineID, receiptID: receiptID)
     }
 
     public func purgeDeleteReceipt(receiptID: String, machineID: String) async throws {
         guard let rpcs = client as? any GoatGroupsAttentionAndExtendedRpcsProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Permanent deletion of recovery receipts is unavailable on this connection.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Permanent deletion of recovery receipts is unavailable on this connection."))
         }
         _ = try await rpcs.purgeDeleteReceipt(environmentID: machineID.isEmpty ? nil : machineID, receiptID: receiptID)
     }
@@ -432,7 +451,7 @@ public final class SettingsArchivedThreadsViewModel {
 
     public var rows: [SettingsArchivedThreadRow] {
         filtered.map { thread in
-            let remote = thread.remoteMachineName.map { "Manage this thread on \($0)." }
+            let remote = thread.hasActions ? nil : thread.remoteMachineName.map { GoatL10n.sourceText("Manage this thread on \($0).") }
             let subtitle = [thread.machineLabel, thread.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             return SettingsArchivedThreadRow(
                 id: thread.id, title: thread.title, projectTitle: thread.projectTitle, subtitle: subtitle, remoteNote: remote
@@ -441,27 +460,27 @@ public final class SettingsArchivedThreadsViewModel {
     }
 
     public var loadingLabel: String? {
-        isLoading && threads.isEmpty && errorMessage == nil ? "Loading archive…" : nil
+        isLoading && threads.isEmpty && errorMessage == nil ? GoatL10n.sourceText("Loading archive…") : nil
     }
 
-    public var errorTitle: String? { errorMessage == nil ? nil : "Could not load every archive" }
+    public var errorTitle: String? { errorMessage == nil ? nil : GoatL10n.sourceText("Could not load every archive") }
     public var emptyTitle: String? {
         guard rows.isEmpty, loadingLabel == nil else { return nil }
-        return isFiltered ? "No matching threads" : "No archived threads"
+        return GoatL10n.sourceText(isFiltered ? "No matching threads" : "No archived threads")
     }
     public var emptyDetail: String? {
         guard emptyTitle != nil else { return nil }
-        return isFiltered ? "Try another search or environment." : "Threads you archive will appear here."
+        return GoatL10n.sourceText(isFiltered ? "Try another search or environment." : "Threads you archive will appear here.")
     }
 
     public func swipeTitles(for id: String) -> [String] {
-        guard let thread = threads.first(where: { $0.id == id }), !thread.isRemote else { return [] }
+        guard let thread = threads.first(where: { $0.id == id }), thread.hasActions else { return [] }
         return offersDelete ? ["Unarchive", "Delete"] : ["Unarchive"]
     }
 
     public func unarchiveAccessibility(for id: String) -> String? {
-        guard let thread = threads.first(where: { $0.id == id }), !thread.isRemote else { return nil }
-        return "Unarchive \(thread.title)"
+        guard let thread = threads.first(where: { $0.id == id }), thread.hasActions else { return nil }
+        return GoatL10n.sourceText("Unarchive \(thread.title)")
     }
 
     public func unarchive(_ id: String) async {

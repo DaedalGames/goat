@@ -1,3 +1,6 @@
+// Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
+// Parity-Pair: packages/goat2-client/src/remoteSettingsFeeds.ts
+// Parity-Pair: packages/goat2-client/src/remoteStorageCleanup.ts
 //! Remote command capability gates and exhaustive `ClientFrame` remote-routing taxonomy (`R-19A`).
 //!
 //! 1:1 Rust port of `packages/goat2-client/src/remoteCommandGates.ts`: decides which commands
@@ -55,12 +58,17 @@ pub struct RemoteCommandGateFlags {
     #[serde(default)]
     pub remote_fleet_routing: bool,
     #[serde(default)]
+    pub cloud_agents: bool,
+    #[serde(default)]
     pub remote_bots: bool,
     #[serde(default)]
     pub remote_skills_mcp: bool,
     /// Rewind, branch switch and checkpoint restore of a thread on another machine.
     #[serde(default)]
     pub remote_conversation_branching: bool,
+    /// The host answers patch_provider_accounts; None before a status, Some(false) from an older host.
+    #[serde(default)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl RemoteCommandGateFlags {
@@ -79,9 +87,11 @@ impl RemoteCommandGateFlags {
             remote_secrets: false,
             remote_memory: false,
             remote_fleet_routing: false,
+            cloud_agents: false,
             remote_bots: false,
             remote_skills_mcp: false,
             remote_conversation_branching: false,
+            multi_account_settings_supported: None,
         }
     }
 
@@ -100,9 +110,11 @@ impl RemoteCommandGateFlags {
             remote_secrets: true,
             remote_memory: true,
             remote_fleet_routing: true,
+            cloud_agents: true,
             remote_bots: true,
             remote_skills_mcp: true,
             remote_conversation_branching: true,
+            multi_account_settings_supported: Some(true),
         }
     }
 
@@ -126,9 +138,11 @@ impl RemoteCommandGateFlags {
             remote_secrets: flag("remoteSecrets"),
             remote_memory: flag("remoteMemory"),
             remote_fleet_routing: flag("remoteFleetRouting"),
+            cloud_agents: flag("cloudAgents"),
             remote_bots: flag("remoteBots"),
             remote_skills_mcp: flag("remoteSkillsMcp"),
             remote_conversation_branching: flag("remoteConversationBranching"),
+            multi_account_settings_supported: Some(flag("multiAccountSettings")),
         }
     }
 
@@ -318,6 +332,10 @@ pub fn classify_client_frame_machine_support(method: &str) -> Option<ClientFrame
         Some(ClientFrameMachineSupport::ScreenRelayMachine)
     } else if contains_sorted(CLIENT_FRAME_LOCAL_ONLY, method) {
         Some(ClientFrameMachineSupport::LocalOnly)
+    } else if method == "set_thread_project" {
+        // #7315: the tables follow the contract, which gets this frame with the host's side. Until then a phone may
+        // already talk to a newer host.
+        Some(ClientFrameMachineSupport::OptionalMachineRef)
     } else {
         None
     }
@@ -510,6 +528,9 @@ pub fn remote_settings_capability_block(
             None
         };
     }
+    if method == "patch_provider_accounts" {
+        return gate(flags.multi_account_settings_supported == Some(true));
+    }
     if is_remote_provider_setup_command(method) {
         return gate(flags.remote_provider_setup);
     }
@@ -542,6 +563,9 @@ pub fn remote_settings_capability_block(
     }
     if method == "fleet_routing" {
         return gate(flags.remote_fleet_routing);
+    }
+    if method == "cloud_agent" {
+        return gate(flags.cloud_agents);
     }
     if is_remote_bot_command(method) {
         return gate(flags.remote_bots);

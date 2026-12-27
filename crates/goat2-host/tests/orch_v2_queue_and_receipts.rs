@@ -193,6 +193,7 @@ async fn live_caps_promotes_queued_input() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -273,6 +274,7 @@ async fn check_unsteerable_agent_followup(live_override: bool) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -333,6 +335,7 @@ async fn live_caps_card_tracks_turn_readiness_and_stop() {
         req_id: "card-stop".into(),
         client_request_id: "card-stop".into(),
         thread_id: id.clone(),
+        expected_run_id: None,
     })
     .await
     .unwrap();
@@ -391,6 +394,7 @@ async fn live_caps_empty_turn_id_refuses_promotion_as_starting() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -552,6 +556,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -564,6 +569,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             req_id: "st1".into(),
             client_request_id: "b3-stop-thread".into(),
             thread_id: parent_id.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -672,6 +678,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -689,6 +696,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         req_id: "st2".into(),
         client_request_id: "b3-stop-thread".into(),
         thread_id: parent_id.clone(),
+        expected_run_id: None,
     })
     .await
     .unwrap();
@@ -784,6 +792,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -999,6 +1008,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1017,6 +1027,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1237,6 +1248,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1363,6 +1375,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1404,6 +1417,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         req_id: "stop-hold".into(),
         client_request_id: "b5-stop-holds-both".into(),
         thread_id: parent_id.clone(),
+        expected_run_id: None,
     })
     .await
     .unwrap();
@@ -1471,6 +1485,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1483,6 +1498,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
         req_id: "r4".into(),
         client_request_id: "c2-stop".into(),
         thread_id: id.clone(),
+        expected_run_id: None,
     })
     .await
     .unwrap();
@@ -1584,6 +1600,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()

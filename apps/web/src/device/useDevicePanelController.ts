@@ -23,7 +23,7 @@ import {
   useDeviceState,
   useThreadDeviceProjectId,
 } from "~/state/device";
-import { formatEnvironmentQueryError } from "~/state/query";
+import { formatDeviceError } from "~/device/deviceErrorText";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { deviceHubReadiness, incompleteListings } from "~/components/device/DeviceSetup";
@@ -178,7 +178,7 @@ export function useDevicePanelController(props: {
       environmentId,
       input: { threadId, hostId: device.hostId, deviceId: device.id, platform: device.platform },
     });
-    if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
+    if (result._tag === "Failure") settleOperation(formatDeviceError(result.cause));
     else {
       // The server opened the device for the starting thread, so its tab opens there.
       useRightPanelStore.getState().openDevice(props.threadRef, {
@@ -210,7 +210,7 @@ export function useDevicePanelController(props: {
       ),
     );
     const failure = results.find((result) => result._tag === "Failure");
-    if (failure?._tag === "Failure") setStopError(formatEnvironmentQueryError(failure.cause));
+    if (failure?._tag === "Failure") setStopError(formatDeviceError(failure.cause));
   };
 
   const toggleAgentAccess = async (checked: boolean) => {
@@ -220,7 +220,7 @@ export function useDevicePanelController(props: {
       ? { projectAgentAccess: { [threadProjectId]: checked } }
       : { agentAccessEnabled: checked };
     const result = await configure({ environmentId, input }).finally(() => setConfiguringAgentAccess(false));
-    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+    if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
   };
 
   const revokeAllProjectGrants = async () => {
@@ -233,7 +233,7 @@ export function useDevicePanelController(props: {
       environmentId,
       input: { agentAccessEnabled: false, projectAgentAccess: clearMap },
     }).finally(() => setConfiguringAgentAccess(false));
-    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+    if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
   };
 
   const eraseDevice = async (device: DeviceSummary) => {
@@ -252,7 +252,7 @@ export function useDevicePanelController(props: {
         return next;
       }),
     );
-    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+    if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
   };
 
   const closeSurface = () => {
@@ -262,11 +262,8 @@ export function useDevicePanelController(props: {
     focusPanelTerminalAfterClose(props.threadRef, activeSurfaceId);
   };
 
-  const closeActive = (powerOff: boolean) => {
-    if (!powerOff) {
-      closeSurface();
-      return;
-    }
+  /** Ends this thread's session of the shown device, then closes the panel. `shutdown` also powers a virtual one off. */
+  const endActiveSession = (shutdown: boolean) => {
     if (!activeSession) return;
     const settleOperation = startOperation(null);
     void close({
@@ -275,13 +272,19 @@ export function useDevicePanelController(props: {
         threadId,
         hostId: activeSession.hostId,
         deviceId: activeSession.deviceId,
-        shutdown: powerOff && activeDevice?.physical !== true,
+        shutdown: shutdown && activeDevice?.physical !== true,
       },
     }).then((result) => {
-      if (result._tag === "Failure") settleOperation(formatEnvironmentQueryError(result.cause));
+      if (result._tag === "Failure") settleOperation(formatDeviceError(result.cause));
       else closeSurface();
     });
   };
+
+  const closeActive = (powerOff: boolean) => {
+    if (powerOff) endActiveSession(true);
+    else closeSurface();
+  };
+  const removeFromThread = () => endActiveSession(false);
 
   const bootingDevices = state.bootingDevices?.filter((device) => device.threadId === threadId) ?? [];
   const { ready: hostReady, busy: hostBusy } = deviceHubReadiness(state);
@@ -303,7 +306,7 @@ export function useDevicePanelController(props: {
     setOperation, physicalPending, runPhysicalAction, confirmEraseKey, setConfirmEraseKey, stopError, setStopError,
     isStopping, isErasing, hostDisabled, sessions, activeSession, activeDevice, waitAuthDevice, waitAuthMeta,
     waitAuthKey, waitAuthReason, grouped, stoppable, selectDevice, stopDevices, toggleAgentAccess,
-    revokeAllProjectGrants, eraseDevice, closeSurface, closeActive, bootingDevices, hostReady, hostBusy, loading,
+    revokeAllProjectGrants, eraseDevice, closeSurface, closeActive, removeFromThread, bootingDevices, hostReady, hostBusy, loading,
     loadError, diagnostics,
   };
 }

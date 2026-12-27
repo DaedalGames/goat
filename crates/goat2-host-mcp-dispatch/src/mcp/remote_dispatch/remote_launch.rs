@@ -17,6 +17,8 @@ pub(super) async fn launch_on_remote_peer(
     cwd: Option<String>,
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
+    pins: Option<&SentLaunch>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: goat2_contracts::ProviderInteractionMode,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -70,7 +72,7 @@ pub(super) async fn launch_on_remote_peer(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
     );
-    if let Err(refused) = check_remote_launch_peer_capabilities(
+    let supported = match check_remote_launch_peer_capabilities(
         peer_host,
         requires_session_caps,
         client.supports_session_caps,
@@ -79,6 +81,14 @@ pub(super) async fn launch_on_remote_peer(
         requests_plan,
         client.supports_interaction_mode,
     ) {
+        Ok(()) => check_workspace_snapshot_capability(
+            peer_host,
+            workspace_strategy.as_ref(),
+            client.supports_workspace_snapshot,
+        ),
+        refused => refused,
+    };
+    if let Err(refused) = supported {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return refused;
     }
@@ -101,6 +111,19 @@ pub(super) async fn launch_on_remote_peer(
             false,
         );
     }
+    let peer_chooses = client.supports_multi_account_settings;
+    let left_to_peer = account_selector.is_some();
+    let account_selector =
+        match SentLaunch::pin_account_choice(pins, host, account_selector.filter(|_| peer_chooses))
+        {
+            Ok(selector) => selector,
+            Err(refused) => {
+                let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None))
+                    .await;
+                return refused;
+            }
+        };
+    let could_not_choose = left_to_peer && account_selector.is_none();
     // The stamp is taken under the same fence as the mode check, before any ledger entry.
     let stamp = {
         let _fenced = match fence_caller(host, caller).await {
@@ -282,6 +305,13 @@ pub(super) async fn launch_on_remote_peer(
     // a change must not wait on a slow peer (Spot-Check P1 #15).
     let may_vouch =
         client.supports_personal_origin && !requires_session_caps && caller_card.is_some();
+    // Whether the launched thread may use apps without the per-app card there: this run must pass
+    // the same check here, and its lineage again right before the frame. It takes no fence: a launch
+    // without the personal vouch never waits for one.
+    let may_vouch_inside = client.supports_inside_origin
+        && caller_card.is_some()
+        && crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None)
+            .await;
     let capability_fence = if may_vouch {
         Some(host.secrets_state().memory().send_fence_read().await)
     } else {
@@ -292,6 +322,8 @@ pub(super) async fn launch_on_remote_peer(
             .store()
             .card(&caller.thread_id)
             .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
+    let inside_origin =
+        may_vouch_inside && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id);
     // Tests hold a launch here: its vouch is decided and its frame not yet written.
     let point = client_request_id.as_deref().unwrap_or_default();
     dispatch
@@ -312,6 +344,7 @@ pub(super) async fn launch_on_remote_peer(
         scratch,
         model_selection,
         fallback_model_selection,
+        account_selector,
         runtime_mode,
         interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
         workspace_strategy: outbound_workspace_strategy,
@@ -323,6 +356,7 @@ pub(super) async fn launch_on_remote_peer(
         launched_by: outbound_launched_by,
         bot_work_kind: outbound_bot_work_kind,
         personal_origin,
+        inside_origin,
         grant: files.grant,
         attachments: files.attachments,
     };
@@ -356,6 +390,12 @@ pub(super) async fn launch_on_remote_peer(
     dispatch.record_card_hold_for_node(host, &peer_node_id);
 
     let mut value = resp.value.unwrap_or_else(|| json!({}));
+    if could_not_choose && let Some(answer) = value.as_object_mut() {
+        answer.insert(
+            "accountNote".to_owned(),
+            json!("This machine's GOAT is older and cannot choose an account, so it used the one shown."),
+        );
+    }
     let remote_thread_id = value
         .get("threadId")
         .and_then(Value::as_str)

@@ -74,6 +74,12 @@ fn unavailable_with(
                 "Run the cell again in a minute; the download keeps going in the background.",
                 30_000,
             ),
+            // Also when one is installed that agents can change.
+            Some(BrowserInstallNote::Failed(_)) | None if vault_fence_is_on() => refused(
+                "browser_not_installed",
+                "While the Vault fence is on, GOAT uses only a browser that agents cannot change, and it has none on this host; nothing was sent.",
+                "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app.",
+            ),
             Some(BrowserInstallNote::Failed(error)) => refused(
                 "browser_not_installed",
                 &format!(
@@ -94,6 +100,10 @@ fn unavailable_with(
         ),
         None => unavailable_default(),
     }
+}
+
+fn vault_fence_is_on() -> bool {
+    goat2_engine_api::vault_fence::installed().is_some()
 }
 
 fn unavailable_default() -> Value {
@@ -123,6 +133,18 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
+        "unavailable" => {
+            "The desktop browser window or surface is unavailable right now; nothing was sent. Retry shortly or ask the person to open the GOAT desktop app."
+        }
+        "no_open_dialog" => {
+            "Observe the tab: a dialog that waits for an answer is shown as dialog, and an alert() that the browser already accepted is listed in recentAlerts. Without a dialog there is nothing to answer, so go on."
+        }
+        "navigation_failed" => {
+            "Check the address. For a local development server, wait until it listens, then open the page again with screen.openTab({url}). If it keeps failing, tell the person."
+        }
+        "navigation_blocked" => {
+            "Do not open it again and do not look for another address for it; tell the person which page was blocked."
+        }
         "route_limit" => {
             "The tab already has 32 routes; remove one with tab.unroute(pattern), or all with tab.unroute(), then add the new one."
         }
@@ -147,7 +169,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
         }
         "evaluation_failed" => {
-            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry."
+            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry. In waitForFunction some browser versions count document.getElementById as a side effect; use document.querySelector('[id=\"...\"]') instead."
         }
         "computer_use_emergency_stopped" => {
             "Resume computer use explicitly before using browser automation."
@@ -177,7 +199,10 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "This tab was claimed from the person's browser and is user-owned; agents may not close it without explicit authorization."
         }
         "stale_tab_mention" => {
-            "The Chrome tab navigated to a different origin or URL since it was listed; re-run `screen.listTabs({ engine: \"chrome\" })` and confirm before claiming."
+            "The tab moved to a different origin or URL since it was listed; run `screen.listTabs()` again (with `{ engine: \"chrome\" }` for Chrome) and confirm before claiming."
+        }
+        "unclaimed_tab" => {
+            "The person opened this tab. Claim it with `screen.claimTab({ engine: \"builtin\", tabId })` when the task needs it, then use the returned tab."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."
@@ -264,15 +289,11 @@ pub(super) fn parse_point(val: &Value) -> Option<ScreenTabPoint> {
         Some(Value::Null) => None,
         Some(_) => return None,
         None => {
-            let has_obs = obj
-                .get("observationId")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
             let has_reg = obj
                 .get("regionId")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-            if has_obs && has_reg {
+            if has_reg {
                 Some(ScreenTabCoordinateSpace::Screenshot)
             } else {
                 None
@@ -415,7 +436,29 @@ pub(super) fn parse_modifiers(val: Option<&Value>) -> Result<Option<Vec<ScreenTa
 
 pub(super) enum ConditionParseError {
     Invalid,
+    LoadState,
     Unsupported(&'static str, &'static str),
+}
+
+const LOAD_STATES: [ScreenTabLoadState; 7] = [
+    ScreenTabLoadState::Load,
+    ScreenTabLoadState::DomContentLoaded,
+    ScreenTabLoadState::NetworkIdle,
+    ScreenTabLoadState::Loaded,
+    ScreenTabLoadState::Loading,
+    ScreenTabLoadState::Idle,
+    ScreenTabLoadState::Failed,
+];
+
+/// The next step of a refused load state: every value it may have.
+pub(super) const LOAD_STATE_STEP: &str = "Pass load as one of \"load\", \"domContentLoaded\", \"networkIdle\", \"loaded\", \"loading\", \"idle\" or \"failed\" (any letter case).";
+
+/// A load state in any letter case ("domcontentloaded" and "networkidle" are common spellings).
+fn parse_load_state(raw: &Value) -> Option<ScreenTabLoadState> {
+    let wanted = raw.as_str()?;
+    LOAD_STATES
+        .into_iter()
+        .find(|state| state.as_str().eq_ignore_ascii_case(wanted))
 }
 
 pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseError> {
@@ -455,14 +498,7 @@ pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, Condit
     };
     let load_state = match src.get("loadState") {
         None => None,
-        Some(v) => {
-            let parsed = serde_json::from_value::<ScreenTabLoadState>(v.clone())
-                .map_err(|_| ConditionParseError::Invalid)?;
-            if !parsed.is_known() {
-                return Err(ConditionParseError::Invalid);
-            }
-            Some(parsed)
-        }
+        Some(v) => Some(parse_load_state(v).ok_or(ConditionParseError::LoadState)?),
     };
     let value = match src.get("value") {
         None => None,

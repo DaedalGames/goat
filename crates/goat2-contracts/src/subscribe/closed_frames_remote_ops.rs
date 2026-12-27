@@ -127,6 +127,18 @@ closed_frame!(closed_test_webhook_task, (String, String, String, Option<String>)
     scheduled_task_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] body: Option<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.body));
+closed_frame!(closed_test_gate_script, (String, String, String, Option<String>, Option<u32>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_script: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.gate_script, r.gate_timeout_ms));
+closed_frame!(closed_pause_thread_automations, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] thread_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, ThreadId(r.thread_id)));
 closed_frame!(closed_replay_webhook_delivery, (String, String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -354,6 +366,29 @@ closed_frame!(
         #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     },
     |r: Raw| (r.req_id, r.client_request_id)
+);
+closed_frame!(
+    closed_list_codex_threads,
+    (String, String, Option<bool>, Option<crate::CodexCatalogCursor>, Option<crate::MachineRef>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] archived: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] before: Option<crate::CodexCatalogCursor>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.archived, r.before, r.machine)
+);
+closed_frame!(
+    closed_import_codex_threads,
+    (String, String, Vec<String>, Option<crate::MachineRef>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(deserialize_with = "crate::codex_import::import_thread_ids")] thread_ids: Vec<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.thread_ids, r.machine)
 );
 closed_frame!(
     closed_import_goat1_threads,

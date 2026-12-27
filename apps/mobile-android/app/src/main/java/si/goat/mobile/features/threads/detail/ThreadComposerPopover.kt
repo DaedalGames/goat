@@ -44,12 +44,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
+import si.goat.mobile.features.threads.agents.composerMenuHeading
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.agents.TriggerCandidate
@@ -84,6 +86,8 @@ data class ComposerPopoverRow(
     val keepsMenuOpen: Boolean = false,
     val inactive: Boolean = false,
     val contextRecord: ComposerContextWireRecord? = null,
+    /** Drawn with its face in place of [icon]. */
+    val bot: CrossThreadBot? = null,
 )
 
 data class ComposerPopoverSection(
@@ -163,6 +167,7 @@ internal fun buildComposerPopoverState(
     threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread> = emptyMap(),
     computerUseUnavailableReason: String? = null,
     isLoading: Boolean = false,
+    bots: List<ComposerBotMention> = emptyList(),
 ): ComposerPopoverState? {
     if (activeTrigger == null) return null
     val mergedSkills = mergeSkillCandidatesWithSuggestions(skills, suggestions)
@@ -190,6 +195,7 @@ internal fun buildComposerPopoverState(
             threadRecordsBySuggestionId = threadRecordsBySuggestionId,
             computerUseUnavailableReason = computerUseUnavailableReason,
             isLoading = isLoading,
+            bots = bots,
         )
         SuggestionTrigger.SKILL -> buildSkillPopoverState(
             trigger = activeTrigger,
@@ -324,6 +330,7 @@ private fun buildSlashPopoverState(
         offersUsageLimits = true,
         hasThread = true,
         providerDriver = providerDriver,
+        offersSecret = true,
     )
     val seenTitles = HashSet<String>()
     val allRows = ArrayList<ComposerPopoverRow>()
@@ -376,6 +383,7 @@ private fun buildMentionPopoverState(
     threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread>,
     computerUseUnavailableReason: String?,
     isLoading: Boolean,
+    bots: List<ComposerBotMention>,
 ): ComposerPopoverState {
     val capabilities = DEFAULT_CAPABILITIES.map { spec ->
         if (spec.id == "capability:computer" && !computerUseUnavailableReason.isNullOrBlank()) {
@@ -415,7 +423,8 @@ private fun buildMentionPopoverState(
                 inactive = spec.inactive,
             )
         }
-        val sections = listOf(
+        val sections = listOfNotNull(
+            botMentionSection(parsed, bots),
             ComposerPopoverSection("Capabilities", capRows),
             ComposerPopoverSection("Categories", categories),
         )
@@ -424,6 +433,8 @@ private fun buildMentionPopoverState(
 
     val needle = parsed.text.trim().lowercase(Locale.ROOT)
     val sections = ArrayList<ComposerPopoverSection>()
+    // A bot and a thread of the same name: the bot is the one to talk to, so it comes first.
+    botMentionSection(parsed, bots)?.let(sections::add)
 
     if (parsed.kind == null || parsed.kind == MentionKind.CAPABILITY) {
         val matchingCaps = capabilities.filter { spec ->
@@ -479,7 +490,7 @@ private fun buildMentionPopoverState(
             MentionKind.SKILL -> false // Skills handled by ranked skill section above.
             MentionKind.APP -> item.id.startsWith("app:")
             MentionKind.THREAD -> item.id.startsWith("thread:")
-            MentionKind.CAPABILITY -> false
+            MentionKind.BOT, MentionKind.CAPABILITY -> false
             MentionKind.MODEL -> item.id.startsWith("model:")
         }
         kindMatch && (needle.isEmpty() || titleLower.contains(needle) || subLower.contains(needle))
@@ -588,7 +599,7 @@ internal fun ThreadComposerPopover(
                     onDismiss = onDismiss,
                 )
                 Text(
-                    text = state.emptyMessage.orEmpty(),
+                    text = threadCopy()(state.emptyMessage.orEmpty()),
                     color = colors.foregroundTertiary,
                     fontSize = 12.sp,
                     maxLines = 2,
@@ -634,6 +645,7 @@ private fun PopoverSectionHeader(
     onDismiss: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val dismiss = threadCopy()("Dismiss suggestions")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -641,7 +653,7 @@ private fun PopoverSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = title.uppercase(Locale.ROOT),
+            text = composerMenuHeading(title).uppercase(Locale.ROOT),
             color = colors.foregroundMuted,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
@@ -658,7 +670,7 @@ private fun PopoverSectionHeader(
                     .size(GoatTokens.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Dismiss suggestions" },
+                    .semantics { contentDescription = dismiss },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -679,9 +691,17 @@ private fun PopoverInlineRow(
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    // Only the app's own rows have a title to translate. The others are named by a person or a computer.
+    val title = if (row.keepsMenuOpen || row.id.startsWith("capability:")) copy.phrase(row.title) else row.title
+    val description = when {
+        row.bot != null -> row.description
+        row.icon == ComposerPopoverIcon.THREAD && !row.keepsMenuOpen -> copy.threadLine(row.description)
+        else -> copy.message(row.description)
+    }
     val rowA11y = buildString {
-        append(row.title)
-        if (row.description.isNotBlank()) append(", ${row.description}")
+        append(title)
+        if (row.description.isNotBlank()) append(", $description")
         if (!row.trailingHint.isNullOrBlank()) append(", ${row.trailingHint}")
     }
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -695,14 +715,18 @@ private fun PopoverInlineRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = popoverIconVector(row.icon),
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(16.dp),
-            )
+            if (row.bot != null) {
+                CrossThreadBotFace(row.bot, 18.dp)
+            } else {
+                Icon(
+                    imageVector = popoverIconVector(row.icon),
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Text(
-                text = row.title,
+                text = title,
                 color = if (row.inactive) colors.foregroundMuted else colors.foreground,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -710,7 +734,7 @@ private fun PopoverInlineRow(
             )
             if (row.description.isNotBlank()) {
                 Text(
-                    text = row.description,
+                    text = description,
                     color = colors.foregroundMuted,
                     fontSize = 12.sp,
                     maxLines = 1,

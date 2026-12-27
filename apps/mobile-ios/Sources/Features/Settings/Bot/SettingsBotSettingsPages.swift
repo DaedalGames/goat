@@ -15,7 +15,7 @@ struct SettingsBotHomePage: View {
         List {
             if let error = model.error {
                 Section {
-                    Text(error)
+                    Text(SettingsBotSentence.text(error, locale: effectiveLocale))
                     Button(GoatL10n.string(.actionRetry, locale: effectiveLocale)) { Task { await model.refresh() } }
                 }
             }
@@ -26,19 +26,19 @@ struct SettingsBotHomePage: View {
                         SettingsBotProfileHost(makeModel: { profile(id) }).id(id)
                     }
                     Section {
-                        Text("The computer where GOAT Bot answers and receives work.")
-                        Text(model.busy ? "Saving…" : model.homeStatus)
+                        Text(GoatL10n.sourceText("The computer where GOAT Bot answers and receives work.", locale: effectiveLocale))
+                        Text(model.busy ? GoatL10n.sourceText("Saving…", locale: effectiveLocale) : model.homeStatusText(locale: effectiveLocale))
                     }
                     if let alerts = model.alerts { SettingsBotAlertsSection(model: alerts) }
-                    Section("Computers") {
+                    Section(GoatL10n.sourceText("Computers", locale: effectiveLocale)) {
                         ForEach(model.targets) { target in
                             Button { Task { await model.selectHome(target.id) } } label: {
                                 HStack {
                                     Label(target.label, systemImage: "desktopcomputer")
                                     Spacer()
-                                    if target.id == snapshot.homeID { Text("Current home") }
+                                    if target.id == snapshot.homeID { Text(GoatL10n.sourceText("Current home", locale: effectiveLocale)) }
                                     else if !target.connected { Text(GoatL10n.string(.commonOffline, locale: effectiveLocale)) }
-                                    else if !target.writable { Text("Permission required") }
+                                    else if !target.writable { Text(GoatL10n.sourceText("Permission required", locale: effectiveLocale)) }
                                 }
                             }.disabled(!model.canSelectHome(target.id))
                         }
@@ -48,16 +48,22 @@ struct SettingsBotHomePage: View {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
                     if snapshot.resolutionKnown, let id = snapshot.homeID,
+                       snapshot.targets.contains(where: { $0.id == id && $0.connected }), let tools = model.tools {
+                        SettingsBotToolsHost(makeModel: { tools(id) }).id(id)
+                    }
+                    if snapshot.resolutionKnown, let id = snapshot.homeID,
                        snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
                         SettingsBotApiHost(makeModel: { api(id) }).id(id)
                     }
                 } else {
                     let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
                     if alternatives.isEmpty {
-                        Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                        Text(snapshot.targets.isEmpty
+                            ? GoatL10n.sourceText("Pair a machine to choose where GOAT Bot runs.", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Update GOAT on your computer to choose where GOAT Bot runs.", locale: effectiveLocale))
                     } else {
-                        Section("Switch computer") {
-                            Text("The current computer is offline. Choose where this device's GOAT Bot should answer.")
+                        Section(GoatL10n.sourceText("Switch computer", locale: effectiveLocale)) {
+                            Text(GoatL10n.sourceText("The current computer is offline. Choose where this device's GOAT Bot should answer.", locale: effectiveLocale))
                             ForEach(alternatives) { target in
                                 Button(target.label) {
                                     preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
@@ -71,12 +77,12 @@ struct SettingsBotHomePage: View {
                     SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
                 }
             } else if model.error == nil { ProgressView() }
-            Section("Visibility") {
-                Toggle("Show GOAT Bot threads", isOn: Binding(
+            Section(GoatL10n.sourceText("Visibility", locale: effectiveLocale)) {
+                Toggle(GoatL10n.sourceText("Show GOAT Bot threads", locale: effectiveLocale), isOn: Binding(
                     get: { preferences.document.resolvedShowGoatBotThreads },
                     set: { value in preferences.update { $0.showGoatBotThreads = value } }
                 ))
-                Text("List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.")
+                Text(GoatL10n.sourceText("List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.", locale: effectiveLocale))
                     .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
             }
         }
@@ -285,12 +291,16 @@ struct SettingsBotChannelsPage: View {
 /// SettingsConnectorsRouteScreen.tsx:498-613.
 struct SettingsBotConnectorsPage: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotConnectorsModel
+    @State private var showsConnectApps = false
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                ConnectAppsEntryRow(showsDot: model.connectApps.showsReauthDot) { showsConnectApps = true }
                 SettingsConnectorComputerSection(model: model)
+                if let notice = model.signIn.notice { ConnectAppsNoticeCard(model: model, notice: notice) }
                 if let error = model.error {
                     if model.showsLoadedContent {
                         Text(error)
@@ -307,7 +317,7 @@ struct SettingsBotConnectorsPage: View {
                             Button {
                                 Task { await model.refresh() }
                             } label: {
-                                SettingsOutlinedPillLabel(title: "Try again")
+                                SettingsOutlinedPillLabel(title: ConnectAppsText.actionRetry.string(language))
                             }
                             .buttonStyle(.plain)
                         }
@@ -316,17 +326,17 @@ struct SettingsBotConnectorsPage: View {
                 if let snapshot = model.snapshot {
                     switch snapshot {
                     case .noComputer:
-                        Text("Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.")
+                        Text(ConnectAppsText.noComputerBody.string(language))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     case let .available(connectors):
                         SettingsConnectorDetails(model: model, connectors: connectors, bots: [], grants: [], approvals: [], builtIns: [])
-                    case let .detailed(connectors, bots, grants, approvals, builtIns):
+                    case let .detailed(connectors, bots, grants, approvals, builtIns, _):
                         SettingsConnectorDetails(model: model, connectors: connectors, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
                     }
                 } else if model.error == nil {
-                    Text("Loading connectors...")
+                    Text(ConnectAppsText.loading.string(language))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -339,16 +349,14 @@ struct SettingsBotConnectorsPage: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .navigationTitle("Connectors")
+        .navigationTitle(GoatL10n.string(forKey: "settings_connectors", defaultValue: "Connectors", locale: language))
         .tint(palette.primary.color)
-        .onOpenURL { url in Task { await model.handleOAuthReturn(url) } }
+        .connectorSignInSheets(model, isActive: !showsConnectApps) { model.openSettingsPage(.settingsGoatBot) }
+        .connectAppsSheet(isPresented: $showsConnectApps, model: model) { name in
+            // This is that page already.
+            if name != .settingsConnectors { model.openSettingsPage(name) }
+        }
         .task {
-            model.setOpenURL { url in
-                let accepted = await withCheckedContinuation { continuation in
-                    openURL(url) { continuation.resume(returning: $0) }
-                }
-                if !accepted { throw GoatCoreError.rpcFailure(message: "Could not open browser") }
-            }
             await model.refresh()
         }
     }

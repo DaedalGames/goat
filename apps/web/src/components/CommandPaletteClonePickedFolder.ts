@@ -1,7 +1,9 @@
-import { getCloneDestinationForPickedFolder } from "@goat2/client-runtime/operations/projects";
+import { getCloneDestinationForPickedFolder } from "@goat2/client/runtime/operations/projects";
 import type { EnvironmentId } from "@goat2/contracts";
 import type { AddProjectCloneFlow } from "./CommandPalette.logic";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import "../i18n/groups/palette.ts";
+import { webT } from "../i18n/index.ts";
 
 export async function clonePickedFolder(input: {
   flow: AddProjectCloneFlow | null;
@@ -16,8 +18,8 @@ export async function clonePickedFolder(input: {
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: "Clone failed",
-        description: "Choose a folder in the environment the repository is cloned into.",
+        title: webT("palette.cloneFailed"),
+        description: webT("palette.cloneChooseFolder"),
       }),
     );
     return true;

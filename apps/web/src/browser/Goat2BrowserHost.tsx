@@ -13,7 +13,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../host/HostProvider";
-import { deriveThread } from "../host/store";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
+import { createHandoffCompletionWatch } from "./handoffCompletion.ts";
 import {
   resolveComputerUseCursorSettings,
   type HostSettingsWithCursor,
@@ -70,6 +71,7 @@ import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
 import { BrowserPromptDock } from "./BrowserPromptDock";
+import { watchHostTabLists } from "./hostTabList";
 import { watchRemoteBrowserTabs } from "./remoteBrowserTabs";
 import { useShownBrowserTabs } from "./shownBrowserTabs";
 
@@ -186,7 +188,8 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
     // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
     // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
-    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) {
+    // A tab the person has in the panel but has not looked at since this window started counts as hosted: they may mention it.
+    if (useShownBrowserTabs.getState().shown.has(runtimeTabId) || readGoat2ThreadBrowser(panelRef).tabs[request.tabId] !== undefined) {
       if (agentOwnedTabs.has(runtimeTabId)) touchAgentTab(runtimeTabId);
       markShown([runtimeTabId]);
     } else void previewBridge?.closeTab(runtimeTabId);
@@ -327,54 +330,73 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-    const openHandoffsByThread = new Map<string, boolean>();
-    const syncHandoffCompletion = () => {
-      if (!client) return;
-      const threads = client.getSnapshot().state?.threads;
-      if (!threads) return;
-      const seenThreads = new Set<string>();
-      for (const [tid, threadView] of Object.entries(threads)) {
-        seenThreads.add(tid);
-        const hasOpenHandoff = deriveThread(threadView).openRequests.some((req) => req.kind === "handoff");
-        if (openHandoffsByThread.get(tid) === true && !hasOpenHandoff) {
-          for (const tabId of explicitTakeoverTabIdsForThread(tid)) {
-            noteExplicitBrowserTakeover(tid, tabId, false);
-            void clearDesktopExplicitHumanTakeover(tabId);
-          }
-        }
-        openHandoffsByThread.set(tid, hasOpenHandoff);
-      }
-      // B-P1-7: Release any explicit browser takeover latch for threads evicted/unsubscribed from host state.
-      for (const trackedTid of [...openHandoffsByThread.keys()]) {
-        if (seenThreads.has(trackedTid)) continue;
-        openHandoffsByThread.delete(trackedTid);
-        for (const tabId of explicitTakeoverTabIdsForThread(trackedTid)) {
-          noteExplicitBrowserTakeover(trackedTid, tabId, false);
-          void clearDesktopExplicitHumanTakeover(tabId);
-        }
+    // B-P1-7 + P0-2: maintain per-thread handoff watches ONLY while explicit human takeovers exist, so
+    // Goat2BrowserHost holds 0 coarse thread-streaming listeners at rest while preserving handoff resolution & eviction.
+    const handoffWatches = new Map<string, () => void>();
+    const releaseThreadTakeovers = (threadId: string) => {
+      for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
+        noteExplicitBrowserTakeover(threadId, tabId, false);
+        void clearDesktopExplicitHumanTakeover(tabId);
       }
     };
-    syncHandoffCompletion();
-    const unsubscribeCards = client?.subscribe(() => {
-      syncHandoffCompletion();
-      const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-      if (after === previousCards) return;
-      const before = previousCards;
-      previousCards = after;
-      closeFinishedAgentBrowserTabs(before, after);
+    const syncTakeoverWatches = () => {
+      if (!client) return;
+      const desiredThreads = new Set(Object.values(usePersonHeldBrowserTabs.getState().explicitTakeovers));
+      for (const [threadId, stop] of [...handoffWatches]) {
+        if (!desiredThreads.has(threadId)) {
+          handoffWatches.delete(threadId);
+          stop();
+        }
+      }
+      for (const threadId of desiredThreads) {
+        if (handoffWatches.has(threadId)) continue;
+        const noteOne = createHandoffCompletionWatch(releaseThreadTakeovers);
+        const check = () => {
+          const view = client.getSnapshot().state?.threads?.[threadId];
+          noteOne(view ? { [threadId]: view } : {});
+        };
+        check();
+        const stop =
+          typeof client.subscribeThread === "function"
+            ? client.subscribeThread(threadId, check)
+            : client.subscribe(check);
+        handoffWatches.set(threadId, stop);
+      }
+    };
+    syncTakeoverWatches();
+    const unsubscribeTakeovers = usePersonHeldBrowserTabs.subscribe((state, prev) => {
+      if (state.explicitTakeovers !== prev.explicitTakeovers) syncTakeoverWatches();
     });
+    const disposeHandoffWatches = () => {
+      unsubscribeTakeovers();
+      for (const stop of handoffWatches.values()) stop();
+      handoffWatches.clear();
+    };
+    const unsubscribeCards = client
+      ? cardsSubscribeOf(client)(() => {
+          const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+          if (after === previousCards) return;
+          const before = previousCards;
+          previousCards = after;
+          closeFinishedAgentBrowserTabs(before, after);
+        })
+      : undefined;
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
     // Tabs a thread on another machine opens there arrive in its screen_run cells, with or without the desktop bridge;
     // without the bridge (hosted web over WS) the host's own threads' tabs arrive the same way (Track 6A-3).
     const unsubscribeRemoteTabs = client
       ? watchRemoteBrowserTabs(client, { includeHostThreads: previewBridge === null })
       : undefined;
+    const onTabList = client
+      ? watchHostTabLists(client, (threadId, tabId) => useAgentBrowserSessions.getState().close(tabId, threadId))
+      : undefined;
     const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
+      const previous = event.type === "browser_tab_owner" ? usePersonHeldBrowserTabs.getState().owners[event.tabId] : undefined;
+      const newest = event.type === "browser_tab_owner" && (!previous || event.sequence > previous.sequence);
+      if (event.type === "browser_tab_owner" && !event.closed && newest) useAgentBrowserSessions.getState().reopened(event.tabId, event.threadId);
+      onTabList?.(event);
       if (event.type === "browser_tab_owner" && event.closed) {
-        const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
-        if (!previous || event.sequence > previous.sequence) {
-          useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
-        }
+        if (newest) useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
         // Closed on its host (by another window, a phone or the agent): a host-served Browser tab leaves this panel too.
         closeHostServedSurfaceOfClosedTab(client, event.threadId, event.tabId);
       }
@@ -417,6 +439,7 @@ function useBrowserHostLifetime(): void {
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
+        disposeHandoffWatches();
         unsubscribeCards?.();
         unsubscribeRemoteTabs?.();
         unsubscribeSettings?.();
@@ -504,6 +527,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      disposeHandoffWatches();
       unsubscribeCards?.();
       unsubscribeRemoteTabs?.();
       unsubscribeSettings?.();
@@ -555,7 +579,7 @@ function Goat2BrowserHostContent() {
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
   // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
   // re-renders when one of those changes, not on every card change.
-  const tabCardKey = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
+  const tabCardKey = useSyncExternalStore(client ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
   const cards = tabCardKey === "" ? NO_CARDS : client?.getSnapshot().state.cards ?? NO_CARDS;
   const now = Date.now();
   const recordings = useActiveBrowserRecordingTabIds();

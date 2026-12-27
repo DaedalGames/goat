@@ -139,47 +139,6 @@ async fn await_start_with_stop_watch(
 
 pub use goat2_host_ports::core::switch_blocker;
 
-fn portable_fork_input(
-    store: &dyn crate::store::ThreadStore,
-    target: &ThreadId,
-    lineage: &goat2_contracts::ForkedFrom,
-) -> Result<Option<crate::engine::EngineInput>, String> {
-    let target_lines =
-        super::fork::source::read_source_lines(store, target).map_err(|err| err.message.clone())?;
-    let created = target_lines
-        .first()
-        .filter(|line| line.seq == 1)
-        .and_then(|line| match &line.event {
-            LogEvent::ThreadCreated(created) => Some(created),
-            _ => None,
-        })
-        .ok_or_else(|| "cannot read fork target creation".to_string())?;
-    if created.engine_ref.is_some()
-        || target_lines.iter().any(|line| {
-            matches!(
-                line.event,
-                LogEvent::RunAccepted(_) | LogEvent::SessionCleared(_)
-            )
-        })
-    {
-        return Ok(None);
-    }
-    let lines = super::fork::source::read_source_lines(store, &lineage.thread_id)
-        .map_err(|err| err.message.clone())?;
-    let text = super::fork::history::portable_context(store, lineage, &lines, None)
-        .map_err(|err| err.message.clone())?;
-    Ok(Some(crate::engine::EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: InputId::new(new_id("fork_context")),
-        text,
-        attachments: Vec::new(),
-    }))
-}
-
 fn classify_engine_inputs(
     driver: &goat2_contracts::EngineDriver,
     queued: &[QueuedInput],
@@ -229,6 +188,18 @@ enum Phase {
     Running(ActiveRun),
 }
 
+/// The one run a Stop is about (`expectedRunId`).
+#[derive(Clone)]
+pub struct StopFence {
+    pub(crate) run: RunId,
+    /// Set once another run registered: the Stop is answered `stale_run` and does nothing more.
+    pub(crate) overtaken: Arc<tokio::sync::SetOnce<()>>,
+}
+
+pub(crate) fn stale_stop() -> Refusal {
+    Refusal::new(Reason::StaleRun, "another run is active now")
+}
+
 /// A missing fence permits the ordinary Stop; a fenced Stop requires the same active run.
 fn stop_fence_matches(expected: Option<&RunId>, active: Option<&RunId>) -> bool {
     expected.is_none() || expected == active
@@ -243,6 +214,8 @@ mod checkpoint_stop_tests;
 struct ActiveRun {
     run_id: RunId,
     turn_id: String,
+    /// When the engine took the turn (ms since the epoch).
+    started_ms: i64,
     permit: RunPermit,
     /// The actual settings of the turn. Changes to the card apply to subsequent turns.
     settings: Box<TurnSettings>,
@@ -398,6 +371,10 @@ pub struct StartedSessionCapabilities {
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint read with that epoch.
     mcp_servers_fingerprint: Option<u64>,
+    /// Goes to [crate::core::Runtime::vault_fence] with the session.
+    vault_fence: Option<Box<crate::core::session_fence::StartedFence>>,
+    /// The sign-in's transfer fingerprint before the engine started.
+    transfer_fingerprint: Option<String>,
 }
 
 /// In-memory fingerprint of the redacted external MCP server settings snapshot. Secret bytes are
@@ -474,6 +451,8 @@ struct Session {
     screen_capable: bool,
     /// Provider instance id this session was launched with.
     provider_instance_id: String,
+    /// The sign-in's AI-transfer fingerprint at the start, to notice another account since.
+    transfer_fingerprint: Option<String>,
     /// Host-local MCP server mutation epoch this session's external server snapshot was built under.
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint this session's snapshot was built from.
@@ -678,6 +657,10 @@ struct Actor {
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
+    /// Inputs a person asked for without writing them ([crate::core::queue_policy::BatchRules::asked]).
+    asked: Vec<InputId>,
+    /// The queue hold is [Actor::park_archived]'s, no person's Stop.
+    parked: bool,
     /// That queued start's answer, until its run.started is written or the start waits.
     start_reply: Option<Reply<Option<RunId>>>,
     /// A pending non-chat 1-click goal control waiting on a permit or cold session startup.
@@ -740,12 +723,23 @@ struct Actor {
     /// Runless engine requests of this session (`SessionRequestOpened`): engine key -> request.
     /// Open until the person answers, the engine closes it, or the session ends.
     session_requests: Vec<(String, RequestId)>,
+    /// Those of [Actor::session_requests] the engine raised with neither a card nor an item id: it
+    /// named no options, so Accept and Decline fit. A card the host left out is never here.
+    cardless_session_requests: std::collections::HashSet<RequestId>,
     /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
     /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
     settle_after: Option<SettleAfter>,
     /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
     /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
     last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
+    /// A run end kept back while the thread goes on with another account ([account_move]).
+    untold_end: Option<account_move::UntoldEnd>,
+    /// Set while a switch leaves the thread's usage-limit request to the retry that follows it.
+    keep_usage_limit: bool,
+    /// When a fenced thread tries its log again, how that wait grows, and when it last came back.
+    fence_retry_at: Option<Instant>,
+    fence_backoff: goat2_host_kit::backoff::BackoffPolicy,
+    fence_lifted_at: Option<Instant>,
     /// Set by [Msg::Delete]: every later message is refused (the thread is gone).
     deleted: bool,
     /// Set by [Msg::Forget]: the host no longer routes to this actor.
@@ -771,6 +765,8 @@ struct Actor {
     /// Queued urgent board wakes (deferred by a hold or the engine): steered in at the running
     /// turn's next item or usage report. Not kept across a restart, where the queue runs anyway.
     urgent_wakes: Vec<InputId>,
+    /// How many starts in a row ended because their Vault fence no longer fit.
+    fence_restarts: u8,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -839,6 +835,7 @@ type TurnModelResult = Result<
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 // The actor's free functions and types, by topic, re-exported at their old paths.
+mod account_move;
 mod bot_write;
 mod msg;
 mod redaction;
@@ -857,16 +854,20 @@ pub use turn_prep::*;
 
 // The rest of the actor's methods, by topic: one more impl Actor block in each module.
 mod accept;
+mod account_events;
 mod begin_run;
 pub(crate) mod board_wake;
 mod clear_session;
 mod engine_events;
+mod fence;
 mod finish;
+mod google_purge;
 mod handle;
 mod handle_permits;
 mod permit;
 mod persistence;
 mod preparation;
+mod private_output;
 mod resolve;
 mod session;
 mod started;
@@ -908,6 +909,9 @@ mod native_subagent_limit_tests;
 mod fork_guard_tests;
 
 #[cfg(test)]
+pub(crate) mod google_transfer_tests;
+
+#[cfg(test)]
 mod external_mcp_session_tests;
 
 #[cfg(test)]
@@ -915,6 +919,12 @@ mod stream_retry_recovery_tests;
 
 #[cfg(test)]
 mod bot_write_idle_tests;
+
+#[cfg(test)]
+mod approval_options_tests;
+
+#[cfg(test)]
+mod fence_tests;
 
 #[cfg(test)]
 mod channel_priority_tests {

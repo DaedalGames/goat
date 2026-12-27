@@ -1,6 +1,7 @@
 //! Driver options, [ClaudeEngineFactory] and its [EngineFactory] implementation, and per-instance launch options.
 
 use super::*;
+use goat2_engine_api::vault_fence::VaultFenceSupport;
 
 /// Finds the saved file of an attachment (the host knows the thread folder).
 pub type AttachmentResolver =
@@ -303,6 +304,19 @@ impl EngineFactory for ClaudeEngineFactory {
         .await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(&removal.target));
+        let Some(config) = crate::launch::resolve_claude_config_dir(&launch.env, None) else {
+            return Ok(goat2_engine_api::SessionRemoved::NotComparable);
+        };
+        tokio::task::spawn_blocking(move || crate::session_removal::remove(&config, &removal))
+            .await
+            .map_err(|e| EngineError::Transport(format!("removing the Claude session: {e}")))?
+    }
+
     fn terminal_resume(
         &self,
         target: &ProviderTarget,
@@ -582,6 +596,43 @@ impl EngineFactory for ClaudeEngineFactory {
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
         self.auth.logout(&launch, target).await
     }
+
+    /// Claude's config folder. No system store is shared between two folders: Claude Code keeps the sign-in in the
+    /// folder's .credentials.json, and on macOS in a Keychain item whose name carries a hash of CLAUDE_CONFIG_DIR.
+    fn credential_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        const ELSEWHERE: [&str; 7] = [
+            "CLAUDE_CONFIG_DIR",
+            "HOME",
+            "USERPROFILE",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+        ];
+        if target.launch_sets(&ELSEWHERE) {
+            return None;
+        }
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        crate::launch::resolve_claude_config_dir(&launch.env, None).filter(|home| {
+            goat2_engine_api::private_fs::is_unshared_file(&home.join(".credentials.json"))
+        })
+    }
+
+    fn vault_fence_support(&self, target: &ProviderTarget) -> VaultFenceSupport {
+        let has_own = crate::process::orphans::CLAUDE_CREDENTIAL_ENV;
+        if cfg!(target_os = "macos") && !target.launch_sets(&has_own) {
+            VaultFenceSupport::KeychainSignIn
+        } else {
+            VaultFenceSupport::Unsupported
+        }
+    }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        account_files::account_files(&self.options.launch, target)
+    }
 }
 
 /// Launch options for a provider instance: its launch spec over the driver's options, then its
@@ -600,6 +651,7 @@ pub fn instance_launch(
     let Some(target) = target else {
         return (launch, false);
     };
+    launch.account = Some(target.instance_id.as_str().to_owned());
     if let Some(spec) = &target.launch {
         if let Some(binary) = &spec.binary {
             launch.binary = binary.clone();
@@ -622,5 +674,68 @@ pub fn instance_launch(
             (launch, true)
         }
         None => (launch, false),
+    }
+}
+
+#[cfg(test)]
+mod credential_home_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn target(shared: Option<&Path>, home: Option<&Path>) -> ProviderTarget {
+        ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("claude-work"),
+            launch: None,
+            home: home.map(Path::to_path_buf),
+            shared_home: shared.map(Path::to_path_buf),
+            server_url: None,
+            server_password: None,
+        }
+    }
+
+    #[test]
+    fn a_sign_in_lives_in_the_folder_claude_runs_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let (default, shared, own) = (
+            dir.path().join("default"),
+            dir.path().join("shared"),
+            dir.path().join("own"),
+        );
+        for home in [&default, &shared, &own] {
+            std::fs::create_dir(home).unwrap();
+        }
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.env.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            default.to_string_lossy().into_owned(),
+        ));
+        let factory = ClaudeEngineFactory::new(options);
+        // The folder a person set wins over the private one, as at a launch.
+        let both = target(Some(&shared), Some(&own));
+        assert_eq!(factory.credential_home(&both), Some(shared));
+        let private = target(None, Some(&own));
+        assert_eq!(factory.credential_home(&private), Some(own.clone()));
+        assert_eq!(factory.credential_home(&target(None, None)), Some(default));
+
+        for name in ["HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            let mut elsewhere = private.clone();
+            elsewhere.launch = Some(goat2_engine_api::LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: [(name.to_owned(), "x".to_owned())].into(),
+            });
+            assert_eq!(factory.credential_home(&elsewhere), None, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.path().join("elsewhere.json"), "{}").unwrap();
+            std::os::unix::fs::symlink(
+                dir.path().join("elsewhere.json"),
+                own.join(".credentials.json"),
+            )
+            .unwrap();
+            assert_eq!(factory.credential_home(&private), None, "a linked file");
+        }
     }
 }

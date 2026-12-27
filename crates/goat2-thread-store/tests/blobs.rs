@@ -6,6 +6,33 @@ use goat2_thread_store::contract::*;
 use serde_json::json;
 
 #[test]
+fn a_picture_is_stored_under_its_own_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    for (bytes, extension) in [
+        (&b"\x89PNG\r\n\x1a\nrest"[..], "png"),
+        (&b"\xff\xd8\xff\xe0rest"[..], "jpg"),
+        (&b"GIF89arest"[..], "gif"),
+        (&b"RIFF\0\0\0\0WEBPrest"[..], "webp"),
+        (&b"plain text"[..], "txt"),
+        (&b""[..], "txt"),
+    ] {
+        // The hint may say otherwise: the bytes decide.
+        let blob = store.put_blob(&t, "asset-jpg", bytes).unwrap();
+        assert!(
+            blob.path.ends_with(&format!(".{extension}")),
+            "{}",
+            blob.path
+        );
+        assert_eq!(store.read_blob_bounded(&t, &blob, 64).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn bounded_blob_reads_validate_actual_and_recorded_lengths() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());
@@ -265,10 +292,10 @@ fn empty_or_absent_tool_output_writes_no_blob() {
     ));
 }
 
-/// Tool items have no main-text field: one still over 64 KB without its output (a huge command
-/// line) is refused, as before; the output never takes the main-text path.
+/// Ids are never cut, so an item whose id alone is over the limit is refused: nothing is written
+/// and the thread takes the next write.
 #[test]
-fn a_tool_item_too_large_without_its_output_is_still_refused() {
+fn an_item_that_cannot_be_cut_is_refused_before_anything_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());
     let t = tid("t");
@@ -279,20 +306,12 @@ fn a_tool_item_too_large_without_its_output_is_still_refused() {
         .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
         .unwrap();
     let before = std::fs::read(log_path(dir.path(), "t")).unwrap();
-    let err = store
-        .append(
-            &t,
-            vec![item(
-                "r1",
-                "c1",
-                json!({"type": "command_execution",
-                "input": "y".repeat(70_000), "output": "x".repeat(70_000)}),
-            )],
-        )
-        .unwrap_err();
-    assert!(matches!(err, StoreError::PayloadTooLarge(_)), "{err:?}");
+    let id = "y".repeat(70_000);
+    let refused = store.append(&t, vec![answer("r1", &id, "hello")]);
+    assert!(matches!(refused, Err(StoreError::PayloadTooLarge(_))));
     assert_eq!(std::fs::read(log_path(dir.path(), "t")).unwrap(), before);
     assert!(!dir.path().join("threads/t/blobs").exists());
+    store.append(&t, vec![answer("r1", "a1", "hello")]).unwrap();
 }
 
 #[test]
@@ -363,29 +382,6 @@ fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
     ] {
         assert!(!text.contains(canary));
     }
-}
-
-#[test]
-fn an_oversized_item_without_a_blob_field_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    store
-        .create_thread(Some(t.clone()), created("b", "/w"))
-        .unwrap();
-    store
-        .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
-        .unwrap();
-    let todo = item(
-        "r1",
-        "td",
-        json!({"type": "todo_list", "planId": "p", "steps": [], "explanation": "e".repeat(80_000)}),
-    );
-    assert!(matches!(
-        store.append(&t, vec![todo]),
-        Err(StoreError::PayloadTooLarge(_))
-    ));
-    assert_eq!(store.card(&t).unwrap().unwrap().applied_seq, 3);
 }
 
 #[test]

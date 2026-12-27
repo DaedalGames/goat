@@ -107,6 +107,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
 pub fn thread_start_target() -> ThreadStartMcpTarget {
     ThreadStartMcpTarget {
         provider_instance_id: None,
+        driver: None,
         model: None,
         options: None,
     }
@@ -257,7 +258,12 @@ pub enum ReportDeliveryMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadLaunchArgs {
     /// Optional per-spawn ceiling, intersected with the launcher's ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A key left out is false ([super::mcp_call_args]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::mcp_call_args::read_capability_ceiling"
+    )]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub title: String,
     #[serde(default)]
@@ -270,12 +276,12 @@ pub struct ThreadLaunchArgs {
     pub scratch: Option<bool>,
     #[serde(default)]
     pub generate_title: Option<bool>,
-    /// v1 ModelSelection; providerInstanceId is read as an alias of instanceId.
+    /// providerInstanceId is read as an alias of instanceId.
     #[serde(
         default,
         deserialize_with = "super::mcp_model_target::read_launch_model_selection"
     )]
-    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub model_selection: Option<super::mcp_model_target::LaunchModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     #[serde(
@@ -290,6 +296,9 @@ pub struct ThreadLaunchArgs {
     pub message: Option<String>,
     #[serde(default)]
     pub notify_on_completion: Option<bool>,
+    /// False makes an independent thread: no parent, no `launchedBy`, no completion wake (#7242).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<bool>,
     #[serde(default)]
     pub report_delivery: Option<ReportDeliveryMode>,
     #[serde(default)]
@@ -306,6 +315,24 @@ pub struct ThreadLaunchArgs {
     /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
+    /// Outside clients only: show the thread under this thread of this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_thread_id: Option<ThreadId>,
+    /// Outside clients only: the external job the thread joins, one this client made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<goat2_contracts::ExternalJobId>,
+    /// Outside clients only: the client's own key for the job; the first launch with it makes the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_key: Option<String>,
+    /// Outside clients only: the client's session, whose launches share a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    /// Outside clients only: the title of a job this launch makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_title: Option<String>,
+    /// Outside clients only: the client's name for its agent. Display only; no check reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
@@ -313,7 +340,12 @@ pub struct ThreadLaunchArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskCreateArgs {
     /// Optional per-spawn ceiling, intersected with the parent's ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A key left out is false ([super::mcp_call_args]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::mcp_call_args::read_capability_ceiling"
+    )]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub task: String,
     #[serde(default)]
@@ -947,8 +979,60 @@ pub struct ProactiveMuteTarget {
     pub id: String,
 }
 
-/// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. No field
-/// adds, turns on or unmutes a Slack or Discord channel: only a person does that, in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveChannelSource {
+    Slack,
+    Discord,
+}
+
+/// A channel to watch, or to stop watching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveChannelTarget {
+    pub source: ProactiveChannelSource,
+    pub id: String,
+    /// Left out, the host finds the connection that sees the channel.
+    #[serde(default)]
+    pub connection_id: Option<String>,
+}
+
+/// Something to look out for: words in the watched channels, or news at a web address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchAdd {
+    #[serde(default)]
+    pub words: Option<Vec<String>>,
+    /// The https address of a page or feed, as the person wrote it.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Only these watched channels (`slack:<id>`, `discord:<id>`).
+    #[serde(default)]
+    pub channels: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveWatchChange {
+    pub id: String,
+    #[serde(default)]
+    pub muted: Option<bool>,
+    /// `null` removes the end.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub expires_at: Option<Option<String>>,
+}
+
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. Watching a
+/// channel only reads it: no field lets the bot post.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BotProactiveUpdateArgs {
@@ -982,6 +1066,26 @@ pub struct BotProactiveUpdateArgs {
     pub mute: Option<ProactiveMuteTarget>,
     #[serde(default)]
     pub unmute: Option<ProactiveMuteTarget>,
+    #[serde(default)]
+    pub add_channels: Option<Vec<ProactiveChannelTarget>>,
+    #[serde(default)]
+    pub remove_channels: Option<Vec<ProactiveChannelTarget>>,
+    /// Whether the listed Slack channels are read.
+    #[serde(default)]
+    pub slack: Option<bool>,
+    /// Whether the listed Discord channels are read.
+    #[serde(default)]
+    pub discord: Option<bool>,
+    /// The bot chose this itself; the person did not ask for these channels.
+    #[serde(default)]
+    pub own_choice: Option<bool>,
+    #[serde(default)]
+    pub add_watches: Option<Vec<ProactiveWatchAdd>>,
+    #[serde(default)]
+    pub update_watches: Option<Vec<ProactiveWatchChange>>,
+    /// Ids of the rules to remove.
+    #[serde(default)]
+    pub remove_watches: Option<Vec<String>>,
 }
 
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
@@ -1182,6 +1286,9 @@ pub struct HostStatusArgs {
     pub local: Option<bool>,
     #[serde(default)]
     pub placement: Option<HostStatusPlacementArgs>,
+    /// Load, free memory and disk, and thread counts only.
+    #[serde(default)]
+    pub compact: Option<bool>,
 }
 
 /// `thread.send_attachments` (v1 tools.ts:73-93). An absent `threadId` targets the caller's own
@@ -1251,6 +1358,25 @@ pub struct ProviderUpdateArgs {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    /// The account's name. Empty clears it.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
+    #[serde(default)]
+    pub account_order: Option<Vec<String>>,
+    pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// provider.use (goat_provider_use) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUseArgs {
+    pub driver: String,
+    pub instance_id: String,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,
@@ -1450,4 +1576,52 @@ pub struct MachinePlacementArgs {
     pub min_disk_bytes: Option<u64>,
     #[serde(default)]
     pub prefer_direct: Option<bool>,
+}
+
+/// `job.create`: a group for an outside client's launches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobCreateArgs {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The client's name for its agent. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `job.list`: the calling client's own jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobListArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<goat2_contracts::ExternalJobListState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `job.read`: one of the calling client's jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobReadArgs {
+    pub job_id: goat2_contracts::ExternalJobId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_cursor: Option<String>,
+}
+
+/// `job.stop_running`: interrupt what runs in one of the calling client's jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobStopRunningArgs {
+    pub job_id: goat2_contracts::ExternalJobId,
+    pub client_request_id: String,
 }

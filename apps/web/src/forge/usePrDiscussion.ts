@@ -1,11 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { webT } from "../i18n/index.ts";
 import { newId } from "../host/client.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { keptStoreOf } from "../ui-state/keptText.ts";
 import { raise } from "../lib/raise.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActionWireInput, PullRequestCommentUpdateWireInput, PullRequestReactionWireInput, PullRequestReviewerRequestWireInput, PullRequestSubmitReviewWireInput, PullRequestThreadReplyWireInput, PullRequestThreadResolutionWireInput } from "@goat2/contracts-rs";
 import { discussionStore, withoutSubmittedDraft } from "./prDiscussionStore.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 type DiscussionStore = ReturnType<typeof discussionStore>;
 type DiscussionState = ReturnType<DiscussionStore["get"]>;
@@ -59,7 +62,8 @@ async function commentOnPullRequest(
 }
 
 export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey: string) {
-  const store = discussionStore(port);
+  const client = useOptionalHostClient();
+  const store = discussionStore(port, client ? keptStoreOf(client) : undefined);
   const snapshot = useSyncExternalStore(store.subscribe, () => store.get(scopeKey), () => store.get(scopeKey));
   const update = (change: (current: typeof snapshot) => typeof snapshot) => store.update(scopeKey, change);
   const fail = (method: string, error: unknown) => {
@@ -67,7 +71,7 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
     if (detail.code === "unknown_outcome" || detail.reason === "unknown_outcome") {
       update((current) => ({ ...current, uncertain: true, message: webT("pullRequestPanel.actionUncertain") }));
     } else {
-      const message = error instanceof Error ? error.message : webT("pullRequestPanel.actionFailed");
+      const message = error instanceof Error ? localizeForgeError(error.message) : webT("pullRequestPanel.actionFailed");
       update((current) => ({ ...current, unavailable: detail.reason === "owner_unavailable" ? [...current.unavailable, method] : current.unavailable, message: detail.reason && detail.reason !== "owner_unavailable" ? `${message} (${detail.reason})` : message }));
     }
   };

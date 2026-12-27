@@ -5,14 +5,13 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -43,6 +42,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -67,8 +67,11 @@ import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.features.voice.GlobalVoiceInputControl
 import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
+import si.goat.mobile.designsystem.components.isKeyboardOverWindow
 import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
+import si.goat.mobile.features.bots.tab.botsSearchToggle
 import si.goat.mobile.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxHistoryHeader
@@ -78,7 +81,9 @@ import si.goat.mobile.features.inbox.LocalInboxBiometricAuthorizer
 import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsTabFilter
 import si.goat.mobile.features.threads.list.ThreadsTabHeaderTitle
@@ -200,6 +205,15 @@ private fun WorkspaceContent(
         merge(coreClient.workspace.map { it.hosts }.distinctUntilChanged(), coreClient.newTaskCatalog).collect { navigator.followMachineIds() }
     }
 
+    // A link can open its thread before the bots of that computer are known.
+    navigator.linkedThread?.let { ref ->
+        LaunchedEffect(navigator, coreClient, ref) {
+            listOfNotNull(coreClient.workspace, (coreClient as? ThreadsListClient)?.threadsListMetadata).merge()
+                .first { navigation.botChatOf(ref) != null }
+            navigator.followBotChat()
+        }
+    }
+
     val librarySearch = remember(coreClient) { LibrarySearchState() }
     val threadsTabFilter by holder.threadsTabFilterState.filterFlow.collectAsStateWithLifecycle()
     val hooks = rememberLazyWorkspaceComposerHooks(
@@ -214,10 +228,10 @@ private fun WorkspaceContent(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val openThread: (String) -> Unit = remember(navigator, coreClient, mainHandler) {
         { threadId: String ->
-            if (threadId.isNotBlank()) {
-                val route = GoatRoute.Thread(
-                    GoatThreadTarget.Existing(threadRefFor(threadId, coreClient.workspace.value)),
-                )
+            // An id that several computers have opens nothing: it would be a guess.
+            val ref = threadId.takeIf { it.isNotBlank() }?.let { placeThread(it, coreClient.workspace.value) }
+            if (ref != null) {
+                val route = GoatRoute.Thread(GoatThreadTarget.Existing(ref))
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     navigator.selectDetail(route)
                 } else {
@@ -429,6 +443,8 @@ private fun WorkspaceScopedTabHeader(
                     onCancelSearch = threadsVm::cancelSearch,
                 )
             }
+        } else if (tab == WorkspaceTab.BOTS && tabs.bots.searchOpen) {
+            { BotsInlineSearchRow(tabs.bots) }
         } else {
             null
         },
@@ -483,7 +499,14 @@ private fun BotsScopedHeaderTrailing(
         coreClient.workspace.map { it.hosts.isNotEmpty() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
     if (hasHosts || tabs.bots.canPair()) {
-        BotsTabHeaderTrailing {
+        val apps by tabs.bots.connectApps.state.collectAsStateWithLifecycle()
+        val bots = tabs.bots
+        BotsTabHeaderTrailing(
+            searchOpen = bots.searchOpen,
+            onSearch = botsSearchToggle(coreClient, bots),
+            showReauthDot = apps.view.showReauthDot,
+            onConnectApps = if (hasHosts) ({ bots.connectAppsOpen = true }) else null,
+        ) {
             val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
             tabs.bots.openNewBot(coreClient.workspace.value, roster)
         }
@@ -569,7 +592,6 @@ private fun WorkspaceTabBody(
 }
 
 /** The phone layout (RN WorkspaceRootScreen.android.tsx:126-175): header, retained tab panes and the dock. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkspacePhoneHome(
     navigator: GoatNavigator,
@@ -625,7 +647,7 @@ private fun WorkspacePhoneHome(
         }
     }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
-    val imeVisible = WindowInsets.isImeVisible
+    val keyboardUp = isKeyboardOverWindow()
     // Lane A4's floating dock layout lists scroll under; it removes the dock while the keyboard is up
     // (WorkspaceMuseDock.tsx:143) and reports what the dock covers.
     GoatFloatingDockLayout(
@@ -640,14 +662,12 @@ private fun WorkspacePhoneHome(
             )
         },
     ) { dockPadding ->
-        val covers = if (imeVisible) 0.dp else dockPadding.calculateBottomPadding()
+        val covers = if (keyboardUp) 0.dp else dockPadding.calculateBottomPadding()
         SideEffect { onDockCovers(covers) }
         // Each tab draws its header inside its retained pane, as RN's tab screens do (BotsTabScreen.tsx:757,
         // ThreadsTabHeader.tsx:40): a header's own Back handler (Threads search, ThreadsTabHeader.tsx:68-78) then
         // goes through that tab's dispatcher, ahead of the return to Bots, and its state is kept per tab.
-        CompositionLocalProvider(
-            LocalWorkspaceDockClearance provides workspaceDockClearance(dockPadding.calculateBottomPadding(), imeVisible),
-        ) {
+        WorkspaceDockedContent(dockPadding = dockPadding, keyboardUp = keyboardUp) {
             WorkspaceTabPanes(selected = selectedTab, visited = visited, backRouter = router) { tab ->
                 Column(Modifier.fillMaxSize()) {
                     header(tab)
@@ -655,6 +675,20 @@ private fun WorkspacePhoneHome(
                 }
             }
         }
+    }
+}
+
+/**
+ * The tab panes inside [GoatFloatingDockLayout]: [dockPadding] is what it reported, the dock's height or, while the
+ * keyboard is up, the keyboard. The layout marks that keyboard consumed, so an imePadding() inside a tab adds nothing:
+ * the panes take it here and end at the keyboard's top ([workspaceBottomSpace]). Lists read
+ * [LocalWorkspaceDockClearance] for the room they leave at their end.
+ */
+@Composable
+internal fun WorkspaceDockedContent(dockPadding: PaddingValues, keyboardUp: Boolean, content: @Composable () -> Unit) {
+    val space = workspaceBottomSpace(dockPadding.calculateBottomPadding(), keyboardUp)
+    CompositionLocalProvider(LocalWorkspaceDockClearance provides space.listClearance) {
+        Box(Modifier.fillMaxSize().padding(bottom = space.keyboardInset)) { content() }
     }
 }
 
@@ -717,6 +751,7 @@ internal fun TabContentHost(
                 { openSettingsPage(navigator, GoatRouteName.SettingsEnvironments) }
             } else null,
             bottomClearance = LocalWorkspaceDockClearance.current,
+            onOpenSettings = { route -> openSettingsPage(navigator, SettingsSuiteRoutes.nameOf(route)) },
         )
 
         WorkspaceTab.THREADS -> ThreadsScreen(

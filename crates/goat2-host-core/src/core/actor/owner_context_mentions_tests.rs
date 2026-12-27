@@ -25,12 +25,12 @@ const REFUSED: &str = "This thread cannot receive personal context.";
 
 fn mention() -> Vec<ComposerContextRecord> {
     vec![
-        ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_2c33188d9bc5409fb3b3773178b7e838".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        },
+        ComposerContextRecord::thread(
+            "thread_1",
+            "thr_2c33188d9bc5409fb3b3773178b7e838",
+            Some("JOAT2GOAT"),
+            None,
+        ),
         ComposerContextRecord::Tab {
             mention_id: "tab_1".into(),
             tab_id: "tab-owner".into(),
@@ -137,6 +137,7 @@ fn bind_origin(host: &Host, id: &ThreadId, personal_origin: Option<bool>) {
                 created_at: "2026-12-11T00:00:00Z".into(),
                 completion_seq: None,
                 personal_origin,
+                inside_origin: false,
             },
         );
 }
@@ -179,6 +180,7 @@ async fn person_send(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
 }
@@ -212,6 +214,7 @@ fn input(from: InputSource, created_by: Option<goat2_contracts::Actor>) -> NewIn
         mode: Some(InputMode::Followup),
         client_request_id: "non-person".into(),
         model_override: None,
+        quoted_message: None,
     }
 }
 

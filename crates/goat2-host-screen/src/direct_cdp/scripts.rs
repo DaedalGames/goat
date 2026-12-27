@@ -9,7 +9,9 @@ pub(crate) const SELECT_OPTION_BY_ID_FN: &str = include_str!("js/select_option_b
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str = include_str!("js/select_text_by_id.js");
 pub(crate) const SET_VALUE_BY_ID_FN: &str = include_str!("js/set_value_by_id.js");
 pub(crate) const COLLECT_REDACTION_FN: &str = include_str!("js/collect_redaction.js");
+pub(crate) const MATCH_VALUE_BY_ID_FN: &str = include_str!("js/match_value_by_id.js");
 pub(crate) const PAGE_WAIT_FN: &str = include_str!("js/page_wait.js");
+pub(crate) const DOM_SETTLE_FN: &str = include_str!("js/dom_settle.js");
 pub(crate) const PAGE_WITNESS_FN: &str = include_str!("js/page_witness.js");
 pub(crate) const WITNESS_QUIET_MS: u64 = 200;
 pub(crate) const MAX_PAGE_WAIT_MS: u64 = 120_000;
@@ -77,6 +79,7 @@ pub(crate) fn parse_page_wait_result(v: &Value) -> Option<PageWaitResult> {
                 "still_attached",
                 "state_mismatch",
                 "text_not_found",
+                "text_offscreen",
             ]
             .contains(s)
         })
@@ -322,7 +325,12 @@ pub(crate) struct RedactionOpaque {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RedactionCollection {
+    /// The origin of the document these boxes are from, read together with them.
+    #[serde(default)]
+    pub origin: String,
     pub dpr: f64,
+    #[serde(default)]
+    pub page_scale: Option<f64>,
     pub viewport_width: f64,
     pub viewport_height: f64,
     pub scroll_x: f64,
@@ -406,7 +414,9 @@ pub(crate) fn same_layout(a: &RedactionCollection, b: &RedactionCollection) -> b
     let rects = |a: &[RedactionRect], b: &[RedactionRect]| {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| rect(a, b))
     };
-    a.dpr == b.dpr
+    a.origin == b.origin
+        && a.dpr == b.dpr
+        && a.page_scale == b.page_scale
         && a.viewport_width == b.viewport_width
         && a.viewport_height == b.viewport_height
         && a.scroll_x == b.scroll_x

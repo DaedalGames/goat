@@ -56,13 +56,14 @@ export function ControlSettingsHub({
   const computerEnabled = liveSettings?.computerUseEnabled ?? false;
   const browserEnabled = liveSettings?.enableAgentBrowserAccess ?? true;
   const hostOffline = settingsStatus === "unavailable";
+  // Not answered yet is neither on nor off.
+  const settingsLoading = settingsStatus === "loading";
 
   return (
     <div
       data-settings-control-hub=""
       data-control-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -103,14 +104,16 @@ export function ControlSettingsHub({
           </div>
           <div
             data-control-hub-status-pills=""
-            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}
+            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12 }}
           >
             <StatusPill
               dot
-              tone={hostOffline ? "muted" : computerEnabled ? "ready" : "muted"}
+              tone={hostOffline || settingsLoading ? "muted" : computerEnabled ? "ready" : "muted"}
               label={webT(
                 hostOffline
                   ? "settings.control.pill.offline"
+                  : settingsLoading
+                    ? "settings.computerUse.status.loading"
                   : computerEnabled
                     ? "settings.control.pill.computerOn"
                     : "settings.control.pill.computerOff",
@@ -118,10 +121,12 @@ export function ControlSettingsHub({
             />
             <StatusPill
               dot
-              tone={hostOffline ? "muted" : browserEnabled ? "ready" : "muted"}
+              tone={hostOffline || settingsLoading ? "muted" : browserEnabled ? "ready" : "muted"}
               label={webT(
                 hostOffline
                   ? "settings.control.pill.offline"
+                  : settingsLoading
+                    ? "settings.computerUse.status.loading"
                   : browserEnabled
                     ? "settings.control.pill.browserOn"
                     : "settings.control.pill.browserOff",

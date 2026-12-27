@@ -17,9 +17,16 @@ use std::{
 
 /// The bridge subcommand that runs the proxy.
 pub const LAZY_STDIO_SUBCOMMAND: &str = "lazy-stdio";
-/// Folder under the host data dir that holds schema cache records and their digest key.
+/// Folder under the host data dir that holds schema cache records.
 pub const LAZY_CACHE_DIR: &str = "cache/mcp-lazy";
-const KEY_FILE: &str = "key";
+/// Folders of single starts below the data dir. A server behind the Vault fence gets one with a new name in each session.
+pub const PRIVATE_STARTS_DIR: &str = "cache/private-starts";
+/// Folder under the host data dir that holds the digest key of the records. The Vault fence hides it
+/// (goat2-sandbox `FENCE_SECRET_NAMES`).
+const KEY_DIR: &str = "keys";
+const KEY_FILE: &str = "mcp-lazy.key";
+/// Where the key was before, beside the records.
+const OLD_KEY_FILE: &str = "key";
 const KEY_LEN: usize = 32;
 
 /// Where and how opted-in stdio servers are wrapped for one session.
@@ -28,6 +35,8 @@ pub struct LazyStdioLaunch {
     /// Absolute path of `goat2-acp-mcp-bridge`.
     pub bridge: PathBuf,
     pub cache_dir: PathBuf,
+    /// [PRIVATE_STARTS_DIR] of this host.
+    pub private_starts: PathBuf,
     /// Secret key for cache record names, from [load_or_create_cache_key].
     pub cache_key: [u8; KEY_LEN],
     pub idle: Duration,
@@ -35,6 +44,12 @@ pub struct LazyStdioLaunch {
     pub driver_kind: String,
     /// The session's working folder (the provider starts servers there).
     pub cwd: String,
+}
+
+/// Whether the engine keeps the tools of MCP servers out of the prompt itself and searches them. A short list would only
+/// add a step there.
+pub fn defers_mcp_tools(driver_kind: &str) -> bool {
+    matches!(driver_kind, "claudeAgent" | "grok" | "mhc")
 }
 
 /// Rewrites every opted-in stdio server in `servers` to the lazy-stdio proxy; returns how many were wrapped.
@@ -72,9 +87,12 @@ pub fn wrap_lazy_stdio(
             server.name.clone(),
             "--events-spool".to_owned(),
             spool_file.to_owned(),
-            "--".to_owned(),
-            std::mem::replace(command, bridge.to_owned()),
         ];
+        if !defers_mcp_tools(&launch.driver_kind) {
+            new_args.push("--short-lists".to_owned());
+        }
+        new_args.push("--".to_owned());
+        new_args.push(std::mem::replace(command, bridge.to_owned()));
         new_args.append(args);
         *args = new_args;
         wrapped += 1;
@@ -104,7 +122,12 @@ fn cache_digest<'a>(
     field(command.as_bytes());
     field(&(args.len() as u64).to_le_bytes());
     for arg in args {
-        field(arg.as_bytes());
+        // The name of this folder is new each time and says nothing about the server.
+        if Path::new(arg).starts_with(&launch.private_starts) {
+            field(b"private start");
+        } else {
+            field(arg.as_bytes());
+        }
     }
     for (key, value) in env {
         field(key.as_bytes());
@@ -117,8 +140,21 @@ fn cache_digest<'a>(
         .collect()
 }
 
-/// Reads the cache digest key in `dir`, creating the folder (0700) and a random key (0600) when missing.
-pub fn load_or_create_cache_key(dir: &Path) -> io::Result<[u8; KEY_LEN]> {
+/// Reads the cache digest key of the host with this data dir, creating a random one (0600) when missing. Also makes
+/// the folder of the records. A key that lies beside them is removed and not taken over, because every program that
+/// reads the records could read it too. The records go first: with their names and the key, someone could test guesses for
+/// the secrets of a server. They are made again.
+pub fn load_or_create_cache_key(data_dir: &Path) -> io::Result<[u8; KEY_LEN]> {
+    let records = data_dir.join(LAZY_CACHE_DIR);
+    create_private_dir(&records)?;
+    let old_key = records.join(OLD_KEY_FILE);
+    if old_key.symlink_metadata().is_ok() {
+        remove_records(&records);
+        if let Err(err) = std::fs::remove_file(&old_key) {
+            tracing::warn!(error = %err.kind(), "the old MCP lazy cache key could not be removed");
+        }
+    }
+    let dir = &data_dir.join(KEY_DIR);
     create_private_dir(dir)?;
     let path = dir.join(KEY_FILE);
     if let Some(key) = read_key(&path)? {
@@ -153,6 +189,16 @@ pub fn load_or_create_cache_key(dir: &Path) -> io::Result<[u8; KEY_LEN]> {
             read_key(&path)?.ok_or_else(|| io::Error::other("MCP lazy cache key is unreadable"))
         }
         Err(err) => Err(err),
+    }
+}
+
+/// As far as possible. What is left must not keep the old key in place.
+fn remove_records(dir: &Path) {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for path in entries.map(|entry| entry.path()) {
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 
@@ -204,6 +250,7 @@ mod tests {
         LazyStdioLaunch {
             bridge: PathBuf::from("/opt/goat/bin/goat2-acp-mcp-bridge"),
             cache_dir: dir.to_path_buf(),
+            private_starts: PathBuf::from("/data").join(PRIVATE_STARTS_DIR),
             cache_key: [7; KEY_LEN],
             idle: Duration::from_secs(120),
             driver_kind: "codex".to_owned(),
@@ -246,7 +293,10 @@ mod tests {
         assert_eq!(&args[5..7], ["--server-name", "lazy"]);
         assert_eq!(args[7], "--events-spool");
         assert!(args[8].ends_with("mcp-events.jsonl"));
-        assert_eq!(&args[9..], ["--", "node", "server.js", "--flag"]);
+        assert_eq!(
+            &args[9..],
+            ["--short-lists", "--", "node", "server.js", "--flag"]
+        );
         assert_eq!(env["API_TOKEN"], "token-value-1234");
         assert!(
             !args.iter().any(|a| a.contains("token-value")),
@@ -257,6 +307,56 @@ mod tests {
             servers[2].transport,
             ExternalMcpTransport::Http { .. }
         ));
+    }
+
+    #[test]
+    fn engines_that_search_tools_themselves_get_full_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        for (driver, short) in [
+            ("codex", true),
+            ("cursor", true),
+            ("claudeAgent", false),
+            ("grok", false),
+            ("mhc", false),
+        ] {
+            let mut servers = vec![ResolvedExternalMcpServer {
+                name: "lazy".to_owned(),
+                provider_name: "lazy_goat".to_owned(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "node".to_owned(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+            }];
+            let launch = LazyStdioLaunch {
+                driver_kind: driver.to_owned(),
+                ..launch(dir.path())
+            };
+            assert_eq!(
+                wrap_lazy_stdio(&mut servers, &["lazy".to_owned()], &launch),
+                1
+            );
+            let (_, args, _) = args_of(&servers[0]);
+            assert_eq!(args.iter().any(|a| a == "--short-lists"), short, "{driver}");
+        }
+    }
+
+    /// Without this no session behind the Vault fence would find what the last one learned.
+    #[test]
+    fn the_folder_of_a_single_start_does_not_change_the_cache_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = |policy: &str| {
+            let mut server = stdio("lazy", "secret-one-1234");
+            if let ExternalMcpTransport::Stdio { args, .. } = &mut server.transport {
+                args.insert(0, policy.to_owned());
+            }
+            let mut servers = vec![server];
+            wrap_lazy_stdio(&mut servers, &["lazy".to_owned()], &launch(dir.path()));
+            args_of(&servers[0]).1[4].clone()
+        };
+        let first = name("/data/cache/private-starts/1/policy.json");
+        assert_eq!(first, name("/data/cache/private-starts/2/policy.json"));
+        assert_ne!(first, name("/data/cache/other/1/policy.json"));
     }
 
     #[test]
@@ -301,19 +401,34 @@ mod tests {
     #[test]
     fn cache_key_is_created_once_with_private_permissions() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("cache").join("mcp-lazy");
-        let first = load_or_create_cache_key(&cache).unwrap();
-        assert_eq!(first, load_or_create_cache_key(&cache).unwrap());
+        let cache = dir.path().join(LAZY_CACHE_DIR);
+        let keys = dir.path().join("keys");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("key"), [9; KEY_LEN]).unwrap();
+        std::fs::write(cache.join("0a1b.json"), "{}").unwrap();
+        std::fs::create_dir(cache.join("folder.json")).unwrap();
+        let first = load_or_create_cache_key(dir.path()).unwrap();
+        assert_ne!(
+            first, [9; KEY_LEN],
+            "a key that agents could read is not used"
+        );
+        let left: Vec<_> = (std::fs::read_dir(&cache).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["folder.json"]);
+        std::fs::write(cache.join("2c3d.json"), "{}").unwrap();
+        assert_eq!(first, load_or_create_cache_key(dir.path()).unwrap());
+        assert!(cache.join("2c3d.json").exists(), "a record of the new key");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&cache.join(KEY_FILE)), 0o600);
-            assert_eq!(mode(&cache), 0o700);
+            assert_eq!(mode(&keys.join("mcp-lazy.key")), 0o600);
+            assert_eq!(mode(&keys), 0o700);
         }
-        std::fs::write(cache.join(KEY_FILE), b"short").unwrap();
+        std::fs::write(keys.join("mcp-lazy.key"), b"short").unwrap();
         assert!(
-            load_or_create_cache_key(&cache).is_err(),
+            load_or_create_cache_key(dir.path()).is_err(),
             "a damaged key is an error"
         );
     }

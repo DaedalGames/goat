@@ -451,8 +451,8 @@ export const OTHER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec>
     path: "/settings/permissions",
     pageLabelKey: "settings.section.permissions",
     scope: "page",
-    macOnly: true,
-    keywords: ["macos", "tcc", "accessibility", "screen recording", "microphone", "privacy", "system settings"],
+    permissionsOnly: true,
+    keywords: ["macos", "windows", "linux", "tcc", "accessibility", "screen recording", "microphone", "privacy", "system settings", "권한", "손쉬운 사용", "화면 기록"],
   },
   {
     id: "page-notifications",
@@ -471,6 +471,7 @@ export const OTHER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec>
     sectionKey: "settings.group.general",
     path: "/settings/voice",
     pageLabelKey: "settings.section.voice",
+    targetId: "voice",
     scope: "page",
     keywords: ["voice", "speech", "dictation", "microphone", "mic", "transcribe", "whisper", "push to talk", "audio"],
   },
@@ -536,7 +537,7 @@ export const OTHER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec>
     path: "/settings/routines",
     pageLabelKey: "nav.routines",
     scope: "page",
-    keywords: ["routines", "automation", "scheduled tasks", "schedule", "cron", "interval", "fixed time", "webhook", "defaults"],
+    keywords: ["routines", "automation", "scheduled tasks", "schedule", "cron", "interval", "fixed time", "webhook", "defaults", "루틴", "자동화", "예약", "웹훅"],
   },
   {
     id: "page-secrets",

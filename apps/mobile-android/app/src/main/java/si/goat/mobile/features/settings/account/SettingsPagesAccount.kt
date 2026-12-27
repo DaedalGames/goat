@@ -20,6 +20,7 @@ import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.SettingsPullRequestRouting
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
 import si.goat.mobile.features.settings.pages.choice
 import si.goat.mobile.features.settings.pages.info
 import si.goat.mobile.features.settings.pages.page
@@ -120,6 +121,7 @@ internal fun deletion(snapshot: SettingsSuiteSnapshot): SettingsPage {
     // RN SettingsAccountDeleteRouteScreen.tsx:222-276: warning, deleted, kept and active-run blocks.
     // Info labels are the bullet lines; the delete form draws them as a list.
     val blocks = buildList {
+        if (SettingsAccountDeletion.needsWebsite(snapshot.environments)) add(deletionOnWebsite())
         add(
             section(
                 title = "Before you delete",
@@ -176,6 +178,17 @@ internal fun deletion(snapshot: SettingsSuiteSnapshot): SettingsPage {
     return SettingsPage(SettingsRoute.ACCOUNT_DELETE, SettingsAccountDeletion.title(pending), blocks)
 }
 
+/** The whole deletion on trygoat.ai, which needs no computer. */
+internal fun deletionOnWebsite() = section(
+    SettingsControl.Action(
+        id = SettingsControlIds.ACCOUNT_DELETE_WEBSITE,
+        label = "Delete account",
+        subtitle = "Permanently delete your GOAT Cloud account, relay access, and bindings.",
+        destructive = true,
+        effect = SettingsActionEffect.External("url:" + LegalDocumentUrl.ACCOUNT_DELETION_URL),
+    ),
+)
+
 internal fun account(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): SettingsPage =
     accountModel(snapshot, ui, busyAction = null)
 
@@ -199,7 +212,7 @@ internal fun accountModel(
                 ),
             ),
             emptyTitle = "No paired machine connected",
-            emptyDetail = "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.",
+            emptyDetail = "Pair a GOAT 2 computer first to view your account or manage mesh binding. You can delete your account without one.",
         )
     }
     val account = snapshot.account
@@ -369,6 +382,7 @@ internal fun accountModel(
 }
 
 internal fun webSessionControls(snapshot: SettingsSuiteSnapshot): Array<SettingsControl> {
+    snapshot.webSessionsError?.let { return arrayOf(info("account.webSessions.error", it, "")) }
     if (snapshot.webSessions.isEmpty()) {
         return arrayOf(info("account.webSessions.empty", "No active temporary web sessions.", ""))
     }
@@ -435,9 +449,9 @@ internal fun machines(snapshot: SettingsSuiteSnapshot): SettingsPage {
         if (snapshot.machines.size > 1 || hub == null) {
             add(
                 section(
-                    info("machines.hub", "Hub", hub?.label ?: "No Hub selected"),
+                    info("machines.hub", "Main computer", hub?.label ?: "No main computer selected"),
                     info("machines.fleet", "Fleet", "Fleet $online/${snapshot.machines.size} online"),
-                    title = "Hub",
+                    title = "Main computer",
                     footer = "Always-on primary machine that coordinates your fleet, mobile sync, and bots.",
                 ),
             )
@@ -481,7 +495,7 @@ internal fun machines(snapshot: SettingsSuiteSnapshot): SettingsPage {
 }
 
 internal fun machineRowSubtitle(machine: SettingsMachine, showHubBadge: Boolean): String = buildList {
-    if (showHubBadge) add("Hub")
+    if (showHubBadge) add("Main computer")
     machine.displayUrl?.takeIf { it.isNotBlank() }?.let(::add)
     add(if (machine.online) "Connected" else "Offline")
 }.joinToString(" \u00b7 ")
@@ -502,9 +516,9 @@ internal fun hubDevices(snapshot: SettingsSuiteSnapshot): SettingsPage {
         emptyTitle = if (rows.isEmpty()) "No devices added yet." else null,
         emptyDetail = if (rows.isEmpty()) {
             if (hasConnectedHub) {
-                "Add devices from the hub's Settings on desktop or web."
+                "Add devices from the computer's Settings on desktop or web."
             } else {
-                "Select a connected hub in Settings to see its devices."
+                "Select a connected computer in Settings to see its devices."
             }
         } else {
             null

@@ -8,6 +8,7 @@ pub mod commands;
 pub mod envelope;
 mod mailbox_args;
 mod mcp_args;
+mod mcp_call_args;
 mod mcp_model_target;
 mod remote_mcp_args;
 mod reply_inbox;
@@ -30,9 +31,12 @@ pub use envelope::{
 };
 pub use mailbox_args::*;
 pub use mcp_args::*;
+pub use mcp_call_args::{
+    THREAD_STATUS_BATCH_MAX, ThreadStatusCall, ThreadStatusCallArgs, ThreadStatusItem,
+};
 pub use mcp_model_target::{
-    LAUNCH_MODEL_EXAMPLE, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget,
-    ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
+    LAUNCH_MODEL_EXAMPLE, LaunchModelSelection, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE,
+    TaskCreateTarget, ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
 };
 pub use remote_mcp_args::RemoteMcpHttpError;
 pub use reply_inbox::{
@@ -100,6 +104,12 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
     #[serde(default)]
     pub host: Option<String>,
+    /// This machine and every machine bound to it. Not together with host.
+    #[serde(default)]
+    pub all_hosts: Option<bool>,
+    /// Ids, models and effort options only, grouped over the machines that have them.
+    #[serde(default)]
+    pub compact: Option<bool>,
 }
 
 /// Provider diagnosis arguments (v1 providerDiagnosis.ts:105-132), with optional Pen 2 `host`.
@@ -323,6 +333,8 @@ pub struct HostStatusValue {
     pub pool_main: Option<goat2_contracts::PoolMainBot>,
     /// The Pool's brain as this machine's replica shows it (host_status.poolBrain).
     pub pool_brain: Option<goat2_contracts::PoolBrainStatus>,
+    /// host_status.vaultFence.
+    pub vault_fence: Option<goat2_contracts::VaultFenceHostStatus>,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell
@@ -343,6 +355,8 @@ pub enum CardUpdate {
     /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one
     /// that does not gets the state with the card itself.
     Refreshed(Arc<ThreadCard>),
+    /// Several [CardUpdate::Refreshed] cards at once (`mark_read_many`), one per thread.
+    RefreshedMany(Arc<[Arc<ThreadCard>]>),
     BotRemoved {
         bot_id: goat2_contracts::BotId,
     },
@@ -355,6 +369,26 @@ pub enum CardUpdate {
     ProactiveChanged {
         status: Arc<goat2_contracts::ProactiveStatusSnapshot>,
     },
+}
+
+impl CardUpdate {
+    /// The update for cards served again; None without a card.
+    pub fn refreshed(mut cards: Vec<Arc<ThreadCard>>) -> Option<Self> {
+        match cards.len() {
+            0 => None,
+            1 => cards.pop().map(Self::Refreshed),
+            _ => Some(Self::RefreshedMany(cards.into())),
+        }
+    }
+
+    /// The cards this update carries: the changed one, or every refreshed one. Empty for the rest.
+    pub fn cards(&self) -> &[Arc<ThreadCard>] {
+        match self {
+            Self::Changed(card) | Self::Refreshed(card) => std::slice::from_ref(card),
+            Self::RefreshedMany(cards) => cards,
+            _ => &[],
+        }
+    }
 }
 
 /// A live thread change, broadcast to every `subscribe_thread` of that thread.
@@ -414,7 +448,11 @@ pub struct AttentionPage {
 /// `appearance.theme_read` arguments.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppearanceThemeReadArgs {}
+pub struct AppearanceThemeReadArgs {
+    /// Reads only the environment theme's CSS, from this byte on (`cssPage.nextOffset`).
+    #[serde(default)]
+    pub css_offset: Option<u32>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

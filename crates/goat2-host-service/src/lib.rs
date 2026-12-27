@@ -17,14 +17,18 @@ pub use goat2_host_kit::archive_teardown::{
 pub use goat2_host_kit::cancel::CancellationToken;
 pub mod config;
 pub mod decommission;
+pub(crate) mod desktop_link;
 pub mod group_feed;
 pub mod host_process;
+pub mod host_restart;
+pub mod keepalive;
 pub(crate) mod lock_retry;
 pub mod offload;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod offload_fleet;
 mod process_identity;
 pub mod service;
 pub mod ssh;
+pub mod uninstall;
 pub mod update;
 pub(crate) mod windows_system;
 

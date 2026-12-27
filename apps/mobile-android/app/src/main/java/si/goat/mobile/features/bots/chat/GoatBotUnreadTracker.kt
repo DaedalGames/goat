@@ -29,7 +29,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.transport.FleetKeyValueStore
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -105,7 +107,10 @@ private typealias numberAlias = Int
 /** Timestamp when a bot-authored entry spoke to the user (`goatBotUnread.ts:4-8`). */
 internal fun goatBotEntrySpokeAtMillis(entry: GoatBotEntry): Long? = when (entry) {
     is GoatBotEntry.Bot -> entry.createdAtMillis.takeIf { it > 0L }
-    is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
+    is GoatBotEntry.WorkResult -> entry.results.lastOrNull()?.atMillis?.takeIf { it > 0L }
+    is GoatBotEntry.Event -> entry.createdAtMillis.takeIf { it > 0L && entry.isNotice }
+    // An artifact card belongs to its reply, which counts already.
+    is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
     else -> null
 }
 
@@ -132,23 +137,29 @@ fun computeGoatBotUnreadMark(
     }
     if (spans.isEmpty() && keptIds.isEmpty()) return null
     val ids = ArrayList<String>()
+    var firstRow: String? = null
     for (entry in entries.sortedBy { it.createdAtMillis }) {
-        if (entry.id !in keptIds) {
-            val spoke = goatBotEntrySpokeAtMillis(entry) ?: continue
-            val inSpan = spans.any { (after, upTo) -> spoke > after && spoke <= upTo }
-            if (!inSpan) continue
+        val spoken = when {
+            // Each result in a row counts, and the mark stands above the row.
+            entry is GoatBotEntry.WorkResult -> entry.results.map { it.id to it.atMillis }
+            else -> listOf(entry.id to (goatBotEntrySpokeAtMillis(entry) ?: if (entry.id in keptIds) 0L else continue))
         }
-        ids.add(entry.id)
+        val unread = spoken.filter { (id, at) -> id in keptIds || spans.any { (after, upTo) -> at > after && at <= upTo } }
+        if (unread.isEmpty()) continue
+        if (firstRow == null) firstRow = entry.id
+        unread.mapTo(ids) { it.first }
     }
-    val firstId = ids.firstOrNull() ?: return null
+    val firstId = firstRow ?: return null
     return GoatBotUnreadMark(firstId = firstId, count = ids.size, ids = ids)
 }
 
 /** Extracts bot-authored entry ids eligible for the new-below counter (`useGoatBotNewBelow.ts:4-6`). */
-fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.mapNotNull { entry ->
+fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.flatMap { entry ->
     when (entry) {
-        is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.id
-        else -> null
+        is GoatBotEntry.Bot, is GoatBotEntry.HtmlRender -> listOf(entry.id)
+        is GoatBotEntry.WorkResult -> entry.results.map { it.id }
+        is GoatBotEntry.Event -> if (entry.isNotice && !isHistoryGapId(entry.id)) listOf(entry.id) else emptyList()
+        else -> emptyList()
     }
 }
 
@@ -223,12 +234,14 @@ internal fun newMessagesPillText(count: Int): String =
 @Composable
 internal fun GoatBotUnreadDividerRow(modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    val heading = copy("New messages")
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 12.dp)
             .testTag("goat-bot-unread-divider")
-            .semantics(mergeDescendants = true) { contentDescription = "New messages" },
+            .semantics(mergeDescendants = true) { contentDescription = heading },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -238,7 +251,7 @@ internal fun GoatBotUnreadDividerRow(modifier: Modifier = Modifier) {
             color = colors.border,
         )
         Text(
-            text = "New",
+            text = copy("New"),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundMuted,
         )
@@ -261,7 +274,8 @@ internal fun GoatBotUnreadAbovePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = newMessagesPillText(count)
+    val copy = threadCopy()
+    val label = copy(newMessagesPillText(count))
     Surface(
         modifier = modifier.testTag("goat-bot-unread-above-pill"),
         shape = CircleShape,
@@ -276,7 +290,7 @@ internal fun GoatBotUnreadAbovePill(
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Button, onClick = onJump)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "$label, scrolls to the first"
+                        contentDescription = copy("$label, scrolls to the first")
                     }
                     .padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -298,7 +312,7 @@ internal fun GoatBotUnreadAbovePill(
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Hide new messages" },
+                    .semantics { contentDescription = copy("Hide new messages") },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -322,7 +336,8 @@ internal fun GoatBotNewBelowPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = newMessagesPillText(count)
+    val copy = threadCopy()
+    val label = copy(newMessagesPillText(count))
     Surface(
         modifier = modifier.testTag("goat-bot-new-below-pill"),
         shape = CircleShape,
@@ -336,7 +351,7 @@ internal fun GoatBotNewBelowPill(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clickable(role = Role.Button, onClick = onJumpToNewest)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "$label, scrolls to the newest"
+                    contentDescription = copy("$label, scrolls to the newest")
                 }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,

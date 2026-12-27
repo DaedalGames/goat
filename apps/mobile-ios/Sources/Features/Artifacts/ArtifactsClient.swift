@@ -30,14 +30,15 @@ public enum ArtifactsClientError: Error, Sendable, Equatable, LocalizedError {
     static func classify(_ error: any Error) -> ArtifactsClientError {
         if let known = error as? ArtifactsClientError { return known }
         let message = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
-        let text = message.lowercased()
+        // The message is for people and follows the app's language. The codes and the Rust classifier read English.
+        let raw = error.englishDescription, text = raw.lowercased()
         if ["pinned_version_limit_exceeded"].contains(where: { text.contains($0) }) { return .pinLimit(message: message) }
         if ["version_conflict"].contains(where: { text.contains($0) }) { return .versionConflict(message: message) }
         if ["not_found", "artifact_not_found", "not-found", "version_not_found"].contains(where: { text.contains($0) }) {
             return .notFound(message: message)
         }
         #if canImport(GoatClientCore)
-        if let kind = classifyWireRPCErrorKind(rawMessage: message) {
+        if let kind = classifyWireRPCErrorKind(rawMessage: raw) {
             if kind == "unauthorized" || kind == "forbidden" { return .denied(message: message) }
             if kind == "offline_or_disconnected" { return .notConnected }
         }
@@ -77,6 +78,9 @@ public protocol GoatArtifactsClientProtocol: Sendable {
     func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite
     func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?) async throws -> ArtifactWrite
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite
+    /// The same writes with a key for the request: the host answers a repeated key again and never writes twice.
+    func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite
+    func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String?, kind: String?) async throws -> ArtifactWrite
     func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent>
     func artifactCacheEpoch(machineID: String) -> UInt64
@@ -99,6 +103,12 @@ public extension GoatArtifactsClientProtocol {
     }
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
         throw ArtifactsClientError.unavailable
+    }
+    func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite {
+        try await createArtifact(machineID: machineID, title: title, kind: kind, text: text, projectID: projectID, threadID: threadID)
+    }
+    func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
+        try await updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text)
     }
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String? = nil, kind: String? = nil) async throws -> ArtifactWrite {
         throw ArtifactsClientError.unavailable

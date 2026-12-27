@@ -30,7 +30,11 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        mount(content.environment(\.liveVoiceRootHostID, hostID))
+        mount(
+            content
+                .environment(\.liveVoiceRootHostID, hostID)
+                .accessibilityHidden(store.isPresentingCall(from: hostID))
+        )
             // A tap anywhere else closes the opened dictation pill and still reaches what was tapped.
             .simultaneousGesture(
                 TapGesture().onEnded { isDictationPillExpanded = false },
@@ -41,6 +45,7 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
             }
             // The window that shows the controls is going away, also when another window of the app stays open.
             .onChange(of: scenePhase) { _, next in
+                if next == .active, store.presenterID == hostID { Task { await store.handleForegroundTransition() } }
                 guard next == .background else { return }
                 if store.presenterID == hostID { Task { await store.handleBackgroundTransition() } }
                 if let session = dictation.session, session.hostID == hostID {

@@ -134,7 +134,7 @@ impl McpSurface {
             );
         }
         if args.model.is_some() || args.target.is_some() {
-            let resolved = match child_selection(self, &child, &args) {
+            let resolved = match child_selection(self, &child, &args, true) {
                 Ok(sel) => sel,
                 Err(e) => return *e,
             };
@@ -241,6 +241,14 @@ impl McpSurface {
                 ErrorCode::Conflict,
                 "thread_busy",
                 "cannot continue a child thread that is still running",
+            );
+        }
+        // As thread.send: an archived child takes no agent message (#7240).
+        if child.archived_at.is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "the child thread is archived; unarchive it before continuing it",
             );
         }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
@@ -368,6 +376,7 @@ impl McpSurface {
                 )
             }),
             model_override: None,
+            quoted_message: None,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())

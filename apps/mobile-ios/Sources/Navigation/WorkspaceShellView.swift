@@ -11,6 +11,7 @@ import UIKit
 /// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -155,8 +156,8 @@ public struct WorkspaceShellView: View {
 
     private var cutoverBlockingView: some View {
         VStack(spacing: 16) {
-            GoatBotGlyphView(size: 40, inkColor: palette.icon.color, eyeColor: palette.screen.color)
-            Text("Keychain cutover required")
+            BotDrawnFace(drawing: .goat(), size: 40)
+            Text(GoatL10n.sourceText("Keychain cutover required", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
             KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
@@ -211,11 +212,11 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
         let observed = content.background {
             Color.clear
                 #if canImport(UIKit)
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                    keyboard.handle(.willShow)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                    keyboard.handleShow(.willShow, note)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                    keyboard.handle(.didShow)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                    keyboard.handleShow(.didShow, note)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     keyboard.handle(.didHide)

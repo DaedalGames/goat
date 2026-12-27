@@ -654,6 +654,12 @@ fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
 
 fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
     crate::api::ThreadLaunchArgs {
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
         capabilities: None,
         title: title.into(),
         host: Some(RECEIVER.into()),
@@ -666,6 +672,7 @@ fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: Some(false),
+        linked: None,
         report_delivery: None,
         client_request_id: None,
         bot_work_kind: None,
@@ -814,6 +821,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
                 options: None,
             }),
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
             interaction_mode: None,
             workspace_strategy: None,
@@ -825,6 +833,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -975,6 +984,7 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
             options: None,
         }),
         fallback_model_selection: None,
+        account_selector: None,
         runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
         interaction_mode: None,
         workspace_strategy: None,
@@ -986,6 +996,7 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
         launched_by: None,
         bot_work_kind: None,
         personal_origin: false,
+        inside_origin: false,
         grant: None,
         attachments: Vec::new(),
     };

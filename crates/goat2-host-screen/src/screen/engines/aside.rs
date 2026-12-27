@@ -65,6 +65,8 @@ const MAX_PAGE_TITLE_CHARS: usize = 1024;
 pub enum LaunchError {
     NotInstalled,
     Failed,
+    /// Agents could have changed it, and the Vault fence is on.
+    Refused,
 }
 
 /// A started `aside mcp` server: its stdout, its stdin and the child that ends with them (dropping
@@ -105,8 +107,15 @@ impl AsideLauncher for AsideCli {
     fn launch(&self) -> Result<AsideTransport, LaunchError> {
         use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
         let program = Self::find().ok_or(LaunchError::NotInstalled)?;
+        // It drives the person's own browser, so it cannot run behind the Vault fence.
+        let (program, first) =
+            goat2_host_kit::fenced_start::unfenced_blocking(&program).map_err(|error| {
+                tracing::warn!(%error, "aside is not used while the Vault fence is on");
+                LaunchError::Refused
+            })?;
         let mut command = tokio::process::Command::new(program);
         command
+            .args(first)
             .arg("mcp")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -142,6 +151,8 @@ enum SessionError {
     NotInstalled,
     NoReplTool,
     Launch,
+    /// [LaunchError::Refused].
+    Refused,
     Mcp(McpError),
 }
 
@@ -217,6 +228,7 @@ impl AsideEngine {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             }),
         }
     }
@@ -288,6 +300,7 @@ impl AsideEngine {
                 SessionError::NotInstalled => (EngineDiagnosisState::NotInstalled, NEXT_INSTALL),
                 SessionError::NoReplTool => (EngineDiagnosisState::NotInstalled, NEXT_UPDATE),
                 SessionError::Launch => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
+                SessionError::Refused => (EngineDiagnosisState::NotRunning, NEXT_FENCED),
                 SessionError::Mcp(McpError::Timeout) => (EngineDiagnosisState::Busy, busy_next),
                 SessionError::Mcp(McpError::Rpc(text)) => classify(&text),
                 SessionError::Mcp(_) => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
@@ -345,9 +358,14 @@ impl AsideEngine {
         if slot.is_some() {
             return Ok(());
         }
-        let transport = self.launcher.launch().map_err(|e| match e {
+        // With a Vault fence it looks at the program's files.
+        let launcher = self.launcher.clone();
+        let launched = goat2_host_kit::fenced_start::off_the_runtime(move || Ok(launcher.launch()));
+        let launched = launched.await.map_err(|_| SessionError::Launch)?;
+        let transport = launched.map_err(|e| match e {
             LaunchError::NotInstalled => SessionError::NotInstalled,
             LaunchError::Failed => SessionError::Launch,
+            LaunchError::Refused => SessionError::Refused,
         })?;
         let mut client = McpStdio::new(transport.reader, transport.writer);
         let tools = client
@@ -371,7 +389,10 @@ impl AsideEngine {
         let Ok(mut slot) = tokio::time::timeout_at(deadline, self.session.lock()).await else {
             return Ran::NotSent;
         };
-        if epoch.is_none() && self.ensure_session(&mut slot, deadline).await.is_err() {
+        // Starting `aside mcp` gets the cold budget, never the caller's whole deadline: nothing has
+        // reached a page yet, so the next engine can still serve the open.
+        let cold_deadline = deadline.min(Instant::now() + self.cold_budget);
+        if epoch.is_none() && self.ensure_session(&mut slot, cold_deadline).await.is_err() {
             *slot = None;
             self.forget_ready();
             return Ran::Refused(ScreenTabRefusalReason::Unavailable);
@@ -430,6 +451,9 @@ impl AsideEngine {
                 "  let raw = JSON.stringify(p);\n",
                 "  if (__goatBytes(raw) > __goatMaxBytes) {{\n",
                 "    p.truncated = true;\n",
+                // Title and url first: a long one must not take the room the page text pages through.
+                "    p.title = __goatSlice(p.title, {max_title});\n",
+                "    p.url = __goatSlice(p.url, {max_url});\n",
                 "    if (__goatBytes(JSON.stringify(p)) > __goatMaxBytes) __goatFitStr(p, 'text', __goatMaxBytes);\n",
                 "    for (const k of Object.keys(p)) {{\n",
                 "      if (k === 'url' || k === 'title' || k === 'text') continue;\n",
@@ -695,6 +719,7 @@ const NEXT_INSTALL: &str =
     "Install Aside from aside.com and open it once; GOAT browser serves tabs until then";
 const NEXT_UPDATE: &str = "Update the Aside CLI (aside update) so it serves the repl tool";
 const NEXT_OPEN: &str = "Open Aside on this machine; GOAT checks it again on a later tab";
+const NEXT_FENCED: &str = "Agents could change the aside program, so GOAT does not use it while the Vault fence is on; use another browser engine";
 const NEXT_SIGN_IN: &str =
     "Sign in to Aside (Settings > Account > Devices, or run aside login) on this machine";
 const NEXT_BUSY: &str =
@@ -747,7 +772,8 @@ fn parse_result(text: &str, mark: &str) -> Option<Value> {
         .and_then(|json| serde_json::from_str(json.trim()).ok())
 }
 
-/// read_page's text window: `offset` and `max_chars` count characters.
+/// read_page's text window: `offset` and `max_chars` count characters. `nextOffset` is always past
+/// `offset`: an answer that cannot advance says `zeroProgress` instead, so a paging caller ends.
 pub(super) fn read_page_value(value: Value, offset: Option<u32>, max_chars: Option<u32>) -> Value {
     read_page_value_with_pre_redaction_chars(value, offset, max_chars, None)
 }
@@ -764,6 +790,7 @@ fn read_page_value_with_pre_redaction_chars(
         .unwrap_or_default()
         .to_owned();
     let js_truncated = value.get("truncated") == Some(&Value::Bool(true));
+    let counted = value.get("totalChars").is_some();
     let limit = max_chars
         .map_or(READ_PAGE_DEFAULT_CHARS, |m| m as usize)
         .min(READ_PAGE_MAX_CHARS);
@@ -790,13 +817,18 @@ fn read_page_value_with_pre_redaction_chars(
         }
     };
     let truncated = js_truncated || end < total;
+    // Nothing was read before the end of the page, or the page script had no room for text at all.
+    let stuck = end <= start && (start < total || (js_truncated && !counted));
     if let Some(obj) = value.as_object_mut() {
         obj.insert("text".into(), Value::String(window));
         obj.insert("format".into(), json!("text"));
         obj.insert("offset".into(), json!(start));
         obj.insert("totalChars".into(), json!(total));
         obj.insert("truncated".into(), json!(truncated));
-        if end < total {
+        if stuck {
+            obj.insert("zeroProgress".into(), json!(true));
+        }
+        if end < total && !stuck {
             obj.insert("nextOffset".into(), json!(end));
         } else {
             obj.remove("nextOffset");
@@ -875,6 +907,7 @@ pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 

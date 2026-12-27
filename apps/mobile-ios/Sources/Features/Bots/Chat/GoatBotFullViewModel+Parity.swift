@@ -107,7 +107,9 @@ extension GoatBotFullViewModel {
             next.queueFailed = false
         }
         if !state.isHomeOffline { next.homeMoveError = nil }
+        let hasNewsOfBriefing = next.live.briefing != parity.live.briefing
         parity = next
+        if hasNewsOfBriefing { applyPushedBriefing(state.briefing) }
         if state.isHomeOffline != wasOffline {
             bot?.isConnected = !state.isHomeOffline
             pumpOutbox()
@@ -218,9 +220,9 @@ extension GoatBotFullViewModel {
         let started = threads.filter { !shown.contains(raw($0.id)) && lineage.isStarted($0, by: chatIDs) }
         let toApprove = started.filter { $0.status == .approval }
         let toAnswer = started.filter { $0.status == .input }
-        let inChat = approvals.count + parity.live.childApprovals.count + questions.count
+        let inChat = approvals.count + parity.live.childApprovals.count + questions.count + personRequests.count
         let text = copy.waiting(
-            approvals: approvals.count + parity.live.childApprovals.count + toApprove.count, answers: questions.count + toAnswer.count
+            approvals: approvals.count + parity.live.childApprovals.count + toApprove.count, answers: questions.count + personRequests.count + toAnswer.count
         )
         if !text.isEmpty {
             let action: GoatBotHomeStatusLine.Action? = inChat > 0 ? .openChat : (toApprove + toAnswer).first.map { .openThread($0.id) }
@@ -405,15 +407,17 @@ extension GoatBotFullViewModel {
     }
 
     /// Takes the saved name and face into the open chat without reloading it.
-    private func refreshBotProfile() async {
+    @discardableResult
+    func refreshBotProfile() async -> Bool {
         let captured = generation
         guard let listed = try? await service.listBots(), captured == generation, let bot,
-              let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return }
+              let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return false }
         bots = listed
         self.bot = updated
         chats = updated.chats
         // The composer sends the mode it shows with the next model change, so it must not keep the old one.
         if chatID == updated.chats.first?.id, let state = updated.modelState { activeModelState = state }
+        return true
     }
 
     /// Nil for a cancelled call, which is not a failure to report.

@@ -8,6 +8,7 @@ import { useGT } from "gt-react";
 import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
 import { type LoadTone, kindTone, machineSample, useFleetLoad } from "../../hostLoad";
@@ -252,22 +253,25 @@ const POPOVER_CLASS =
 
 export function QuotaTelemetryCapsule({
   windows,
+  shown = null,
   accountLabel = null,
   now = Date.now(),
 }: {
   readonly windows: readonly QuotaWindowMetric[];
+  /** The window the capsule names; the tightest one when not given. */
+  readonly shown?: QuotaWindowMetric | null;
   readonly accountLabel?: string | null;
   readonly now?: number;
 }) {
   const gt = useGT();
   const t = useWebT();
   const locale = useWebLocale();
-  const tightest = pickTightestQuotaWindow(windows);
+  const tightest = shown ?? pickTightestQuotaWindow(windows);
   if (tightest === null) return null;
   const tightestPct = clampPercent(tightest.remaining);
   const tone = quotaTone(tightestPct);
   const summary = windows
-    .map((w) => `${w.label}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
+    .map((w) => `${localizeUsageWindowLabel(w.label, locale)}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
     .join(", ");
   const trimmedAccount = typeof accountLabel === "string" && accountLabel.trim().length > 0 ? accountLabel.trim() : null;
   return (
@@ -306,7 +310,7 @@ export function QuotaTelemetryCapsule({
             const pct = clampPercent(window.remaining);
             const windowTone = quotaTone(pct);
             const resetLabel = window.resetsIn ?? formatLocalizedResetIn(window.resetsAt, now, locale, t);
-            const { prefix, suffix } = splitQuotaWindowLabel(window.label);
+            const { prefix, suffix } = splitQuotaWindowLabel(localizeUsageWindowLabel(window.label, locale));
             return (
               <div key={window.id} className="w-full">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -401,12 +405,14 @@ export function MachineLoadCapsule({
 /** Single 1-line section combining Quota (left) and Machine Load (right) capsules for the 280px details card. */
 export function ThreadDetailsTelemetryStrip({
   quotaWindows,
+  quotaSummary = null,
   quotaAccountLabel = null,
   machineNodeId,
   showMachineLoad,
   now,
 }: {
   readonly quotaWindows: readonly QuotaWindowMetric[];
+  readonly quotaSummary?: QuotaWindowMetric | null;
   readonly quotaAccountLabel?: string | null;
   readonly machineNodeId: string | null;
   readonly showMachineLoad: boolean;
@@ -428,7 +434,7 @@ export function ThreadDetailsTelemetryStrip({
     <ThreadDetailsSection headingId="thread-details-telemetry-heading" title={title} showHeading={false}>
       <TooltipProvider delay={0} closeDelay={0} timeout={300}>
         <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
-          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
+          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} shown={quotaSummary} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
           {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
         </div>
       </TooltipProvider>

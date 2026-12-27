@@ -14,8 +14,9 @@ public struct NewTaskProjectScreen: View {
     private let scrollable: Bool
 
     @State private var searchText = ""
-    @State private var isShowingFolderPrompt = false
-    @State private var folderPathInput = ""
+    @State private var folderBrowser: NewTaskFolderBrowserModel?
+    /// The folder chosen in the browser. The thread moves there once the sheet is gone, so a failure can show its alert.
+    @State private var chosenFolder: (path: String, environmentId: String)?
     @State private var isStartingLocation = false
     /// The fleet machine this picker was opened for (`NewTaskFlowStore.takeProjectPickerMachine()`).
     @State private var machineScope: String?
@@ -79,9 +80,9 @@ public struct NewTaskProjectScreen: View {
     /// RN button titles (`usePromptLinkResolver.ts:329-333`).
     static func title(of action: NewTaskFlowAlert.Action) -> String {
         switch action {
-        case .cancel: return "Cancel"
-        case .useWithoutProject: return "Use without project"
-        case .clone: return "Clone"
+        case .cancel: return GoatL10n.sourceText("Cancel")
+        case .useWithoutProject: return GoatL10n.sourceText("Use without project")
+        case .clone: return GoatL10n.sourceText("Clone")
         }
     }
 
@@ -120,7 +121,7 @@ public struct NewTaskProjectScreen: View {
             }
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Choose project")
+        .navigationTitle(GoatL10n.sourceText("Choose project"))
         .toolbar {
             if state.showsAddProject, let onAddProject {
                 ToolbarItem(placement: .primaryAction) {
@@ -129,7 +130,7 @@ public struct NewTaskProjectScreen: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(palette.icon.color)
                     }
-                    .accessibilityLabel("Add project")
+                    .accessibilityLabel(GoatL10n.sourceText("Add project"))
                 }
             }
         }
@@ -141,22 +142,13 @@ public struct NewTaskProjectScreen: View {
         .task {
             await flow.reloadIfNeeded()
         }
-        .alert("Folder path", isPresented: $isShowingFolderPrompt) {
-            TextField("~/project", text: $folderPathInput)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled()
-            Button("Start here") {
-                guard let target = state.startTarget else { return }
-                let entered = folderPathInput
-                Task { await startInFolder(path: entered, environmentId: target.id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if let machine = state.startTarget?.label {
-                Text("Enter a folder on \(machine). The thread starts there.")
-            }
+        .sheet(item: $folderBrowser, onDismiss: startInChosenFolder) { browser in
+            NewTaskFolderBrowserSheet(model: browser, onCancel: { folderBrowser = nil }, onStart: { path in
+                // The answer of a sheet that was closed meanwhile starts nothing.
+                guard folderBrowser === browser else { return }
+                chosenFolder = (path, browser.environmentID)
+                folderBrowser = nil
+            })
         }
         .alert(flow.alert?.title ?? "", isPresented: flowAlertPresented) {
             if let actions = flow.alert?.actions, !actions.isEmpty {
@@ -167,7 +159,7 @@ public struct NewTaskProjectScreen: View {
                     }
                 }
             } else {
-                Button("OK", role: .cancel) { flow.alert = nil }
+                Button(GoatL10n.sourceText("OK"), role: .cancel) { flow.alert = nil }
             }
         } message: {
             if let message = flow.alert?.message {
@@ -214,9 +206,9 @@ public struct NewTaskProjectScreen: View {
                 .accessibilityHidden(true)
 
             TextField(
-                "Search projects",
+                GoatL10n.sourceText("Search projects"),
                 text: $searchText,
-                prompt: Text("Search projects")
+                prompt: Text(GoatL10n.sourceText("Search projects"))
                     .foregroundStyle(style.placeholder.color)
             )
             .font(GoatTokens.Typography.body)
@@ -228,7 +220,7 @@ public struct NewTaskProjectScreen: View {
             .autocorrectionDisabled()
             .tint(palette.focus.color)
             .focused($isSearchFocused)
-            .accessibilityLabel("Search projects")
+            .accessibilityLabel(GoatL10n.sourceText("Search projects"))
             .frame(maxWidth: .infinity, minHeight: GoatChromeMetrics.minimumTouchTarget, alignment: .leading)
 
             if showsClear {
@@ -242,7 +234,7 @@ public struct NewTaskProjectScreen: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Clear project search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear project search"))
             }
         }
         .padding(.leading, 14)
@@ -267,8 +259,8 @@ public struct NewTaskProjectScreen: View {
     private func startLocationsCard(machine: NewTaskEnvironmentOption) -> some View {
         VStack(spacing: 0) {
             startLocationRow(
-                title: "No project",
-                subtitle: "Start in the default folder on \(machine.label)",
+                title: GoatL10n.sourceText("No project"),
+                subtitle: GoatL10n.sourceText("Start in the default folder on \(machine.label)"),
                 symbol: "text.bubble"
             ) {
                 Task { await startWithoutProject(environmentId: machine.id) }
@@ -277,12 +269,11 @@ public struct NewTaskProjectScreen: View {
             rowDivider
 
             startLocationRow(
-                title: "Folder path",
-                subtitle: "Start in any folder on \(machine.label)",
+                title: GoatL10n.sourceText("Folder path"),
+                subtitle: GoatL10n.sourceText("Start in any folder on \(machine.label)"),
                 symbol: "folder"
             ) {
-                folderPathInput = ""
-                isShowingFolderPrompt = true
+                folderBrowser = flow.folderBrowser(on: machine)
             }
         }
         .background(palette.card.color)
@@ -413,7 +404,7 @@ public struct NewTaskProjectScreen: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
             if showsAddProject, let onAddProject {
-                GoatPrimaryButton("Add new project", action: onAddProject)
+                GoatPrimaryButton(GoatL10n.sourceText("Add new project"), action: onAddProject)
                     .padding(.top, 4)
             }
         }
@@ -454,6 +445,12 @@ public struct NewTaskProjectScreen: View {
         defer { isStartingLocation = false }
         let outcome = await flow.startWithoutProject(environmentId: environmentId, retargeting: retargetDraftId)
         handleStartOutcome(outcome)
+    }
+
+    private func startInChosenFolder() {
+        guard let folder = chosenFolder else { return }
+        chosenFolder = nil
+        Task { await startInFolder(path: folder.path, environmentId: folder.environmentId) }
     }
 
     private func startInFolder(path: String, environmentId: String) async {

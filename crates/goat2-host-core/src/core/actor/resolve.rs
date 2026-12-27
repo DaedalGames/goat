@@ -1,22 +1,29 @@
-//! Actor methods: Resolving requests, organize, promote and queue edits.
+//! Actor methods: Resolving requests, organize, detach and queue edits.
 
 use super::*;
 
 impl Actor {
-    /// Late computer use answers whose input starts `run` ([crate::cua::desk::carry_late_answers]):
-    /// the events for its `run.started` append, and the app Always allows for
-    /// [Actor::carry_always_allows] right after it.
-    pub(super) fn carry_cua_answers(
-        &mut self,
+    /// Non-mutating counterpart to [Self::carry_cua_answers] used when `run.started` is offloaded
+    /// to `spawn_blocking` and may still requeue under pressure/purge gates. Pair with
+    /// [Self::commit_cua_answers] once `run.started` is committed.
+    pub(super) fn peek_cua_answers(
+        &self,
         run: &RunId,
         inputs: &[InputId],
     ) -> crate::cua::desk::LateCarry {
-        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried_cua_answers)
-            .into_iter()
-            .partition(|(input, _, _)| inputs.contains(input));
-        self.carried_cua_answers = later;
-        let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
+        let answers: Vec<_> = self
+            .carried_cua_answers
+            .iter()
+            .filter(|(input, _, _)| inputs.contains(input))
+            .map(|(_, card, o)| (card.clone(), o.clone()))
+            .collect();
         crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+    }
+
+    /// Drain carried computer-use answers whose inputs were committed into `run.started`.
+    pub(super) fn commit_cua_answers(&mut self, inputs: &[InputId]) {
+        self.carried_cua_answers
+            .retain(|(input, _, _)| !inputs.contains(input));
     }
 
     /// Late app Always allows carry into `run` as Allow once in their own append, decided on the
@@ -108,6 +115,86 @@ impl Actor {
         self.resolve(r).await.map(|()| outcome)
     }
 
+    /// Validates an approval resolution outcome against the stored approval card's offered
+    /// options (inline `request.item` or linked `ItemCompleted` by `request.item_id`) and
+    /// enforces `Accept`-only (no `AcceptForSession`) on code-cell, escalation, and sensitive
+    /// CUA approvals. Fails closed on unreadable logs, missing non-synthetic items, or unoffered
+    /// decisions before forwarding anything to the engine.
+    fn approval_outcome_allowed(&self, request: &RequestOpened, outcome: &RequestOutcome) -> bool {
+        if *outcome == RequestOutcome::Cancel {
+            return true;
+        }
+        let wanted = match outcome {
+            RequestOutcome::Accept => goat2_contracts::ApprovalDecision::Accept,
+            RequestOutcome::AcceptForSession => goat2_contracts::ApprovalDecision::AcceptForSession,
+            RequestOutcome::Decline => goat2_contracts::ApprovalDecision::Decline,
+            _ => return false,
+        };
+        let is_grant = matches!(
+            outcome,
+            RequestOutcome::Accept | RequestOutcome::AcceptForSession
+        );
+        let is_session = *outcome == RequestOutcome::AcceptForSession;
+        if is_session
+            && (request.code_cell_approval.is_some()
+                || crate::bot::escalation::is_request(&request.request_id)
+                || (crate::cua::desk::is_desk_request(&request.request_id)
+                    && !self.is_session_eligible_per_app_cua_card(request)))
+        {
+            return false;
+        }
+        let linked_item = if let Some(inline) = request.item.as_deref() {
+            Some(inline.clone())
+        } else if let Some(item_id) = request.item_id.as_ref() {
+            let cardless = self.cardless_session_requests.contains(&request.request_id);
+            if item_id.as_str().starts_with(SESSION_REQUEST_ITEM_PREFIX) && !cardless {
+                // A runless request whose card the host left out (>64 KB), or whose card the engine
+                // named but did not send: what it offered is not known.
+                return !is_grant;
+            }
+            let is_synthetic_engine_item =
+                cardless || item_id.as_str().starts_with("engine-request_");
+            let Ok(lines) = self.host.inner.store.read_after(&self.id, 0) else {
+                return !is_grant;
+            };
+            match goat2_host_ports::bot::decisions::request_item(&lines, request) {
+                Some(done) => Some(done.item.clone()),
+                None if is_synthetic_engine_item => None,
+                None => return !is_grant,
+            }
+        } else {
+            None
+        };
+        match linked_item {
+            Some(item) => match item.body {
+                TurnItemBody::ApprovalRequest {
+                    options: Some(options),
+                    ..
+                } => options.iter().any(|opt| opt.decision == wanted),
+                TurnItemBody::ApprovalRequest { options: None, .. } => {
+                    // Per contract, engine-native approvals (`origin: None`) omit `options` to
+                    // denote the standard option set (including `AcceptForSession`); host-origin
+                    // approvals (`origin: Some(...)`) fail closed on `AcceptForSession` unless
+                    // explicitly offered.
+                    !is_session || request.origin.is_none()
+                }
+                _ => !is_grant,
+            },
+            None => !is_session || self.is_session_eligible_per_app_cua_card(request),
+        }
+    }
+
+    /// True only for a non-code-cell, non-ephemeral, non-excluded per-app CUA desk approval card
+    /// opened without an inline `TurnItem` (which legitimately offers Always allow for that app).
+    fn is_session_eligible_per_app_cua_card(&self, request: &RequestOpened) -> bool {
+        request.origin == Some(goat2_contracts::RequestOrigin::Engine)
+            && request.code_cell_approval.is_none()
+            && request.item.is_none()
+            && request.item_id.is_none()
+            && crate::cua::desk_log::approval_app(request, &self.id)
+                .is_some_and(|app| !crate::cua::approvals::is_ephemeral_pid_key(&app))
+    }
+
     #[inline(never)]
     pub(super) fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(self.resolve_inner(r))
@@ -194,24 +281,7 @@ impl Actor {
                         RequestOutcome::Decided | RequestOutcome::Answered | RequestOutcome::Cancel
                     )
                 }
-                RequestKind::Approval => {
-                    if request.code_cell_approval.is_some() {
-                        matches!(
-                            r.outcome,
-                            RequestOutcome::Accept
-                                | RequestOutcome::Decline
-                                | RequestOutcome::Cancel
-                        )
-                    } else {
-                        matches!(
-                            r.outcome,
-                            RequestOutcome::Accept
-                                | RequestOutcome::AcceptForSession
-                                | RequestOutcome::Decline
-                                | RequestOutcome::Cancel
-                        )
-                    }
-                }
+                RequestKind::Approval => self.approval_outcome_allowed(&request, &r.outcome),
                 RequestKind::Signin => matches!(
                     r.outcome,
                     RequestOutcome::Accept
@@ -252,7 +322,7 @@ impl Actor {
                     resolved.outcome = RequestOutcome::Cancel;
                 }
             }
-            self.write_durable(events)?;
+            self.write_durable_async(events).await?;
             self.publish_wait(None);
             self.maybe_start();
             return Ok(());
@@ -281,6 +351,19 @@ impl Actor {
                 ));
             }
             r.text = Some(words.to_owned());
+        }
+        // An agent's question that is only its summary has no question ids. Released phones answer
+        // it under the request's id, without text. The words become the text here, once, so the
+        // asking thread, the log and every client that reads it get them.
+        if r.outcome == RequestOutcome::Answered
+            && r.text.as_deref().is_none_or(|t| t.trim().is_empty())
+            && crate::bot::asks::asks_without_questions(&request)
+            && let Some(words) = r
+                .answers
+                .as_ref()
+                .and_then(crate::bot::asks::words_without_questions)
+        {
+            r.text = Some(words);
         }
         let chosen =
             if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Decided {
@@ -461,6 +544,7 @@ impl Actor {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             })
         } else if late_card_answer
             || (crate::bot::asks::is_agent_ask(&request)
@@ -509,6 +593,9 @@ impl Actor {
             let ack = self
                 .accept_with(input, vec![LogEvent::RequestResolved(resolved)], false)
                 .await?;
+            if r.answered_by.is_none() && r.outcome != RequestOutcome::Expired {
+                self.run_answer_while_archived(ack.input_id.clone());
+            }
             if late_card_answer {
                 self.carried_cua_answers
                     .push((ack.input_id, request.clone(), r.outcome.clone()));
@@ -520,7 +607,21 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
-            self.write_on_card(|card| {
+            let refused_request_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refused_flag = Arc::clone(&refused_request_closed);
+            let store = self.host.inner.store.clone();
+            let id = self.id.clone();
+            let resolved_owned = resolved.clone();
+            self.write_on_card_async(move |card| {
+                let still_open = store.fold(&id).is_some_and(|fold| {
+                    fold.open_requests
+                        .iter()
+                        .any(|q| q.request_id == resolved_owned.request_id)
+                });
+                if !still_open {
+                    refused_flag.store(true, std::sync::atomic::Ordering::Release);
+                    return Vec::new();
+                }
                 let mut events = Vec::new();
                 if answered_engine_question && card.snoozed_until.is_some() {
                     events.push(LogEvent::ThreadChanged(Box::new(
@@ -531,8 +632,16 @@ impl Actor {
                         },
                     )));
                 }
-                events.push(LogEvent::RequestResolved(resolved.clone()));
+                events.push(LogEvent::RequestResolved(resolved_owned.clone()));
                 events
+            })
+            .await
+            .map_err(|err| {
+                if refused_request_closed.load(std::sync::atomic::Ordering::Acquire) {
+                    Refusal::new(Reason::RequestNotFound, "request is not open")
+                } else {
+                    err
+                }
             })?;
         }
         if request.kind == RequestKind::Signin {
@@ -681,11 +790,7 @@ impl Actor {
         });
         let appended = match written {
             Ok(appended) => appended,
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                self.trip_fence();
-                return Err(fenced_refusal());
-            }
+            Err(err) => return Err(self.write_failed(&err, OnRefused::Refuse)),
         };
         let plan = match outcome {
             Some(Ok(plan)) => plan,
@@ -732,85 +837,58 @@ impl Actor {
         }
     }
 
-    /// Promotes a child thread by detaching it from its parent into a top-level thread.
-    pub(super) async fn promote(&mut self) -> Result<goat2_contracts::ThreadCard, Refusal> {
+    /// Cuts this thread off its parent or launcher ([detach::decide], [Host::detach_thread]).
+    pub(super) async fn detach(
+        &mut self,
+        ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<ThreadCard, Refusal> {
+        use crate::thread_actions::detach;
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        let running = !matches!(self.phase, Phase::Idle) || self.preparing;
-        let active_run = self
-            .host
-            .runtime_of(&self.id)
-            .and_then(|rt| rt.active_run)
-            .is_some();
-        let mut outcome: Option<Result<Option<ThreadKind>, Refusal>> = None;
-        let written = self.host.append_decided(&self.id, |card| {
-            if card.archived_at.is_some() {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!("Thread {} is archived.", card.id),
-                )));
-                return Vec::new();
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
+        let missing = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+        let store = self.host.inner.store.clone();
+        let card = store.card(&self.id).ok_or_else(missing)?;
+        let running = !matches!(self.phase, Phase::Idle)
+            || self.preparing
+            || self.host.is_thread_running(&self.id);
+        detach::decide(&card, running, ceiling.as_ref())?;
+        let owner = detach::link_owner(&card).ok_or_else(missing)?;
+        if crate::bot::capabilities::passes_limits_on(&self.host, &owner) {
+            return Err(crate::thread_actions::refuse(detach::CARRIES_LIMITS.into()));
+        }
+        // Private connector content is followed over the link: keep the mark on both ends.
+        self.host.carry_private_output(&owner, &self.id);
+        let seq = store.last_seq(&owner).unwrap_or(0);
+        let dispatch = self.host.inner.mesh.remote_dispatch();
+        let card = dispatch.cut_local_launch(&self.id, seq, || {
+            let mut refused = missing();
+            let written = self.host.append_decided(&self.id, |card| {
+                match detach::decide(card, running, ceiling.as_ref()) {
+                    Ok(change) => return vec![LogEvent::ThreadChanged(Box::new(change))],
+                    Err(refusal) => refused = refusal,
+                }
+                Vec::new()
+            });
+            match written {
+                Ok(appended) => appended.map(|a| a.card).ok_or(refused),
+                Err(err) => Err(self.write_failed(&err, OnRefused::Refuse)),
             }
-            if card.parent.is_none() {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!("Thread {} is already a top-level thread.", card.id),
-                )));
-                return Vec::new();
-            }
-            if running || active_run || card.status == goat2_contracts::ThreadStatus::Running {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!(
-                        "Thread {} is still running. Stop it before promoting.",
-                        card.id
-                    ),
-                )));
-                return Vec::new();
-            }
-            let next_kind = (card.kind == ThreadKind::Worker).then_some(ThreadKind::User);
-            let change = goat2_contracts::ThreadChanged {
-                parent: Some(None),
-                kind: next_kind.clone(),
-                ..goat2_contracts::ThreadChanged::default()
-            };
-            outcome = Some(Ok(next_kind));
-            vec![LogEvent::ThreadChanged(Box::new(change))]
-        });
-        let appended = match written {
-            Ok(appended) => appended,
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                self.trip_fence();
-                return Err(fenced_refusal());
-            }
-        };
-        let next_kind = match outcome {
-            Some(Ok(kind)) => kind,
-            Some(Err(refusal)) => return Err(refusal),
-            None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
-        };
+        })?;
         self.parent = None;
         self.host.runtime_update(&self.id, |rt| {
             rt.parent = None;
-            if let Some(kind) = next_kind {
-                rt.kind = Some(kind);
-            }
+            rt.kind = Some(card.kind.clone());
         });
         self.host.detach_child_waiters(&self.id);
+        // An idle worker's engine session was briefed as a child: the next turn starts afresh.
         if matches!(self.phase, Phase::Idle) && self.session.is_some() {
-            self.stop_session("promoted").await;
+            self.stop_session("detached").await;
         }
-        match appended {
-            Some(appended) => Ok(appended.card),
-            None => self
-                .host
-                .inner
-                .store
-                .card(&self.id)
-                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
-        }
+        Ok(card)
     }
 
     /// The thread's latest run: the active one, else the last `run.started` in the log (read
@@ -906,7 +984,7 @@ impl Actor {
                     cancelled: Some(true),
                     ..change(input_id.clone())
                 })];
-                self.write_command(events)?;
+                self.write_command_async(events).await?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
@@ -980,7 +1058,7 @@ impl Actor {
                 return Ok(());
             }
         };
-        self.write_command(events)?;
+        self.write_command_async(events).await?;
         Ok(())
     }
 

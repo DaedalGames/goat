@@ -45,6 +45,7 @@ internal object LiveGoatBotParityCalls {
                     runtimeMode = profile?.runtimeMode,
                     finalConfirm = profile?.finalConfirm == true,
                     defaultWorkMachineId = profile?.defaultWorkMachineId,
+                    toolsJson = profile?.tools?.toJson()?.toString(),
                 ),
                 unreadyProviderIds = if (route.isRemoteHub) emptySet() else unreadyProviders(transport, runtime),
                 proactiveStatus = runtime.frames.proactiveStatusByEnv.value[transport]?.toString(),
@@ -70,7 +71,7 @@ internal object LiveGoatBotParityCalls {
     }
 
     /** The fleet the paired computer reports. Its own row can be missing, so the workspace names it. */
-    private fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
+    fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
         val hosts = runtime.workspaceFlow.value.hosts
         val fleet = runtime.frames.fleetState.allMachines().filter { it.hubEnvironmentId == transport }
             .map { BotPoolMachine(it.nodeId, it.name, it.isOnline) }
@@ -80,8 +81,8 @@ internal object LiveGoatBotParityCalls {
     }
 
     /** Keeps the messages waiting in the bot thread's queue from its newest page. Older pages say nothing about them. */
-    fun keepQueue(scopedThreadKey: String, rawPage: String, older: Boolean) {
-        if (!older) ServerQueueAndHoldStore.recordPage(scopedThreadKey, rawPage)
+    fun keepQueue(scopedThreadKey: String, newestPage: String) {
+        ServerQueueAndHoldStore.recordPage(scopedThreadKey, newestPage)
     }
 
     fun userAttachment(attachment: ComposerAttachment): GoatBotUserAttachment = GoatBotUserAttachment(
@@ -91,6 +92,7 @@ internal object LiveGoatBotParityCalls {
         sizeLabel = attachment.sizeLabel,
         isImage = attachment.kind == AttachmentKind.IMAGE || attachment.mimeType?.startsWith("image/", ignoreCase = true) == true,
         sizeBytes = attachment.sizeBytes ?: 0L,
+        localUri = attachment.uriString?.takeIf(String::isNotBlank),
     )
 
     /** A page the bot made with html.render, found with the thread view's own rule (GoatBotHtmlRender.tsx). */

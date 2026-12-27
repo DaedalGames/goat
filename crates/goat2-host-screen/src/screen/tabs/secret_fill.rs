@@ -241,11 +241,9 @@ pub(super) async fn handle_secret_fill(
             false,
         );
     }
-    if goat2_contracts::blocked_browser_hosts::url_is_blocked(
-        live_url,
-        &ctx.browser_policy.browser_policy().blocked_hosts,
-    ) {
-        return (super::blocked_host::blocked(), false);
+    let hosts = ctx.browser_policy.browser_policy().blocked_hosts;
+    if goat2_contracts::blocked_browser_hosts::url_is_blocked(live_url, &hosts) {
+        return (super::blocked_host::blocked(live_url, &hosts), false);
     }
     let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
         return (
@@ -321,13 +319,13 @@ pub(super) async fn handle_secret_fill(
             let thread_id = thread.as_str().to_owned();
             let fill_origin = origin.clone();
             let outcome = secrets
-                .use_login(fill_target, |login| {
+                .use_login(fill_target, |mut login| {
                     let refused_slot = &refused_before_send;
                     let reported_slot = &reported;
                     async move {
                         let (Some(username), Some(password)) = (
-                            ScreenRelaySecretValue::new(login.username),
-                            ScreenRelaySecretValue::new(login.password),
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.username)),
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.password)),
                         ) else {
                             *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(

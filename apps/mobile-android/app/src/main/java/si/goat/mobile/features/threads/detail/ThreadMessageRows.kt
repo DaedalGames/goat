@@ -1,12 +1,12 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
+import si.goat.mobile.features.quotes.quoteHighlight
+import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.onLongClick
 import si.goat.mobile.R
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.media.TurnArtifactTarget
@@ -15,22 +15,31 @@ import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
+import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
@@ -43,19 +52,12 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,11 +72,15 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
+import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.SentSecretChips
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.MessageMoreButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** Reply chrome geometry (iOS `ThreadRNFeedStyle`; RN `renderMessageEntry.tsx`). */
@@ -114,7 +120,6 @@ data class ThreadUserMessageFooter(
     val onMoveQueuedUp: (() -> Unit)? = null,
     val onMoveQueuedDown: (() -> Unit)? = null,
     val onCancelQueued: (() -> Unit)? = null,
-    val onCopyPromptLink: ((String) -> Unit)? = null,
 )
 
 /**
@@ -128,67 +133,73 @@ internal fun ThreadUserMessageRow(
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     onOpenActions: (() -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
+    actionsMenu: @Composable () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
-    val haptic = LocalHapticFeedback.current
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
-    val displayBody = remember(splitInstructions) { ComposerContextDisplay.forDisplay(splitInstructions.text) }
-    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { item.body }) }
-    val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
-    var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
-    val actionsLabel = stringResource(R.string.b23t_message_actions)
+    val secrets = remember(splitInstructions) { ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(splitInstructions.text)) }
+    val displayBody = secrets.text
+    val review = remember(displayBody) { ComposerReviewComments.split(displayBody) }
+    val copyText = remember(item.body) { userMessageWords(item.body) }
+    // A queued message's × removes it for good, so it asks first (the queue strip asks the same way).
+    var confirmingRemove by remember(item.id) { mutableStateOf(false) }
+    val cancelQueued = footer.onCancelQueued
+    if (confirmingRemove && cancelQueued != null) {
+        GoatConfirmDialog(
+            title = stringResource(R.string.hb_queue_remove_title),
+            message = stringResource(R.string.hb_queue_remove_message),
+            confirmLabel = stringResource(R.string.hb_queue_remove),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingRemove = false
+                cancelQueued()
+            },
+            onDismiss = { confirmingRemove = false },
+        )
+    }
 
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+    Column(Modifier.fillMaxWidth().quoteHighlight(item.id), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 modifier = Modifier
                     .maxWidthFraction(UserBubbleMaxWidthFraction)
                     .background(colors.groupedCard, RoundedCornerShape(UserBubbleRadius))
-                    .then(
-                        if (onOpenActions != null) {
-                            Modifier
-                                .pointerInput(onOpenActions) {
-                                    detectTapGestures(
-                                        onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onOpenActions()
-                                        },
-                                    )
-                                }
-                                .semantics {
-                                    onLongClick(label = actionsLabel) {
-                                        onOpenActions()
-                                        true
-                                    }
-                                }
-                        } else {
-                            Modifier
-                        },
-                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
                 }
-                if (displayBody.isNotBlank()) {
+                remember(item.quote, item.body) { item.quote?.takeUnless { QuotedReplies.isCommand(item.body) } }?.let { quote ->
+                    GoatQuoteBlock(
+                        quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
+                        onClick = onOpenQuote?.let { open -> { open(quote) } },
+                    )
+                }
+                if (review.body.isNotBlank()) {
                     CollapsibleUserMessageBody(
                         itemId = item.id,
                         bubbleColor = colors.groupedCard,
                     ) {
-                        UserMessageMarkdown(
-                            text = displayBody,
-                            messageId = item.id,
-                            onCopyCode = onCopy,
-                            onOpenThreadLink = onOpenThreadLink,
-                        )
+                        CompositionLocalProvider(LocalMessageQuote provides onQuote) {
+                            UserMessageMarkdown(
+                                text = review.body,
+                                messageId = item.id,
+                                onCopyCode = onCopy,
+                                onOpenThreadLink = onOpenThreadLink,
+                            )
+                        }
                     }
                 }
+                ThreadReviewCommentCards(review.comments)
+                SentSecretChips(secrets.names)
                 if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
             }
         }
         Row(
-            modifier = Modifier.padding(top = 4.dp, end = 2.dp),
+            modifier = Modifier.padding(top = if (onOpenActions != null) 0.dp else 4.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -208,42 +219,17 @@ internal fun ThreadUserMessageRow(
             footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.b23t_queue_up), moveUp) }
             footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.b23t_queue_down), moveDown) }
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, stringResource(R.string.b23t_edit_message), edit) }
-            footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), cancel) }
+            if (cancelQueued != null) {
+                // Set apart from Edit and Move: each 32dp button takes touches 8dp past its edges, so 16dp here leaves 4dp
+                // that belongs to neither, and a near miss does not land on Remove.
+                Spacer(Modifier.width(16.dp))
+                ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), { confirmingRemove = true })
+            }
             if (!footer.pending) ThreadUserMessageBranchFooterActions(item)
             if (copyText.isNotBlank()) {
-                Box {
-                    ReplyActionButton(
-                        icon = Icons.Outlined.ContentCopy,
-                        label = stringResource(R.string.b23t_copy_message),
-                        onClick = { onCopy(copyText) },
-                        onLongClick = if (promptLink != null && footer.onCopyPromptLink != null) {
-                            { showPromptLinkMenu = true }
-                        } else {
-                            null
-                        },
-                    )
-                    if (promptLink != null && footer.onCopyPromptLink != null) {
-                        DropdownMenu(
-                            expanded = showPromptLinkMenu,
-                            onDismissRequest = { showPromptLinkMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.b23t_copy_prompt_link)) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    showPromptLinkMenu = false
-                                    footer.onCopyPromptLink.invoke(promptLink)
-                                },
-                            )
-                        }
-                    }
-                }
+                ReplyActionButton(Icons.Outlined.ContentCopy, stringResource(R.string.b23t_copy_message), { onCopy(InlineMarkScanner.strip(copyText)) })
             }
-            if (onOpenActions != null) {
-                ReplyActionButton(Icons.Rounded.MoreHoriz, actionsLabel, onOpenActions)
-            }
+            if (onOpenActions != null) MessageMoreButton(onOpenActions, menu = actionsMenu)
         }
         if (!footer.pending) ThreadMessageBranchSwitcherPill(item.id)
         footer.waitReason?.let { reason ->
@@ -283,38 +269,20 @@ internal fun ThreadAssistantMessageRow(
     workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenActions: (() -> Unit)? = null,
+    onQuote: ((String) -> Unit)? = null,
+    actionsMenu: @Composable () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
-    val haptic = LocalHapticFeedback.current
-    val actionsLabel = stringResource(R.string.b23t_message_actions)
+    // A finished reply in the middle of a turn has only its menu. One that is still written has none.
+    val hasOnlyMenu = footer == null && onOpenActions != null && !item.isStreaming
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (onOpenActions != null) {
-                    Modifier
-                        .pointerInput(onOpenActions) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onOpenActions()
-                                },
-                            )
-                        }
-                        .semantics {
-                            onLongClick(label = actionsLabel) {
-                                onOpenActions()
-                                true
-                            }
-                        }
-                } else {
-                    Modifier
-                },
-            )
+            .quoteHighlight(item.id)
             .padding(horizontal = 4.dp)
-            .padding(bottom = if (footer != null) 20.dp else 4.dp),
+            .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp),
     ) {
-        ThreadReplyBody(item, streamingState)
+        CompositionLocalProvider(LocalMessageQuote provides onQuote) { ThreadReplyBody(item, streamingState) }
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
         if (footer != null && checkpoint != null) {
             TurnDiffStat(
@@ -325,16 +293,15 @@ internal fun ThreadAssistantMessageRow(
         }
         if (footer != null) {
             Row(
-                modifier = Modifier.padding(top = 4.dp),
+                // The menu button is a whole touch target high, so it brings the space around the smaller buttons along.
+                modifier = Modifier.padding(top = if (onOpenActions != null) 0.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 ReplyActionButton(Icons.Outlined.ContentCopy, stringResource(R.string.b23t_copy_response), footer.onCopy)
                 footer.onFork?.let { ReplyActionButton(Icons.Outlined.CallSplit, stringResource(R.string.b23t_fork), it) }
                 footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, stringResource(R.string.b23t_read), it) }
-                if (onOpenActions != null) {
-                    ReplyActionButton(Icons.Rounded.MoreHoriz, actionsLabel, onOpenActions)
-                }
+                if (onOpenActions != null) MessageMoreButton(onOpenActions, menu = actionsMenu)
                 Text(item.timestampLabel, style = GoatTheme.textAppearance.text(FooterStyle), color = colors.foregroundMuted)
             }
             if (threadTargets.isNotEmpty()) {
@@ -346,6 +313,9 @@ internal fun ThreadAssistantMessageRow(
                 )
             }
             TurnArtifactChips(artifacts)
+        } else if (hasOnlyMenu && onOpenActions != null) {
+            // The icon stands at the left edge of the words, as the first one of a footer does.
+            MessageMoreButton(onOpenActions, Modifier.offset(x = (-8).dp), actionsMenu)
         }
     }
 }
@@ -353,7 +323,11 @@ internal fun ThreadAssistantMessageRow(
 /** Keep delta reads here. A10 spends one budget across the entire document, including nested details. */
 @Composable
 private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
-    val raw = item.body + delta?.value.orEmpty()
+    val lastWords = remember(item.id) { arrayOf("") }
+    val words = delta?.value.orEmpty()
+    if (words.isNotEmpty()) lastWords[0] = words
+    // The finished text reaches the row a moment after the live words went. The row must not be empty in between.
+    val raw = item.body + words.ifEmpty { if (item.isStreaming && item.body.isEmpty()) lastWords[0] else "" }
     val suppressed = remember(raw, item.isStreaming) {
         if (item.isStreaming) {
             Beta18NoReplySuppression.isSuppressedStreamingAssistant(raw)
@@ -377,13 +351,12 @@ private fun ReplyActionButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Box(
         modifier = Modifier
             .size(32.dp)
-            .workLogPressable(onTap = onClick, onLongPress = onLongClick)
+            .workLogPressable(onTap = onClick, onLongPress = null)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
@@ -412,7 +385,7 @@ internal fun ThreadAssistantReader(text: String, onClose: () -> Unit) {
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), horizontalArrangement = Arrangement.End) {
                 GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), onClick = onClose)
             }
-            SelectionContainer(Modifier.weight(1f)) {
+            MessageSelectionContainer(Modifier.weight(1f)) {
                 CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
                     Column(
                         Modifier
@@ -452,7 +425,7 @@ private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { meas
 internal fun ThreadAttachmentStrip(attachments: List<si.goat.mobile.features.threads.ComposerAttachment>) {
     val refs = remember(attachments) {
         attachments.map {
-            MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L)
+            MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L, localUri = it.uriString?.takeIf(String::isNotBlank))
         }
     }
     MessageAttachmentList(refs)

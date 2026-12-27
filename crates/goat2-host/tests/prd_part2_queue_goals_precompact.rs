@@ -138,6 +138,7 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -156,6 +157,7 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -373,6 +375,7 @@ async fn user_stop_auto_pauses_active_goal_while_non_person_stop_does_not() {
             req_id: "r2".into(),
             client_request_id: "k2".into(),
             thread_id: tid.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -507,6 +510,7 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     }));
     let run_finished: LogEvent = serde_json::from_value(json!({
         "type": "run.finished",
@@ -582,6 +586,7 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

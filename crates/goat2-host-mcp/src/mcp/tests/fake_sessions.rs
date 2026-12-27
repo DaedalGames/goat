@@ -2,6 +2,20 @@ impl_fake_host! {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
     }
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        let folder = self.dir.as_ref()?.join("threads").join(thread.as_str());
+        goat2_engine_api::output_cap::write_spill(&folder, name, text.as_bytes()).ok()
+    }
+    fn redact_untrusted_value(&self, value: &mut Value) {
+        if let Some(text) = value.pointer_mut("/value/live") {
+            *text = json!("[redacted]");
+        }
+    }
     fn keys(&self) -> Option<keys::KeysHandle> {
         self.keys.lock().unwrap().clone()
     }
@@ -249,9 +263,28 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("task.create");
         SurfaceResult::ok(json!({}))
     }
-    async fn thread_status(&self, _: &api::Caller, _: api::ThreadStatusArgs) -> SurfaceResult {
+    async fn thread_status(&self, caller: &api::Caller, a: api::ThreadStatusArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.status");
-        SurfaceResult::ok(json!({}))
+        let id = a.thread_id.as_str().to_owned();
+        if !id.starts_with("batch-") {
+            return SurfaceResult::ok(json!({}));
+        }
+        self.status_reads
+            .lock()
+            .unwrap()
+            .push((caller.thread_id.to_string(), id.clone(), a.host.clone()));
+        if id.contains("private") {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read other conversation history.",
+                false,
+            );
+        }
+        if id.contains("slow") {
+            std::future::pending::<()>().await;
+        }
+        SurfaceResult::ok(json!({"threadId": id, "title": format!("Title of {id}"), "phase": "running"}))
     }
     async fn origin_report(&self, _: &api::Caller, _: api::OriginReportArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("origin.report");
@@ -376,6 +409,17 @@ impl_fake_host! {
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.replies_inbox");
         SurfaceResult::ok(json!({}))
+    }
+    async fn screen_tool_result(
+        &self,
+        _: &McpGrant,
+        path: &str,
+        args: &Value,
+        value: Value,
+    ) -> Value {
+        let screened = (path.to_owned(), args.clone());
+        self.screened.lock().unwrap().push(screened);
+        value
     }
     async fn thread_replies_read(&self, _: &api::Caller, _: ThreadId) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.replies_read");
@@ -747,6 +791,10 @@ impl_fake_host! {
             .unwrap()
             .contains(caller.thread_id.as_str())
     }
+    async fn thread_runs_fenced(&self, thread: &str) -> bool {
+        thread == "behind"
+    }
+
     async fn caller_in_plan_mode(&self, caller: &api::Caller) -> bool {
         self.caller_plan_mode_threads
             .lock()
@@ -836,6 +884,15 @@ impl_fake_host! {
             }
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
+            "cloud.capabilities" => "cloud.capabilities",
+            "cloud.preflight" => "cloud.preflight",
+            "cloud.status" => "cloud.status",
+            "cloud.start" => "cloud.start",
+            "cloud.sleep" => "cloud.sleep",
+            "cloud.wake" => "cloud.wake",
+            "cloud.keep_awake" => "cloud.keep_awake",
+            "cloud.raise_budget" => "cloud.raise_budget",
+            "cloud.stop" => "cloud.stop",
             "computer_use.request" => "computer_use.request",
             "computer_use.update" => "computer_use.update",
             "queue.list" => "queue.list",
@@ -872,6 +929,8 @@ impl_fake_host! {
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
+            "secret.fetch" => "secret.fetch",
+            "secret.locate_peer_vault" => "secret.locate_peer_vault",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
             "device.list" => "device.list",
@@ -895,6 +954,10 @@ impl_fake_host! {
             "provider.login" => "provider.login",
             "provider.auth_respond" => "provider.auth_respond",
             "provider.logout" => "provider.logout",
+            "job.create" => "job.create",
+            "job.list" => "job.list",
+            "job.read" => "job.read",
+            "job.stop_running" => "job.stop_running",
             "thread_group.create" => "thread_group.create",
             "thread_group.list" => "thread_group.list",
             "thread_group.read" => "thread_group.read",
@@ -908,6 +971,11 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
+        if path == "secret.fetch"
+            && let Some(result) = self.create_result.lock().unwrap().take()
+        {
+            return Some(result);
+        }
         Some(SurfaceResult::ok(json!({})))
     }
     async fn dispatch_part5(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
@@ -918,6 +986,7 @@ impl_fake_host! {
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
             "thread.delete" => "thread.delete",
+            "thread.delete_finished" => "thread.delete_finished",
             "thread.diff" => "thread.diff",
             "queue.promote_to_steer" => "queue.promote_to_steer",
             _ => return None,

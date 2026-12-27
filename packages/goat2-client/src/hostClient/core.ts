@@ -43,7 +43,7 @@ export class HostClientCore extends HostClientFrames {
     // stage, so a callback it calls synchronously reads the flags it read before. Effects read the current flags (a nested status during an effect wins), each change against its value before its stage.
     this.hostStatusFeed.watch((status, event) => {
       const next = readHostStatusFlags(status, event);
-      const open = () => this.snapshot.connection === "open";
+      const open = this.connectionOpen;
       const stage = (n: number) => { const before = this.hostFlags; this.hostFlags = applyHostStatusFlagStage(before, next, n); return before; };
       if (stage(0).remotePanelsSupported !== this.hostFlags.remotePanelsSupported && open()) this.syncDeferredRemotePanelWatches();
       const beforeSettings = stage(1);
@@ -56,7 +56,7 @@ export class HostClientCore extends HostClientFrames {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
       stage(4);
-      if (this.hostFlags.remoteThreadContextSupported !== null || this.hostFlags.botModelPolicySupported !== null) this.flushOutbox();
+      if (this.hostFlags.remoteThreadContextSupported !== null || this.hostFlags.botModelPolicySupported !== null || this.hostFlags.quotedReplySupported !== null) this.flushOutbox();
     });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));

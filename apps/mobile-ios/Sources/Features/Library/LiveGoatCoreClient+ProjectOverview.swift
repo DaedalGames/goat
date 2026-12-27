@@ -71,10 +71,11 @@ extension LiveGoatCoreClient {
                     SettingsProjectActionScript(id: $0.id, name: $0.name, command: $0.command)
                 }
             let scriptOverride: SettingsProjectScriptOverride
-            if proj.repositoryActionsEnabled == false {
-                scriptOverride = .override([])
-            } else if !storedScripts.isEmpty {
+            // repositoryActionsEnabled covers only the actions of goat.json. The project's own list always runs.
+            if !storedScripts.isEmpty {
                 scriptOverride = .override(storedScripts)
+            } else if proj.repositoryActionsEnabled == false {
+                scriptOverride = .override([])
             } else {
                 scriptOverride = .none
             }
@@ -231,7 +232,7 @@ extension LiveGoatCoreClient {
         } catch let err as LiveStructuredRPCError where err.reason == "not_found" || err.reason == "missing" || err.reason == "deleted_on_disk" {
             return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
         } catch {
-            let lower = error.localizedDescription.lowercased()
+            let lower = error.englishDescription.lowercased()
             if lower.contains("not found")
                 || lower.contains("enoent")
                 || lower.contains("missing")
@@ -310,7 +311,7 @@ extension LiveGoatCoreClient {
             }
         }
         for key in keysToClear where draftStore.draft(for: key) != nil {
-            draftStore.setDraft("", attachments: [], for: key)
+            draftStore.setDraft("", attachments: [], quote: .some(nil), for: key)
         }
         draftStore.flushIfPending()
     }

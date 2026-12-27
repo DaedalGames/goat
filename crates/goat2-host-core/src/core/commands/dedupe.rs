@@ -262,94 +262,6 @@ pub(super) fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
-pub(super) fn args_of(frame: &Command) -> Value {
-    let mut value = serde_json::to_value(frame).unwrap_or(Value::Null);
-    if let Some(obj) = value.as_object_mut() {
-        obj.remove("reqId");
-    }
-    value
-}
-
-/// What the dedupe cache keeps of a command's arguments. A sign-in answer (an API key, terminal
-/// input) and a set_provider_instance with environment values carry secrets: only a keyed
-/// digest is kept, enough to tell a retry from a different request.
-pub(super) fn dedupe_args(frame: &Command) -> Value {
-    // Defense-in-depth (docs/structure/71 I-3): secret commands bypass the dedupe cache altogether
-    // and must never even be serialized into a temporary JSON value here.
-    if matches!(
-        frame,
-        Command::AnswerSecretRequest { .. }
-            | Command::ListSecrets { .. }
-            | Command::CreateSecret { .. }
-            | Command::RotateSecret { .. }
-            | Command::RevokeSecret { .. }
-            | Command::SlackChannel { .. }
-            | Command::BotChannel { .. }
-            | Command::ProactiveAction { .. }
-    ) {
-        return Value::Null;
-    }
-    let args = args_of(frame);
-    let secret = match frame {
-        // A sign-in answer, or the address a browser came back to (it holds the sign-in code).
-        Command::ProviderAuthRespond { .. } | Command::ProviderAuthComplete { .. } => true,
-        // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
-        Command::WorkspaceWriteFile { .. } => true,
-        // Environment values and secret config keys (e.g. Antigravity apiKey, OpenCode
-        // serverPassword) are write-only secrets.
-        Command::SetProviderInstance {
-            driver,
-            environment,
-            config,
-            ..
-        } => {
-            environment.iter().any(|e| e.value.is_some())
-                || config.0.iter().any(|(k, v)| {
-                    v.is_some()
-                        && (crate::providers::settings::is_secret_config_key(driver, k)
-                            || matches!(
-                                k.as_str(),
-                                crate::providers::settings::API_KEY
-                                    | crate::providers::settings::SERVER_PASSWORD
-                            ))
-                })
-        }
-        // External MCP server upserts carry write-only env/header secrets: digest only.
-        Command::UpsertMcpServer { .. } => true,
-        // SSH host prepare may carry a Pen 2 join code secret: digest only.
-        Command::SshHostPrepare {
-            join_code: Some(_), ..
-        } => true,
-        // Machine join invite carries a single-use Pen 2 join token secret: digest only.
-        Command::MachineJoinInvite { .. } => true,
-        _ => false,
-    };
-    if secret { digest_of(&args) } else { args }
-}
-
-/// SHA-256 over a random per-process key and the arguments: a short answer (such as y) cannot be
-/// recovered from the cache by trying candidates.
-pub(super) fn digest_of(args: &Value) -> Value {
-    use rand::RngCore;
-    use sha2::Digest;
-    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    let key = KEY.get_or_init(|| {
-        let mut key = [0u8; 32];
-        rand::rng().fill_bytes(&mut key);
-        key
-    });
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(key);
-    hasher.update(serde_json::to_vec(args).unwrap_or_default());
-    Value::String(
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
-}
-
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
 pub(super) fn replay_client_settings(host: &Host, reply: CommandReply) -> CommandReply {
     let mut value = reply?;
@@ -370,34 +282,10 @@ pub(super) fn replay_client_settings(host: &Host, reply: CommandReply) -> Comman
     Ok(value)
 }
 
-/// A file save's reply without its path, for the dedupe cache.
-#[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(super) fn without_saved_path(reply: &CommandReply) -> CommandReply {
-    goat2_host_ports::core::command_receipts::without_folder_path(reply.clone()).map(|mut value| {
-        if let Some(written) = value.workspace_file_written.as_mut() {
-            written.relative_path.clear();
-        }
-        value
-    })
-}
-
-/// A cached file save's reply with its path rebuilt from the retry's arguments (the same arguments,
-/// so the same path); any other reply unchanged.
-#[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(super) fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
-    let Command::WorkspaceWriteFile { relative_path, .. } = frame else {
-        let args = serde_json::to_value(frame).unwrap_or_default();
-        return goat2_host_ports::core::command_receipts::with_folder_path(reply, &args);
-    };
-    reply.map(|mut value| {
-        if let Some(written) = value.workspace_file_written.as_mut()
-            && written.relative_path.is_empty()
-        {
-            written.relative_path = crate::files::file_io::relative_display(relative_path);
-        }
-        value
-    })
-}
+/// Bounded tail read per thread when rebuilding startup send de-duplication: keeps recovery on the
+/// active tail segment without decompressing sealed `.zst` history on long threads.
+const REBUILD_DEDUPE_PAGE_LINES: usize = 256;
+const REBUILD_DEDUPE_MAX_PAGES: usize = 2;
 
 /// Rebuild the recent-id table from `input.accepted.clientRequestId` of active and recent
 /// threads, so a UI resend after a lost reply is answered from the log.
@@ -405,46 +293,78 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     let store = host.inner.store.clone();
     let mut cards = store.cards();
     cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    let ids: Vec<ThreadId> = cards
+    let targets: Vec<(ThreadId, Option<goat2_contracts::ProjectId>)> = cards
         .iter()
         .enumerate()
         .filter(|(i, c)| *i < 50 || c.status != ThreadStatus::Idle)
         // Sequence one is thread.created. It holds no input.accepted to restore.
         .filter(|(_, c)| c.applied_seq > 1)
-        .map(|(_, c)| c.id.clone())
+        .map(|(_, c)| (c.id.clone(), c.project_id.clone()))
         .collect();
     let found = tokio::task::spawn_blocking(move || {
         let mut found = Vec::new();
-        for id in ids {
-            let Ok(lines) = store.read_after(&id, 0) else {
-                continue;
-            };
-            let mut seen_input = false;
-            let mut project_id = None;
-            for line in lines {
-                if let LogEvent::ThreadCreated(created) = &line.event {
-                    project_id = created.project_id.clone();
+        for (id, card_project_id) in targets {
+            let mut before = u64::MAX;
+            let mut pages = Vec::with_capacity(REBUILD_DEDUPE_MAX_PAGES);
+            let mut truncated = false;
+            let mut read_failed = false;
+            for _ in 0..REBUILD_DEDUPE_MAX_PAGES {
+                let Ok((page, more, first)) =
+                    store.read_page_cursor(&id, before, REBUILD_DEDUPE_PAGE_LINES)
+                else {
+                    read_failed = true;
+                    break;
+                };
+                let has_human_input = page.iter().any(|line| {
+                    matches!(&line.event, LogEvent::InputAccepted(input) if input.from.is_human())
+                });
+                pages.push(page);
+                truncated = more;
+                if !more || has_human_input {
+                    break;
                 }
-                if let LogEvent::InputAccepted(input) = line.event {
-                    let first_input = !seen_input;
-                    seen_input = true;
-                    if input.from.is_human() {
-                        let rebuilt = RebuiltInput {
-                            thread_id: id.clone(),
-                            text: input.text,
-                            attachments: input.attachments,
-                            context_records: input.context_records,
-                            first_input,
-                            project_id: project_id.clone(),
-                            model_override: input.model_override,
-                        };
-                        found.push((
-                            line.at,
-                            input.client_request_id,
-                            id.clone(),
-                            input.input_id,
-                            rebuilt,
-                        ));
+                match first {
+                    Some(next) if next < before => before = next,
+                    _ => {
+                        truncated = false;
+                        break;
+                    }
+                }
+            }
+            if read_failed && pages.is_empty() {
+                continue;
+            }
+            // If older lines precede the bounded tail window, we cannot prove an in-window
+            // input is the thread's very first input (`StartThread` dedupe stays conservative).
+            let mut seen_input = truncated;
+            let mut project_id = card_project_id;
+            for page in pages.into_iter().rev() {
+                for line in page {
+                    if let LogEvent::ThreadCreated(created) = &line.event {
+                        project_id = created.project_id.clone();
+                    }
+                    if let LogEvent::InputAccepted(input) = line.event {
+                        let first_input = !seen_input;
+                        seen_input = true;
+                        if input.from.is_human() {
+                            let rebuilt = RebuiltInput {
+                                thread_id: id.clone(),
+                                text: input.text,
+                                attachments: input.attachments,
+                                context_records: input.context_records,
+                                first_input,
+                                project_id: project_id.clone(),
+                                model_override: input.model_override,
+                                quoted_message: input.quoted_message,
+                            };
+                            found.push((
+                                line.at,
+                                input.client_request_id,
+                                id.clone(),
+                                input.input_id,
+                                rebuilt,
+                            ));
+                        }
                     }
                 }
             }

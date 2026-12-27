@@ -1,17 +1,15 @@
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { parseDiffFromFile } from "@pierre/diffs";
 import type { FileDiffMetadata } from "@pierre/diffs/types";
-import {
-  resolveFileDiffPath,
-  resolveFileDiffPreviousPath,
-} from "@goat2/client-runtime/work-log/file-change-diff";
+import { resolveFileDiffPath, resolveFileDiffPreviousPath } from "@goat2/client/work-log";
 
 export {
   findPatchFile,
   resolveFileDiffPath,
   resolveFileDiffPreviousPath,
-} from "@goat2/client-runtime/work-log/file-change-diff";
+} from "@goat2/client/work-log";
 import { READABLE_DARK_THEME_NAME, READABLE_LIGHT_THEME_NAME } from "./readableSyntaxTheme";
+import { uiText } from "./uiText.ts";
 
 export const DIFF_THEME_NAMES = {
   light: READABLE_LIGHT_THEME_NAME,
@@ -187,13 +185,17 @@ export function getRenderablePatch(
     return {
       kind: "raw",
       text: patch,
-      reason: "Unsupported diff format. Showing raw patch.",
+      get reason() {
+        return uiText("mediaView.diff.unsupported");
+      },
     };
   } catch {
     return {
       kind: "raw",
       text: patch,
-      reason: "Failed to parse patch. Showing raw patch.",
+      get reason() {
+        return uiText("mediaView.diff.parseFailed");
+      },
     };
   }
 }

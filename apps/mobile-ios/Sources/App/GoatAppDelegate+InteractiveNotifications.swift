@@ -232,25 +232,15 @@ public struct GoatNotificationActionCopy: Sendable, Equatable {
     public let failureBody: String
 
     public static func resolved(for locale: Locale = GoatL10n.activeLocale) -> GoatNotificationActionCopy {
-        if GoatL10n.isKoreanLocale(locale) {
-            return GoatNotificationActionCopy(
-                replyTitle: "답장",
-                replySendButtonTitle: "보내기",
-                replyPlaceholder: "답장 입력...",
-                approveTitle: "승인",
-                denyTitle: "거부",
-                failureTitle: "GOAT",
-                failureBody: "응답을 보내지 못했습니다. 탭해서 GOAT를 여세요."
-            )
-        }
+        func word(_ key: String) -> String { GoatL10n.string(forKey: "phone_alert_" + key, defaultValue: key, locale: locale) }
         return GoatNotificationActionCopy(
-            replyTitle: "Reply",
-            replySendButtonTitle: "Send",
-            replyPlaceholder: "Reply...",
-            approveTitle: "Approve",
-            denyTitle: "Deny",
+            replyTitle: word("action_reply"),
+            replySendButtonTitle: word("action_send"),
+            replyPlaceholder: word("reply_placeholder"),
+            approveTitle: word("action_approve"),
+            denyTitle: word("action_deny"),
             failureTitle: "GOAT",
-            failureBody: "Could not send response. Tap to open GOAT."
+            failureBody: word("answer_not_sent")
         )
     }
 }
@@ -306,13 +296,34 @@ public enum InteractiveNotificationActionOutcome: Sendable, Equatable {
 
 /// Interactive notification category catalog and background action dispatcher mirroring Android
 /// `NotificationReplyActionReceiver.kt` (`PAR-14`) with EN/KO localization and bounded timeout.
+final class NotificationKeyRefusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+    func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+    func remove(_ id: String) -> Bool { lock.withLock { ids.remove(id) != nil } }
+}
+
 public enum InteractiveNotificationActionCoordinator {
+    /// Replies that were refused because they held a key. The follow-up notification says so, since the text is gone.
+    static let keyRefusals = NotificationKeyRefusals()
+    /// Replies that were refused because the person has not agreed to the computer's AI provider yet.
+    static let consentRefusals = NotificationKeyRefusals()
+
+    static func recoveryID(_ payload: InteractiveNotificationPayload) -> String { payload.requestID ?? payload.threadID ?? "" }
+
+    static func keyRefusalBody(_ locale: Locale) -> String {
+        SecretVaultL10n.pick("답장에 키가 들어 있어 보내지 않았고 저장하지도 않았어요. 탭해서 스레드에서 다시 입력하세요.",
+                             "Your reply contained a key, so it was not sent or kept. Tap to enter it in the thread.", locale)
+    }
+
     public static let replyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_DIRECT_REPLY"
     public static let approveActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_APPROVE"
     public static let denyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_DENY"
 
     public static let needsYouApprovalCategoryIdentifier = "GOAT_NEEDS_YOU_APPROVAL"
+    public static let needsYouQuestionCategoryIdentifier = "GOAT_NEEDS_YOU_QUESTION"
     public static let needsYouKindCategoryIdentifier = "needs_you"
+    public static let updateCategoryIdentifier = "GOAT_UPDATE"
     public static let botReplyCategoryIdentifier = "GOAT_BOT_REPLY"
     public static let botReplyKindCategoryIdentifier = "bot_reply"
     public static let threadReplyCategoryIdentifier = "GOAT_THREAD_REPLY"
@@ -351,12 +362,23 @@ public enum InteractiveNotificationActionCoordinator {
             isDestructive: true
         )
         return [
-            GoatNotificationCategoryDescriptor(identifier: needsYouApprovalCategoryIdentifier, actions: [reply, approve, deny]),
-            GoatNotificationCategoryDescriptor(identifier: needsYouKindCategoryIdentifier, actions: [reply, approve, deny]),
+            GoatNotificationCategoryDescriptor(identifier: needsYouApprovalCategoryIdentifier, actions: [approve, deny]),
+            GoatNotificationCategoryDescriptor(identifier: needsYouQuestionCategoryIdentifier, actions: [reply]),
+            // A request that is not on screen as a whole is answered in the app.
+            GoatNotificationCategoryDescriptor(identifier: needsYouKindCategoryIdentifier, actions: []),
+            GoatNotificationCategoryDescriptor(identifier: updateCategoryIdentifier, actions: []),
             GoatNotificationCategoryDescriptor(identifier: botReplyCategoryIdentifier, actions: [reply]),
             GoatNotificationCategoryDescriptor(identifier: botReplyKindCategoryIdentifier, actions: [reply]),
             GoatNotificationCategoryDescriptor(identifier: threadReplyCategoryIdentifier, actions: [reply]),
         ]
+    }
+
+    static func hiddenWords(_ category: String) -> String {
+        switch category {
+        case botReplyCategoryIdentifier, botReplyKindCategoryIdentifier: "hidden_reply"
+        case needsYouApprovalCategoryIdentifier, needsYouQuestionCategoryIdentifier, needsYouKindCategoryIdentifier: "hidden_request"
+        default: "hidden_unopened"
+        }
     }
 
     #if canImport(UserNotifications)
@@ -377,12 +399,20 @@ public enum InteractiveNotificationActionCoordinator {
                 }
                 return UNNotificationAction(identifier: action.identifier, title: action.title, options: options)
             }
+            #if os(iOS)
+            // What iOS writes when the phone's own setting hides previews on the lock screen.
             return UNNotificationCategory(
                 identifier: descriptor.identifier,
                 actions: actions,
                 intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: GoatL10n.string(
+                    forKey: "phone_alert_" + hiddenWords(descriptor.identifier), defaultValue: "GOAT", locale: locale
+                ),
                 options: []
             )
+            #else
+            return UNNotificationCategory(identifier: descriptor.identifier, actions: actions, intentIdentifiers: [], options: [])
+            #endif
         }
         return Set(categories)
     }
@@ -408,14 +438,15 @@ public enum InteractiveNotificationActionCoordinator {
         let copy = GoatNotificationActionCopy.resolved(for: locale)
         let content = UNMutableNotificationContent()
         content.title = copy.failureTitle
-        content.body = copy.failureBody
+        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale)
+            : consentRefusals.remove(recoveryID(payload)) ? AppStoreComplianceL10n.replyNeedsConsent(locale) : copy.failureBody
         content.sound = .default
         var info: [String: Any] = ["kind": payload.alertKind.isEmpty ? "needs_you" : payload.alertKind]
         if let envID = payload.environmentID { info["environmentId"] = envID }
         if let threadID = payload.threadID { info["threadId"] = threadID }
         if let requestID = payload.requestID { info["requestId"] = requestID }
         content.userInfo = info
-        let id = "goat-action-recovery-\(payload.requestID ?? payload.threadID ?? UUID().uuidString)"
+        let id = "goat-action-recovery-\(payload.requestID == nil && payload.threadID == nil ? UUID().uuidString : recoveryID(payload))"
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
@@ -502,11 +533,13 @@ public enum InteractiveNotificationActionCoordinator {
     }
 
     /// Executes an interactive Quick Reply, Approve, or Deny action with bounded timeout.
+    /// Quick-approve fails closed unless backed by a verified single-use `ApprovalAlertReceipt`.
     public static func handleAction(
         actionIdentifier: String,
         userText: String?,
         userInfo: [AnyHashable: Any],
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         await handleAction(
@@ -514,6 +547,7 @@ public enum InteractiveNotificationActionCoordinator {
             userText: userText,
             payload: extractPayload(from: userInfo),
             client: client,
+            provenance: provenance,
             timeoutSeconds: timeoutSeconds
         )
     }
@@ -525,11 +559,13 @@ public enum InteractiveNotificationActionCoordinator {
         userText: String?,
         payload: InteractiveNotificationPayload,
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
         var payload = payload
-        if let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+        let liveClient = await LiveGoatCoreClient.resolveLiveClient(from: client)
+        if let live = liveClient {
             payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
         }
         let clampedTimeout = max(0.05, timeoutSeconds)
@@ -538,10 +574,34 @@ public enum InteractiveNotificationActionCoordinator {
             guard let requestID = payload.requestID else {
                 return .rejected("Missing requestId for approval action.")
             }
-            let action: InboxDecisionAction = (actionIdentifier == approveActionIdentifier) ? .approve : .deny
-            return await runWithTimeout(seconds: clampedTimeout) {
+            let isApprove = (actionIdentifier == approveActionIdentifier)
+            guard case .verified(let receipt) = provenance else {
+                return .rejected("Unverified approval notification; open GOAT to review.")
+            }
+            guard receipt.requestID == requestID,
+                  receipt.categoryIdentifier == needsYouApprovalCategoryIdentifier else {
+                return .rejected("Approval receipt does not match notification target.")
+            }
+            let action: InboxDecisionAction = isApprove ? .approve : .deny
+            return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
-                    try await client.resolveDecision(decisionID: requestID, action: action)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    if isApprove, let live = liveClient {
+                        if let refusal = await NotificationActionSecurityGuard.verifyFreshApprovalOnLiveClient(
+                            receipt: receipt,
+                            payload: payload,
+                            requestID: requestID,
+                            decisionID: decisionID,
+                            live: live
+                        ) {
+                            return .rejected(refusal)
+                        }
+                        try await live.resolveDecision(decisionID: decisionID, action: .approve, queuesOffline: false)
+                        return .accepted
+                    }
+                    try await client.resolveDecision(decisionID: decisionID, action: action)
                     return .accepted
                 } catch {
                     // LiveGoatCoreClient.resolveDecision returns normally when it enqueues an offline approval;
@@ -554,10 +614,23 @@ public enum InteractiveNotificationActionCoordinator {
         guard let cleanReply = sanitizeReplyText(userText) else {
             return .rejected("Reply text is empty.")
         }
+        // A notification cannot ask first, so a key is never sent or queued from here.
+        guard !ComposerSecretScanner.containsSecret(cleanReply) else {
+            keyRefusals.insert(recoveryID(payload))
+            return .rejected("The reply contains a key. Open the thread to send it.")
+        }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
+            // Nor can it ask about the AI provider that would get the words.
+            guard await agreedToAIProvider(of: payload, client: client) else {
+                consentRefusals.insert(recoveryID(payload))
+                return .rejected("Open the thread to agree to the AI provider first.")
+            }
             do {
                 if let requestID = payload.requestID {
-                    try await client.answerDecision(decisionID: requestID, answer: cleanReply)
+                    let decisionID = await InboxAnswerRef.decisionID(
+                        environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
+                    )
+                    try await client.answerDecision(decisionID: decisionID, answer: cleanReply)
                     return .accepted
                 }
                 guard let scopedThread = payload.scopedThreadID else {
@@ -574,6 +647,14 @@ public enum InteractiveNotificationActionCoordinator {
                 return .failed(error.localizedDescription)
             }
         }
+    }
+
+    @MainActor
+    private static func agreedToAIProvider(of payload: InteractiveNotificationPayload, client: any GoatCoreClientProtocol) async -> Bool {
+        guard AIDataConsentGate.shared.isRequired else { return true }
+        guard let threadID = payload.scopedThreadID else { return false }
+        let provider = await ThreadAIProvider.find(threadID: threadID, computerID: payload.environmentID, client: client)
+        return AIDataConsentGate.shared.allowsWithoutAsking(provider?.recipient)
     }
 
     private static func runWithTimeout(

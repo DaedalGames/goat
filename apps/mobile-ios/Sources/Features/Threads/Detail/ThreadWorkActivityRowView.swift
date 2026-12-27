@@ -43,6 +43,8 @@ enum ThreadFeedClipboard {
 
 /// "+6 −2" in diff ink (RN `PullRequestDiffStats` compact).
 struct ThreadLineCountsView: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     let counts: ThreadFeedLineCounts
 
@@ -54,7 +56,7 @@ struct ThreadLineCountsView: View {
         .font(.caption.weight(.medium))
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(counts.additions) lines added, \(counts.deletions) removed")
+        .accessibilityLabel(GoatL10n.sourceText("\(counts.additions) lines added, \(counts.deletions) removed", locale: locale))
     }
 }
 
@@ -228,7 +230,7 @@ public struct ThreadWorkActivityRowView: View {
 
     private var label: String {
         if isExpanded, activity.kind == .reasoning {
-            return activity.lifecycle == .inProgress ? "Thinking" : "Thought"
+            return ThreadWorkLogL10n.thought(inProgress: activity.lifecycle == .inProgress)
         }
         if let sc = effectiveScreenCell {
             return sc.inlinePrimary
@@ -246,7 +248,7 @@ public struct ThreadWorkActivityRowView: View {
             }
             HStack(spacing: 4) {
                 if isCopied {
-                    Text("Copied")
+                    Text(GoatL10n.sourceText("Copied"))
                         .goatFont(.badge, emphasized: true)
                         .foregroundStyle(palette.statusOnline.color)
                         .padding(.trailing, 4)
@@ -298,7 +300,7 @@ public struct ThreadWorkActivityRowView: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
         .accessibilityAddTraits(canExpandRow || openableChild != nil ? .isButton : [])
-        .accessibilityAction(named: "Copy") { copy() }
+        .accessibilityAction(named: GoatL10n.sourceText("Copy")) { copy() }
     }
 
     private var labelText: some View {
@@ -328,9 +330,9 @@ public struct ThreadWorkActivityRowView: View {
         var value = label
         if let answer = activity.questionAnswer { value += ": \(answer)" }
         if let counts = activity.lineCounts {
-            value += ", \(counts.additions) \(counts.additions == 1 ? "line" : "lines") added, \(counts.deletions) removed"
+            value += ", " + ThreadWorkLogCopy.lineCounts(added: counts.additions, removed: counts.deletions, GoatL10n.activeLocale)
         }
-        if activity.outcome == .failure { value += ", tool call failed" }
+        if activity.outcome == .failure { value += ", " + ThreadWorkLogCopy.toolCallFailed(GoatL10n.activeLocale) }
         if let calls = activity.extras?.codeCalls { value += ", " + calls.summary(GoatL10n.activeLocale) }
         return value
     }
@@ -338,12 +340,16 @@ public struct ThreadWorkActivityRowView: View {
     private var accessibilityHint: String {
         if openableChild != nil {
             if activity.kind == .threadCreated || activity.turnThreadCards.first?.childKind == .subthread {
-                return "Opens this thread. Long press to copy."
+                return GoatL10n.sourceText("Opens this thread. Long press to copy.")
             }
-            return "Opens this agent's thread. Long press to copy."
+            return GoatL10n.sourceText("Opens this agent's thread. Long press to copy.")
         }
-        if canExpandRow { return "Double tap to \(isExpanded ? "hide" : "show") full details. Long press to copy." }
-        return "Long press to copy."
+        if canExpandRow {
+            return isExpanded
+                ? GoatL10n.sourceText("Double tap to hide full details. Long press to copy.")
+                : GoatL10n.sourceText("Double tap to show full details. Long press to copy.")
+        }
+        return GoatL10n.sourceText("Long press to copy.")
     }
 
     private func tap() {
@@ -356,7 +362,7 @@ public struct ThreadWorkActivityRowView: View {
         if !isExpanded, usesInlineDiffSurface, !hasInlineWireDiff {
             triggerInlineDiffLoad(forceRetry: false)
         }
-        withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+        onToggle()
     }
 
     private func triggerTurnItemDetailLoad(forceRetry: Bool) {
@@ -477,13 +483,15 @@ public struct ThreadWorkActivityRowView: View {
                     }
                     if let detail = resolvedOutput {
                         if isReasoning {
-                            ThreadMarkdownRendererView(
-                                blocks: MarkdownBlockParser.parseCached(detail),
-                                isMutedProse: true,
-                                trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
-                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                            )
-                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            ThreadLiveReasoningText(liveItemID: activity.liveReasoningItemID, text: detail) { detail in
+                                ThreadMarkdownRendererView(
+                                    blocks: MarkdownBlockParser.parseCached(detail),
+                                    isMutedProse: true,
+                                    trailingFenceOpen: (activity.isStreaming || activity.lifecycle == .inProgress)
+                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                )
+                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            }
                         } else {
                             Text(detail)
                                 .font(ThreadWorkLogMetrics.detailFont)
@@ -514,13 +522,13 @@ public struct ThreadWorkActivityRowView: View {
         case .loading, .none:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("Loading output…")
+                Text(GoatL10n.sourceText("Loading output…"))
                     .font(ThreadWorkLogMetrics.detailFont)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         case .loaded:
             if !hasImagesOrLinks {
-                Text("No output.")
+                Text(GoatL10n.sourceText("No output."))
                     .font(ThreadWorkLogMetrics.detailFont)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -533,11 +541,11 @@ public struct ThreadWorkActivityRowView: View {
 
     private func lazyRetryRow(message: String, isError: Bool) -> some View {
         HStack(spacing: 8) {
-            Text(message)
+            Text(ThreadWorkLogL10n.detailState(message))
                 .font(ThreadWorkLogMetrics.detailFont)
                 .foregroundStyle(isError ? palette.danger.color : palette.foregroundMuted.color)
             if effectiveTurnItemDetailLoader != nil {
-                Button("Retry") {
+                Button(GoatL10n.sourceText("Retry")) {
                     triggerTurnItemDetailLoad(forceRetry: true)
                 }
                 .font(.caption.weight(.medium))
@@ -552,9 +560,10 @@ public struct ThreadWorkActivityRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(links.enumerated()), id: \.offset) { _, link in
                 Button {
-                    if let url = URL(string: link.uri), let scheme = url.scheme?.lowercased() {
-                        if scheme == "http" || scheme == "https" { openURL(url) }
-                        else if scheme == "file" { openFeedFile?(url.path, nil) }
+                    switch ThreadFeedLink.classify(link.uri) {
+                    case .web(let url): openURL(url)
+                    case .file(let path, let line): openFeedFile?(path, line)
+                    case .unsupported: break
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -588,7 +597,7 @@ public struct ThreadWorkActivityRowView: View {
     @ViewBuilder
     private func screenCellDetails(_ sc: ThreadScreenCellData) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let note = sc.diagnosticNote {
+            if let note = sc.shownDiagnosticNote {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: sc.status == .blocked ? "hand.raised" : "exclamationmark.triangle")
                         .font(.system(size: 12, weight: .medium))
@@ -647,7 +656,7 @@ public struct ThreadWorkActivityRowView: View {
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
             }
-            if let engine = sc.engineLabel, let reason = sc.engineReason {
+            if let engine = sc.shownEngineLabel, let reason = sc.engineReason {
                 Text("\(engine) · \(reason)").font(.caption).foregroundStyle(tertiaryInk)
             }
             if let call = fetchedDetail?.callText, !call.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -737,7 +746,7 @@ public struct ThreadWorkActivityRowView: View {
                     .foregroundStyle(activity.isUsageLimit ? palette.warning.color : palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isCopied {
-                    Text("Copied")
+                    Text(GoatL10n.sourceText("Copied"))
                         .goatFont(.badge, emphasized: true)
                         .foregroundStyle(palette.statusOnline.color)
                 }
@@ -764,8 +773,8 @@ public struct ThreadWorkActivityRowView: View {
         .padding(.vertical, 4)
         .modifier(ThreadWorkLogPressable(onTap: nil, onLongPress: copy))
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Long press to copy.")
-        .accessibilityAction(named: "Copy") { copy() }
+        .accessibilityHint(GoatL10n.sourceText("Long press to copy."))
+        .accessibilityAction(named: GoatL10n.sourceText("Copy")) { copy() }
     }
 }
 

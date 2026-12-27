@@ -50,6 +50,9 @@ pub const MESH_CAP_REMOTE_DIAGNOSTICS: &str = "remote_dispatch.diagnostics/1";
 /// that mode, stop or interrupt it, and takes an `InterruptThread` without `runId` (the active run).
 /// Owner directive 2026-12-09: control is open between trusted peers; a narrower role closes it.
 pub const MESH_CAP_REMOTE_STOP_ANY: &str = "remote_dispatch.stop_any/1";
+/// Peer reads `expectedRunId` on `stop_thread`. An older peer refuses the field, so a sender leaves it
+/// out there and the Stop ends whatever runs, as it always did.
+pub const MESH_CAP_STOP_FENCE: &str = "ui_thread_control.stop_fence/1";
 /// Peer serves `PeerRpcBody::QueueRead` and `QueueWrite`: `queue.*` and `queued_run.start` with
 /// `host`, for the thread's launcher or a full peer under the caller's runtime mode.
 pub const MESH_CAP_REMOTE_QUEUE: &str = "remote_dispatch.queue/1";
@@ -85,6 +88,9 @@ pub const MESH_CAP_REMOTE_REPO_MAP_EXTERNAL: &str = "remote_dispatch.repo_map_ex
 /// decode `WorkspaceStrategy` with `deny_unknown_fields`, so a host sends a repo-bootstrapped
 /// worktree launch only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_REPO_BOOTSTRAP: &str = "remote_dispatch.repo_bootstrap/1";
+/// Peer accepts `WorkspaceStrategy::Snapshot` in `PeerRpcBody::LaunchThread` and `UiStartThread`.
+/// Older peers cannot decode the type, so it is sent only to a peer that advertises this.
+pub const MESH_CAP_WORKSPACE_SNAPSHOT: &str = "remote_dispatch.workspace_snapshot/1";
 /// Peer accepts `clientRequestId` on `ThreadListArgs` in `PeerRpcBody::ListThreads` for
 /// read-only idempotent reconciliation of remote launches. Older peers decode `ThreadListArgs`
 /// with `deny_unknown_fields`, so `clientRequestId` is sent only to peers advertising this.
@@ -101,8 +107,17 @@ pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_UI_REMOTE_BOARD: &str = "ui_thread_board/1";
 /// UI artifact commands and artifact change feed.
 pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
+/// The artifact library commands (`artifact_query` and its companions).
+pub const MESH_CAP_UI_ARTIFACT_LIBRARY: &str = "ui_thread_control.artifact_library/1";
 /// Peer accepts `mark_read`, thread commands, and Plan changes through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
+/// Peer reports exact thread counts per group beside its cards (`subscribe_cards.options.groupRollups`), and answers
+/// `projectPage.group` and `mark_group_read` for its own threads on its thread stream.
+pub const MESH_CAP_GROUP_ROLLUPS: &str = "group_rollups/1";
+/// Peer accepts mark_read_many through [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_UI_MARK_READ_MANY: &str = "ui_thread_control.mark_read_many/1";
+/// Peer takes attended on both. One without it would take every read for a person's own.
+pub const MESH_CAP_UI_READ_ATTENDED: &str = "ui_thread_control.read_attended/1";
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
@@ -111,6 +126,13 @@ pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1
 /// Peer accepts a person's `answer_secret_request` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
 pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
+/// Peer accepts `open_secret_intake` and `answer_secret_envelope` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL], with the phone they came from in [crate::rpc::EnvelopeDevice]. The
+/// sending host passes the envelope on and cannot read it.
+pub const MESH_CAP_UI_SECRET_ENVELOPES: &str = "ui_thread_control.secret_envelopes/1";
+/// Peer serves `PeerRpcBody::VaultPeer` and takes `remote_vault` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_REMOTE_VAULT: &str = "remote_vault/1";
 /// Peer accepts a person's side chat start (`start_thread` with `sideChatOf`, nothing else) and
 /// `fork_thread` (no `parent`) for its own threads through [MESH_CAP_UI_THREAD_CONTROL]: the side
 /// chat or fork is created on this machine, next to the thread.
@@ -122,6 +144,12 @@ pub const MESH_CAP_UI_MORE_THREAD_COMMANDS: &str = "ui_thread_control.more_comma
 pub const MESH_CAP_UI_THREAD_WORKSPACE: &str = "ui_thread_control.workspace/1";
 pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree/1";
 pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
+/// Peer moves its own thread to another machine for a person (`offload_thread`).
+pub const MESH_CAP_UI_OFFLOAD: &str = "ui_thread_control.offload/1";
+/// Peer lists and deletes the finished threads below one of its own (`delete_finished_threads`).
+pub const MESH_CAP_UI_DELETE_FINISHED: &str = "ui_thread_control.delete_finished/1";
+/// Peer moves its own thread to one of its projects or out of one (set_thread_project).
+pub const MESH_CAP_UI_SET_PROJECT: &str = "ui_thread_control.set_project/1";
 /// Peer accepts a person's `approve_worktree_script` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL] from a full (owner-trusted) peer ([PeerCapability::ManageThreads]):
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
@@ -261,6 +289,10 @@ pub const MESH_CAP_UI_REMOTE_PHONE_RELAY: &str = "ui_remote_settings.devices.pho
 /// thread-control trust). A new client token goes back once, never kept in the request-key store. A host
 /// sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_FLEET_ROUTING: &str = "ui_remote_settings.fleet_routing/1";
+/// Peer runs cloud agent steps for a person on another machine with its own provider accounts (`cloud_agent` in
+/// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust, for reads too, because an answer names
+/// repositories and accounts). Credentials never leave it. A host sends the frame only to a peer that advertises this.
+pub const MESH_CAP_CLOUD_AGENTS: &str = "cloud_agents/1";
 /// Peer serves Settings > Memory for a person on another machine: its memory store's status
 /// (filtered snapshots), files, history, search, dreams and maintenance (memory frames in
 /// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A host sends them only to a
@@ -290,6 +322,9 @@ pub const PHONE_BOT_MODEL_REQUEST_PREFIX: &str = "phone-hub-bot-model-v1:";
 /// `revoke_secret` in `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A typed value
 /// is stored there only and never echoed. A host sends them only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_SECRETS: &str = "ui_remote_settings.secrets/1";
+/// Peer lets a person on another machine edit and test its 1Password accounts (secret_providers in
+/// PeerRpcBody::UiSettings, ManageSettings and thread-control trust). Accounts are names, never credentials.
+pub const MESH_CAP_UI_SECRET_PROVIDERS: &str = "ui_remote_settings.secret_providers/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -304,6 +339,12 @@ pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
 /// for global provider settings under `ManageSettings`, and in `PeerRpcBody::UiThreadPanel` for
 /// thread-scoped workspace hooks under `ControlThreads`).
 pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks/1";
+/// Peer lists and imports the conversations of its own Codex apps (list_codex_threads and
+/// import_codex_threads in UiSettings) for a peer with [PeerCapability::ManageThreads].
+pub const MESH_CAP_UI_REMOTE_CODEX_IMPORT: &str = "ui_remote_settings.codex_import/1";
+/// Peer applies one account edit at a time to its own account settings (UiPatchProviderAccounts, ManageSettings).
+/// A host sends it only to a peer that advertises this.
+pub const MESH_CAP_MULTI_ACCOUNT_SETTINGS: &str = "multi_account_settings/1";
 /// Peer accepts pull request watch policy updates without dropping the field.
 pub const MESH_CAP_UI_WATCH_POLICY: &str = "ui_remote_settings.watch_policy/1";
 /// Peer takes a person's attachments for its own threads or new remote starts (`ui_attachment_offer` and `ui_attachment_chunk` on `/mesh/rpc`).
@@ -352,6 +393,12 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// `remote_dispatch/1` peers decode `PeerRpcBody` with `deny_unknown_fields`, so the field is
 /// sent only to a peer that advertises this; a launch without it is never a personal origin.
 pub const MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN: &str = "remote_dispatch.personal_origin/1";
+/// Peer reads `insideOrigin` on a `launch_thread` and a `send_thread` RPC and remembers it for that launch
+/// or message: the sender vouches that the run behind it is full-access through its whole lineage and that no
+/// outside channel and no untrusted bot is behind it, so the full-access thread it starts or steers
+/// needs no per-app computer use card. Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so the
+/// field is sent only to a peer that advertises this; one without it keeps the card.
+pub const MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN: &str = "remote_dispatch.inside_origin/1";
 /// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
 /// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
@@ -418,6 +465,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
     MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN,
+    MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN,
     MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_WAIT_RUN,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,
@@ -431,6 +479,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_REMOTE_DIAGNOSTICS,
     MESH_CAP_REMOTE_STOP_ANY,
+    MESH_CAP_STOP_FENCE,
     MESH_CAP_REMOTE_QUEUE,
     MESH_CAP_REMOTE_PROJECTS,
     MESH_CAP_REMOTE_DIFF,
@@ -441,6 +490,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_REPO_MAP,
     MESH_CAP_REMOTE_REPO_MAP_EXTERNAL,
     MESH_CAP_REMOTE_REPO_BOOTSTRAP,
+    MESH_CAP_WORKSPACE_SNAPSHOT,
     MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
@@ -450,15 +500,23 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_UI_REMOTE_BOARD,
     MESH_CAP_UI_THREAD_ARTIFACTS,
+    MESH_CAP_UI_ARTIFACT_LIBRARY,
     MESH_CAP_UI_MARK_READ,
+    MESH_CAP_UI_MARK_READ_MANY,
+    MESH_CAP_UI_READ_ATTENDED,
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_INTERACTION,
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
+    MESH_CAP_UI_SECRET_ENVELOPES,
+    MESH_CAP_REMOTE_VAULT,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
+    MESH_CAP_UI_OFFLOAD,
+    MESH_CAP_UI_DELETE_FINISHED,
+    MESH_CAP_UI_SET_PROJECT,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
     MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:
@@ -481,6 +539,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_SEARCH_THREADS_SCOPED,
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
+    MESH_CAP_GROUP_ROLLUPS,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_ISSUE_GET,
@@ -502,16 +561,21 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_DEVICES,
     MESH_CAP_UI_REMOTE_PHONE_RELAY,
     MESH_CAP_UI_REMOTE_FLEET_ROUTING,
+    MESH_CAP_CLOUD_AGENTS,
     MESH_CAP_UI_REMOTE_MEMORY,
     MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_PHONE_BOT_MODEL,
     MESH_CAP_UI_BOT_CHAT_TABS,
+    goat2_contracts::QUOTED_REPLY_CAPABILITY,
     MESH_CAP_UI_BOT_MEMORY_RESET,
     MESH_CAP_UI_BOT_CHANNEL_WRITES,
     MESH_CAP_UI_REMOTE_SECRETS,
+    MESH_CAP_UI_SECRET_PROVIDERS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
+    MESH_CAP_UI_REMOTE_CODEX_IMPORT,
+    MESH_CAP_MULTI_ACCOUNT_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_OPENCODEX_CHILD_LINK,
@@ -535,6 +599,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD_V2,
     MESH_CAP_BOARD_RESOLVE,
     MESH_CAP_HUB_PROACTIVE,
+    MESH_CAP_HUB_TRANSFER_ZSTD,
+    MESH_CAP_HUB_ADOPTION_RECEIPT,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -553,6 +619,16 @@ pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
 /// request, so it is not sent one and its own settings apply.
 pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
 
+/// Peer accepts base64+zstd encoded Hub transfer blocks (`Request::BlockEncoded`) in addition to
+/// legacy `Request::Block`. Older peers decode `Request` with `deny_unknown_fields`, so a sender
+/// uses `BlockEncoded` only when the peer advertises this capability.
+pub const MESH_CAP_HUB_TRANSFER_ZSTD: &str = "hub/transfer_zstd/1";
+
+/// Peer answers a Hub reservation with `adopt` whenever its record already granted the asking
+/// computer, so `adopt: false` proves that no grant of its bots is committed there. An older peer
+/// compares activity only.
+pub const MESH_CAP_HUB_ADOPTION_RECEIPT: &str = "hub/adoption_receipt/1";
+
 /// What a Hub peer's hello says it can receive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubFeatures {
@@ -560,6 +636,9 @@ pub struct HubFeatures {
     /// would open the copy read-only, so all three board capabilities are needed.
     pub boards: bool,
     pub proactive: bool,
+    pub transfer_zstd: bool,
+    /// See [MESH_CAP_HUB_ADOPTION_RECEIPT].
+    pub adoption_receipt: bool,
 }
 
 pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
@@ -568,6 +647,8 @@ pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
             .into_iter()
             .all(&supports),
         proactive: supports(MESH_CAP_HUB_PROACTIVE),
+        transfer_zstd: supports(MESH_CAP_HUB_TRANSFER_ZSTD),
+        adoption_receipt: supports(MESH_CAP_HUB_ADOPTION_RECEIPT),
     }
 }
 

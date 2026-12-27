@@ -47,6 +47,11 @@ pub(super) async fn handle_peer_rpc_ui_settings(
             );
         }
     }
+    if goat2_host_peer::remote_settings::is_codex_import_frame(&frame)
+        && !access.peer_may(&peer.node_id, PeerCapability::ManageThreads)
+    {
+        return denied(goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED);
+    }
     let channel = matches!(*frame, goat2_contracts::ClientFrame::BotChannel { .. });
     let action = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
         host,
@@ -152,6 +157,7 @@ pub(super) fn boxed_ui_thread_control<'a>(
     req_id: String,
     mut frame: goat2_contracts::ClientFrame,
     from_phone: bool,
+    device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
         if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
@@ -173,6 +179,16 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 false,
             );
         }
+        if matches!(&frame, goat2_contracts::ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item())
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A saved item cannot be chosen through another machine",
+                false,
+            );
+        }
         if from_phone
             && !matches!(
                 frame,
@@ -190,6 +206,15 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 false,
             );
         }
+        if let Some(device) = device {
+            let reply =
+                crate::core::commands::secret_intake::from_peer(host, &peer.node_id, device, frame);
+            return encode_ui_reply(req_id, Box::pin(reply).await);
+        }
+        if matches!(frame, goat2_contracts::ClientFrame::RemoteVault { .. }) {
+            let reply = goat2_host_mesh::remote_vault::host::on_asking_machine(host, frame);
+            return encode_ui_reply(req_id, Box::pin(reply).await);
+        }
         let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
         {
             Ok(binding) => binding,
@@ -202,6 +227,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
         // and from every other authenticated peer. Inputs are length framed before hashing.
         match &mut frame {
             goat2_contracts::ClientFrame::SetThreadParent { client_request_id, .. }
+            | goat2_contracts::ClientFrame::SetThreadProject {
+                client_request_id, ..
+            }
             | goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
                 client_request_id, ..
             }
@@ -239,6 +267,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 client_request_id, ..
             }
             | goat2_contracts::ClientFrame::SwitchBranch {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::MarkReadMany {
                 client_request_id, ..
             }
             // ui_thread_control.mcp_apps/1: call_tool and update_model_context change state, so a peer's key
@@ -315,7 +346,8 @@ pub(super) fn boxed_ui_thread_control<'a>(
             Some(goat2_host_peer::thread_commands::ThreadCommandKind::Branch)
         )
         .then(|| peer_caller(peer, access));
-        let run = Box::pin(async {
+        let sender = goat2_host_mesh::secret_intake::plain::PlainSender::Node(peer.node_id.clone());
+        let run = Box::pin(sender.scope(async {
             if from_phone {
                 Box::pin(crate::core::commands::handle_remote_phone_workspace(
                     host, frame,
@@ -324,7 +356,7 @@ pub(super) fn boxed_ui_thread_control<'a>(
             } else {
                 Box::pin(WsHost::command(host, frame)).await
             }
-        });
+        }));
         let reply = match (workspace_binding, branch_caller) {
             (Some(binding), _) => {
                 Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await
@@ -349,8 +381,22 @@ pub(super) fn route_peer_rpc_body<'a>(
     access: Option<&'a Arc<PeerAccess>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     match body {
-        PeerRpcBody::UiThreadControl { frame, from_phone } => {
-            boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone)
+        PeerRpcBody::UiThreadControl {
+            frame,
+            from_phone,
+            device,
+        } => {
+            if let Err(message) = goat2_host_peer::rpc::envelope_device(&frame, device.as_deref()) {
+                let refused = PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    message,
+                    false,
+                );
+                return Box::pin(std::future::ready(refused));
+            }
+            boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone, device)
         }
         PeerRpcBody::UiThreadPanel {
             frame,
@@ -365,6 +411,19 @@ pub(super) fn route_peer_rpc_body<'a>(
         )),
         PeerRpcBody::UiSettings { frame } => Box::pin(handle_peer_rpc_ui_settings(
             host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        } => Box::pin(handle_peer_rpc_patch_accounts(
+            host,
+            peer,
+            access,
+            req_id,
+            client_request_id,
+            driver,
+            edit,
         )),
         PeerRpcBody::UiProjects { frame } => Box::pin(handle_peer_rpc_ui_projects(
             host, peer, access, req_id, frame,
@@ -425,7 +484,59 @@ pub(super) fn route_peer_rpc_body<'a>(
                 ),
             }
         }),
+        body if body.reads_thread_text() => Box::pin(async move {
+            use crate::core::workspace_relay::ResultReader::OtherMachine;
+            let path = match &body {
+                PeerRpcBody::BoardCall { call, .. } => call.path(),
+                _ => "",
+            };
+            let args = serde_json::to_value(&body).unwrap_or_default();
+            let mut resp = handle_peer_rpc_body(host, peer, req_id, body, access).await;
+            if let Some(value) = resp.value.take() {
+                let screened = host.screen_tool_result(OtherMachine, path, &args, value);
+                resp.value = Some(screened.await);
+            }
+            resp
+        }),
         body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
+    }
+}
+
+/// One change to this machine's account settings from another machine.
+async fn handle_peer_rpc_patch_accounts(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = crate::ws::remote_settings::execute_peer_patch_provider_accounts(
+        host,
+        client_request_id,
+        driver,
+        edit,
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The account edit result could not be encoded",
+            true,
+        ),
     }
 }
 

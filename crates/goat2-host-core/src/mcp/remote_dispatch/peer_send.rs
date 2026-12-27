@@ -68,6 +68,8 @@ pub(super) async fn handle_remote_organize(
     enum Act {
         Op(OrganizeOp),
         DisplayParent(Option<(ThreadId, RuntimeMode)>),
+        Detach,
+        SetProject(Option<goat2_contracts::ProjectId>),
         Direct(goat2_contracts::ThreadOrganizeInput),
     }
     let archiving = matches!(input, In::Archive { .. });
@@ -79,6 +81,8 @@ pub(super) async fn handle_remote_organize(
             Err(e) => return *e,
         },
         In::Unparent { .. } => Act::DisplayParent(None),
+        In::Detach { .. } => Act::Detach,
+        In::SetProject { project_id, .. } => Act::SetProject(project_id),
         In::Settle { .. } => Act::Op(OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
@@ -108,7 +112,20 @@ pub(super) async fn handle_remote_organize(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return finish_organize_receipt(host, reserved, &card.id, refused);
     }
+    let settled =
+        |done: Result<goat2_contracts::ThreadCard, crate::core::actor::Refusal>| match done {
+            Ok(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        };
     let result = match act {
+        Act::Detach => settled(host.detach_thread(&card.id, Some(ceiling.clone())).await),
+        Act::SetProject(project) => settled(
+            Box::pin(host.set_thread_project(&card.id, project.as_ref(), Some(ceiling.clone())))
+                .await,
+        ),
         Act::DisplayParent(parent) => host.set_thread_parent(
             &card.id,
             parent.as_ref().map(|(id, _)| id),
@@ -116,16 +133,10 @@ pub(super) async fn handle_remote_organize(
             parent.as_ref().map(|(_, limit)| limit),
         ),
         Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
-        Act::Op(op) => match host
-            .organize_with_ceiling(&card.id, op, ceiling.clone())
-            .await
-        {
-            Ok(organized) => SurfaceResult::ok(json!({ "sequence": organized.applied_seq })),
-            Err(r) => {
-                let e = crate::api::command_error(r.code, r.message);
-                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
-            }
-        },
+        Act::Op(op) => settled(
+            host.organize_with_ceiling(&card.id, op, ceiling.clone())
+                .await,
+        ),
     };
     // An archived thread asks nobody to resend any more (as a local archive).
     if archiving && matches!(result, SurfaceResult::Ok { .. }) {
@@ -362,6 +373,7 @@ pub(super) async fn handle_remote_send(
     text: String,
     mode: Option<InputMode>,
     client_request_id: Option<String>,
+    inside_origin: bool,
     access: Option<&PeerAccess>,
     files: AgentFiles,
 ) -> SurfaceResult {
@@ -518,6 +530,18 @@ pub(super) async fn handle_remote_send(
             )
         }),
         model_override: None,
+        quoted_message: None,
+    };
+    // Only the thread's own launcher, on a machine that may drive threads here, vouches for its
+    // message. Set before the input can start a run, and taken back when it is refused.
+    let vouched = inside_origin
+        && launcher
+        && access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
+    let input_key = input.client_request_id.clone();
+    let dispatch = host.inner.mesh.remote_dispatch();
+    let vouch = |vouched| {
+        let mut state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.vouched_sends.set(&card.id, &input_key, vouched);
     };
     // Where to look for this input's line afterwards (`baselineSeq`).
     let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);
@@ -525,17 +549,23 @@ pub(super) async fn handle_remote_send(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match crate::mcp::agent_attachments::deliver(
+    vouch(vouched);
+    let delivered = crate::mcp::agent_attachments::deliver(
         host,
         &card.id,
         input,
         files.attachments,
         crate::mcp::agent_attachments::Delivery::InputWithCeiling(effective_ceiling),
     )
-    .await
-    {
+    .await;
+    if delivered.is_err() {
+        vouch(false);
+    }
+    match delivered {
         Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
-        Ok(InputAck { input_id, run_id }) => {
+        Ok(InputAck {
+            input_id, run_id, ..
+        }) => {
             if let Some((grant, _)) = &granted {
                 host.inner
                     .mesh

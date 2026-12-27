@@ -986,7 +986,10 @@ async fn critical_pressure_admits_one_starting_run_and_holds_the_rest_with_a_rea
     let snapshot = t.host.pressure();
     assert_eq!(
         snapshot.busy_message(),
-        "This Mac is busy: load 4 per core (threshold 3)"
+        format!(
+            "{}: load 4 per core (threshold 3)",
+            goat2_host_kit::pressure::Snapshot::host_busy_label()
+        )
     );
 
     // G15: one new run is admitted while critical; work already running does not count. Its
@@ -1107,6 +1110,7 @@ async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot()
             req_id: "r".into(),
             client_request_id: "stop-first".into(),
             thread_id: first.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1236,6 +1240,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        vault_fence: None,
         contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
         remote_thread_commands: false,
         remote_secret_answers: false,
@@ -1243,10 +1248,18 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         push: false,
         launch_pages: false,
         cross_machine_launch_pages: false,
+        descendant_pages: false,
         fleet_thread_pages: false,
+        archived_pages: false,
+        zero_idle_bootstrap: false,
         remote_assets: false,
         remote_artifacts: false,
+        artifact_library: false,
+        remote_artifact_library: false,
+        artifact_shares: false,
+        artifact_ai: false,
         thread_groups: false,
+        external_jobs: false,
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,
@@ -1267,6 +1280,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        mark_read_many: false,
+        read_attended: false,
         remote_delete_archive: false,
         multi_folder_threads: false,
         remote_side_chat_fork: false,
@@ -1282,6 +1297,9 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_settings: false,
         remote_provider_setup: false,
         remote_provider_flows: false,
+        secret_intake: false,
+        machine_check: false,
+        secret_providers: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,
@@ -1298,6 +1316,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         keybindings: false,
         appearance_sync: false,
         appearance_review: false,
+        theme_studio: false,
         storage_measure: false,
         storage_compact: false,
         keep_awake_while_agents_work: false,
@@ -1312,8 +1331,10 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         computer_use_permissions: false,
         computer_use_permission_guide: false,
         screen_relay: false,
+        screen_relay_cap_update: false,
         screen_relay_ready: false,
         screen_relay_owner_metadata: false,
+        screen_relay_refusal_diagnostic: false,
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,
@@ -1324,6 +1345,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         bot_channels: false,
         sidecars: false,
         remote_thread_context: false,
+        remote_vault: false,
         bot_stall_alerts: false,
         bot_stall_stop: false,
         bot_work_ledger: false,
@@ -1340,11 +1362,14 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         bot_cache_keepwarm: false,
         machine_identity: false,
         thread_find: false,
+        multi_account_settings: false,
+        cloud_agents: false,
         conversation_branching: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
         bot_model_policy: false,
         bot_chat_tabs: false,
+        quoted_reply: false,
         remote_bot_revision: None,
     })
     .expect("passes the contract's checks");
@@ -1371,6 +1396,7 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1472,6 +1498,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

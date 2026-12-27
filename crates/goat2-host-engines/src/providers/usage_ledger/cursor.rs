@@ -88,6 +88,14 @@ pub struct FileCursor {
     pub parser: FileParserState,
     #[serde(default)]
     pub events: Vec<UsageEvent>,
+    /// The newest attempts the provider refused, kept with the cursor's metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<UsageEvent>,
+    /// Unix timestamp watermark (seconds) below which this cursor's raw events have already been
+    /// collapsed into `rollup_frozen_buckets` and pruned from `events`. Preserved across file
+    /// resets/moves so re-parsing never double-counts pruned history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_before_secs: Option<i64>,
     /// Database bookkeeping (SQLite mode only); never serialized.
     #[serde(skip)]
     pub slot: CursorSlot,
@@ -118,6 +126,12 @@ impl FileCursor {
         }
     }
 
+    /// True when this cursor's identity must be kept if its file disappears (either it still holds
+    /// raw events, or older events from this file were already collapsed into frozen rollups).
+    pub fn retains_history(&self) -> bool {
+        self.has_events() || self.pruned_before_secs.is_some()
+    }
+
     /// Insert a new event or merge it in-place into an existing event sharing the same
     /// `dedup_key` (keeping component-wise token maximums), using an optional per-scan
     /// index map for O(1) lookups.
@@ -129,6 +143,13 @@ impl FileCursor {
         event: UsageEvent,
         dedup_index: &mut HashMap<String, usize>,
     ) -> bool {
+        if !event.accepted {
+            let key = event.dedup_key.as_deref();
+            let accepted = key.is_some_and(|key| dedup_index.contains_key(key));
+            self.refuse(event, accepted);
+            return false;
+        }
+        self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref() {
             if let Some(&idx) = dedup_index.get(key)
                 && let Some(existing) = self.events.get_mut(idx)
@@ -162,6 +183,14 @@ impl FileCursor {
     /// Returns `true` when a new logical event was added, or `false` when an existing
     /// event was updated in-place.
     pub fn upsert_event(&mut self, event: UsageEvent) -> bool {
+        if !event.accepted {
+            let key = event.dedup_key.as_deref();
+            let accepted =
+                key.is_some() && self.events.iter().any(|e| e.dedup_key.as_deref() == key);
+            self.refuse(event, accepted);
+            return false;
+        }
+        self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref()
             && let Some(existing) = self
                 .events

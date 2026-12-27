@@ -207,6 +207,7 @@ pub(super) async fn restore_in_place(
         &data_dir,
         thread_id,
         &loaded,
+        &lease,
         &mut archived_path,
     )
     .await;
@@ -280,6 +281,7 @@ pub(super) async fn restore_folder(
     data_dir: &Path,
     thread_id: &ThreadId,
     loaded: &LoadedThread,
+    lease: &crate::worktree::lease::WorkspaceLease,
     archived_path: &mut Option<PathBuf>,
 ) -> Result<
     (
@@ -446,6 +448,8 @@ pub(super) async fn restore_folder(
                 &loaded.branch,
                 target.as_ref(),
                 had_existing_pending,
+                !loaded.is_snapshot(),
+                lease,
             )
             .await?;
             let applied = RestorePendingState {

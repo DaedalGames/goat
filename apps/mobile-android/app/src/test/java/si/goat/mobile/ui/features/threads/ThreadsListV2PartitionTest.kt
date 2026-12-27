@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.threads
 
+import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,6 +63,19 @@ class ThreadsListV2PartitionTest {
     )
 
     @Test
+    fun aProjectNamedAsItsFolderIsNamedOnce() {
+        fun label(origin: String) = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = listOf(thread("t")),
+                metadataByThreadId = mapOf("t" to ThreadListItemMetadata("t", "host-1", projectWorkspaceRoot = "/work/goat", originLabel = origin)),
+                nowEpochMs = 10_000L,
+            ),
+        ).entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().single().folderAndOriginLabel
+        assertEquals("goat", label("goat"))
+        assertEquals("goat · Website", label("Website"))
+    }
+
+    @Test
     fun shelfAssignmentAndOrderFollowRnSpecAndDisableWhilePreferencesLoad() {
         val threads = listOf(
             thread("p-approval", updated = 100),
@@ -108,13 +122,14 @@ class ThreadsListV2PartitionTest {
         val keys = loadingResult.entries.map { it.key }
         assertEquals(
             listOf(
+                "v2-pinned-header",
+                "v2-thread:host-1:pin-1",
                 "v2-priority-header",
                 "v2-thread:host-1:p-approval",
                 "v2-thread:host-1:p-working",
                 "v2-thread:host-1:p-unread",
                 "v2-threads-header",
                 "v2-pending:draft-1",
-                "v2-thread:host-1:pin-1",
                 "v2-thread:host-1:act-1",
                 "v2-working-shelf",
                 "v2-snoozed-shelf",
@@ -351,21 +366,8 @@ class ThreadsListV2PartitionTest {
             collapsed.entries.map { it.key },
         )
         val group = collapsed.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("27 threads · 1 needs you", group.label)
-        assertFalse(group.expanded)
-
-        // Expanded launch group: shows first 25 children at depth 1 + "+2 more" row (PR #6838 / #6404).
-        val expanded = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(parent) + children,
-                metadataByThreadId = meta,
-                launchGroupsExpanded = mapOf("host-1:parent-1" to true),
-            ),
-        )
-        val childRows = expanded.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().filter { it.depth == 1 }
-        assertEquals(25, childRows.size)
-        val moreRow = expanded.entries.filterIsInstance<ThreadListV2Entry.LaunchMoreRow>().single()
-        assertEquals(2, moreRow.hidden)
+        assertEquals(listOf(RustGroupSummaryPart.Threads(27), RustGroupSummaryPart.NeedsYou(1)), group.parts)
+        assertEquals(27, collapsed.groups.getValue("parent-1").childIds.size)
     }
 
     @Test

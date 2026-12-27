@@ -62,7 +62,8 @@ extension LiveGoatCoreClientFeedProjection {
                 ),
                 inputAttribution: resolved.attribution,
                 scheduledTaskId: resolved.scheduledTaskId
-            )
+            ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(item, attribution: resolved.attribution, inherited: inherited))
+                .hosted(as: GoatQuoteLog.itemID(item))
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
             entries.append(.message(ThreadFeedMessage(
@@ -92,7 +93,7 @@ extension LiveGoatCoreClientFeedProjection {
                     proposedPlan: planCard,
                     attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
                     inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
-                )
+                ).hosted(as: GoatQuoteLog.itemID(item))
             }
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let phase = Self.projectedAnswerPhase(item["phase"] as? String)
@@ -105,8 +106,8 @@ extension LiveGoatCoreClientFeedProjection {
             guard !text.isEmpty, seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .reasoning, lifecycle: .completed, action: .other,
-                label: hostTitle, detail: text
+                kind: .reasoning, lifecycle: isRunning ? .inProgress : .completed, action: .other,
+                label: hostTitle, detail: text, isStreaming: isRunning
             )))
 
         case "command_execution":
@@ -263,15 +264,6 @@ extension LiveGoatCoreClientFeedProjection {
             let savedArtifact = Self.parseOutputMetaArtifact(outputMeta, fallbackItemID: id)
             let delegatedChildID = (outputMeta?["threadId"] as? String)?.feedTrimmedNonEmpty
                 ?? ((outputMeta?["thread"] as? [String: Any])?["threadId"] as? String)?.feedTrimmedNonEmpty
-            let turnTargets = lifecycle == .completed
-                ? TurnThreadCardsProjector.targetsFromDynamicTool(
-                    item: item,
-                    itemID: id,
-                    runID: runID,
-                    toolName: name,
-                    outputOmitted: outputOmitted
-                )
-                : []
             let inputObj = (item["input"] as? [String: Any]) ?? (item["arguments"] as? [String: Any])
             let turnThreadCards: [ThreadFeedTurnThreadCard] = (lifecycle == .completed)
                 ? TurnThreadCardsExtractor.parseDynamicToolCards(
@@ -299,7 +291,6 @@ extension LiveGoatCoreClientFeedProjection {
                 outputOmitted: outputOmitted,
                 inputSummarized: inputSummarized,
                 screenCell: screenCell,
-                turnThreadTargets: turnTargets,
                 turnThreadCards: turnThreadCards
             )
             if let calls = ThreadCodeModeCalls(outputMeta: outputMeta) { activity.extras = ThreadFeedActivityExtras(codeCalls: calls) }
@@ -336,7 +327,7 @@ extension LiveGoatCoreClientFeedProjection {
                         itemID: id,
                         runID: runID
                     )
-                    let mcpTitle = tool.isEmpty ? (hostTitle.isEmpty ? "App" : hostTitle) : tool
+                    let mcpTitle = tool.isEmpty ? (hostTitle.isEmpty ? GoatL10n.sourceText("App") : hostTitle) : tool
                     entries.append(.item(ThreadFeedRetainedItem(
                         id: retainedID,
                         createdAt: fallbackDate,
@@ -358,7 +349,7 @@ extension LiveGoatCoreClientFeedProjection {
             let subagentID = (item["subagentId"] as? String)?.feedTrimmedNonEmpty ?? id
             let rawTitle = (item["title"] as? String)?.feedTrimmedNonEmpty
                 ?? (item["prompt"] as? String)?.feedTrimmedNonEmpty
-                ?? "Subagent"
+                ?? GoatL10n.sourceText("Subagent")
             let statusRaw = ((item["status"] as? String) ?? "completed").lowercased()
             let status = Self.projectedSubagentStatus(statusRaw)
             let lifecycle = Self.projectedSubagentLifecycle(status)
@@ -399,18 +390,12 @@ extension LiveGoatCoreClientFeedProjection {
 
         case "compaction":
             guard seenEntryIDs.insert(id).inserted else { return }
-            let summary = (item["summary"] as? String)?.feedTrimmedNonEmpty
-            entries.append(.activity(ThreadFeedActivity(
-                id: id, createdAt: fallbackDate, runID: runID,
-                kind: .compaction, lifecycle: isRunning ? .inProgress : .completed, action: .other,
-                label: isRunning ? "Compacting context" : hostTitle.isEmpty ? "Compacted conversation" : hostTitle,
-                detail: summary
-            )))
+            entries.append(.activity(compactionActivity(item, id: id, runID: runID, date: fallbackDate, isRunning: isRunning)))
 
         case "handoff":
             guard seenEntryIDs.insert(id).inserted else { return }
             let toModel = (item["toModel"] as? String)?.feedTrimmedNonEmpty
-            let label = hostTitle.isEmpty ? (toModel.map { "Handed off to \($0)" } ?? "Context handoff") : hostTitle
+            let label = hostTitle.isEmpty ? (toModel.map { GoatL10n.sourceText("Handed off to \($0)") } ?? GoatL10n.sourceText("Context handoff")) : hostTitle
             let handoffStatus = ((item["handoffStatus"] as? String) ?? (item["status"] as? String) ?? "ready").lowercased()
             let lifecycle: ThreadFeedLifecycle = switch handoffStatus {
             case "pending", "in_progress", "running": .inProgress
@@ -436,7 +421,7 @@ extension LiveGoatCoreClientFeedProjection {
             let message = (failureObj?["message"] as? String)?.feedTrimmedNonEmpty
                 ?? (item["message"] as? String)?.feedTrimmedNonEmpty
                 ?? (item["text"] as? String)?.feedTrimmedNonEmpty
-                ?? "Provider error"
+                ?? GoatL10n.sourceText("Provider error")
             let code = (failureObj?["code"] as? String)?.feedTrimmedNonEmpty
             let logText = (failureObj?["log"] as? String)?.feedTrimmedNonEmpty
             let detailParts = [code, logText].compactMap { $0 }
@@ -485,7 +470,7 @@ extension LiveGoatCoreClientFeedProjection {
 
         case "workspace_preparation":
             guard seenEntryIDs.insert(id).inserted else { return }
-            let errText = (item["error"] as? String)?.feedTrimmedNonEmpty ?? "Workspace preparation failed"
+            let errText = (item["error"] as? String)?.feedTrimmedNonEmpty ?? GoatL10n.sourceText("Workspace preparation failed")
             let logText = (item["log"] as? String)?.feedTrimmedNonEmpty
             var activity = ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -514,7 +499,9 @@ extension LiveGoatCoreClientFeedProjection {
             }
             let explanation = (item["explanation"] as? String)?.feedTrimmedNonEmpty
             let detail = formattedSteps.isEmpty ? explanation : formattedSteps.joined(separator: "\n")
-            let label = hostTitle.isEmpty ? (steps.isEmpty ? "Plan" : "Plan (\(completedCount)/\(steps.count))") : hostTitle
+            let ownLabel = steps.isEmpty
+                ? GoatL10n.sourceTextInContext("steps", "Plan") : GoatL10n.sourceText("Plan (\(completedCount)/\(steps.count))")
+            let label = hostTitle.isEmpty ? ownLabel : hostTitle
             func list(createdAt: Date) -> ThreadFeedSourceEntry {
                 .activity(ThreadFeedActivity(
                     id: id, createdAt: createdAt, runID: runID,
@@ -558,7 +545,7 @@ extension LiveGoatCoreClientFeedProjection {
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .dynamicTool, lifecycle: lifecycle, action: toolAction,
                 label: hostTitle.isEmpty ? screenCell.inlinePrimary : hostTitle,
-                detail: screenCell.diagnosticNote,
+                detail: screenCell.shownDiagnosticNote,
                 indicatesFailure: failed,
                 isProminentItem: lifecycle == .inProgress,
                 outputOmitted: outputOmitted,
@@ -574,19 +561,8 @@ extension LiveGoatCoreClientFeedProjection {
                 ?? (item["targetPeerNodeId"] as? String)?.feedTrimmedNonEmpty
             let targetMachineName = (targetMachineObj?["name"] as? String)?.feedTrimmedNonEmpty
             let label = hostTitle.isEmpty
-                ? (targetMachineName.map { "Started thread on \($0)" } ?? "Started thread")
+                ? (targetMachineName.map { GoatL10n.sourceText("Started thread on \($0)") } ?? GoatL10n.sourceText("Started thread"))
                 : hostTitle
-            let turnTargets: [ThreadFeedTurnThreadTarget] = targetThreadID.map { tid in
-                [ThreadFeedTurnThreadTarget(
-                    threadID: tid,
-                    title: hostTitle.isEmpty ? nil : hostTitle,
-                    via: .launch,
-                    machineNodeID: targetMachineNodeID,
-                    machineName: targetMachineName,
-                    modelLabel: targetModel,
-                    placed: targetMachineNodeID != nil || targetMachineName != nil
-                )]
-            } ?? []
             let turnThreadCard = TurnThreadCardsExtractor.parseThreadCreatedCard(item: item, hostTitle: hostTitle)
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -597,7 +573,6 @@ extension LiveGoatCoreClientFeedProjection {
                 notifiedChildThreadID: targetThreadID,
                 targetMachineNodeID: targetMachineNodeID,
                 targetMachineName: targetMachineName,
-                turnThreadTargets: turnTargets,
                 turnThreadCards: turnThreadCard.map { [$0] } ?? []
             )))
 

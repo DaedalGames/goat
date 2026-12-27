@@ -1,6 +1,7 @@
 //! Provider sign-in and install: starting, answering, cancelling and signing out of a driver's
 //! sign-in, running its install recipe, and recording the states the drivers report.
 
+use super::fence_install::FencedInstall;
 use super::*;
 
 impl Providers {
@@ -174,7 +175,7 @@ impl Providers {
                 let existing_secrets = state.secrets.get(instance_id).cloned().unwrap_or_default();
                 let (mut config_secrets, env_secrets) =
                     partition_instance_secrets(&existing_secrets);
-                let merged_env = settings::apply_environment(&env_secrets, &patch)?;
+                let merged_env = settings::apply_environment(instance, &env_secrets, &patch)?;
                 instance.environment = merged_env.keys().cloned().collect();
                 config_secrets.extend(merged_env);
                 let previous_secrets = state.secrets.clone();
@@ -182,6 +183,7 @@ impl Providers {
                 secrets.insert(instance_id.to_owned(), config_secrets);
                 (instances, previous_secrets, secrets, state.settings_version)
             };
+            self.check_sign_in_values(&instances, &secrets)?;
             self.commit_secrets_and_instances_wal(
                 &previous_secrets,
                 &secrets,
@@ -329,14 +331,15 @@ impl Providers {
     }
 
     /// Apply a provider instance update, wrapping Antigravity auth/storage changes in an
-    /// auth-transition barrier so active sessions are stopped before config mutates.
+    /// auth-transition barrier so active sessions are stopped before config mutates. The answer is the one of
+    /// [Self::set_instance].
     pub async fn set_instance_with_auth_barrier(
         &self,
         host: &dyn ProvidersHost,
         instance: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
-    ) -> Result<(), ProviderRefusal> {
+    ) -> Result<Option<String>, ProviderRefusal> {
         let id = instance.instance_id.clone();
         let needs_barrier =
             crate::providers::settings::is_antigravity_auth_patch(&instance.driver, config);
@@ -455,6 +458,10 @@ impl Providers {
                 "Enable this provider before signing in.".into(),
             ));
         }
+        // A finished sign-in still being checked holds the gate while it signs a refused entry out.
+        if let Some(checked) = self.checked_flow(instance_id) {
+            return Ok((checked, false));
+        }
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let running = self
             .state
@@ -467,16 +474,19 @@ impl Providers {
         if let Some(running) = running {
             return Ok((running, false));
         }
+        self.clear_old_check(instance_id).await?;
         let (tx, rx) = mpsc::unbounded_channel();
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(
+        let mut state = clean_auth(
             instance_id,
             bounded(factory.auth_start(&target, method_id, tx)).await?,
         );
-        self.record_auth(host, instance_id, state.clone())?;
-        if state.phase == ProviderAuthPhase::Succeeded {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |_| true)?;
+        if let Some(checking) = recorded.checking {
+            state = checking;
+        } else if state.phase == ProviderAuthPhase::Succeeded {
             if recycles_sessions_on_auth_change(&instance.driver) {
                 self.recycle_with_auth_barrier(host, instance_id).await;
             }
@@ -498,8 +508,15 @@ impl Providers {
         instance_id: &str,
         flow_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        if let Some(state) = self.cancel_check(host, instance_id, flow_id) {
+            return Ok(state);
+        }
         let gate = self.auth_gate(instance_id);
         let _guard = gate.lock().await;
+        // The sign-in may have finished while this waited.
+        if let Some(state) = self.cancel_check(host, instance_id, flow_id) {
+            return Ok(state);
+        }
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
@@ -532,8 +549,10 @@ impl Providers {
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // No sign-out, start or other answer of the instance runs meanwhile.
         let _change = self.auth_gate(instance_id).lock_owned().await;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // Only the instance's running flow takes an answer, so a secret is not sent for a flow
         // that ended, was replaced, or did not survive a restart. The check and the driver call
         // are not one step (a flow can end in between), so a driver still refuses flows it does
@@ -593,9 +612,14 @@ impl Providers {
             ));
         }
         // Stored only while that flow still runs: a terminal update recorded meanwhile wins.
-        let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // A check owns the flow's barrier and its re-probe from here.
+        if let Some(checking) = recorded.checking {
+            return Ok(checking);
+        }
+        let stored = recorded.stored;
         // Release the barrier immediately if the flow ended here or was already terminal; while it
         // remains `Verifying`, `watch_auth` (or `auth_cancel`) releases it on terminal completion.
         if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
@@ -609,7 +633,11 @@ impl Providers {
             invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
             self.reprobe_after_sign_in(host, instance_id);
         }
-        Ok(state)
+        Ok(if stored {
+            state
+        } else {
+            self.end_shown(instance_id, state)
+        })
     }
 
     /// Re-probe one instance in a task after a sign-in succeeded (a command must not wait on
@@ -687,6 +715,26 @@ impl Providers {
         // Antigravity: admission is held and its sessions stopped while the agent signs out, so
         // no session starts on the credentials being removed (as for a sign-in's code exchange).
         let barrier = recycles_sessions_on_auth_change(&instance.driver);
+        let state = self
+            .sign_out_held(host, &instance, &*factory, &target, barrier)
+            .await?;
+        self.record_auth(host, instance_id, state.clone())?;
+        Ok(state)
+    }
+
+    /// Sign the instance out with its auth gate held by the caller: with barrier its sessions stop first and none
+    /// starts until the driver answered. The row and limits start over, and once the driver says it signed out the
+    /// values its sign-in saved go and a default moves on. An answer can say that the sign-out failed (Codex), so its
+    /// phase counts as well as the Result. Records no sign-in state.
+    pub(super) async fn sign_out_held(
+        &self,
+        host: &dyn ProvidersHost,
+        instance: &ProviderInstance,
+        factory: &dyn EngineFactory,
+        target: &ProviderTarget,
+        barrier: bool,
+    ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let instance_id = instance.instance_id.as_str();
         if barrier {
             self.acquire_auth_barrier(host, instance_id).await?;
         }
@@ -694,7 +742,21 @@ impl Providers {
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
         invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
-        let result = bounded(factory.auth_logout(&target)).await;
+        // A driver that panics must not leave the barrier held.
+        let answer = std::panic::AssertUnwindSafe(bounded(factory.auth_logout(target)));
+        let mut result = futures_util::FutureExt::catch_unwind(answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(ProviderRefusal::Internal(
+                    "The sign-out stopped before it answered.".into(),
+                ))
+            })
+            .map(|state| clean_auth(instance_id, state));
+        if signed_out(&result)
+            && let Err(why) = self.forget_sign_in_environment(host, instance_id)
+        {
+            result = Err(ProviderRefusal::Internal(why));
+        }
         if barrier {
             self.release_auth_barrier(host, instance_id).await;
         }
@@ -713,9 +775,41 @@ impl Providers {
                 .await;
         });
         host.track(&task);
-        let state = clean_auth(instance_id, result?);
-        self.record_auth(host, instance_id, state.clone())?;
-        Ok(state)
+        if signed_out(&result) {
+            self.promote_next_open_default_after_logout(&instance.driver, instance_id);
+        }
+        result
+    }
+
+    /// Lets no provider install or removal start again and answers true, unless one runs now or `others`
+    /// (the updater's own installs) refuses: then nothing changes (#7237).
+    pub fn close_installs(&self, others: impl FnOnce() -> bool) -> bool {
+        let Ok(mut closed) = self.installs_closed.try_lock() else {
+            return false;
+        };
+        let installing = (self.state.lock().unwrap_or_else(|p| p.into_inner()))
+            .installs
+            .values()
+            .any(|s| install_running(&s.phase));
+        let removing = !(self.removing.lock().unwrap_or_else(|p| p.into_inner())).is_empty();
+        if installing || removing || !others() {
+            return false;
+        }
+        *closed = true;
+        true
+    }
+
+    /// Held while an install or a removal starts. Refused once the host is stopping for its own update.
+    pub(super) async fn admit_install(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, bool>, ProviderRefusal> {
+        let closed = self.installs_closed.lock().await;
+        if *closed {
+            return Err(ProviderRefusal::NotAvailable(
+                "GOAT is stopping for its own update. Try again when it is back.".into(),
+            ));
+        }
+        Ok(closed)
     }
 
     /// `provider_install_start` (per driver): a running install of the driver is returned.
@@ -745,36 +839,64 @@ impl Providers {
         if let Some(running) = running {
             return Ok(running);
         }
+        // Taken only when an installer starts: the check before it may last a while.
+        let _open;
         let (tx, rx) = mpsc::unbounded_channel();
+        let fenced;
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
-                let known = (self.state.lock().expect("providers").probes)
-                    .get(instance_id)
-                    .filter(|p| install_known(p) == Some(true))
-                    .cloned();
+                let last = self.last_probe(instance_id);
+                let missing = last.as_ref().and_then(install_known) == Some(false);
+                let seems_here = missing && install_recipes::is_on_host_path(recipe);
+                if (self.is_installed_after_all(host, instance_id, seems_here)).await {
+                    let state = Self::already_installed(recipe);
+                    self.record_install(host, &instance.driver, state.clone())?;
+                    return Ok(state);
+                }
+                // The check just made may have found a copy that does not start.
+                let last = self.last_probe(instance_id);
+                let known = last.filter(|p| install_known(p) == Some(true));
                 let found = known.as_ref().and_then(|p| p.binary_path.clone());
                 // A self-updating CLI's installer would end at once over an installed copy and
                 // change nothing: say so instead of reporting a reinstall that never happened.
                 if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
                     return Err(ProviderRefusal::Invalid(why));
                 }
-                install_recipes::start_for_host(
-                    &self.recipe_installs,
-                    recipe,
-                    install_recipes::repair_prefix(recipe, found.as_deref()),
-                    tx,
-                )
-                .map_err(ProviderRefusal::Internal)?
+                let prefix = install_recipes::repair_prefix(recipe, found.as_deref());
+                let other = (found.as_deref().zip(install_recipes::npm_package(recipe)))
+                    .filter(|_| prefix.is_none())
+                    .and_then(|(at, npm)| install_recipes::manager_command(Path::new(at), npm));
+                if let Some(command) = other {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} was not installed with npm here, so GOAT does not change it. Run this in a terminal: {command}",
+                        recipe.display_name
+                    )));
+                }
+                _open = self.admit_install().await?;
+                fenced = FencedInstall::begin(recipe.display_name, Some(recipe), prefix.as_deref())
+                    .await?;
+                install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
+                    .map_err(ProviderRefusal::Internal)?
             }
-            None => bounded(factory.install_start(None, tx)).await?,
+            None => {
+                _open = self.admit_install().await?;
+                fenced = FencedInstall::begin(&instance.driver, None, None).await?;
+                bounded(factory.install_start(None, tx)).await?
+            }
+        };
+        let (state, rx) = match &fenced {
+            Some(fenced) => (FencedInstall::warn(state), fenced.until_done(rx)),
+            None => (state, rx),
         };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();
         let driver = instance.driver.clone();
         let operation = state.operation_id.clone();
         let task =
-            tokio::spawn(async move { watch_install(watching, driver, operation, rx).await });
+            tokio::spawn(
+                async move { watch_install(watching, driver, operation, rx, fenced).await },
+            );
         host.track(&task);
         Ok(state)
     }
@@ -867,28 +989,7 @@ impl Providers {
             if !keep(s.auth.get(instance_id)) {
                 return Ok(false);
             }
-            // A finished sign-in makes the old probe (signed out, or another account) and its
-            // limits stale in the same step: the list that carries the success shows the row as
-            // checking, never "signed out", for as long as the re-probe runs. For drivers that
-            // hold credentials in long-lived sessions (Antigravity, Cursor), also fence session
-            // admission before publishing Succeeded whenever no flow barrier is already held, so
-            // no follow-up turn can sneak onto an old account's live process before recycle runs.
-            if state.phase == ProviderAuthPhase::Succeeded {
-                let recycles = s
-                    .instances
-                    .iter()
-                    .find(|i| i.instance_id == instance_id)
-                    .is_some_and(|i| recycles_sessions_on_auth_change(&i.driver));
-                let has_flow_barrier = state.flow_id.as_deref().is_some_and(|flow_id| {
-                    s.auth_flow_barriers
-                        .contains(&(instance_id.to_owned(), flow_id.to_owned()))
-                });
-                if recycles && !has_flow_barrier {
-                    s.pending_session_recycle.insert(instance_id.to_owned());
-                }
-                invalidate_probes(&mut s, instance_id);
-            }
-            s.auth.insert(instance_id.to_owned(), state);
+            store_auth(&mut s, instance_id, state);
         }
         self.publish(host);
         Ok(true)
@@ -929,6 +1030,39 @@ impl Providers {
     }
 }
 
+/// Whether a sign-out worked: the driver can answer Ok with a failed state.
+pub(super) fn signed_out(answer: &Result<ProviderAuthState, ProviderRefusal>) -> bool {
+    answer
+        .as_ref()
+        .is_ok_and(|state| state.phase != ProviderAuthPhase::Failed)
+}
+
+/// Puts a driver's sign-in state in place. A finished sign-in makes the old probe (signed out, or
+/// another account) and its limits stale in the same step: the list that carries the success shows
+/// the row as checking, never "signed out", for as long as the re-probe runs. For drivers that hold
+/// credentials in long-lived sessions (Antigravity, Cursor), also fence session admission before
+/// publishing Succeeded whenever no flow barrier is already held, so no follow-up turn can sneak
+/// onto an old account's live process before recycle runs.
+pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthState) {
+    if state.phase == ProviderAuthPhase::Succeeded {
+        let recycles = s
+            .instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .is_some_and(|i| recycles_sessions_on_auth_change(&i.driver));
+        let has_flow_barrier = state.flow_id.as_deref().is_some_and(|flow_id| {
+            s.auth_flow_barriers
+                .contains(&(instance_id.to_owned(), flow_id.to_owned()))
+        });
+        if recycles && !has_flow_barrier {
+            s.pending_session_recycle.insert(instance_id.to_owned());
+        }
+        invalidate_probes(s, instance_id);
+        account_select::kind_may_change(s, instance_id);
+    }
+    s.auth.insert(instance_id.to_owned(), state);
+}
+
 /// Later phases of one sign-in flow; an update of an older flow or another instance is dropped.
 pub(super) async fn watch_auth(
     host: Arc<dyn ProvidersHost>,
@@ -950,12 +1084,15 @@ pub(super) async fn watch_auth(
         // Once the flow has a terminal state (e.g. Cancelled from auth_cancel or Succeeded from
         // auth_respond), neither a running phase nor a duplicate terminal phase is stored again.
         let mut current_flow = false;
-        let stored = providers
-            .record_auth_if(&*host, &instance_id, state, |c| {
-                current_flow = c.is_some_and(|a| a.flow_id == flow_id);
-                current_flow && c.is_some_and(|a| !auth_terminal(&a.phase))
-            })
-            .unwrap_or(false);
+        let recorded = providers.settle_sign_in(&*host, &instance_id, state, |c| {
+            current_flow = c.is_some_and(|a| a.flow_id == flow_id);
+            current_flow && c.is_some_and(|a| !auth_terminal(&a.phase))
+        });
+        // A check ends the flow, its barrier and the row itself.
+        if matches!(&recorded, Ok(recorded) if recorded.checking.is_some()) {
+            continue;
+        }
+        let stored = recorded.is_ok_and(|recorded| recorded.stored);
         // Every end of a flow checks the instance again: a success to show the sign-in, any
         // other end because the flow may have stopped a probe that waited for consent, whose
         // row would otherwise stay on "Checking" (final review of c36434a8a6, finding 3).
@@ -993,6 +1130,10 @@ pub(super) async fn watch_auth(
         }
     }
     if recycles {
+        // The driver closes the flow at its success: a check that still runs keeps the barrier.
+        host.providers()
+            .check_over(&instance_id, flow_id.as_deref())
+            .await;
         let _ = host
             .providers()
             .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
@@ -1006,10 +1147,18 @@ pub(super) async fn watch_install(
     driver: String,
     operation_id: Option<String>,
     mut rx: mpsc::UnboundedReceiver<ProviderInstallState>,
+    mut fenced: Option<FencedInstall>,
 ) {
-    while let Some(state) = rx.recv().await {
+    while let Some(mut state) = rx.recv().await {
         let providers = host.providers();
         let succeeded = state.phase == ProviderInstallPhase::Succeeded;
+        // Before the check below starts the program.
+        if install_terminal(&state.phase)
+            && let Some(fenced) = fenced.take()
+            && let Some(note) = fenced.finish(&state).await
+        {
+            state.message = Some(note);
+        }
         let finished = succeeded.then(|| state.clone());
         // Same rule as sign-in: a terminal install state is never replaced by a running phase
         // queued before it.
@@ -1093,6 +1242,7 @@ pub(super) fn idle_auth(
         interaction: None,
         credential_owner: None,
         loopback_relay: None,
+        failure: None,
     }
 }
 
@@ -1245,6 +1395,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1327,6 +1478,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1385,6 +1537,7 @@ mod barrier_tests {
                     interaction: None,
                     credential_owner: None,
                     loopback_relay: None,
+                    failure: None,
                 },
             )),
             None,
@@ -1667,6 +1820,7 @@ mod barrier_tests {
                     display_name: None,
                     enabled: true,
                     auto_enabled: None,
+                    own_data_home: false,
                     config: BTreeMap::new(),
                     secret_config: Vec::new(),
                     environment: vec!["OTHER_ENV".into()],
@@ -1722,6 +1876,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();

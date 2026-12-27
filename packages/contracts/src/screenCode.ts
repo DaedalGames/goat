@@ -85,6 +85,7 @@ export const ScreenMethod = Schema.Literals([
   "wait_for",
   "invoke_menu",
   "select_option",
+  "find_text",
   "fetch_tab",
   "tab_logs",
   "tab_evaluate",
@@ -447,6 +448,7 @@ export const ScreenRunError = Schema.Struct({
     "private",
     "cleanup_failed",
     "context_reset",
+    "screen_busy",
     // An earlier call in the same cell failed, so this one was never dispatched.
     "not_run",
   ]),

@@ -4,7 +4,7 @@
 // Dialect (rules.json $comment): ASCII-only patterns, RegExp without the u flag, so flag i folds
 // ASCII case only and classes match UTF-16 units, as the Rust engine's byte regexes do.
 import rules from "../rules.json" with { type: "json" };
-import { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
+import { labelNamesSecret, SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
 import {
   canMatchExposedBoundary,
   redactSnapshot,
@@ -24,6 +24,8 @@ export interface FieldAttributes {
   readonly placeholder?: string | null;
   readonly title?: string | null;
   readonly label?: string | null;
+  /** What the field holds, when the caller knows it. Only "" matters: see SECRET_ENTRY_WARNING_PATTERN. */
+  readonly value?: string | null;
 }
 
 export function isSensitiveFieldLabel(text: string | null | undefined): boolean {
@@ -68,7 +70,7 @@ export function isSensitiveField(field: FieldAttributes): boolean {
     for (const value of [field.name, field.id]) if (value && secretName.test(value)) return true;
   }
   for (const hint of [field.name, field.id, field.ariaLabel, field.placeholder, field.title, field.label]) {
-    if (hint && SENSITIVE_FIELD_LABEL_PATTERN.test(hint)) return true;
+    if (hint && labelNamesSecret(hint, field.value === "")) return true;
   }
   return false;
 }
@@ -155,11 +157,31 @@ function insideGeneratedId(text: string, start: number, end: number): boolean {
   return false;
 }
 
+// A hash digest in hex (SHA-1, -256, -384 or -512) can hold a digit run that passes the card check by chance. The
+// whole run of letters and digits around the candidate must be one: exactly that long, hex in one letter case, with
+// an a, b, c or e in it. Card systems pad card numbers and Track 2 data with F and use D as a separator, so a run
+// with no other letter is still taken for a card. An edge of the slice counts as the end of the run only where the
+// text itself ends, and a run right after a replacement marker is never exempt: part of it may be gone.
+function insideHexDigest(slice: string, start: number, end: number, atTextStart: boolean, atTextEnd: boolean): boolean {
+  const alnum = /[A-Za-z0-9]/;
+  let from = start;
+  while (from > 0 && end - from <= 128 && alnum.test(slice.charAt(from - 1))) from--;
+  let to = end;
+  while (to < slice.length && to - from <= 128 && alnum.test(slice.charAt(to))) to++;
+  if ((from === 0 && !atTextStart) || (to === slice.length && !atTextEnd) || slice.charAt(from - 1) === "]") return false;
+  const run = slice.slice(from, to);
+  return (
+    [40, 64, 96, 128].includes(run.length) &&
+    (/^(?=.*[abce])[0-9a-f]+$/.test(run) || /^(?=.*[ABCE])[0-9A-F]+$/.test(run))
+  );
+}
+
 function collectCardsInSlice(
   slice: string,
   baseOffset: number,
   { rule, regex, issuer, notFollowedBy }: CompiledRule,
   priority: number,
+  textLength: number,
   out: RedactSpan[],
 ): void {
   if (rule.kind !== "luhn") return;
@@ -183,7 +205,8 @@ function collectCardsInSlice(
       digits.length >= rule.minDigits &&
       digits.length <= rule.maxDigits &&
       (issuer?.test(digits) ?? true) &&
-      luhn(digits)
+      luhn(digits) &&
+      !insideHexDigest(slice, start, end, baseOffset === 0, baseOffset + slice.length === textLength)
     ) {
       out.push({ start: baseOffset + start, end: baseOffset + end, priority });
     }

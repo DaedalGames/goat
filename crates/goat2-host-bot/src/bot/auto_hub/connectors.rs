@@ -347,6 +347,7 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &id, |tx| {
         Msg::InputWithCeiling(input, msg.ceiling, tx)
@@ -424,6 +425,8 @@ pub(super) async fn receive(host: &Host, peer: &str, request: Value) -> Result<V
             let high = baseline.max(seqs.last().copied().unwrap_or(0));
             let (count, next) = next_reply(&seqs, high, current.notified_seq).ok_or(OFFLINE)?;
             if let Action::Reply { ordinal, text, .. } = req.action {
+                // The replies above are without inline marks. An older machine still sends them.
+                let text = goat2_host_kit::inline_marks::strip_inline_marks(&text).into_owned();
                 if ordinal < count {
                     return json(count);
                 }

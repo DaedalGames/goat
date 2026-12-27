@@ -49,6 +49,16 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// When the thread last had a message or a run, as its card says. Nil before the first one or when the card is too old to say.
+    public var lastActivityAt: Date?
+    /// The session of the Codex app this thread runs on, in lower case. A `codex://threads` link names it.
+    public var codexSessionID: String?
+    /// The thread works in a worktree, so it cannot move to another project.
+    public var worksInWorktree = false
+    /// The host has a run, a queued one or an open question for the thread, so it refuses to move it. The status of the row does not always say so.
+    public var isBusyOnHost = false
+    /// When the thread was created. Nil when its card does not say.
+    public var createdAt: Date?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
     /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
     public let lastPromptAt: Date?
@@ -69,6 +79,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let isOwnedAgent: Bool
     /// True when the card is a bot's session thread (`kind == "bot"` / `botId != nil`).
     public let botSession: Bool?
+    /// The bot of a bot's own conversation, by its ID on its computer. Nil for every other thread, also for work a bot started.
+    public let botID: String?
     /// Host `botWorkKind` (`"coding"` / `"general"`), nil when absent.
     public let botWorkKind: String?
     /// Origin launcher kind or thread id from `launchedBy`, nil when started directly.
@@ -91,6 +103,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let organizedParent: ThreadOrganizedParentOverride
     /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
     public let childCounts: ThreadChildCounts
+    /// The external job this thread works for.
+    public let externalJob: ExternalJobRef?
+    /// Where the card of this row ended (`appliedSeq`), so a read ends there too. Zero when the card named none.
+    public let cardSequence: UInt64
 
     public var runState: ThreadRunState { status.runState }
 
@@ -326,9 +342,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         isArchived: Bool? = nil,
         projectTitle: String?? = nil,
         projectWorkspaceRoot: String?? = nil,
-        providerID: String?? = nil
+        providerID: String?? = nil,
+        childCounts: ThreadChildCounts? = nil
     ) -> ThreadSummary {
-        ThreadSummary(
+        var copy = ThreadSummary(
             id: id,
             title: title,
             projectName: projectName ?? self.projectName,
@@ -348,6 +365,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             lastPromptAt: lastPromptAt,
             providerID: providerID ?? self.providerID,
             botSession: botSession,
+            botID: botID,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
             launchedByVia: launchedByVia,
@@ -358,8 +376,13 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             parentThreadID: parentThreadID,
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
-            childCounts: childCounts
+            childCounts: childCounts ?? self.childCounts,
+            externalJob: externalJob,
+            cardSequence: cardSequence
         )
+        (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
+        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost) = (codexSessionID, worksInWorktree, isBusyOnHost)
+        return copy
     }
 
     public init(
@@ -382,6 +405,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         lastPromptAt: Date? = nil,
         providerID: String? = nil,
         botSession: Bool? = nil,
+        botID: String? = nil,
         botWorkKind: String? = nil,
         launchedBy: String? = nil,
         launchedByVia: String? = nil,
@@ -392,7 +416,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         parentThreadID: String? = nil,
         launchOrigin: ThreadLaunchOrigin? = nil,
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
-        childCounts: ThreadChildCounts = .zero
+        childCounts: ThreadChildCounts = .zero,
+        externalJob: ExternalJobRef? = nil,
+        cardSequence: UInt64 = 0
     ) {
         self.id = id
         self.title = title
@@ -412,6 +438,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.isArchived = isArchived
         self.isOwnedAgent = isOwnedAgent
         self.botSession = botSession
+        self.botID = botID
         self.botWorkKind = botWorkKind
         self.launchedBy = launchedBy
         self.launchedByVia = launchedByVia
@@ -423,5 +450,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.launchOrigin = launchOrigin
         self.organizedParent = organizedParent
         self.childCounts = childCounts
+        self.externalJob = externalJob
+        self.cardSequence = cardSequence
     }
 }

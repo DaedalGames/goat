@@ -25,6 +25,9 @@ import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.botFaceInput
+import si.goat.mobile.features.bots.face.workersBySession
 
 internal class LiveBotRoster(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -125,7 +128,7 @@ internal class LiveBotRoster(
             (isRemotePoolTarget && effectiveOnline && state == null)
         if (remoteHubSyncing && (state == null || (!state.ready && state.profiles.isEmpty()))) {
             return if (cached != null) {
-                base.copy(entries = cached.entries, phase = BotRosterPhase.READY, connected = true, connecting = true, reading = true, supportsMembers = true)
+                base.copy(entries = cached.entries.withFace(connecting = true), phase = BotRosterPhase.READY, connected = true, connecting = true, reading = true, supportsMembers = true)
             } else {
                 base.copy(phase = BotRosterPhase.PENDING, connected = true, connecting = true, reading = true)
             }
@@ -135,7 +138,7 @@ internal class LiveBotRoster(
                 (effectiveOnline && state == null && isActiveReadyPoolHub(effectiveEnvId) != null)
             if (cached != null) {
                 return base.copy(
-                    entries = cached.entries,
+                    entries = cached.entries.withFace(connecting),
                     phase = BotRosterPhase.READY,
                     connected = false,
                     connecting = connecting,
@@ -170,10 +173,11 @@ internal class LiveBotRoster(
             }
         }
         val profiles = state.profiles.values
-        val canCreateOnEffective = paired(effectiveEnvId) &&
-            writable(state) &&
-            !runtime.frames.botRoster.isPoolSecondary(effectiveEnvId) &&
-            (runtime.frames.botRoster.poolOwnerFor(effectiveEnvId)?.isReady != false)
+        val isDirect = paired(effectiveEnvId) && !runtime.frames.botRoster.isPoolSecondary(effectiveEnvId)
+        val ownerReady = runtime.frames.botRoster.poolOwnerFor(effectiveEnvId)?.isReady != false
+        val canCreateOnEffective = isDirect && ownerReady && writable(state)
+        // A computer reached through another one is asked by [botCreationAvailability].
+        val createBlock = if (isDirect) state.createBlock ?: BotCreateBlock.NOT_KNOWN.takeIf { !ownerReady } else null
         if (profiles.isEmpty() && !state.didReset && cached != null) {
             return base.copy(
                 entries = cached.entries,
@@ -181,45 +185,38 @@ internal class LiveBotRoster(
                 connected = true,
                 supportsMembers = true,
                 canCreate = canCreateOnEffective,
+                createBlock = createBlock,
             )
         }
-        val sessionByBotId = HashMap<String, String>(profiles.size * 2)
-        val wantedSessions = HashSet<String>(profiles.size * 2)
-        for (profile in profiles) {
-            val session = HostScopedThreadId.format(effectiveEnvId, profile.session)
-            sessionByBotId[profile.entry.id] = session
-            wantedSessions.add(session)
-        }
-        val bySessionId = HashMap<String, ThreadSummary>(wantedSessions.size * 2)
-        val ownedAsksByBotId = HashMap<String, Int>()
-        for (card in ws.threads) {
-            if (card.environmentId != effectiveEnvId) continue
-            if (card.id in wantedSessions) bySessionId[card.id] = card
-            val ownerBotId = card.botId
-            if (ownerBotId != null && card.needsAttention && !card.isArchived && card.id != sessionByBotId[ownerBotId]) {
-                ownedAsksByBotId[ownerBotId] = (ownedAsksByBotId[ownerBotId] ?: 0) + 1
-            }
-        }
-        val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
-            val session = sessionByBotId.getValue(profile.entry.id)
-            val card = bySessionId[session]
-            val openThreadIds = buildList {
-                add(profile.session)
-                profile.chatTabs.filter { it.closedAt.isNullOrBlank() }.forEach { add(it.threadId) }
-            }
-            val suppressedOnScreen = openThreadIds.any { tid ->
-                GoatBotOnScreenTracker.shouldSuppressUnreadBadge(effectiveEnvId, tid) ||
-                    GoatBotOnScreenTracker.shouldSuppressForegroundNotification(effectiveEnvId, tid)
-            }
-            profile.entry.copy(
+        val sessionByBotId = profiles.associate { it.entry.id to HostScopedThreadId.format(effectiveEnvId, it.session) }
+        val chats = profiles.flatMapTo(HashSet()) { profile -> (profile.chatTabs.map { it.threadId } + profile.session).map { HostScopedThreadId.format(effectiveEnvId, it) } }
+        val cards = ws.threads.filter { it.environmentId == effectiveEnvId && (it.botId != null || it.id in chats) }
+        val cardById = cards.associateBy { it.id }
+        val workers = workersBySession(ws.threads, sessionByBotId.values.toSet())
+        // The core trims ids.
+        val profileById = profiles.associateBy { it.entry.id.trim() }
+        // At launch the bots arrive before their cards. Until then each keeps its saved time, and with it its place.
+        val savedTimes = cached?.entries.orEmpty().associate { it.id to it.lastActivityAtMs }
+        val entries = rowsOf(effectiveEnvId, profiles.toList(), cards).mapNotNull { row ->
+            val entry = profileById[row.botId]?.entry ?: return@mapNotNull null
+            val session = sessionByBotId.getValue(entry.id)
+            val card = cardById[session]
+            entry.copy(
                 hasSession = true,
-                sessionArchived = card?.isArchived == true,
-                waiting = card?.needsAttention == true,
-                working = card?.isRunning == true,
-                startedAtMs = card?.activeRunStartedAtMs,
-                latestAnswer = card?.lastMessagePreview,
-                ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0,
-                unread = !suppressedOnScreen && (card?.unreadCount ?: 0) > 0,
+                sessionArchived = row.sessionArchived,
+                // The core counts a request of another chat as waiting too. The line under the name says how many of those there are.
+                waiting = row.waiting && (row.ownedAsks == 0 || card?.needsAttention == true),
+                working = row.working,
+                startedAtMs = row.startedAtMs,
+                latestAnswer = row.latestAnswer,
+                lastActivityAtMs = row.lastActivityAtMs ?: savedTimes[entry.id],
+                ownedAsks = row.ownedAsks,
+                unread = row.unreadCount > 0,
+                face = botFaceInput(
+                    card = card?.takeUnless { it.isArchived },
+                    workers = workers[session].orEmpty(),
+                    waitingCount = row.ownedAsks,
+                ),
             )
         }
         if (entries.isNotEmpty()) {
@@ -234,11 +231,25 @@ internal class LiveBotRoster(
             reading = !state.ready,
             supportsMembers = true,
             canCreate = canCreateOnEffective,
+            createBlock = createBlock,
         )
     }
 
-    private fun writable(state: BotMachine) = state.ready && state.operate &&
-        (state.models.isNotEmpty() || state.profiles.values.any { it.entry.isMain && it.modelJson != null })
+    /** The last rows. The roster is read for every change of the workspace, and most of them are about other threads. */
+    @Volatile
+    private var latestRows: Pair<List<Any?>, List<BotRosterCore.Row>>? = null
+
+    private fun rowsOf(environmentId: String, profiles: List<LiveBotProfile>, cards: List<ThreadSummary>): List<BotRosterCore.Row> {
+        val onScreen = GoatBotOnScreenTracker.current.value
+        val asked = listOf(environmentId, profiles, cards, onScreen)
+        return latestRows?.takeIf { it.first == asked }?.second ?: BotRosterCore.rows(environmentId, profiles, cards, onScreen).also { latestRows = asked to it }
+    }
+
+    /** What the faces of a computer that is not reached say: that it connects, or nothing new. */
+    private fun List<BotRosterEntry>.withFace(connecting: Boolean) =
+        map { it.copy(face = BotFaceInput(connecting = connecting, away = !connecting)) }
+
+    private fun writable(state: BotMachine) = state.createBlock == null
 
     private fun live(id: String): BotMachine? {
         if (id.isBlank() || !paired(id)) return null
@@ -538,6 +549,7 @@ internal class LiveBotRoster(
         val models: Map<String, BotCreationModel>,
         val mainModelJson: String?,
         val operateAllowed: Boolean,
+        val permissionsKnown: Boolean,
     )
 
     private fun resolveRemoteBotCreationContext(targetEnvId: String): RemoteBotCreationContext? {
@@ -569,7 +581,7 @@ internal class LiveBotRoster(
         }
         val mainModelJson = remoteState?.profiles?.values?.singleOrNull { it.entry.isMain }?.modelJson
             ?: models.values.firstOrNull()?.id
-        return RemoteBotCreationContext(transportEnv, attached.socketId, machineRef, models, mainModelJson, operateAllowed)
+        return RemoteBotCreationContext(transportEnv, attached.socketId, machineRef, models, mainModelJson, operateAllowed, hubState?.permissionsKnown == true)
     }
 
     private fun resolveModelSelectionJson(
@@ -599,28 +611,26 @@ internal class LiveBotRoster(
         val effectiveId = hub.resolvedEnvironmentId ?: id
         val directState = live(effectiveId)
         if (directState != null) {
-            val reason = when {
-                !directState.operate -> "You don't have permission to add bots on this computer."
-                !writable(directState) -> "No bot model is available."
-                else -> null
-            }
+            val block = directState.createBlock
             return BotCreationAvailability(
-                canCreate = reason == null,
-                reason = reason,
+                canCreate = block == null,
+                reason = block?.refusal,
+                block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
                 poolTarget = hub.target,
             )
         }
         resolveRemoteBotCreationContext(effectiveId)?.let { remote ->
-            val reason = when {
-                !remote.operateAllowed -> "You don't have permission to add bots on this computer."
-                remote.models.isEmpty() && remote.mainModelJson == null -> "No bot model is available."
+            val block = when {
+                !remote.operateAllowed -> if (remote.permissionsKnown) BotCreateBlock.NO_PERMISSION else BotCreateBlock.NOT_KNOWN
+                remote.models.isEmpty() && remote.mainModelJson == null -> BotCreateBlock.NO_MODEL
                 else -> null
             }
             return BotCreationAvailability(
-                canCreate = reason == null,
-                reason = reason,
+                canCreate = block == null,
+                reason = block?.refusal,
+                block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
                 poolTarget = hub.target,
@@ -705,7 +715,7 @@ internal class LiveBotRoster(
         ) return CoreValueResult.Failure("Invalid bot profile.")
         val face = JSONObject().apply {
             put("shape", profile.avatar.trim().ifEmpty { "circle" })
-            put("color", profile.color ?: "#64748B") // botMethods.ts DEFAULT_FACE_COLOR
+            put("color", profile.color ?: BOT_NEUTRAL_COLOR)
             put("goat", profile.avatar == "goat")
             put("imageUrl", profile.avatarImageUrl)
             put("imageCrop", profile.avatarCrop)

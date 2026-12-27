@@ -64,6 +64,51 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
         #endif
     }
 
+    @Observable
+    final class Draft {
+        var text = "ask /"
+        var caret: Int?
+        @ObservationIgnored var reported: [Int] = []
+    }
+
+    /// A menu's pick sets the caret from outside. Wherever the person taps next is reported, also at the last place that was.
+    func testACaretSetFromOutsideDoesNotHideTheNextTap() async throws {
+        #if canImport(UIKit)
+        struct Editor: View {
+            @Bindable var draft: Draft
+
+            var body: some View {
+                ComposerTextEditor(
+                    text: $draft.text, placeholder: "", textColor: .label, placeholderColor: .secondaryLabel, tintColor: .label,
+                    enterBehavior: .send, onSelectionChange: { draft.reported.append($0) },
+                    cursorRequest: draft.caret, onCursorApplied: { draft.caret = nil }, onSubmit: { _ in }
+                )
+            }
+        }
+        let draft = Draft()
+        let (window, controller) = host(Editor(draft: draft))
+        defer { window.isHidden = true }
+        settle(controller)
+        let textView = try XCTUnwrap(Self.first(ComposerKeyTextView.self, in: controller.view))
+        func tap(at caret: Int) {
+            textView.selectedRange = NSRange(location: caret, length: 0)
+            textView.delegate?.textViewDidChangeSelection?(textView)
+        }
+        tap(at: 5)
+        XCTAssertEqual(draft.reported.last, 5, "a tap behind the text that was there from the start")
+        tap(at: 2)
+        XCTAssertEqual(draft.reported.last, 2)
+        draft.caret = 4
+        settle(controller)
+        XCTAssertEqual(textView.selectedRange.location, 4)
+        draft.reported = []
+        tap(at: 2)
+        XCTAssertEqual(draft.reported, [2])
+        #else
+        throw XCTSkip("iOS only")
+        #endif
+    }
+
     func testTheHiddenSlotsEditorTakesNoFocusTypingOrReturn() async throws {
         #if canImport(UIKit)
         let viewModel = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
@@ -91,7 +136,7 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
         #endif
     }
 
-    func testTheCardSlotMarginAndTheBackgroundCardAreNotFeedTaps() async throws {
+    func testTheCardSlotMarginAndTheStatusLineAreNotFeedTaps() async throws {
         #if canImport(UIKit)
         let viewModel = ThreadDetailViewModel(threadID: "thr-keychain", machineID: "mac-studio", client: PreviewGoatCoreClient())
         await viewModel.load()
@@ -101,8 +146,10 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
                 .background(ThreadFeedTapRecognizer {})
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe.frames["feed"] = $0 }
         } pending: {
-            ThreadBackgroundWorkCard(title: "Background work", items: [], waiting: false, stopping: false,
-                                     canOperateThread: true, onOpen: {}, onStop: {})
+            ThreadStatusLineView(
+                line: ThreadStatusLine(symbol: .task, parts: [.init(text: "Running: pnpm test")], stop: .tasks, isStopping: false),
+                onOpen: {}, onStop: {}
+            )
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe.frames["background"] = $0 }
             ThreadPendingRequestsView(viewModel: viewModel)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe.frames["pending"] = $0 }
@@ -120,7 +167,7 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
         let touched = controller.view!
         XCTAssertTrue(coordinator.acceptsTap(at: CGPoint(x: feed.midX, y: feed.midY), touchedView: touched), "the feed is a feed tap")
         XCTAssertFalse(coordinator.acceptsTap(at: CGPoint(x: background.midX, y: background.midY), touchedView: touched),
-                       "the background work card is not (P14C-08)")
+                       "the status line is not (P14C-08)")
         XCTAssertFalse(coordinator.acceptsTap(at: CGPoint(x: pending.minX + 6, y: pending.midY), touchedView: touched),
                        "the slot's side margin is not (P14C-08)")
         XCTAssertFalse(coordinator.acceptsTap(at: CGPoint(x: pending.midX, y: pending.maxY - 4), touchedView: touched),

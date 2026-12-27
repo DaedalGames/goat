@@ -30,13 +30,17 @@ impl Providers {
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
     pub fn publish(&self, host: &dyn ProvidersHost) {
-        let state = self.state.lock().expect("providers");
-        self.publish_locked(host, &state);
+        {
+            let state = self.state.lock().expect("providers");
+            self.publish_locked(host, &state);
+        }
+        self.save_account_health();
     }
 
     /// [Providers::publish] with the state the caller already holds.
     #[doc(hidden)]
     pub fn publish_locked(&self, host: &dyn ProvidersHost, state: &State) {
+        self.save_session_catalogs_soon(host, state);
         // Order: providers state, then sign-in links, then store reads (no path takes them the
         // other way round), so the links match the state the list is built from.
         if !state.ready {
@@ -109,6 +113,9 @@ impl Providers {
             return;
         }
         let checked_at = goat2_engine_api::now_rfc3339();
+        state
+            .session_catalogs
+            .record(instance_id, cwd, &checked_at, &commands, &skills);
         state.live_catalogs.insert(
             key,
             LiveCatalog {
@@ -166,6 +173,7 @@ impl Providers {
         links: &[crate::SigninLink],
     ) -> Vec<ServerProviderEntry> {
         let mut out = Vec::new();
+        let settings = self.listing_settings();
         for instance in &state.instances {
             if !valid_instance_id(&instance.instance_id) {
                 continue; // Kept in the file, never listed or given a home.
@@ -291,8 +299,17 @@ impl Providers {
                     .live_catalogs
                     .iter()
                     .filter(|((id, _), _)| id == &instance.instance_id)
-                    .map(|((_, cwd), catalog)| (cwd, &catalog.commands, &catalog.skills))
+                    .map(|((_, cwd), catalog)| {
+                        (cwd.as_str(), &catalog.commands[..], &catalog.skills[..])
+                    })
                     .collect();
+                // A sleeping chat's saved list counts like a live one.
+                for saved in state.session_catalogs.confirmed(&instance.instance_id) {
+                    if !live.iter().any(|(cwd, ..)| *cwd == saved.cwd()) {
+                        let (commands, skills) = saved.lists();
+                        live.push((saved.cwd(), commands, skills));
+                    }
+                }
                 live.sort_by(|a, b| a.0.cmp(b.0));
                 let inventory = serde_json::to_vec(&(
                     probe.slash_commands.as_deref().unwrap_or_default(),
@@ -323,10 +340,12 @@ impl Providers {
             {
                 probe.auth.can_logout = Some(true);
             }
+            let account_health = self.listed_health(state, &settings, instance, &probe.auth);
             let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             let install = (state.installs.get(&instance.driver).cloned())
                 .or_else(|| self.managed_install_state(instance, &probe));
             out.push(ServerProviderEntry {
+                account_health,
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
                 workspace_snapshots,
@@ -411,6 +430,10 @@ impl Providers {
                         None
                     }
                 },
+                auto_compact_window: settings::auto_compact_window_of(
+                    &instance.driver,
+                    &instance.config,
+                ),
             });
         }
         out

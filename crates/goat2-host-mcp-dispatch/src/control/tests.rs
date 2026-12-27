@@ -16,12 +16,17 @@ use serde_json::{Map, Value, json};
 use crate::api::{
     Caller, EnvironmentSettingsReadArgs, EnvironmentSettingsUpdateArgs, ErrorCode,
     MachineConnectArgs, MachineForgetArgs, MachineStatusArgs, MachineTrustArgs, McpHost,
-    ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs, SurfaceResult, WsHost,
+    ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs, ProviderUseArgs,
+    SurfaceResult, WsHost,
 };
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
+
+mod secret_fetch;
+#[cfg(unix)]
+mod vault_fence_sessions;
 
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
@@ -256,6 +261,64 @@ async fn start_person_run(
     (id, caller)
 }
 
+/// A run that no person started, with the engine of `like`.
+pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
+    use crate::core::actor::{Msg, NewInput};
+    use crate::core::commands::{NewThread, ask, create_thread};
+    let person = host.store().card(like).unwrap();
+    let thread = NewThread {
+        kind: goat2_contracts::ThreadKind::User,
+        title: "scheduled".into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: person.engine,
+        project_id: None,
+    };
+    let id = create_thread(host, None, thread).unwrap().id;
+    let input = NewInput {
+        caller_run: None,
+        from: goat2_contracts::InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: "scheduled".into(),
+        attachments: Vec::new(),
+        context_records: Vec::new(),
+        mode: None,
+        client_request_id: "fire_cloud".into(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        model_override: None,
+        quoted_message: None,
+    };
+    ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
+    let limit = std::time::Duration::from_secs(10);
+    let live = async {
+        loop {
+            let runtime = host.runtime_of(&id);
+            if let Some((run_id, generation)) =
+                runtime.and_then(|rt| Some((rt.active_run?, rt.process_generation)))
+            {
+                return Caller {
+                    thread_id: id.clone(),
+                    run_id,
+                    process_generation: generation,
+                    kind: goat2_contracts::ThreadKind::User,
+                };
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(limit, live)
+        .await
+        .expect("the run starts")
+}
+
 async fn resolve_request(
     host: &Host,
     thread_id: &ThreadId,
@@ -366,6 +429,15 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                 )
                 .await
         }
+        "provider.use" => {
+            let args = ProviderUseArgs {
+                driver: "codex".to_owned(),
+                instance_id: "codex".to_owned(),
+                client_request_id: key.to_owned(),
+                host: None,
+            };
+            host.mcp().provider_use(caller, args).await
+        }
         "provider.check" => {
             host.mcp()
                 .provider_check(
@@ -435,11 +507,12 @@ fn assert_mutation_ran(path: &str, result: SurfaceResult) {
 }
 
 #[tokio::test]
-async fn all_seven_mutations_gate_outside_full_access_and_bypass_inside_full_access() {
+async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() {
     let paths = [
         "environment.settings_update",
         "provider.set_enabled",
         "provider.set_default",
+        "provider.use",
         "provider.check",
         "machine.connect",
         "machine.trust",
@@ -2097,6 +2170,8 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "finalConfirm",
         "enableAgentBrowserAccess",
         "showAgentCursor",
+        "vaultFenceEnabled",
+        "browserCaptureRedaction",
         "cursorNameLabel",
         "cursorWindowBorder",
         "memoryEnabled",
@@ -2164,8 +2239,13 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
     // + keepAwakeDisplay (display sleep inhibition toggle, person only).
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
+    // + the eight account settings (multi-account PR 1, person only).
     // + publicWebhookBaseUrl (#6402, person only).
-    assert_eq!(descriptors.len(), 62);
+    // + artifactStorageLimitGiB (artifact library, person only).
+    // + automaticUpdateWindow (#7237, person only).
+    // + vaultFenceEnabled (SV-6B, person only).
+    // + browserCaptureRedaction (person only).
+    assert_eq!(descriptors.len(), 74);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2195,10 +2275,11 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
+        automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
         public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
-        // Left out of the JSON while go (its default).
-        pen_impl: goat2_contracts::PenImplChoice::Rust,
+        // Left out of the JSON while rust (its default).
+        pen_impl: goat2_contracts::PenImplChoice::Go,
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
         model_favorites: vec![goat2_contracts::ModelFavorite {
@@ -2207,11 +2288,22 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
-        // Left out of the JSON while false (its default).
+        // Left out of the JSON while false (their default).
         keep_awake_display: true,
+        vault_fence_enabled: true,
+        artifact_storage_limit_gib: 20,
         // Left out of the JSON while off and empty (their defaults).
         hub_standby_replication: true,
         hub_standby_machines: vec!["m2".to_owned()],
+        driver_default_accounts: [("codex".to_owned(), "codex_work".to_owned())].into(),
+        provider_account_order: [("codex".to_owned(), vec!["codex_work".to_owned()])].into(),
+        paused_accounts: [("codex".to_owned(), vec!["codex_old".to_owned()])].into(),
+        // Left out of the JSON while true (its default).
+        automatic_account_switching: false,
+        exclude_api_keys_from_auto_switch: false,
+        codex_allow_extra_credits: true,
+        running_session_switch_policy: Some(goat2_contracts::RunningSessionSwitchPolicy::Keep),
+        claude_oauth_usage_checks: true,
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2257,8 +2349,11 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
-    // publicWebhookBaseUrl (#6402) made 41.
-    assert_eq!(person_count, 41);
+    // The eight account settings made 48.
+    // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
+    // vaultFenceEnabled (SV-6B) made 52.
+    // browserCaptureRedaction made 53.
+    assert_eq!(person_count, 53);
 }
 
 #[test]
@@ -2323,14 +2418,34 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
     patch.insert("keepAwakeDisplay".to_owned(), json!(true));
+    patch.insert("artifactStorageLimitGiB".to_owned(), json!(20));
     patch.insert("hubStandbyReplication".to_owned(), json!(true));
     patch.insert("hubStandbyMachines".to_owned(), json!(["m2"]));
+    patch.insert(
+        "driverDefaultAccounts".to_owned(),
+        json!({ "codex": "codex_work" }),
+    );
+    patch.insert(
+        "providerAccountOrder".to_owned(),
+        json!({ "codex": ["codex_work", "codex"] }),
+    );
+    patch.insert(
+        "pausedAccounts".to_owned(),
+        json!({ "codex": ["codex_old"], "claudeAgent": [] }),
+    );
+    patch.insert("automaticAccountSwitching".to_owned(), json!(false));
+    patch.insert("excludeApiKeysFromAutoSwitch".to_owned(), json!(false));
+    patch.insert("codexAllowExtraCredits".to_owned(), json!(true));
+    patch.insert("runningSessionSwitchPolicy".to_owned(), json!("restart"));
+    patch.insert("claudeOAuthUsageChecks".to_owned(), json!(true));
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
     patch.insert("showAgentCursor".to_owned(), json!(false));
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
+    patch.insert("browserCaptureRedaction".to_owned(), json!("off"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
+    patch.insert("vaultFenceEnabled".to_owned(), json!(true));
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2370,6 +2485,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -2378,6 +2494,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2385,6 +2502,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cua_strict_input_guards,
             enable_computer_screen_capture,
             final_confirm: _,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2420,7 +2538,36 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             proactive_bot: _,
             machine: _,
             blocked_browser_hosts: _,
+            browser_capture_redaction,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
         } => {
+            assert_eq!(
+                driver_default_accounts.expect("defaults set")["codex"],
+                "codex_work"
+            );
+            assert_eq!(
+                provider_account_order.expect("order set")["codex"],
+                ["codex_work", "codex"]
+            );
+            // An empty list means nothing is paused, so it is not kept.
+            let paused = paused_accounts.expect("paused set");
+            assert_eq!(paused.len(), 1);
+            assert_eq!(paused["codex"], ["codex_old"]);
+            assert_eq!(automatic_account_switching, Some(false));
+            assert_eq!(exclude_api_keys_from_auto_switch, Some(false));
+            assert_eq!(codex_allow_extra_credits, Some(true));
+            assert_eq!(
+                running_session_switch_policy,
+                Some(goat2_contracts::RunningSessionSwitchPolicy::Restart)
+            );
+            assert_eq!(claude_oauth_usage_checks, Some(true));
             assert_eq!(req_id, "human-req-1");
             assert_eq!(client_request_id, "human-crid-1");
             assert_eq!(
@@ -2444,6 +2591,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(keep_awake_display, Some(true));
+            assert_eq!(artifact_storage_limit_gib, Some(20));
             assert_eq!(hub_standby_replication, Some(true));
             assert_eq!(hub_standby_machines, Some(vec!["m2".to_owned()]));
             assert_eq!(lan_connections, Some(true));
@@ -2456,12 +2604,18 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
+            assert_eq!(automatic_update_window, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
+            assert_eq!(
+                browser_capture_redaction,
+                Some(goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::Off)
+            );
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
+            assert_eq!(vault_fence_enabled, Some(true));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
@@ -2510,7 +2664,16 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     // Invalid person-only enum values fail cleanly without echoing secrets.
     for (key, bad_val) in [
         ("goatBotAlerts", json!(secret_payload)),
+        (
+            "driverDefaultAccounts",
+            json!({ "codex": secret_payload.repeat(3) }),
+        ),
+        ("pausedAccounts", json!({ "codex": ["a", "a"] })),
+        ("runningSessionSwitchPolicy", json!(secret_payload)),
+        ("codexAllowExtraCredits", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
+        ("browserCaptureRedaction", json!(secret_payload)),
+        ("vaultFenceEnabled", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
         ("memoryDreamEnabled", json!(secret_payload)),
@@ -2992,6 +3155,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 scratch: None,
                 model_selection: None,
                 fallback_model_selection: None,
+                account_selector: None,
                 runtime_mode: Some(RuntimeMode::FullAccess),
                 workspace_strategy: None,
                 message: None,
@@ -3002,6 +3166,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3132,6 +3297,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 scratch: None,
                 model_selection: None,
                 fallback_model_selection: None,
+                account_selector: None,
                 runtime_mode: Some(RuntimeMode::FullAccess),
                 workspace_strategy: None,
                 message: None,
@@ -3142,6 +3308,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3195,6 +3362,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 scratch: None,
                 model_selection: None,
                 fallback_model_selection: None,
+                account_selector: None,
                 runtime_mode: Some(RuntimeMode::FullAccess),
                 workspace_strategy: None,
                 message: None,
@@ -3205,6 +3373,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3280,6 +3449,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     scratch: None,
                     model_selection: None,
                     fallback_model_selection: None,
+                    account_selector: None,
                     runtime_mode: Some(RuntimeMode::FullAccess),
                     workspace_strategy: None,
                     message: None,
@@ -3290,6 +3460,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     launched_by: None,
                     bot_work_kind: None,
                     personal_origin: false,
+                    inside_origin: false,
                     grant: None,
                     attachments: Vec::new(),
                 },
@@ -3323,6 +3494,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
                 capabilities: None,
                 interaction_mode: None,
                 host: Some("remote-worker-1".into()),
@@ -3335,6 +3512,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,

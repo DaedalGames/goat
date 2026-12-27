@@ -81,7 +81,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
                 ?? Int(LiveGoatCoreClientProjections.uint64Value(row["attempt"]) ?? 1)
             return PullRequestWorkflowRunItem(
                 id: id,
-                name: (row["name"] as? String) ?? "Workflow #\(runNumber)",
+                name: (row["name"] as? String) ?? GoatL10n.sourceText("Workflow #\(runNumber)"),
                 runNumber: runNumber,
                 attempt: max(1, attempt),
                 status: (row["status"] as? String) ?? "unknown",
@@ -98,7 +98,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             guard let id = LiveGoatCoreClientProjections.uint64Value(row["id"]), id > 0 else { return nil }
             return PullRequestWorkflowJobItem(
                 id: id,
-                name: (row["name"] as? String) ?? "Job \(id)",
+                name: (row["name"] as? String) ?? GoatL10n.sourceText("Job \(id)"),
                 status: (row["status"] as? String) ?? "unknown",
                 conclusion: (row["conclusion"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 startedAt: (row["startedAt"] as? String).flatMap { $0.isEmpty ? nil : $0 },
@@ -517,6 +517,20 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         )
     }
 
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        let (panel, cwd, rawThreadID) = try prTargetContext(target)
+        _ = try await performPullRequestRPC(
+            panel: panel,
+            method: "pull_request_run_action",
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": Self.attachingExpectedAccountID(action.wireInput, from: target),
+            ],
+            threadID: rawThreadID
+        )
+    }
+
     public func reviewPullRequestDeployment(
         target: GoatPullRequestTarget,
         headSha: String,
@@ -658,7 +672,20 @@ extension PullRequestRoutingClient: PullRequestExtendedOperationsProviding {
     }
 }
 
+extension PullRequestRoutingClient {
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        guard let ext = underlying as? any PullRequestExtendedOperationsProviding else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "pullRequests.\(action.kind.rawValue)")
+        }
+        _ = try await executeRoutedWrite(target: target) { try await ext.runPullRequestForgeAction(target: $0, action: action) }
+    }
+}
+
 extension GoatCoreClientForwarding {
+    public func runPullRequestForgeAction(target: GoatPullRequestTarget, action: PullRequestForgeAction) async throws {
+        try await forwardExtendedPR("changing the pull request", methodName: "runPullRequestForgeAction").runPullRequestForgeAction(target: target, action: action)
+    }
+
     private func forwardExtendedPR(_ operation: String, methodName: String) async throws -> any PullRequestExtendedOperationsProviding {
         guard let ext = try await forwardingTarget(operation: operation) as? any PullRequestExtendedOperationsProviding else {
             throw GoatCoreError.coreBindingNotAttached(operation: methodName)

@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { Observation } from "../preview/automation/Observation.ts";
+import { zoomedViewport } from "../preview/screencastCrop.ts";
 import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
 import { PDF_TEXT_LIMITS } from "./PdfText.ts";
 
@@ -31,17 +32,38 @@ export interface ExtraOpInput {
   readonly maxReplyBytes: number;
 }
 
-/** Handles tabless ops (`list_tabs`, `select_tab`). Returns null if op requires a `tabRef`. */
+/** Handles tabless ops (`list_tabs`, `select_tab`, claims of the person's tabs). Returns null if op requires a `tabRef`. */
 export async function serveTablessOp(
   port: AutomationPort,
   op: string,
   request: Record<string, unknown>,
   maxReplyBytes: number,
+  call?: { readonly id: string; readonly deadline: number },
 ): Promise<ScreenTabOutcome | null> {
+  if (op === "claim_external_tab") {
+    const { engine, tabId, mentionId, expectedOrigin, expectedUrl } = request;
+    const optional = [mentionId, expectedOrigin, expectedUrl];
+    if (engine !== "builtin" || !port.claimPersonTab || !call) return refused("unsupported_op");
+    if (typeof tabId !== "string" || optional.some((value) => value !== undefined && typeof value !== "string")) return refused("params_not_allowed");
+    const claimed = await port.claimPersonTab(call.id, {
+      tabId,
+      mentioned: mentionId !== undefined,
+      ...(typeof expectedOrigin === "string" ? { expectedOrigin } : {}),
+      ...(typeof expectedUrl === "string" ? { expectedUrl } : {}),
+      deadlineAt: call.deadline,
+    });
+    if (isRefusal(claimed)) return refused(claimed.reason);
+    return { kind: "ok", tabRef: claimed.tabRef, value: { owner: claimed.owner, url: claimed.url, title: claimed.title } };
+  }
+  if (op === "release_claimed_tabs") {
+    const through = request["through"];
+    if (!port.releaseClaimedTabs) return refused("unsupported_op");
+    return typeof through === "string" && port.releaseClaimedTabs(through) ? { kind: "ok" } : refused("params_not_allowed");
+  }
   if (op === "list_tabs") {
     const listed = await port.listTabs();
     if (isRefusal(listed)) return refused(listed.reason);
-    const value = { tabs: listed.tabs };
+    const value = { tabs: [...listed.tabs, ...(listed.unclaimed ?? [])] };
     return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
   }
   if (op === "select_tab") {
@@ -271,11 +293,16 @@ function parseRegion(raw: unknown): { readonly x: number; readonly y: number; re
 
 export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, tabRef, request, deadline, maxReplyBytes } = input;
+  const fullPage = request["fullPage"];
+  const nativePixels = request["nativePixels"];
   const rawRegion = request["region"];
   const region = rawRegion === undefined ? undefined : parseRegion(rawRegion);
   const format = request["format"];
   const quality = request["quality"];
   if (
+    (fullPage !== undefined && typeof fullPage !== "boolean") ||
+    (nativePixels !== undefined && typeof nativePixels !== "boolean") ||
+    (fullPage && region) ||
     (rawRegion !== undefined && !region) ||
     (format !== undefined && format !== "png" && format !== "jpeg") ||
     (quality !== undefined && (typeof quality !== "number" || !Number.isFinite(quality) || quality < 1 || quality > 100))
@@ -284,22 +311,17 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   }
   const captured = await port.capturePng(tabRef, {
     deadlineAt: deadline,
+    ...(fullPage ? { fullPage: true } : {}),
+    ...(nativePixels ? { nativePixels: true } : {}),
     ...(region ? { region } : {}),
     ...(format !== undefined ? { format } : {}),
     ...(typeof quality === "number" ? { quality } : {}),
   });
-  if (isRefusal(captured)) return refused(captured.reason);
-  if (region === undefined) {
-    recordScreenshotScale(
-      port,
-      tabRef,
-      captured.width,
-      captured.height,
-      captured.cssWidth,
-      captured.cssHeight,
-      captured.visualViewport,
-    );
-  }
+  if (isRefusal(captured)) return refused(captured.reason, captured.diagnostic);
+  // A region without its place keeps the last whole capture's scale: the host then places it by its rectangle.
+  const { source, visualViewport } = captured;
+  const whole = source ?? (region === undefined ? captured : undefined);
+  if (whole && !fullPage) recordScreenshotScale(port, tabRef, whole.width, whole.height, whole.cssWidth, whole.cssHeight, visualViewport);
   const pixelWidth = captured.width;
   const pixelHeight = captured.height;
   const cssWidth = captured.cssWidth ?? pixelWidth;
@@ -315,6 +337,9 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   const dpr = captured.dpr ?? scale;
   const pageScaleFactor = captured.pageScaleFactor ?? 1;
   const value = {
+    ...(captured.fullPage ? { fullPage: true } : {}),
+    ...(captured.nativePixels ? { nativePixels: true } : {}),
+    ...(captured.emulatedViewport ? { emulatedViewport: true } : {}),
     mimeType: captured.mimeType,
     base64: Buffer.from(captured.png).toString("base64"),
     width: pixelWidth,
@@ -327,6 +352,16 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
     dpr,
     pageScaleFactor,
     ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
+    ...(source !== undefined
+      ? {
+          sourceWidth: source.width,
+          sourceHeight: source.height,
+          sourceCssWidth: zoomedViewport(visualViewport)?.width ?? source.cssWidth,
+          sourceCssHeight: zoomedViewport(visualViewport)?.height ?? source.cssHeight,
+          cropX: source.cropX,
+          cropY: source.cropY,
+        }
+      : {}),
   };
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }

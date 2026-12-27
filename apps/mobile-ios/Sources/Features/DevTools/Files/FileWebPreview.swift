@@ -77,6 +77,7 @@ final class FileWebViewPool {
         webView.uiDelegate = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeAllUserScripts()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.loadHTMLString("", baseURL: nil)
         let store = webView.configuration.websiteDataStore
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
@@ -114,6 +115,7 @@ final class FileWebViewPool {
 
 /// Native equivalent of WorkspaceFileWebPreview. Navigation is gated for every frame.
 struct FileWebPreview: View {
+    @Environment(\.locale) private var locale
     let url: URL
     var fixtureHTML: String? = nil
     @State private var error: String?
@@ -121,6 +123,15 @@ struct FileWebPreview: View {
     @State private var linkedPDF: URL?
     @State private var generation = 0
     @Environment(\.openURL) private var openURL
+
+    private func localizedError(_ message: String) -> String {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        switch message {
+        case "The preview URL is unavailable.": return GoatL10n.sourceText("The preview URL is unavailable.", locale: language)
+        case "The preview process stopped.": return GoatL10n.sourceText("The preview process stopped.", locale: language)
+        default: return message
+        }
+    }
 
     static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
@@ -138,9 +149,9 @@ struct FileWebPreview: View {
                 if progress > 0 && progress < 1 { ProgressView(value: progress) }
                 if let error {
                     VStack(alignment: .leading) {
-                        Text("Preview failed").bold()
-                        Text(error)
-                        Button("Retry") { self.error = nil; generation += 1 }
+                        Text(GoatL10n.sourceText("Preview failed", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).bold()
+                        Text(localizedError(error))
+                        Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { self.error = nil; generation += 1 }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding()
                 }
                 FileWebView(url: url, fixtureHTML: fixtureHTML, progress: $progress, error: $error, linkedPDF: $linkedPDF, openURL: openURL)
@@ -152,7 +163,7 @@ struct FileWebPreview: View {
             if let linkedPDF {
                 VStack(spacing: 0) {
                     FilePdfPreview(url: linkedPDF)
-                    Button("Back to document") { self.linkedPDF = nil }.padding()
+                    Button(GoatL10n.sourceText("Back to document", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { self.linkedPDF = nil }.padding()
                 }
             }
         }
@@ -175,6 +186,7 @@ struct FileWebPreview: View {
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
+        coordinator.watchTaps(in: webView.configuration.userContentController)
         coordinator.observation = webView.observe(\.estimatedProgress, options: [.new]) { [weak coordinator] _, change in
             let value = change.newValue ?? 0
             Task { @MainActor in coordinator?.parent.progress = value }
@@ -198,15 +210,51 @@ struct FileWebPreview: View {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: FileWebView
         var observation: NSKeyValueObservation?
         init(parent: FileWebView) { self.parent = parent }
 
+        /// A page's own click on a link has the same navigation type as a touch, so the two are told apart where they
+        /// happen. This script runs before the page's and in a world the page cannot reach. isTrusted is false for every
+        /// click a script makes.
+        private static let tapScript = """
+        window.addEventListener('click', event => {
+          if (!event.isTrusted) return;
+          const link = event.composedPath().find(node => node.localName === 'a' || node.localName === 'area');
+          if (!link || !link.href) return;
+          const href = typeof link.href === 'string' ? link.href : new URL(link.href.baseVal, link.baseURI).href;
+          webkit.messageHandlers.tappedLink.postMessage(href);
+        }, true);
+        """
+        private var tap: (link: String, at: ContinuousClock.Instant)?
+
+        func watchTaps(in controller: WKUserContentController) {
+            let world = WKContentWorld.world(name: "goat.file-preview")
+            controller.add(self, contentWorld: world, name: "tappedLink")
+            controller.addUserScript(WKUserScript(
+                source: Self.tapScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world
+            ))
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let link = message.body as? String { tap = (link, .now) }
+        }
+
+        /// A tap opens its own link once, and only right away: the page may have stopped it and could click the link later.
+        private func takeTap(on target: URL) -> Bool {
+            guard let tap, tap.link == target.absoluteString else { return false }
+            self.tap = nil
+            return tap.at.duration(to: .now) < .seconds(1)
+        }
+
         private func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
             guard let target = action.request.url else { return .cancel }
             let top = action.targetFrame?.isMainFrame ?? true
-            switch FileNavigationPolicy.evaluate(target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top) {
+            switch FileNavigationPolicy.evaluate(
+                target.absoluteString, initial: parent.url.absoluteString, isTopFrame: top,
+                isTap: action.navigationType == .linkActivated && takeTap(on: target)
+            ) {
             case .allow: return .allow
             case .openPDF: parent.linkedPDF = target
             case .openExternal: parent.openURL(target)

@@ -1,5 +1,35 @@
 use super::*;
 
+#[test]
+fn a_note_keeps_the_words_of_a_mark_and_drops_its_syntax() {
+    let line = note_line(
+        ":mark[배포는\n금요일]{rank=1} after the review",
+        "2026-12-24",
+        None,
+        None,
+    );
+    assert_eq!(
+        line.as_deref(),
+        Some("- 2026-12-24: 배포는 금요일 after the review")
+    );
+}
+
+#[test]
+fn a_day_that_is_not_ascii_is_cut_between_characters() {
+    for (day, cut) in [
+        ("Thread: 게임엔진", "Thread: "),
+        ("全体会議の記録", "全体会"),
+        ("2026-12-2🚀", "2026-12-2"),
+        ("오늘", "오늘"),
+        ("2026-12-24T09:00:00Z", "2026-12-24"),
+    ] {
+        assert_eq!(
+            note_line("점검", day, None, None),
+            Some(format!("- {cut}: 점검"))
+        );
+    }
+}
+
 /// A file four times the tail: list keeps only the newest whole lines, the revision covers
 /// the whole file and equals the one-shot digest, and a write checks against it.
 #[test]

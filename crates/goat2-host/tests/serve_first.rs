@@ -166,6 +166,7 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .expect_err("a write is refused while recovery failed");
@@ -177,5 +178,104 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
         !lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(i) if i.client_request_id == "after-failed-recovery")),
         "the refused write left nothing in the log"
     );
+    running.shutdown().await;
+}
+
+/// Agents reach their tools on their own port and nothing else there, so the main port can be closed to them.
+#[tokio::test]
+async fn the_agent_listener_serves_what_agents_need_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
+    let main = format!("http://127.0.0.1:{}", running.ready.port);
+    let agents = running
+        .agent_mcp_url()
+        .strip_suffix("/mcp")
+        .unwrap()
+        .to_owned();
+    assert_ne!(agents, main);
+    let token = running.ui_token.clone();
+    let client = reqwest::Client::new();
+    let status = async |base: &str, path: &str| {
+        let sent = client
+            .get(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .send();
+        sent.await.unwrap().status().as_u16()
+    };
+    for path in ["/mcp", "/mcp/gateway/x", "/api/attachments/upload/x"] {
+        assert_eq!(
+            status(&agents, path).await,
+            status(&main, path).await,
+            "{path}"
+        );
+    }
+    // Known there: the upload address only takes PUT and POST.
+    assert_eq!(status(&agents, "/api/attachments/upload/x").await, 405);
+    assert_ne!(status(&agents, "/mcp").await, 404);
+    for path in [
+        "/ws",
+        "/health",
+        "/diagnostics",
+        "/help/docs",
+        "/api/account/status",
+        "/api/connectors/snapshot",
+        "/api/fleet/drain-state",
+        "/v1/bots/b/messages",
+    ] {
+        assert_ne!(
+            status(&main, path).await,
+            404,
+            "{path} exists on the main port"
+        );
+        assert_eq!(status(&agents, path).await, 404, "{path}");
+    }
+    let from_elsewhere = async |base: &str| {
+        let sent = client
+            .get(format!("{base}/mcp"))
+            .header("host", "evil.example")
+            .send();
+        sent.await.unwrap().status()
+    };
+    let refused = from_elsewhere(&agents).await;
+    assert!(refused.is_client_error());
+    assert_eq!(refused, from_elsewhere(&main).await);
+    running.shutdown().await;
+    assert!(client.get(format!("{agents}/mcp")).send().await.is_err());
+}
+
+/// A program outside GOAT keeps its token where agents can read it.
+#[tokio::test]
+async fn a_token_of_a_program_outside_does_not_count_on_the_port_for_agents_behind_the_fence() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
+    let main = format!("http://127.0.0.1:{}/mcp", running.ready.port);
+    let agents = running.agent_mcp_url().to_owned();
+    let asked = goat2_host_kit::auth::CreateClientTokenRequest {
+        label: "outside".into(),
+        mode: Some(goat2_host_kit::auth::ClientTokenMode::FullAccess),
+        scopes: None,
+        ttl_secs: None,
+    };
+    let tokens = running.host.secrets_state().client_tokens();
+    let token = tokens.create(asked).unwrap().token;
+    let client = reqwest::Client::new();
+    let status = async |url: &str, token: &str| {
+        let sent = client
+            .post(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list"
+            }));
+        sent.send().await.unwrap().status().as_u16()
+    };
+    {
+        let _none = fence_for_this_thread(None);
+        assert_ne!(status(&agents, &token).await, 403);
+    }
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    assert_eq!(status(&agents, &token).await, 403);
+    assert_ne!(status(&main, &token).await, 403);
+    assert_ne!(status(&agents, "another").await, 403);
     running.shutdown().await;
 }

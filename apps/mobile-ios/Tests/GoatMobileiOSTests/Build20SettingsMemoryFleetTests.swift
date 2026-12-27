@@ -298,6 +298,7 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
             "finalConfirm": true,
             "enableAgentBrowserAccess": false,
             "blockedBrowserHosts": ["bank.example", "corp.internal"],
+            "browserCaptureRedaction": "off",
             "computerUseEnabled": true,
             "cuaStrictInputGuards": true,
             "agentToolListing": "full",
@@ -361,6 +362,7 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         await model.load()
 
         XCTAssertEqual(model.blockedBrowserHosts, ["bank.example", "corp.internal"])
+        XCTAssertEqual(model.captureRedactionValueLabel, GoatL10n.sourceText("Off"))
         XCTAssertEqual(model.uniformFinalConfirm, true)
         XCTAssertEqual(model.uniformEnableAgentBrowserAccess, false)
         XCTAssertEqual(model.strictInputGuardsDisplay, .on)
@@ -661,7 +663,7 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         XCTAssertEqual(OfflineHubRecoveryCopy.standbyTitle(standbyLabel: "Mac mini", locale: Locale(identifier: "ko")), "대기 허브 Mac mini을(를) 통해 연결됨")
         XCTAssertEqual(OfflineHubRecoveryCopy.useStandbyAction(standbyLabel: "Mac mini", locale: Locale(identifier: "ko")), "Mac mini 사용")
         XCTAssertEqual(OfflineHubRecoveryCopy.manageMachinesAction(locale: Locale(identifier: "ko")), "기기 관리")
-        XCTAssertEqual(OfflineHubRecoveryCopy.recoveryDetail(status: .checking, offlineHubLabel: "Mac Studio", locale: Locale(identifier: "ko")), "Mac Studio이(가) 돌아왔는지 확인하고 있어요. 이 휴대폰이 자동으로 돌아가요.")
+        XCTAssertEqual(OfflineHubRecoveryCopy.recoveryDetail(status: .checking, offlineHubLabel: "Mac Studio", locale: Locale(identifier: "ko")), "Mac Studio이(가) 돌아왔는지 확인하고 있어요. 이 앱이 그 기기로 자동으로 돌아가요.")
         XCTAssertEqual(OfflineHubRecoveryCopy.recoveryDetail(status: .back, offlineHubLabel: "Mac Studio", locale: Locale(identifier: "ko")), "Mac Studio이(가) 돌아왔어요. 곧 다시 전환해요.")
     }
 

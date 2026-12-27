@@ -1,7 +1,13 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.shownAnswer
+import si.goat.mobile.features.threads.optionAt
+import si.goat.mobile.features.threads.answerValue
+import si.goat.mobile.features.threads.asRequest
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
@@ -13,6 +19,7 @@ import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotPeekStep
 import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
+import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefing
 import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraft
@@ -20,11 +27,12 @@ import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
 import si.goat.mobile.features.bots.chat.GoatBotProactiveState
 import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
+import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -39,18 +47,25 @@ import java.time.Instant
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.BotAnsweredRuns
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.core.rpc.PoolOwnerRecord
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.core.rpc.itemsWithGaps
+import si.goat.mobile.core.rpc.isHistoryGapId
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -68,6 +83,7 @@ internal data class OptimisticBotMessage(
     val text: String,
     val createdAtMs: Long,
     val attachments: List<GoatBotUserAttachment> = emptyList(),
+    val quote: QuotedMessage? = null,
 )
 
 /**
@@ -148,7 +164,7 @@ internal object LiveGoatBotFullSupport {
             appName = payload.title,
             detail = payload.command.ifBlank { payload.riskLabel },
             reason = payload.reason.orEmpty(),
-            options = approvalChoices(payload.request?.options),
+            options = approvalChoices(payload.request?.let(::offeredOptions)),
             requiresBiometric = true,
         )
     }
@@ -169,6 +185,10 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
+    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val mappedKind = when (pending.kind) {
             ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
@@ -187,7 +207,7 @@ internal object LiveGoatBotFullSupport {
             appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
             detail = summary,
             reason = pending.reason.orEmpty(),
-            options = approvalChoices(pending.options),
+            options = approvalChoices(offeredOptions(pending)),
             requiresBiometric = true,
         )
     }
@@ -213,6 +233,16 @@ internal object LiveGoatBotFullSupport {
             GoatBotApprovalOption("decline", "Decline", false),
         )
 
+    /**
+     * Whether a message is the bot speaking to the person: not a note to itself between its work, and not the end of a turn it
+     * already answered. One the host also sent stays, because it stands for that line too.
+     */
+    private fun isForPerson(item: ThreadFeedItem, rawTid: String?): Boolean {
+        val isNote = item.phase == ThreadFeedAnswerPhase.COMMENTARY
+        if (!isNote && (rawTid == null || !BotAnsweredRuns.hides(rawTid, item.runId, item.id))) return true
+        return rawTid != null && BotAnsweredRuns.wasTold(rawTid, item.runId, item.body)
+    }
+
     fun projectEntries(
         scopedKey: String?,
         rawTid: String?,
@@ -221,10 +251,14 @@ internal object LiveGoatBotFullSupport {
         proposals: List<GoatBotProposal> = emptyList(),
     ): List<GoatBotEntry> {
         val threadSnap = scopedKey?.let { runtime.threadFlows[it]?.value }
-        val hostItems = threadSnap?.items?.asReversed().orEmpty()
+        val hostItems = threadSnap?.itemsWithGaps()?.asReversed().orEmpty()
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
-        val seenArtifactIds = HashSet<String>()
+        val artifacts = BotReplyArtifacts()
+        val workResults = LiveGoatBotWorkResults(rawTid?.let(ThreadLogNotes::childReports).orEmpty()) { childId ->
+            runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
+        }
+        val chatEnvironmentId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -243,28 +277,20 @@ internal object LiveGoatBotFullSupport {
                                 delivery = if (readAtMs != null) GoatBotDelivery.READ else GoatBotDelivery.SENT,
                                 readTimeLabel = readAtMs?.let { formatBotMessageClock(it) }?.takeIf { it.isNotBlank() },
                                 attachments = userAtts,
+                                quote = item.quote,
+                                hostMessageId = item.hostMessageId,
                             ),
                         )
                     }
                 }
                 ThreadMessageKind.ASSISTANT -> {
-                    if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
-                        val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(item.body, streaming = false)
-                        if (sanitized.isNotBlank()) {
-                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
-                        }
-                    }
-                    for (art in item.artifacts) {
-                        if (seenArtifactIds.add(art.artifactId)) {
-                            projected.add(
-                                GoatBotEntry.Artifact(
-                                    id = "artifact-${item.id}-${art.artifactId}",
-                                    createdAtMillis = ts,
-                                    artifactId = art.artifactId,
-                                    title = art.title,
-                                    version = art.version,
-                                ),
-                            )
+                    val result = workResults.of(item, ts)
+                    if (result != null) {
+                        projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
+                    } else if (isForPerson(item, rawTid)) {
+                        GoatBotReplyText.shown(item.body)?.let { shown ->
+                            artifacts.reply(item, shown, ts)
+                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive", hostMessageId = item.hostMessageId))
                         }
                     }
                 }
@@ -272,10 +298,9 @@ internal object LiveGoatBotFullSupport {
                     val ask = item.ask
                     val text = ask?.question?.ifBlank { item.body } ?: item.body
                     val options = ask?.options.orEmpty()
-                    val answerIndex = ask?.selectedAnswer?.let { selected ->
-                        options.indexOfFirst { it.equals(selected, ignoreCase = true) }.takeIf { it >= 0 }
-                    }
-                    val answeredText = ask?.selectedAnswer?.takeIf { answerIndex == null && it.isNotBlank() }
+                    val request = ask?.asRequest()
+                    val form = request?.takeIf { it.questions.size > 1 || it.questions.first().run { options.isEmpty() || multiSelect } }
+                    val answer = ask?.shownAnswer()
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
                             GoatBotEntry.Bot(
@@ -284,10 +309,18 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                                 tone = GoatBotBotTone.QUESTION,
                                 options = options,
-                                answerIndex = answerIndex,
+                                optionValues = options.indices.map { ask?.optionAt(it)?.answerValue() ?: options[it] },
+                                form = form,
+                                answerIndex = answer?.row,
                                 askId = ask?.askId,
                                 questionId = ask?.questionId,
-                                answeredText = answeredText,
+                                answeredText = answer?.text?.takeIf { answer.row == null },
+                                isOwnAnswer = answer?.isOwnWords != false,
+                                isWithdrawn = ask?.isWithdrawn == true,
+                                allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
+                                isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
+                                isRequestHere = request?.isItemOnly != true,
+                                questionKey = ask?.takeIf { it.isItemOnly || it.itemOnlyId != null }?.itemId?.let { itemId -> item.runId?.let { "question:$it:$itemId" } },
                             ),
                         )
                     }
@@ -305,7 +338,15 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
+                    if (isHistoryGapId(item.id)) {
+                        projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
+                        continue
+                    }
+                    if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {
+                        // A webhook post or another line the computer wrote for the person. It exists nowhere else.
+                        projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
+                        continue
+                    } else if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
                         projected.add(
                             GoatBotEntry.Event(
                                 id = item.id,
@@ -313,6 +354,13 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                             ),
                         )
+                        continue
+                    }
+                    val peer = GoatBotPeerMessages.entryOf(
+                        item, ts, scopedKey, runtime.workspaceFlow.value, runtime.frames.threadsListMetadata.value, chatEnvironmentId,
+                    )
+                    if (peer != null) {
+                        projected.add(peer)
                     } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
@@ -333,11 +381,11 @@ internal object LiveGoatBotFullSupport {
                     val tool = item.toolCall
                     if (tool != null) {
                         if (tool.isSevereError) {
-                            val errText = tool.outputPreview.ifBlank { tool.summary }
-                            if (errText.isNotBlank()) {
-                                projected.add(GoatBotEntry.Bot(item.id, errText, ts, tone = GoatBotBotTone.FAILURE))
-                            }
-                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank()) {
+                            projected.add(LiveGoatBotFailures.entry(item, tool, ts))
+                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank() ||
+                            // Whatever runs is work, also without a path. Reasoning is not a tool (mobileBotLiveStatus.ts NON_TOOL_ITEM_TYPES).
+                            (tool.status == ToolCallStatus.RUNNING && !item.isReasoning)
+                        ) {
                             projected.add(
                                 GoatBotEntry.WorkLog(
                                     id = "tool-${item.id}",
@@ -354,19 +402,7 @@ internal object LiveGoatBotFullSupport {
                             )
                         }
                     }
-                    for (art in item.artifacts) {
-                        if (seenArtifactIds.add(art.artifactId)) {
-                            projected.add(
-                                GoatBotEntry.Artifact(
-                                    id = "artifact-${item.id}-${art.artifactId}",
-                                    createdAtMillis = ts,
-                                    artifactId = art.artifactId,
-                                    title = art.title,
-                                    version = art.version,
-                                ),
-                            )
-                        }
-                    }
+                    artifacts.call(item, ts, projected.size)
                 }
                 ThreadMessageKind.SUBAGENT -> {
                     val sub = item.subagent
@@ -402,6 +438,7 @@ internal object LiveGoatBotFullSupport {
                 }
             }
         }
+        artifacts.placeIn(projected)
         // Include any open approvals carried only on snapshot.pendingApprovals.
         for (pending in threadSnap?.pendingApprovals.orEmpty()) {
             if (seenApprovalIds.add(pending.requestId)) {
@@ -425,10 +462,9 @@ internal object LiveGoatBotFullSupport {
                 ),
             )
         }
-        val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }
-            ?.takeUnless(GoatBotReplySanitizer::couldBeSuppressedStreamingPrefix)
-            ?.let { GoatBotReplySanitizer.sanitizeBotAssistantText(it, streaming = true) }
-            ?.takeIf { it.isNotBlank() }
+        val streamingDelta = scopedKey?.takeUnless { rawTid != null && BotAnsweredRuns.isLiveRunAnswered(rawTid) }
+            ?.let { runtime.streamingDeltaFlows[it]?.value }
+            ?.let { GoatBotReplyText.shown(it, streaming = true) }
         val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
         LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
         reconcileOptimisticMessages(projected, optimisticMessages)
@@ -565,6 +601,11 @@ internal object LiveGoatBotFullSupport {
                         pinned = t.optBoolean("pinned", false),
                         done = done,
                         attemptLabel = attemptLabel,
+                        workKind = when (t.string("workKind")) {
+                            "coding" -> GoatBotWorkKind.CODING
+                            "general", "chore" -> GoatBotWorkKind.CHORE
+                            else -> null
+                        },
                         remoteHosts = remoteHosts,
                         threads = threads,
                         ownThread = threads.firstOrNull(),
@@ -685,6 +726,8 @@ internal object LiveGoatBotFullSupport {
                             createdAtMillis = opt.createdAtMs,
                             delivery = GoatBotDelivery.SENT,
                             attachments = opt.attachments,
+                            quote = opt.quote,
+                            hostMessageId = opt.serverInputId ?: opt.clientRequestId,
                         ),
                     )
                 }

@@ -2,15 +2,15 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.quotes.LocalQuoteHighlight
+import si.goat.mobile.features.quotes.QuoteOriginalSheet
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,8 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
@@ -63,8 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.pool.BotPoolFailoverBanner
 import si.goat.mobile.features.bots.proactive.BotProactiveBriefing
 import si.goat.mobile.features.bots.work.BotBoardHandoffDialog
@@ -78,6 +79,9 @@ import si.goat.mobile.features.bots.work.rememberBotWorkController
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
+import si.goat.mobile.features.threads.LocalAiReportProvider
+import si.goat.mobile.features.threads.ReportAiOutputHost
+import si.goat.mobile.features.threads.aiReportProvider
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallExpanded
@@ -87,6 +91,10 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.ProvideBotLinks
+import si.goat.mobile.features.bots.work.BotRequestDock
+import si.goat.mobile.features.bots.work.LocalBotChatRequests
+import si.goat.mobile.features.bots.work.ProvideBotChatRequests
 
 /**
  * GOAT Bot chat screen (`apps/mobile/src/features/goat-bot/GoatBotScreen.tsx:949-1370`).
@@ -146,9 +154,9 @@ fun GoatBotChatScreen(
     }
     val wrappedBody: @Composable () -> Unit = {
         if (richContentScope != null) {
-            ProvideRichContent(richContentScope) { body() }
+            ProvideRichContent(richContentScope) { ProvideBotLinks(viewModel) { ProvideBotChatRequests(viewModel, body) } }
         } else {
-            body()
+            ProvideBotLinks(viewModel, body)
         }
     }
     if (useAmbientNavigator) {
@@ -211,6 +219,9 @@ private fun GoatBotChatScreenContent(
     val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = GoatBotHomeTargets.canEditBot(snapshot))
     val customize = if (headerVis.showEditBot) ({ editingBot = true }) else onCustomize
     val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
+    val searchedMessageId = rememberGoatBotMessageJump(viewModel, snapshot?.activeThreadId)
+    val quotes = rememberGoatBotQuotes(viewModel, botName, snapshot?.botId)
+    QuoteOriginalSheet(quotes.originals)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
@@ -325,6 +336,7 @@ private fun GoatBotChatScreenContent(
                 avatarColor = snapshot?.avatarColor,
                 avatarImageUrl = snapshot?.avatarImageUrl,
                 avatarCrop = snapshot?.avatarCrop,
+                face = rememberFaceInput(state),
                 loadAvatarImage = avatarLoader,
                 visibility = headerVis,
                 switchingChat = state.isSwitchingChat,
@@ -359,12 +371,15 @@ private fun GoatBotChatScreenContent(
                     canClose = snapshot?.chatTabsSupported == true,
                     onSelect = viewModel::selectChatTab,
                     onCloseTab = viewModel::closeChatTab,
+                    onRenameTab = (viewModel::renameChatTab).takeIf { snapshot?.isOnline == true },
                 )
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
-        BotPoolFailoverBanner(snapshot)
-        BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        GoatBotChatTopBanners {
+            BotPoolFailoverBanner(snapshot)
+            BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
@@ -381,23 +396,29 @@ private fun GoatBotChatScreenContent(
                     )
                 }
             } else {
-                key(conversationKey) {
+                val findReportProvider = remember(viewModel) {
+                    { viewModel.uiState.value.snapshot?.let { aiReportProvider(it.availableModels, it.selectedModel) } }
+                }
+                key(conversationKey) { CompositionLocalProvider(
+                    LocalAiReportProvider provides findReportProvider, LocalQuoteHighlight provides quotes.originals.highlight,
+                ) { ReportAiOutputHost {
                     GoatBotTranscript(
                         transcript = transcript,
                         streamingFlow = viewModel.streamingEntry,
                         botName = botName,
-                        focusedEntryId = selectedMatchEntryId,
+                        focusedEntryId = quotes.targetEntryId ?: selectedMatchEntryId ?: searchedMessageId,
                         onLoadOlderHistory = viewModel::loadOlderHistory,
                         loadAvatarImage = avatarLoader,
                         onOpenArtifact = onOpenArtifact,
                         onAnswer = viewModel::answerQuestion,
                         onAnswerFreeform = viewModel::answerQuestionFreeform,
+                        onAnswerForm = viewModel::answerQuestionForm,
                         onRespond = viewModel::respondToApproval,
                         onResolve = viewModel::resolveProposal,
                         onRetryMessage = viewModel::retryMessage,
                         onEditMessage = viewModel::editFailedMessage,
                         onDiscardMessage = viewModel::discardMessage,
-                        onQuoteMessage = viewModel::quoteMessage,
+                        quotes = quotes.actions,
                         onCopyFeedback = viewModel::showStatusFeedback,
                         onActionError = viewModel::showActionError,
                         onRecordVisit = viewModel::recordConversationVisit,
@@ -409,53 +430,63 @@ private fun GoatBotChatScreenContent(
                         onRefresh = viewModel::pullRefresh,
                         focusedFindMatch = state.focusedFindMatch,
                     )
-                }
+                } } }
             }
         }
-        state.actionErrorMessage?.let { message ->
-            GoatBotNotice(message = message, danger = true, onDismiss = viewModel::dismissBanners)
-        }
-        state.statusBannerMessage?.let { message ->
-            GoatBotNotice(message = message, danger = false, onDismiss = viewModel::dismissBanners)
-        }
-        if (state.isSending) {
-            Text(
-                text = GoatBotQuestionCopy.SENDING,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
-        snapshot?.deferredModelSwitch?.let { deferred ->
-            GoatBotDeferredSwitchBanner(
-                deferred = deferred,
-                mayStop = canDraftRoutine,
-                stopping = state.isStoppingRun,
-                onSwitchNow = viewModel::switchModelNow,
-            )
-        }
-        BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
-        BotStallDockHost(
-            botWork,
-            onOpenTask = onOpenThread?.let { open ->
-                { item ->
-                    val worker = LiveGoatBotFullSupport.stripRawThreadId(item.workerThreadId)
-                    snapshot?.environmentId?.takeIf { canOpenThread(it, worker) }?.let { open(it, worker) }
+        // One shared height for every dock above the composer, so approvals, questions and banners together never squeeze
+        // the transcript to nothing (GoatBotChatDocksColumn, modeled on the thread's ThreadBarsColumn).
+        GoatBotChatDocksColumn(
+            hasOpenRequest = LocalBotChatRequests.current.isNotEmpty(),
+            notices = {
+                state.actionErrorMessage?.let { message ->
+                    GoatBotNotice(message = botApprovalCopy().message(message), danger = true, onDismiss = viewModel::dismissBanners)
                 }
+                state.statusBannerMessage?.let { message ->
+                    GoatBotNotice(message = message, danger = false, onDismiss = viewModel::dismissBanners)
+                }
+                if (state.isSending) {
+                    Text(
+                        text = GoatBotQuestionCopy.SENDING,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                snapshot?.deferredModelSwitch?.let { deferred ->
+                    GoatBotDeferredSwitchBanner(
+                        deferred = deferred,
+                        mayStop = canDraftRoutine,
+                        stopping = state.isStoppingRun,
+                        onSwitchNow = viewModel::switchModelNow,
+                    )
+                }
+                BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
+                BotRequestDock()
+                BotStallDockHost(
+                    botWork,
+                    onOpenTask = onOpenThread?.let { open ->
+                        { item ->
+                            val worker = LiveGoatBotFullSupport.stripRawThreadId(item.workerThreadId)
+                            snapshot?.environmentId?.takeIf { canOpenThread(it, worker) }?.let { open(it, worker) }
+                        }
+                    },
+                )
+            },
+            footer = {
+                GoatBotLiveStatusFooter(
+                    state = state,
+                    botName = botName,
+                    canOpenThread = canOpenThread,
+                    onOpenThread = onOpenThread,
+                    onOpenWorkSheet = {
+                        viewModel.selectHomeTab(GoatBotHomeTab.HOME)
+                        viewModel.openHomeSheet()
+                    },
+                )
+                GoatBotStopFeedback(state, onStopAgain = viewModel::stopActiveRun)
+                BotQueuedSendNow(snapshot)
             },
         )
-        GoatBotLiveStatusFooter(
-            state = state,
-            botName = botName,
-            canOpenThread = canOpenThread,
-            onOpenThread = onOpenThread,
-            onOpenWorkSheet = {
-                viewModel.selectHomeTab(GoatBotHomeTab.HOME)
-                viewModel.openHomeSheet()
-            },
-        )
-        GoatBotStopFeedback(state, onStopAgain = viewModel::stopActiveRun)
-        BotQueuedSendNow(snapshot)
         GoatBotComposerBar(
             state = state,
             botName = botName,
@@ -481,6 +512,7 @@ private fun GoatBotChatHeader(
     avatarColor: String?,
     avatarImageUrl: String?,
     avatarCrop: String?,
+    face: BotFaceInput,
     loadAvatarImage: (suspend (String) -> ByteArray?)?,
     visibility: GoatBotHeaderVisibility,
     switchingChat: Boolean,
@@ -506,6 +538,10 @@ private fun GoatBotChatHeader(
                 tint = colors.foreground,
             )
         }
+        val tr = threadCopy()
+        val opensHome = tr("Opens $botName's home")
+        val newChat = tr("New chat")
+        val reopenChat = tr("Reopen closed chat")
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -518,7 +554,7 @@ private fun GoatBotChatHeader(
                     .clickable(role = Role.Button, onClick = onOpenHome)
                     .semantics {
                         contentDescription = botName
-                        stateDescription = "Opens $botName's home"
+                        stateDescription = opensHome
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -543,6 +579,8 @@ private fun GoatBotChatHeader(
                             avatarImageUrl = avatarImageUrl,
                             avatarCrop = avatarCrop,
                             loadAvatarImage = loadAvatarImage,
+                            place = BotFacePlace.HEADER,
+                            face = face,
                         )
                         Text(
                             text = botName,
@@ -568,7 +606,7 @@ private fun GoatBotChatHeader(
                         .size(GoatTokens.MinTouchTarget)
                         .alpha(if (switchingChat) 0.5f else 1f)
                         .clickable(enabled = !switchingChat, role = Role.Button, onClick = onNewChat)
-                        .semantics { contentDescription = "New chat" },
+                        .semantics { contentDescription = newChat },
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
@@ -600,7 +638,7 @@ private fun GoatBotChatHeader(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.History,
-                    contentDescription = "Reopen closed chat",
+                    contentDescription = reopenChat,
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
@@ -617,75 +655,6 @@ private fun GoatBotChatHeader(
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
-            }
-        }
-    }
-}
-
-/** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap and close affordance (`S3-04`). */
-@Composable
-internal fun GoatBotChatTabStrip(
-    tabs: List<GoatBotChatTab>,
-    activeTabId: String?,
-    switching: Boolean,
-    canClose: Boolean = false,
-    onSelect: (tabId: String, threadId: String) -> Unit,
-    onCloseTab: ((threadId: String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val primaryThreadId = tabs.firstOrNull()?.threadId
-    LazyRow(
-        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(items = tabs, key = { it.tabId }) { tab ->
-            val selected = tab.tabId == activeTabId
-            val closeable = canClose && onCloseTab != null && tab.threadId != primaryThreadId
-            Surface(
-                shape = CircleShape,
-                color = if (selected) colors.primary else colors.groupedCard,
-                modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .clickable(enabled = !switching, role = Role.Tab) { onSelect(tab.tabId, tab.threadId) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(
-                        start = 12.dp,
-                        end = if (closeable) 6.dp else 12.dp,
-                        top = 6.dp,
-                        bottom = 6.dp,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) colors.onPrimary else colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (closeable) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable(enabled = !switching, role = Role.Button) {
-                                    onCloseTab?.invoke(tab.threadId)
-                                }
-                                .semantics { contentDescription = "Close ${tab.title}" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                tint = if (selected) colors.onPrimary else colors.foregroundMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
             }
         }
     }

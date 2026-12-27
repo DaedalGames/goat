@@ -8,21 +8,12 @@ import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
   describeIncomingDeepLink,
-  GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
-import { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app/oauthCallbackGate.ts";
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
-import {
-  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
-  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
-  PREVIEW_PERMISSION_LIST_CHANNEL,
-  PREVIEW_PERMISSION_RESPOND_CHANNEL,
-  PREVIEW_PROMPT_READY_CHANNEL,
-} from "./preview/channels.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import type { HostState } from "./hostSupervisor.ts";
 import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
@@ -40,6 +31,7 @@ export interface MainIpcBindings {
   readonly supervisor: () => { readonly state: HostState };
   readonly permissionDock: () => ReturnType<Subsystems["createBrowserPermissionDockBridge"]>;
   readonly promptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
+  readonly isHiddenBackgroundWindow?: (win: Electron.BrowserWindow) => boolean;
   readonly localPreviewProtocol: () => ReturnType<Subsystems["createLocalPreviewProtocol"]>;
   readonly externalLauncher: () => ReturnType<Subsystems["createExternalLauncher"]>;
   readonly lazy: () => Subsystems;
@@ -115,33 +107,19 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     }
     return live;
   };
+  const isActivePayload = (p: unknown): boolean =>
+    typeof p === "object" && p !== null && !Array.isArray(p) && (p as Record<string, unknown>)["active"] === true;
   const onPermissionDockReady = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) return;
-    const active =
-      typeof payload === "object" &&
-      payload !== null &&
-      !Array.isArray(payload) &&
-      (payload as Record<string, unknown>)["active"] === true;
     trackRendererLifecycle(event.sender);
-    if (active) {
-      permissionDockReadyContents.add(event.sender);
-    } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
-      b.permissionDock().cancelPending();
-    }
+    if (isActivePayload(payload)) permissionDockReadyContents.add(event.sender);
+    else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) b.permissionDock().cancelPending();
   };
   const onPromptReady = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) return;
-    const active =
-      typeof payload === "object" &&
-      payload !== null &&
-      !Array.isArray(payload) &&
-      (payload as Record<string, unknown>)["active"] === true;
     trackRendererLifecycle(event.sender);
-    if (active) {
-      promptReadyContents.add(event.sender);
-    } else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) {
-      b.promptBridge().cancelPending("no-listener");
-    }
+    if (isActivePayload(payload)) promptReadyContents.add(event.sender);
+    else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) b.promptBridge().cancelPending("no-listener");
   };
   const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
     "allow-once",
@@ -225,18 +203,16 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (request === null) throw new Error("Invalid thread popout request.");
     return popouts().open(request);
   };
-  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout). */
+  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout), and with
+   * keepOpen the popout stays (a tab clicked in it opens over there). */
   const closeThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const ref = b.lazy().parseThreadPopoutRef(payload);
     if (ref === null) throw new Error("Invalid thread popout request.");
-    const closed = threadPopouts?.close(ref) ?? false;
-    if ((payload as { readonly dock?: unknown }).dock === true) {
-      deliverDeepLink({
-        kind: "thread",
-        threadId: b.lazy().threadOpenKey(ref),
-        url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
-      });
+    const { keepOpen, link } = b.lazy().parsePopoutDock(payload, ref);
+    const closed = !keepOpen && (threadPopouts?.close(ref) ?? false);
+    if (link) {
+      deliverDeepLink(link);
       const main = b.mainWindow();
       if (main !== undefined && !main.isDestroyed()) b.reveal(main);
     }
@@ -333,11 +309,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return b.externalLauncher().getAvailableEditors();
   };
 
-  const authFlowActivation = createAuthFlowActivationTracker();
+  let authFlowActivation: ReturnType<Subsystems["createAuthFlowActivationTracker"]> | undefined;
   const openExternalIpc = async (event: Electron.IpcMainInvokeEvent, url: unknown): Promise<boolean> => {
     if (!b.trustedInvoke(event)) return false;
+    const senderFrameUrl = event.senderFrame?.url;
     const opened = await b.openExternalIfSafe(url);
-    if (opened) authFlowActivation.markActivated();
+    if (opened && b.subsystemsInstalled() && b.lazy().isVerifiedOAuthStartUrl(url)) {
+      authFlowActivation ??= b.lazy().createAuthFlowActivationTracker();
+      authFlowActivation.markActivated(senderFrameUrl);
+    }
     return opened;
   };
 
@@ -470,14 +450,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     b.powerGuard().set(key, mode, event.sender.id);
   };
 
+  const shouldRevealExisting = (win: Electron.BrowserWindow | undefined): win is Electron.BrowserWindow =>
+    win !== undefined && !win.isDestroyed() && (win.isVisible() || win.isMinimized() || b.isHiddenBackgroundWindow?.(win) === true);
+
   /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
   function deliverDeepLink(link: DesktopRendererDeepLink): void {
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
-    // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
-    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
-      b.reveal(existingWin);
-    }
+    // Only reveal an already-created window that has painted (or a hidden background window); a fresh cold-start window reveals on ready-to-show.
+    if (shouldRevealExisting(existingWin)) b.reveal(existingWin);
     if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
       win.webContents.send(IPC_CHANNELS.DEEP_LINK, link);
       return;
@@ -491,9 +472,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (validPath === null) return false;
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
-    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
-      b.reveal(existingWin);
-    }
+    if (shouldRevealExisting(existingWin)) b.reveal(existingWin);
     if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && openFileReadyContents.has(win.webContents)) {
       win.webContents.send(IPC_CHANNELS.OPEN_FILE, validPath);
       return true;
@@ -548,19 +527,22 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       return true;
     }
     if (classified.kind === "oauth_callback") {
+      const act = authFlowActivation?.consumeActivation();
+      if (!act?.active || !b.subsystemsInstalled()) { b.log("oauth refused: missing_user_activation"); return false; }
       const win = b.mainWindow();
-      const gate = evaluateAuthCallbackGate({
+      const live = win !== undefined && !win.isDestroyed() && !win.webContents.isDestroyed() && b.windowLoader().isLoaded(win);
+      const gate = b.lazy().evaluateAuthCallbackGate({
         callbackUrl: classified.url,
         applicationUrl: b.applicationUrl,
-        senderFrameUrl: (win && !win.isDestroyed() ? win.webContents.mainFrame.url : "") || b.applicationUrl,
+        senderFrameUrl: live ? win.webContents.mainFrame?.url : act.armedSenderUrl,
         isMainFrame: true,
-        hasUserActivation: authFlowActivation.consumeIfActive() || win === undefined || !b.windowLoader().isLoaded(win),
+        hasUserActivation: act.active,
       });
       if (!gate.allowed) { b.log(`oauth refused: ${gate.reason}`); return false; }
       const targetUrl = buildOAuthCallbackAppUrl(classified, b.applicationUrl);
       return targetUrl !== null && openAppLink(targetUrl);
     }
-    return openAppLink(classified.url);
+    return false;
   }
 
   /**
@@ -589,6 +571,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         supported: () => Notification.isSupported(),
         appUserModelId: b.appUserModelId,
         openExternal: (url) => shell.openExternal(url),
+        macAddon: { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
       }),
     );
     for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS, IPC_CHANNELS.NOTIFICATION_STATUS, IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS]) {
@@ -650,6 +633,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,
     threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
     closeThreadPopouts: () => threadPopouts?.closeAll(),
+    keepOnTop: { state: () => threadPopouts?.keepOnTop.state() ?? { checked: false, enabled: false }, toggle: () => threadPopouts?.keepOnTop.toggle() },
     threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
     /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
     frontAppWindow: (): Electron.BrowserWindow | undefined => {

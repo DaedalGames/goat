@@ -158,6 +158,16 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = spec;
         Err(EngineError::Unsupported("fork".into()))
     }
+    /// Remove one session from the engine's own store, unless it holds a turn GOAT did not start.
+    /// The host stopped the session first. An error leaves the outcome open, and the call can be
+    /// repeated.
+    async fn remove_session(
+        &self,
+        removal: crate::SessionRemoval,
+    ) -> Result<crate::SessionRemoved, EngineError> {
+        let _ = removal;
+        Ok(crate::SessionRemoved::Unsupported)
+    }
     /// Prepare the interactive CLI for an already-owned native session, without starting it.
     /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
     /// engine runs with. May touch the file system (an instance home): call it off the runtime.
@@ -190,6 +200,29 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// answer per `EngineDriver`). Read once per start: a running session keeps its token.
     fn screen_approval_identity(&self) -> bool {
         false
+    }
+    /// Whether this driver can start sessions of `target` behind the Vault fence ([crate::vault_fence]). The host asks
+    /// before each start and sends [SessionSpec::vault_fence] only after `Supported`. A factory that wraps another one
+    /// has to forward it. May read the account's files, so call it off the runtime.
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> crate::vault_fence::VaultFenceSupport {
+        let _ = target;
+        crate::vault_fence::VaultFenceSupport::default()
+    }
+    /// Every folder and file the account's program reads its settings from, before anything starts. A session without the
+    /// Vault fence needs all of them unchanged, because settings can name commands. Makes no folder and starts nothing. Reads
+    /// files, so call it off the runtime.
+    ///
+    /// An error is a reason for a person, as a clause without a path. Then the account does not start without the fence. That
+    /// is the default as well, for a driver that nobody has looked at.
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<crate::vault_fence::AccountFiles, String> {
+        let _ = target;
+        Err(crate::vault_fence::FILES_UNKNOWN.into())
     }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
@@ -363,7 +396,8 @@ pub trait EngineFactory: Send + Sync + 'static {
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
     // returned value is the state at start; every later phase change goes on `updates`; the
     // driver drops the sender after a terminal phase (succeeded, failed, cancelled). The host
-    // never invents phases and drops a flow on restart (v1 marks it failed). An
+    // never invents phases, except that a success it still checks for a second entry of one account
+    // shows as verifying, and drops a flow on restart (v1 marks it failed). An
     // `authorizationUrl` stays in host memory and on the providers frame, never in a log.
 
     /// v1 provider setup flags: whether GOAT can sign in to or install this provider.
@@ -436,6 +470,14 @@ pub trait EngineFactory: Send + Sync + 'static {
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let _ = target;
         Err(EngineError::Unsupported("auth_logout".into()))
+    }
+    /// The folder that alone decides which sign-in `target` uses, so that signing out there cannot
+    /// sign out an instance whose folder is another one. None when the sign-in may be shared or its
+    /// place is not known (a system credential store, a launch environment that names another home
+    /// or a token): the host then never signs the instance out by itself.
+    fn credential_home(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let _ = target;
+        None
     }
     /// Install or update the provider. Each start returns a new `operation_id`, which the host
     /// uses to tell operations apart (per driver: `ProviderInstallState.driver` is this

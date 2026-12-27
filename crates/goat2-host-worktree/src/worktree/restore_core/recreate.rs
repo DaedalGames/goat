@@ -100,6 +100,8 @@ pub async fn resolve_recreate_base(
     None
 }
 
+/// `link_project_directories`: as [CreateWorktreeInput::link_project_directories].
+#[allow(clippy::too_many_arguments)] // reason: the restore's inputs, passed through unchanged
 pub async fn recreate_missing_worktree(
     git: &Git,
     data_dir: &Path,
@@ -108,6 +110,8 @@ pub async fn recreate_missing_worktree(
     branch: &str,
     snapshot: Option<&SnapshotTarget>,
     had_existing_pending: bool,
+    link_project_directories: bool,
+    lease: &crate::worktree::lease::WorkspaceLease,
 ) -> Result<(PendingRestoredFrom, String), RestoreError> {
     forget_stale_entry_for_path(git, project_root, worktree_path)
         .await
@@ -257,6 +261,7 @@ pub async fn recreate_missing_worktree(
             crate::worktree::setup_script::worktree_hook_digest_enforcement_env_opted_in(),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,
+        link_project_directories,
         carry_snapshot: None,
         carry_snapshot_oid: None,
     };
@@ -290,7 +295,7 @@ pub async fn recreate_missing_worktree(
     .map_err(|e| RestoreError::failed(RestoreErrorKind::VerifyFailed, e))?;
 
     if let Some(snap) = snapshot {
-        apply_snapshot_to_worktree(git, worktree_path, &snap.snapshot_sha)
+        apply_snapshot_to_worktree(git, worktree_path, &snap.snapshot_sha, lease.hold())
             .await
             .map_err(|e| RestoreError::failed(RestoreErrorKind::GitFailed, e))?;
     }

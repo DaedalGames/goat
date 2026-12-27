@@ -19,15 +19,19 @@ use goat2_contracts::{BackgroundProcessSummary, ThreadId};
 use goat2_engine_api::now_rfc3339;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use goat2_host_kit::process_bg::{
-    BgProcessStatus, HeadTailBuffer, MAX_GLOBAL_RUNNING_PROCESSES, MAX_RECENT_ENDED_PER_THREAD,
-    MAX_RUNNING_PER_THREAD, MonitorMatcher, ProcessMode, ProcessWakeMode, clamp_read_tail_bytes,
-    clamp_timeout_ms, clamp_wait_ms, normalize_label, should_scrub_env_key,
+    BgProcessStatus, DEFAULT_READ_OUTPUT_BYTES, HeadTailBuffer, MAX_GLOBAL_RUNNING_PROCESSES,
+    MAX_RECENT_ENDED_PER_THREAD, MAX_RUNNING_PER_THREAD, MonitorMatcher, ProcessMode,
+    ProcessWakeMode, clamp_read_tail_bytes, clamp_timeout_ms, clamp_wait_ms, fit_output,
+    normalize_label, should_scrub_env_key,
 };
 use serde::Serialize;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "bg_process_supervisor.rs"]
 mod supervisor;
+
+#[path = "bg_process_fenced.rs"]
+mod fenced;
 
 use supervisor::{SuperviseArgs, pump_stream, run_monitor_coalescer, supervise_process};
 
@@ -165,17 +169,19 @@ impl ProcessEntry {
             .unwrap_or_else(Instant::now)
             .saturating_duration_since(self.started_instant)
             .as_millis() as u64;
-        let output = if include_output {
-            let raw = guard.buffer.render();
-            let redacted = goat2_secret_redaction::redact_text(&raw);
-            let sliced = match tail_bytes {
-                Some(cap) => tail_utf8_bytes(&redacted, cap),
-                None => redacted,
-            };
-            Some(sliced)
-        } else {
-            None
-        };
+        let mut omitted_bytes = guard.buffer.omitted_bytes();
+        let output = include_output.then(|| {
+            let redacted = goat2_secret_redaction::redact_text(&guard.buffer.render());
+            match tail_bytes {
+                Some(cap) => tail_utf8_bytes(&redacted, clamp_read_tail_bytes(Some(cap))),
+                None => {
+                    let (shown, omitted) =
+                        fit_output(&redacted, DEFAULT_READ_OUTPUT_BYTES, omitted_bytes);
+                    omitted_bytes = omitted;
+                    shown
+                }
+            }
+        });
         BgProcessSnapshot {
             process_id: self.process_id.clone(),
             thread_id: self.thread_id.clone(),
@@ -189,7 +195,7 @@ impl ProcessEntry {
             duration_ms,
             log_path: self.log_path.as_ref().map(|p| p.display().to_string()),
             output_bytes: guard.buffer.total_bytes(),
-            omitted_bytes: guard.buffer.omitted_bytes(),
+            omitted_bytes,
             monitor_wakes: guard.monitor_wakes,
             output,
         }
@@ -269,6 +275,8 @@ impl Drop for InlineWaiterGuard<'_> {
 #[derive(Default)]
 pub struct BgProcessManager {
     registry: Mutex<Registry>,
+    /// Starts that wait for the launcher of the Vault fence. Taken alone or inside `registry`.
+    starting: Mutex<Vec<Arc<fenced::Starting>>>,
 }
 
 impl BgProcessManager {
@@ -380,10 +388,27 @@ impl BgProcessManager {
             None => None,
         };
 
-        let mut cmd = build_shell_command(command_trimmed, &params.cwd);
-        let mut child = spawn_locked(|| cmd.spawn()).map_err(|err| {
+        let spawn_failed = |err: std::io::Error| {
             BgProcessError::new("spawn_failed", format!("failed to spawn process: {err}"))
-        })?;
+        };
+        let starting = self.begin_start(&params.thread_id);
+        let request = goat2_host_kit::fenced_start::work_request(&params.cwd)
+            .await
+            .map_err(|err| {
+                goat2_host_kit::fenced_start::log_refusal("process.run", &err);
+                spawn_failed(err)
+            })?;
+        let is_fenced = request.is_some();
+        let mut child = match request {
+            // Cancel-safe too: dropping the wait ends the launcher, and nothing waits after it.
+            Some(request) => {
+                fenced::spawn(request, command_trimmed, &params.cwd, &starting.starting).await?
+            }
+            None => {
+                let mut cmd = build_shell_command(command_trimmed, &params.cwd);
+                spawn_locked(|| cmd.spawn()).map_err(spawn_failed)?
+            }
+        };
         #[cfg(windows)]
         let platform_job: Option<PlatformJob> = {
             let job = goat2_engine_api::windows_job::own(&child).map_err(|err| {
@@ -407,6 +432,7 @@ impl BgProcessManager {
         let platform_job: Option<PlatformJob> = None;
 
         let child_pid = child.id();
+        let mut group = goat2_engine_api::GroupGuard::new(child_pid.filter(|_| is_fenced));
         let started_at = now_rfc3339();
         let pid_reservation = child_pid.and_then(|pid| {
             let wake_epoch = goat2_host_kit::sleep_monitor::global_sleep_event_bus().wake_epoch();
@@ -452,6 +478,12 @@ impl BgProcessManager {
 
         {
             let mut reg = lock_or_recover(&self.registry);
+            // Asked under the lock a stop takes, so that it finds either the start or the process.
+            if is_fenced && starting.starting.is_stopped() {
+                drop(reg);
+                return Err(fenced::stopped_while_starting());
+            }
+            group.disarm();
             reg.entries.insert(process_id.clone(), Arc::clone(&entry));
             reg.idempotency
                 .insert(idem_key, IdempotencySlot::Ready(process_id.clone()));
@@ -467,6 +499,7 @@ impl BgProcessManager {
             prune_ended_entries(&mut reg, &params.thread_id);
             reservation.committed = true;
         }
+        drop(starting);
         reservation.notify.notify_waiters();
 
         // Snapshot initial Running state before launching the supervisor so `waitMs == 0`
@@ -509,6 +542,8 @@ impl BgProcessManager {
             ))
         });
         drop(monitor_tx);
+        // Only the tasks hold the log from here, so it is closed when they end.
+        drop(spool);
 
         let sup_sink = Arc::clone(&sink);
         let sup_entry = Arc::clone(&entry);
@@ -574,7 +609,8 @@ impl BgProcessManager {
         Ok(result_snapshot)
     }
 
-    /// Read status and redacted output tail for one process belonging to `thread_id`.
+    /// Read status and redacted output for one process belonging to `thread_id`: the output's end with
+    /// `tail_bytes`, its start and end without.
     pub fn read(
         &self,
         thread_id: &ThreadId,
@@ -582,8 +618,7 @@ impl BgProcessManager {
         tail_bytes: Option<usize>,
     ) -> Result<BgProcessSnapshot, BgProcessError> {
         let entry = self.find_owned(thread_id, process_id)?;
-        let cap = clamp_read_tail_bytes(tail_bytes);
-        Ok(entry.snapshot(true, Some(cap)))
+        Ok(entry.snapshot(true, tail_bytes))
     }
 
     /// List processes belonging to `thread_id`.
@@ -627,13 +662,14 @@ impl BgProcessManager {
         let entry = self.find_owned(thread_id, process_id)?;
         stop_entry(&entry).await;
         sink.notify_changed(thread_id);
-        Ok(entry.snapshot(true, Some(clamp_read_tail_bytes(None))))
+        Ok(entry.snapshot(true, None))
     }
 
     /// Stop every running background process owned by `thread_id` (on Stop / Delete / Settle).
     pub async fn end_thread(&self, thread_id: &ThreadId) -> usize {
         let running: Vec<Arc<ProcessEntry>> = {
             let reg = lock_or_recover(&self.registry);
+            self.stop_starting(Some(thread_id));
             reg.by_thread
                 .get(thread_id)
                 .map(|ids| {
@@ -656,6 +692,7 @@ impl BgProcessManager {
     pub async fn shutdown_all(&self) {
         let running: Vec<Arc<ProcessEntry>> = {
             let reg = lock_or_recover(&self.registry);
+            self.stop_starting(None);
             reg.entries
                 .values()
                 .filter(|e| e.is_running())
@@ -778,14 +815,19 @@ fn build_shell_command(command: &str, cwd: &Path) -> tokio::process::Command {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let kept_env: Vec<_> = std::env::vars_os()
-        .filter(|(k, _)| !should_scrub_env_key(&k.to_string_lossy()))
-        .collect();
+    let kept_env = child_env();
     cmd.env_clear();
     for (k, v) in kept_env {
         cmd.env(k, v);
     }
     cmd
+}
+
+/// What a background process gets of this host's environment.
+fn child_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os()
+        .filter(|(k, _)| !should_scrub_env_key(&k.to_string_lossy()))
+        .collect()
 }
 
 fn prepare_log_path(data_dir: &Path, thread_id: &ThreadId, process_id: &str) -> Option<PathBuf> {
@@ -849,6 +891,10 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
     }
     s[start..].to_owned()
 }
+
+#[cfg(test)]
+#[path = "bg_process_log_tests.rs"]
+mod log_tests;
 
 // Every test drives a Unix shell (sh -c, signals, process groups): on Windows the module would only leave its imports
 // and helpers unused, which Windows cross-lint (-D warnings) refuses.

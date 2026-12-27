@@ -210,7 +210,7 @@ describe("AccountSettingsPage states and interactions", () => {
     const { container, rerender } = mountAccount({
       session: { status: "signed_in", profile: makeProfile() },
       linkedMachinesCount: 2,
-      onlineMachinesCount: 1,
+      onlineMachinesCount: 2,
       linkedDevicesCount: 1,
       onSignOut,
     });
@@ -230,7 +230,7 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Remote sync");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Mobile pairing");
     expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 2");
-    expect(container.textContent).toContain("1 online right now");
+    expect(container.textContent).toContain("2 online right now");
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 1");
 
     // Avatar image sets referrerPolicy="no-referrer" and falls back to initials circle on load error.
@@ -680,12 +680,26 @@ describe("AccountSettingsPage states and interactions", () => {
     });
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 2");
 
-    // Manage machines button navigates via onOpenMachines.
+    // Without a Fleet page to open, the button falls back to Machines.
     const openMachinesBtn = container.querySelector<HTMLButtonElement>("[data-account-open-machines]");
     expect(openMachinesBtn).not.toBeNull();
     act(() => {
       openMachinesBtn?.click();
     });
+    expect(onOpenMachines).toHaveBeenCalledTimes(1);
+
+    const onOpenFleet = vi.fn();
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <AccountSettingsMain onOpenMachines={onOpenMachines} onOpenFleetControlCenter={onOpenFleet} />
+        </HostProvider>,
+      );
+    });
+    const openFleet = container.querySelector<HTMLButtonElement>("[data-account-open-machines]")!;
+    expect(openFleet.textContent).toBe("Open Fleet");
+    act(() => openFleet.click());
+    expect(onOpenFleet).toHaveBeenCalledTimes(1);
     expect(onOpenMachines).toHaveBeenCalledTimes(1);
   });
 
@@ -717,7 +731,7 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.textContent).toContain("이 기기");
     expect(container.textContent).toContain("로그인됨");
     expect(container.textContent).toContain("연결된 기기 · 1");
-    expect(container.textContent).toContain("페어링된 기기 · 1");
+    expect(container.textContent).toContain("페어링된 모바일 기기 · 1");
     expect(container.textContent).toContain("플릿 열기");
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));

@@ -109,16 +109,17 @@ enum SettingsScheduledTaskEditorRouteMode {
     case create
     case edit
 
-    var title: String {
+    func title(locale: Locale) -> String {
         switch self {
-        case .create: SettingsRouteName.settingsScheduledTaskNew.title
-        case .edit: SettingsRouteName.settingsScheduledTaskEdit.title
+        case .create: SettingsRouteName.settingsScheduledTaskNew.localizedTitle(locale: locale)
+        case .edit: SettingsRouteName.settingsScheduledTaskEdit.localizedTitle(locale: locale)
         }
     }
 }
 
 /// Hosts the editor view for `SettingsScheduledTaskNew` and `SettingsScheduledTaskEdit` routes.
 struct SettingsScheduledTaskEditorRouteHost: View {
+    @Environment(\.locale) private var locale
     let mode: SettingsScheduledTaskEditorRouteMode
     let client: any GoatCoreClientProtocol
     let store: SettingsScheduledTaskEditorStore
@@ -134,15 +135,15 @@ struct SettingsScheduledTaskEditorRouteHost: View {
             } else {
                 List {
                     if loadingDeepLink {
-                        Text("Loading…")
+                        Text(GoatL10n.sourceText("Loading…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     } else {
-                        Text("Connect an environment to view and create scheduled tasks.")
+                        Text(GoatL10n.sourceText("Connect an environment to view and create scheduled tasks.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     }
                 }
                 #if os(iOS)
                 .listStyle(.insetGrouped)
                 #endif
-                .navigationTitle(mode.title)
+                .navigationTitle(mode.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .onChange(of: currentMachines) { _, next in
@@ -212,7 +213,9 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 id: machine.id,
                 label: machine.label,
                 projects: result.projects,
-                timeZone: result.timeZone
+                timeZone: result.timeZone,
+                bots: result.bots,
+                conversations: result.conversations
             ))
         }
         guard let first = eligible.first else { return nil }
@@ -225,7 +228,9 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 timeZone: first.timeZone,
                 mobileRoutineCrud: true,
                 canWrite: true,
-                availableEnvironments: eligible
+                availableEnvironments: eligible,
+                bots: first.bots,
+                conversations: first.conversations
             ),
             client: client,
             onDidMutate: nil

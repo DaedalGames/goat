@@ -35,6 +35,16 @@ impl WsHost for Host {
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    async fn clean_build_outputs(
+        &self,
+        dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, CommandError> {
+        let cleaned = match &self.inner.opts.worktree_runtime {
+            Some(runtime) => runtime.clean_build_outputs(self, dry_run).await,
+            None => Err("this host has no worktrees".to_owned()),
+        };
+        cleaned.map_err(|why| command_error(Reason::NotAvailable, why))
+    }
     fn codex_hooks_served(&self) -> bool {
         true
     }
@@ -68,10 +78,41 @@ impl WsHost for Host {
     fn connectors_service(&self) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
         self.inner.mcp.connectors().cloned()
     }
+    fn google_ai_transfer_enforced(&self) -> bool {
+        self.enforces_google_ai_transfer()
+    }
+    fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
+        self.google_ai_transfer_all()
+    }
+    fn may_hold_workspace_data(&self, thread: &ThreadId) -> bool {
+        Host::may_hold_workspace_data(self, thread)
+    }
+    fn set_google_ai_transfer_consent(
+        &self,
+        connector_id: &str,
+        fingerprint: &str,
+        consented: bool,
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
+        self.google_ai_transfer_consent(connector_id, fingerprint, consented)
+    }
+    fn set_google_ai_transfer_paid_key(
+        &self,
+        provider_instance_id: &str,
+        fingerprint: &str,
+        attested: bool,
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
+        self.google_ai_transfer_paid_key(provider_instance_id, fingerprint, attested)
+    }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
         let f = self
             .bot_channels()
-            .map_or((false, false, false), |m| m.enabled_channel_flags());
+            .map_or((false, false, false), |m| m.connected_channel_flags());
         goat2_host_ports::connectors::catalog::default_channel_summaries(f.0, f.1, f.2)
     }
     async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
@@ -109,6 +150,11 @@ impl WsHost for Host {
     }
     fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
         Some(self.inner.mcp.oauth()?.clone())
+    }
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::google_disconnect::GoogleDisconnectApi>> {
+        Some(Arc::new(self.clone()))
     }
     fn channel_oauth_callback_api(
         &self,
@@ -155,6 +201,9 @@ impl WsHost for Host {
     }
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
+    }
+    fn cloud_agents(&self) -> bool {
+        (self.inner.opts.cloud_runtime.as_ref()).is_some_and(|runtime| runtime.ready())
     }
     fn bot_model_policy(&self) -> bool {
         crate::bot::model_policy::enabled(self)
@@ -439,6 +488,17 @@ impl WsHost for Host {
         result
     }
 
+    async fn sealed_secret_command(
+        &self,
+        sender: crate::api::SealedSender,
+        command: Command,
+    ) -> CommandReply {
+        if matches!(command, Command::RemoteVault { .. }) {
+            return Box::pin(remote_vault::from_connection(self, sender, command)).await;
+        }
+        Box::pin(secret_intake::from_connection(self, sender, command)).await
+    }
+
     async fn command_from_phone_connection(
         &self,
         conn_id: u64,
@@ -498,6 +558,10 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
+    }
+
     fn provider_handoff(&self) -> bool {
         self.inner.opts.provider_handoff
     }
@@ -544,6 +608,10 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         Some(self.inner.appearance.watch_client())
+    }
+
+    fn appearance_store(&self) -> Option<Arc<crate::appearance::AppearanceStore>> {
+        Some(self.inner.appearance.clone())
     }
 
     fn update_appearance(
@@ -687,20 +755,24 @@ impl WsHost for Host {
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
             screen_relay_ready: self.inner.screen.screen_relay().serves()
-                && self.inner.screen.screen_relay().is_attached(),
+                && self.inner.screen.screen_relay().tabs_available(),
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
             pool_owner: pool.owner,
             pool_main: pool.main,
             pool_brain: pool.brain,
+            vault_fence: None,
         })
     }
 
-    async fn host_status_for_feed(&self) -> Option<crate::api::HostStatusValue> {
+    async fn host_status_for_feed(&self, local: bool) -> Option<crate::api::HostStatusValue> {
         // A busy state machine must never look like a transition back to standalone.
         loop {
-            if let Some(status) = self.host_status() {
+            if let Some(mut status) = self.host_status() {
+                if local {
+                    status.vault_fence = self.vault_fence_status().await;
+                }
                 return Some(status);
             }
             if let Some(node) = self.control_plane().node() {
@@ -753,7 +825,7 @@ impl WsHost for Host {
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
-        self.inner.mesh.machine().get()?.as_ref().ok().cloned()
+        self.inner.mesh.machine()?.ok()
     }
 
     fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
@@ -822,6 +894,13 @@ impl WsHost for Host {
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         self.fleet_snapshot()
+    }
+
+    fn offload_target_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        self.offload_facts(node_id)
     }
 
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
@@ -970,6 +1049,7 @@ impl WsHost for Host {
                     log_category: None,
                     rescan_strays: false,
                     rescan_storage: false,
+                    probe_wsl: false,
                 },
             )
             .await;

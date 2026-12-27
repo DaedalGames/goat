@@ -482,6 +482,7 @@ impl MemoryService {
                 } else {
                     s.forget(req)?
                 };
+                scope_versions::forget(s.root());
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&res.updated_files, &res.removed_files);
                 }
@@ -596,7 +597,9 @@ impl MemoryService {
     }
 
     pub async fn rebuild_index(&self) -> Result<MemoryRebuildIndexResult, MemoryError> {
-        self.rebuild_fts_and_vectors().await.map(|(fts, _)| fts)
+        self.rebuild_fts_and_vectors(false)
+            .await
+            .map(|(fts, _)| fts)
     }
 
     pub async fn build_l1_context_block(&self) -> Result<Option<String>, MemoryError> {

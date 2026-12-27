@@ -1,13 +1,11 @@
 {
   "settings.developer.activeRunning": "実行中",
   "settings.developer.bots": "ボット",
-  "settings.developer.branch": "ブランチ",
   "settings.developer.buildTitle": "ビルドのメタデータ",
   "settings.developer.builtAt": "ビルド日時",
   "settings.developer.cardsCaughtUp": "カードは最新です",
   "settings.developer.clean": "クリーン",
   "settings.developer.clipboardUnavailable": "クリップボードにアクセスできません。",
-  "settings.developer.commit": "コミット",
   "settings.developer.configuredBots": "設定済みのボット",
   "settings.developer.connectionTitle": "接続とランタイム",
   "settings.developer.copied": "コピーしました",
@@ -42,6 +40,8 @@
   "settings.developer.notReported": "報告なし",
   "settings.developer.offForNewThreads": "新しいスレッドではオフ",
   "settings.developer.outboxQueue": "送信待ちのキュー",
+  "settings.developer.penRuns": "このマシンの接続は {program} で動いています。",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "プロジェクト",
   "settings.developer.providerTotals": "有効 {enabled} / 全体 {total}",
   "settings.developer.providersEmpty": "プロバイダーインスタンスはまだ報告されていません。",
@@ -64,7 +64,6 @@
   "settings.developer.storeTitle": "ライブのストア件数",
   "settings.developer.syncingCards": "カードを同期中",
   "settings.developer.table.driver": "ドライバー",
-  "settings.developer.table.error": "エラー",
   "settings.developer.table.total": "合計",
   "settings.developer.table.warning": "警告",
   "settings.developer.threads": "スレッド",
@@ -76,6 +75,6 @@
   "settings.developer.waitingToSend": "送信待ち",
   "settings.developer.warningCount": "警告 {count} 件",
   "settings.developer.webPrototype": "Web プロトタイプ",
-  "settings.developer.workingTree": "作業ツリー",
+  "settings.developer.workingTree": "ワークツリー",
   "settings.developer.workspaceRoots": "ワークスペースのルート"
 }

@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.l10n.threadCopy
+import si.goat.mobile.features.quotes.ComposerQuote
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
@@ -77,12 +79,13 @@ import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaInput
 import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
 import si.goat.mobile.features.threads.attach.platformPickImagesMaxLimit
+import si.goat.mobile.features.threads.attach.rememberComposerAttachmentViewer
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -90,6 +93,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 
 /**
  * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
@@ -125,35 +130,22 @@ internal fun resolveBotComposerModelOption(
     )
 }
 
-/**
- * Resolves 2-row expansion for [GoatBotComposerBar] matching `ThreadComposerBar` & iOS
- * `GoatBotComposerLayoutMode`: expands cleanly for attachments, explicit newlines, or soft-wrapped
- * multiline drafts with a hysteresis latch so layout never oscillates between 1-row and 2-row modes.
- */
-internal fun resolveGoatBotComposerExpanded(
-    text: String,
-    hasAttachments: Boolean,
-    wrappedLineCount: Int,
-    latchedWrapLength: Int?,
-): Pair<Boolean, Int?> {
-    if (text.isEmpty()) return hasAttachments to null
-    val nextLatch = when {
-        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
-        latchedWrapLength != null && text.length < (latchedWrapLength - 4).coerceAtLeast(1) -> null
-        else -> latchedWrapLength
-    }
-    val expanded = hasAttachments || text.contains('\n') || nextLatch != null
-    return expanded to nextLatch
-}
-
 internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
     val hasPendingApproval = state.rows.any { row ->
         row is GoatBotChatRow.Item &&
             row.entry is GoatBotEntry.Approval &&
             row.entry.request.requestId !in state.closedApprovalIds
     }
-    return if (hasPendingApproval) "Decline with feedback" else "Ask anything"
+    return if (hasPendingApproval) DECLINE_PLACEHOLDER else "Ask anything"
 }
+
+private const val DECLINE_PLACEHOLDER = "Decline with feedback"
+
+/** The state keeps the English sentence, and the field shows it in the person's language. */
+@Composable
+private fun localizedComposerPlaceholder(placeholder: String): String = stringResource(
+    if (placeholder == DECLINE_PLACEHOLDER) R.string.b29_composer_decline_with_feedback else R.string.b29_composer_ask_anything,
+)
 
 /**
  * GOAT Bot chat composer matching RN `GoatBotComposer.tsx:310-420` and `GoatBotComposerMenu.tsx:37-61`
@@ -161,7 +153,7 @@ internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
  * - Attachment strip above the editor row
  * - `+` menu (Photo Library, Take Photo, Choose Files, New routine, Reset session, destructive Reset bot memory)
  * - Borderless editor inside the 27dp capsule
- * - Reused lane A3 `ComposerModelChip` + `ComposerModelPickerSheet` when models are available
+ * - Reused lane A3 `ComposerCompactModelTrigger` + `ComposerModelPickerSheet` when models are available
  * - Dictation mic hidden on Android (`apps/mobile/src/native/voiceTranscription.ts:3-12` returns null)
  * - Circular danger Stop replacing circular primary Send while a turn is active and the draft is empty
  */
@@ -296,28 +288,17 @@ private fun GoatBotComposerBarContent(
         )
     }
 
-    var wrappedLineCount by remember(slice.conversationKey) { mutableStateOf(1) }
-    var latchedWrapLength by remember(slice.conversationKey) { mutableStateOf<Int?>(null) }
-    val (expanded, nextLatch) = resolveGoatBotComposerExpanded(
-        text = slice.composerText,
-        hasAttachments = slice.attachments.isNotEmpty(),
-        wrappedLineCount = wrappedLineCount,
-        latchedWrapLength = latchedWrapLength,
-    )
-    SideEffect {
-        if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
-    }
+    val lineFit = rememberComposerLineFit()
+    val mentionLabels = rememberMentionLabels()
+    val expanded = slice.attachments.isNotEmpty() || slice.quote != null || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
     val selectedModel = slice.selectedModel
     val availableModels = slice.availableModels
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
     val showModelChip = selectedModel != null
-    val showPlusButton = slice.composerMenuActions.isNotEmpty() ||
-        (!canSend && slice.attachmentsSupported)
-    val stopLabel = if (slice.isStoppingRun) {
-        "Stopping ${slice.botName}'s current turn"
-    } else {
-        "Stop ${slice.botName}'s current turn"
-    }
+    val showPlusButton = !slice.editsQueued &&
+        (slice.composerMenuActions.isNotEmpty() || (!canSend && slice.attachmentsSupported))
+    val copy = threadCopy()
+    val stopLabel = copy(if (slice.isStoppingRun) "Stopping ${slice.botName}'s current turn" else "Stop ${slice.botName}'s current turn")
 
     Column(
         modifier = modifier
@@ -352,18 +333,20 @@ private fun GoatBotComposerBarContent(
             )
         }
         triggers.targetBot?.let { chosenBot ->
-            GoatBotTargetChip(
+            GoatBotTargetBar(
                 target = chosenBot,
+                bot = triggers.targetFace,
                 onClear = triggers.onClearTargetBot,
             )
         }
         val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
-        val onPasteImages = ingestPastedUris.takeIf { canSend && slice.attachmentsSupported && !dictationActive }
-        val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
+        val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
+        val hasExtras = slice.hasExtras || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
-        slice.followUpMode?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
+        slice.followUpMode?.takeIf { triggers.targetBot == null }?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
+        if (slice.editsQueued) GoatBotQueuedEditRow(viewModel::cancelQueuedEdit)
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
@@ -375,7 +358,7 @@ private fun GoatBotComposerBarContent(
                         actions = slice.composerMenuActions.filter {
                             it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         },
-                        disabled = !canSend,
+                        disabled = !canSend && !slice.canAttach,
                         onAction = { action ->
                             when (action) {
                                 GoatBotComposerMenuAction.PHOTO_LIBRARY -> {
@@ -416,31 +399,31 @@ private fun GoatBotComposerBarContent(
                     Spacer(Modifier.width(14.dp))
                 }
             },
-            accessory = if (slice.attachments.isEmpty()) {
+            accessory = if (slice.attachments.isEmpty() && slice.quote == null) {
                 null
             } else {
                 {
-                    GoatBotAttachmentStrip(
-                        attachments = slice.attachments,
-                        onRemove = viewModel::removeAttachment,
-                    )
+                    Column {
+                        slice.quote?.let { quote ->
+                            ComposerQuote(quote, onRemove = if (slice.isSending || slice.editsQueued) null else ({ viewModel.setQuote(null) }))
+                        }
+                        if (slice.attachments.isNotEmpty()) GoatBotAttachmentStrip(attachments = slice.attachments, onRemove = viewModel::removeAttachment)
+                    }
                 }
             },
             field = {
                 BotImagePasteTarget(onImages = onPasteImages) {
                     GoatComposerFieldText(
                         value = slice.composerText,
-                        visualTransformation = rememberMentionLabels(),
+                        visualTransformation = mentionLabels,
                         reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
-                        placeholder = slice.placeholder,
+                        placeholder = localizedComposerPlaceholder(slice.placeholder),
                         enabled = slice.canType,
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },
-                        onTextLayout = { layout ->
-                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
-                        },
+                        onTextLayout = { lineFit.onTextLayout(it, expanded || dictationActive) },
                     )
                 }
             },
@@ -451,20 +434,14 @@ private fun GoatBotComposerBarContent(
                     if (showModelChip && !dictationActive) {
                         val activeSelection = selectedModel!!
                         val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
-                        if (expanded) {
-                            ComposerModelChip(
-                                selection = activeSelection,
-                                model = modelOption,
-                                onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
-                            )
-                        } else {
-                            ComposerCompactModelTrigger(
-                                selection = activeSelection,
-                                model = modelOption,
-                                enabled = hasModelPicker && canSend,
-                                onClick = viewModel::openModelPicker,
-                            )
-                        }
+                        ComposerCompactModelTrigger(
+                            selection = activeSelection,
+                            model = modelOption,
+                            enabled = hasModelPicker && canSend,
+                            onClick = viewModel::openModelPicker,
+                            modifier = Modifier.weight(1f, fill = false),
+                            expanded = expanded,
+                        )
                     }
                     if (voiceTranscriber != null) {
                         GoatBotDictationControl(
@@ -475,7 +452,7 @@ private fun GoatBotComposerBarContent(
                             draftText = slice.composerText,
                             disabled = !canSend,
                             isFocused = isFocused,
-                            onDraftChange = viewModel::updateComposer,
+                            onDraftChange = { viewModel.updateComposerOf(slice.draftKey, it) },
                             onSend = viewModel::send,
                         )
                     }
@@ -495,7 +472,7 @@ private fun GoatBotComposerBarContent(
                         onSend = { typedApproval.send(slice.composerText, hasExtras, triggers.onDispatchSend) },
                         onStop = viewModel::stopActiveRun,
                         stopPending = slice.isStoppingRun,
-                        sendContentDescription = "Send message",
+                        sendContentDescription = copy("Send message"),
                         stopContentDescription = stopLabel,
                     )
                 }
@@ -523,7 +500,7 @@ private fun GoatBotComposerPlusMenu(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "Add to message",
+                contentDescription = threadCopy()("Add to message"),
                 tint = colors.foreground,
                 modifier = Modifier.size(22.dp),
             )
@@ -570,7 +547,7 @@ private fun GoatBotComposerPlusMenu(
 }
 
 @Composable
-private fun GoatBotAttachmentStrip(
+internal fun GoatBotAttachmentStrip(
     attachments: List<GoatBotDraftAttachment>,
     onRemove: (String) -> Unit,
 ) {
@@ -592,6 +569,7 @@ private fun GoatBotAttachmentStrip(
         ComposerAttachmentStrip(
             attachments = mapped,
             onRemove = onRemove,
+            onOpen = rememberComposerAttachmentViewer(mapped),
         )
     }
 }
@@ -673,7 +651,7 @@ internal fun GoatBotComposerDialogs(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = GoatBotDraftGuardCopy.OK,
+                        text = stringResource(R.string.action_ok),
                         color = colors.foreground,
                         style = MaterialTheme.typography.labelLarge,
                     )

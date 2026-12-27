@@ -75,7 +75,7 @@ struct MobileWireRoutedRpcEnvelope: Equatable, Sendable {
 /// `remote_catalog_ffi`, `thread_control_ffi`, `usage_omitted_ffi`).
 enum MobileWireRoutingBridge {
     private static let reservedEnvelopeKeys: Set<String> = ["type", "reqId", "clientRequestId", "subId"]
-    private static let threadScopedRemoteMethods: Set<String> = ["forge_providers", "rescan_global_skills", "remove_worktree", "workspace_write_file"]
+    private static let threadScopedRemoteMethods: Set<String> = ["forge_providers", "rescan_global_skills", "remove_worktree", "workspace_write_file", "set_thread_project"]
     private static let remoteUpdateBotAllowedKeys: Set<String> = ["botId", "machine", "expectedPoolOwner", "defaultModelSelection"]
 
     /// Strict JSON boolean extraction (rejects numeric `0`/`1` `NSNumber`, matching Rust `Value::as_bool`).
@@ -106,6 +106,10 @@ enum MobileWireRoutingBridge {
             return alnum || (idx > 0 && (b == 0x2E || b == 0x5F || b == 0x2D))
         }
         #endif
+    }
+
+    private static func isUnparsedRemoteID(_ id: String) -> Bool {
+        parseRemoteThreadID(id) != nil || id.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("goat2-remote:")
     }
 
     static func parseRemoteThreadID(_ threadID: String) -> (nodeID: String, rawThreadID: String)? {
@@ -451,10 +455,12 @@ enum MobileWireRoutingBridge {
         for field in ["threadId", "targetThreadId", "parentThreadId", "sideChatOf"] {
             if let val = obj[field], !(val is NSNull) {
                 guard let tid = val as? String else { throw MobileWireRoutedRpcError.invalidParamsJSON(reason: "params_json.\(field) must be a string") }
-                if parseRemoteThreadID(tid) != nil || tid.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("goat2-remote:") {
-                    throw MobileWireRoutedRpcError.unparsedRemoteThreadID
-                }
+                if isUnparsedRemoteID(tid) { throw MobileWireRoutedRpcError.unparsedRemoteThreadID }
             }
+        }
+        // mark_read_many names its threads in entries.
+        for entry in obj["entries"] as? [[String: Any]] ?? [] {
+            if let tid = entry["threadId"] as? String, isUnparsedRemoteID(tid) { throw MobileWireRoutedRpcError.unparsedRemoteThreadID }
         }
         let isRemote = (target != transport), support = classifyClientFrameMachineSupport(method)
         let headerKind = fallbackWireHeaderKind(for: method)
@@ -614,11 +620,12 @@ enum MobileWireRoutingBridge {
     private static let fallbackPhoneAllowedRemoteMethods: Set<String> = [
         "read_page", "history_backfill", "find_in_thread", "get_turn_item", "list_queued", "send_input", "start_thread",
         "stop_thread", "stop_held_turn", "stop_agents", "resolve_request", "answer_secret_request", "handoff_take_over",
+        "open_secret_intake", "answer_secret_envelope", "secret_providers",
         "handoff_worktree", "resume_queue", "hold_queue", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer",
         "change_thread", "rename_thread", "regenerate_thread_title", "archive_thread", "delete_thread", "settle_thread",
         "unsettle_thread", "snooze_thread", "unsnooze_thread", "set_auto_settle", "pin_thread", "unpin_thread",
-        "reorder_pinned_thread", "set_thread_parent", "fork_thread", "merge_back", "create_side_chat", "pre_compact_fork",
-        "retry_thread", "mark_read", "goal_control", "persistence_control", "create_asset_url", "stop_computer_use",
+        "reorder_pinned_thread", "set_thread_parent", "set_thread_project", "fork_thread", "merge_back", "create_side_chat", "pre_compact_fork",
+        "retry_thread", "mark_read", "mark_read_many", "goal_control", "persistence_control", "create_asset_url", "stop_computer_use",
         "open_machine", "get_machine_new_thread_options", "set_machine_interest", "board_action", "list_bots", "query_usage",
         "subscribe_board", "unsubscribe_board", "subscribe_thread", "subscribe_terminal", "subscribe_workspace", "subscribe_pull_request",
         "subscribe_vcs_status", "subscribe_vcs_branch", "subscribe_preview_frames",
@@ -650,6 +657,8 @@ enum MobileWireRoutingBridge {
         "create_bot", "archive_bot", "restore_bot", "delete_bot", "reset_bot_memory", "bot_channel", "slack_channel",
         "patch_mcp_server", "remove_mcp_server", "remove_global_skill", "provider_auth_start", "update_provider",
         "set_provider_instance", "delete_provider_instance",
+        // Import from Codex reads a folder of the computer. Hosts refuse it to a phone (phone_policy.rs), and so does the rule above.
+        "list_codex_threads", "import_codex_threads",
     ])
     private static let fallbackLocalOnlyMethods: Set<String> = [
         "client_ping", "list_bot_notes", "write_bot_notes", "read_appearance", "update_appearance", "update_project", "delete_project",

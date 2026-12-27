@@ -9,7 +9,7 @@ use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
     MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
     MediaKind, MediaOperation, MediaProviderCircuitState, MediaProviderCircuitStatus,
-    MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope, ThreadId,
+    MediaSaveOutputResult, SecretPlaintext, SecretScope, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
@@ -27,13 +27,14 @@ use crate::capabilities::{
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
 use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitSnapshot};
+use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
 use crate::provider_prefs::{load_prefs, update_prefs};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
-use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
+use crate::save_path::SavePathPolicy;
 use crate::validate::{
     ValidatedImageRequest, validate_edit_image_live_with_circuit,
     validate_generate_image_live_with_circuit, validate_generate_video_live_with_circuit,
@@ -88,16 +89,6 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
             circuit_breaker: ByokCircuitBreaker::default(),
         })
         .clone()
-}
-
-/// Caller context provided by `McpHost` or `WsHost` for each media operation.
-#[derive(Debug, Clone)]
-pub struct MediaExecutionContext {
-    pub thread_id: Option<ThreadId>,
-    pub workspace_root: Option<PathBuf>,
-    pub runtime_mode: RuntimeMode,
-    pub is_plan_mode: bool,
-    pub is_phone_caller: bool,
 }
 
 /// Layer 2 host service for official BYOK and BYOS CLI media generation.
@@ -486,6 +477,12 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            let vertex = validated.profile.model_id.starts_with("veo-");
+            ctx.check_receiver(if vertex {
+                "vertex"
+            } else {
+                validated.profile.provider
+            })?;
             match validated.profile.provider {
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
@@ -635,7 +632,7 @@ impl MediaGenService {
             validated.profile.provider,
             validated.profile.model_id,
             &validated.prompt,
-            validated.aspect_ratio.clone(),
+            persist::OutputOptions::video(&validated),
             references.len() as u32,
             keyframes.len() as u32,
             None,
@@ -655,34 +652,6 @@ impl MediaGenService {
             guard.complete(result.clone());
         }
         Ok(result)
-    }
-
-    /// Save an already-generated thread media blob (`attachment_id`) to a validated `output_path`.
-    pub fn save_output_to_path(
-        &self,
-        ctx: &MediaExecutionContext,
-        attachment_id: &str,
-        raw_output_path: &str,
-    ) -> Result<MediaSaveOutputResult, MediaGenError> {
-        let thread_id = ctx.thread_id.as_ref().ok_or_else(|| {
-            MediaGenError::InvalidRequest(
-                "Studio outputs cannot be saved through this route.".into(),
-            )
-        })?;
-        validate_thread_id(thread_id)?;
-        let policy = self.save_policy(ctx);
-        let dest = validate_output_path(raw_output_path, &policy)?;
-        let bytes = self
-            .assets
-            .read_generated_media_blob(thread_id, attachment_id)
-            .map_err(|_| MediaGenError::Storage("Generated media blob was not found.".into()))?;
-        let (size_bytes, sha256) =
-            write_output_atomic(&dest, &bytes, ctx.workspace_root.as_deref())?;
-        Ok(MediaSaveOutputResult {
-            saved_path: dest.display().to_string(),
-            size_bytes,
-            sha256,
-        })
     }
 
     async fn execute_image(
@@ -745,6 +714,7 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            ctx.check_receiver(&validated.provider)?;
             let mut byok_permit = None;
             let outcome = match validated.provider.as_str() {
                 "openai" => {
@@ -867,7 +837,7 @@ impl MediaGenService {
             &validated.provider,
             &validated.model_id,
             &validated.prompt,
-            validated.aspect_ratio.clone(),
+            persist::OutputOptions::image(&validated),
             references.len() as u32,
             0,
             verified_transparent,
@@ -891,32 +861,6 @@ impl MediaGenService {
             guard.complete(result.clone());
         }
         Ok(result)
-    }
-
-    fn save_policy(&self, ctx: &MediaExecutionContext) -> SavePathPolicy {
-        SavePathPolicy {
-            workspace_root: ctx.workspace_root.clone(),
-            data_dir: Some(self.data_dir.clone()),
-            runtime_mode: ctx.runtime_mode.clone(),
-            is_plan_mode: ctx.is_plan_mode,
-            is_phone_caller: ctx.is_phone_caller,
-        }
-    }
-
-    fn input_roots(&self, ctx: &MediaExecutionContext) -> InputRoots {
-        let thread_blobs_dir = ctx.thread_id.as_ref().and_then(|thread_id| {
-            validate_thread_id(thread_id).ok().map(|_| {
-                self.data_dir
-                    .join("threads")
-                    .join(thread_id.as_str())
-                    .join("blobs")
-            })
-        });
-        InputRoots {
-            workspace_root: ctx.thread_id.as_ref().and(ctx.workspace_root.clone()),
-            thread_blobs_dir,
-            data_dir: Some(self.data_dir.clone()),
-        }
     }
 
     fn is_allowlisted_secret(name: &str) -> bool {

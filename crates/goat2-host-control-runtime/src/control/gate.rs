@@ -1,7 +1,7 @@
 //! Control-plane write authorization gate (`settings.write` with per-path policy).
 //!
 //! Policy per control-plane mutation path:
-//! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`,
+//! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`, provider.use,
 //!   `provider.check`, `machine.connect`, `appearance.theme_set`, `machine.color_set`,
 //!   `skill.set_enabled`:
 //!   scope `settings.write`. Inside `RuntimeMode::FullAccess`,
@@ -25,6 +25,10 @@
 //!   `Accept` / `Decline` only
 //!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
 //!   and name both identifiers in the approval prompt.
+//! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, `Accept` /
+//!   `Decline` only. A person approves every request in every mode. The one exception is a session that runs
+//!   behind the Vault fence and counts as enforced, in full access and in a run a person stands behind. The prompt
+//!   names the secret, the method and the host, and nothing else of the request.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,6 +46,7 @@ const PREFIX: &str = "grant_";
 const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
 const BOT_WRITE_SCOPE: &str = "bot.write";
+const SECRET_FETCH_SCOPE: &str = "secret.fetch";
 
 mod full_access;
 
@@ -172,6 +177,35 @@ impl GatePolicy {
                     ),
                     handoff_title: format!(
                         "Updating bot '{bot_id}' needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
+            "secret.fetch" => {
+                let Some(call) = target
+                    .and_then(goat2_host_ports::mcp::secret_fetch::parse_secret_fetch_gate_target)
+                else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "secret.fetch requires its checked request.",
+                        false,
+                    ));
+                };
+                let (method, host) = (call.method, call.host);
+                // Quoted and escaped, so a name cannot pass for the card's own words.
+                let secret = format!("{:?}", call.secret);
+                Ok(Self {
+                    scope: format!("{SECRET_FETCH_SCOPE}:{}", call.digest),
+                    // No mode skips this card. The Vault fence does ([may_use_secret_alone]).
+                    full_access_bypass: false,
+                    allow_session: false,
+                    // Always the same title: a Decline earlier in the run is found by it.
+                    summary: "Allow this agent to use a saved secret?".to_owned(),
+                    detail: format!(
+                        "The agent wants to send one {method} request to {host} with the saved secret {secret}. The agent does not see its value. Approve only if you expect this request."
+                    ),
+                    handoff_title: format!(
+                        "Using the saved secret {secret} on {host} needs a person's explicit approval of this exact request. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
                     ),
                 })
             }
@@ -707,6 +741,7 @@ fn standing_or_open(
             prompt: Some(policy.summary.clone()),
             reason: Some(reason.clone()),
             options: Some(options),
+            exact: false,
         },
     };
     let opened = RequestOpened {
@@ -769,6 +804,18 @@ pub async fn fence_and_authorize_write(
         return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
+    if path == "secret.fetch"
+        && matches!(runtime_mode, RuntimeMode::FullAccess)
+        && may_use_secret_alone(host, caller).await
+    {
+        let passed = full_access::shortcut(host, caller, path, &policy, fenced).await?;
+        // The fence can end while the log was read.
+        if may_use_secret_alone(host, caller).await {
+            return Ok(passed);
+        }
+        return Err(crate::grants::mode_changed());
+    }
+
     let cloned_host = host.clone();
     let thread = caller.thread_id.clone();
     let run = caller.run_id.clone();
@@ -795,6 +842,12 @@ pub async fn fence_and_authorize_write(
             Err(needs_human(&id, path, &policy.handoff_title))
         }
     }
+}
+
+/// Whether this agent uses saved secrets without a card: it cannot reach GOAT's data, and a person stands behind its run.
+async fn may_use_secret_alone(host: &Host, caller: &Caller) -> bool {
+    host.vault_fence_enforced(&caller.thread_id).await
+        && crate::grants::full_access_person_run(host, caller).await
 }
 
 /// Pre-key authorization check for control-plane mutations.

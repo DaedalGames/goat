@@ -63,18 +63,20 @@ function makeHost(remoteSecrets: boolean) {
         queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: FLEET }));
         return;
       }
+      if (frame.type === "list_secrets" && !machine) reply(reqId, { secrets: [] });
       if (machine?.nodeId !== MAC_B.nodeId) return;
       if (frame.type === "list_secrets") reply(reqId, { secrets: macB });
     },
   };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-  return { client, transport, sent };
+  const setState = (state: ConnectionState) => { Object.assign(transport, { state }); for (const cb of [...stateCbs]) cb(state); };
+  return { client, transport, sent, setState };
 }
 
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const end of mounted.splice(0)) await end(); });
 
-async function mount(client: HostClient, transport: Transport, tab: SecuritySystemTab = "secrets") {
+async function mount(client: HostClient, transport: Transport, tab: SecuritySystemTab = "secrets", machineId: string | null = MAC_B.nodeId) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -82,7 +84,7 @@ async function mount(client: HostClient, transport: Transport, tab: SecuritySyst
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
       children: createElement(SettingsScopeProvider, {
-        pathname: SETTINGS_SECURITY_SYSTEM_PATH, tab, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
+        pathname: SETTINGS_SECURITY_SYSTEM_PATH, tab, selectedMachineId: machineId, onSelectMachine: () => {},
         children: <SecuritySystemSettingsMain tab={tab} onOpenComputerUse={() => {}} />,
       }),
     } as never));
@@ -118,6 +120,47 @@ describe("Settings > Security & System on another machine", () => {
     const direct = await client.command({ type: "list_secrets", machine: MAC_B } as never);
     expect(direct.ok).toBe(false);
     expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it.each([["this machine", MAC_A.nodeId], ["Mac B", MAC_B.nodeId]])("a short drop leaves the New secret form of %s and its value alone", async (_name, machineId) => {
+    const { client, transport, setState } = makeHost(true);
+    const container = await mount(client, transport, "secrets", machineId);
+    const press = (label: string) => act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === label)?.click(); });
+    await vi.waitFor(async () => { await press("Add secret"); expect(container.querySelector('input[name="secretName"]')).not.toBeNull(); });
+    const type = (selector: string, value: string) => act(async () => {
+      const input = container.querySelector<HTMLInputElement>(selector)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type('input[name="secretName"]', "DEPLOY_KEY");
+    const value = () => container.querySelector<HTMLInputElement>('input[type="password"]');
+    await type('input[type="password"]', "s3cret");
+    const before = value();
+    await act(async () => { setState("closed"); await flush(); });
+    expect(value()).toBe(before);
+    await act(async () => { setState("open"); await flush(); });
+    expect(value()).toBe(before);
+    expect(value()?.value).toBe("s3cret");
+    // Leaving closes the form: its name comes back with it, the value never does.
+    await press("Close");
+    expect(value()).toBeNull();
+    await press("Add secret");
+    expect(container.querySelector<HTMLInputElement>('input[name="secretName"]')?.value).toBe("DEPLOY_KEY");
+    expect(value()?.value).toBe("");
+  });
+
+  it("shows this app's missing browser sandbox on this machine's page, never on Mac B's", async () => {
+    const getChromiumSandboxStatus = async () => ({ sandboxed: false, helper: "ready", lostInUpdate: false, fixCommand: null });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "linux", getChromiumSandboxStatus } });
+    try {
+      const other = makeHost(true);
+      expect((await mount(other.client, other.transport)).querySelector("[data-chromium-sandbox]")).toBeNull();
+      const own = makeHost(true);
+      const container = await mount(own.client, own.transport, "secrets", MAC_A.nodeId);
+      expect(container.querySelector("[data-chromium-sandbox]")?.textContent).toContain("The browser sandbox is off");
+    } finally {
+      delete window.goat2Desktop;
+    }
   });
 
   it("points Mac B's OS permissions to Computer use there", async () => {

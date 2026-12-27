@@ -38,13 +38,8 @@ async fn stale_profile_cleanup_uses_fifteen_minutes() {
     let dir = tempfile::tempdir_in(root).unwrap();
     let path = dir.path().join("old-profile");
     std::fs::create_dir(&path).unwrap();
-    std::fs::File::open(&path)
-        .unwrap()
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(20 * 60)),
-        )
-        .unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(20 * 60);
+    super::super::browser_install::tests::set_folder_modified(&path, old);
     super::super::browser_install::remove_stale_dirs(dir.path(), "")
         .await
         .unwrap();
@@ -76,8 +71,17 @@ async fn stale_cleanup_keeps_live_pool_and_recent_install() {
     assert!(profile.0.exists());
     assert!(staging.exists());
     let path = profile.0.clone();
+    let before = super::super::browser_install::tests::removals_off_this_thread(&path);
     drop(profile);
-    assert!(!path.exists());
+    // The delete runs on the blocking pool; the profile counts as in use until then.
+    let started = std::time::Instant::now();
+    while path.exists() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // discipline-allow: test-fixed-sleep poll interval inside a 10 s deadline
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let removals = super::super::browser_install::tests::removals_off_this_thread(&path);
+    assert_eq!(removals, before + 1);
 }
 
 #[test]
@@ -215,6 +219,27 @@ fn captures_and_clips_console_text_without_splitting_surrogates() {
     );
 }
 
+/// Windows has no private pipe to a browser yet, and a page is never captured another way.
+#[cfg(not(unix))]
+#[tokio::test]
+async fn capture_is_refused_where_no_private_pipe_exists() {
+    let profile = tempfile::tempdir().unwrap();
+    let error = capture_html_screenshot(
+        Path::new("/not-a-browser"),
+        "",
+        320,
+        Appearance::Light,
+        9,
+        profile.path(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported on this platform"));
+    assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn refuses_nonempty_profile_before_launch() {
     let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
@@ -588,10 +613,24 @@ async fn pipe_frames_handle_fragmentation_and_disconnect() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn previews_get_a_webgl_backend() {
+    for (os, angle) in [
+        ("macos", "--use-angle=metal"),
+        ("linux", "--use-angle=swiftshader"),
+    ] {
+        assert_eq!(
+            webgl_args(os),
+            ["--use-gl=angle", angle, "--enable-unsafe-swiftshader"]
+        );
+    }
+}
+
 /// Set GOAT2_TEST_CHROME to run this against a real Chrome/Chromium executable.
+#[cfg(unix)]
 #[tokio::test]
 async fn real_browser_capture_when_configured() {
-    #[cfg(unix)]
     let _guard = POOL_TEST_LOCK.lock().await;
     let chrome = std::env::var_os("GOAT2_TEST_CHROME")
         .map(std::path::PathBuf::from)
@@ -613,7 +652,7 @@ async fn real_browser_capture_when_configured() {
         .await
         .unwrap();
     let html = format!(
-        r#"<!doctype html><style>html,body{{margin:0;height:1234px;background:#181818;color:#ececec;font:16px sans-serif}}main{{padding:32px}}img{{width:1px;height:1px}}</style><main><h1>HTML preview</h1><p>Browser capture and network isolation test.</p></main><img src="http://127.0.0.1:{port}/secret"><script>console.log('rendered',matchMedia('(prefers-color-scheme: dark)').matches,typeof RTCPeerConnection)</script>"#
+        r#"<!doctype html><style>html,body{{margin:0;height:1234px;background:#181818;color:#ececec;font:16px sans-serif}}main{{padding:32px}}img{{width:1px;height:1px}}</style><main><h1>HTML preview</h1><p>Browser capture and network isolation test.</p></main><img src="http://127.0.0.1:{port}/secret"><script>console.log('rendered',matchMedia('(prefers-color-scheme: dark)').matches,typeof RTCPeerConnection);for(const kind of ['webgl','webgl2']){{const gl=document.createElement('canvas').getContext(kind);const p=new Uint8Array(4);if(gl){{gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p)}}console.log(kind,p.join())}}</script>"#
     );
     let capture = capture_html_screenshot(
         &chrome,
@@ -642,6 +681,17 @@ async fn real_browser_capture_when_configured() {
             .iter()
             .any(|m| m.text == "rendered true undefined")
     );
+    for drawn in ["webgl 255,0,255,255", "webgl2 255,0,255,255"] {
+        assert!(
+            capture.console_messages.iter().any(|m| m.text == drawn),
+            "{drawn}: {:?}",
+            capture
+                .console_messages
+                .iter()
+                .map(|m| &m.text)
+                .collect::<Vec<_>>()
+        );
+    }
     assert!(
         timeout(Duration::from_millis(300), listener.accept())
             .await
@@ -649,7 +699,6 @@ async fn real_browser_capture_when_configured() {
         "private server received a request"
     );
     proxy.shutdown().await;
-    #[cfg(unix)]
     if let Some(mut browser) = take_pooled(&PoolKey {
         executable: chrome,
         no_sandbox: std::env::var_os("GOAT_SERVER_BROWSER_SANDBOX").is_some_and(|v| v == "0"),

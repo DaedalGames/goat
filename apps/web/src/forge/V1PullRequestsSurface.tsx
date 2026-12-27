@@ -14,7 +14,7 @@ import { ScrollArea } from "../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   pullRequestKey,
@@ -58,7 +58,7 @@ function PullRequestRow({
 }) {
   const t = useWebT();
   const checksPresentation = pr.checksState ? pullRequestChecksStatePresentation(pr.checksState) : null;
-  const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt);
+  const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt, useWebLocale());
   const safePrUrl = safeHttpUrl(pr.url);
   return (
     <div
@@ -321,8 +321,8 @@ export function V1PullRequestsSurface({
                 <div key={index} className="flex items-center gap-2 rounded-md py-1.5">
                   <span aria-hidden="true" className="size-4 shrink-0 rounded-full bg-muted" />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <span aria-hidden="true" className="block h-3.5 w-3/4 rounded bg-muted" />
-                    <span aria-hidden="true" className="block h-2.5 w-1/2 rounded bg-muted" />
+                    <span aria-hidden="true" className="block h-3.5 w-3/4 rounded-sm bg-muted" />
+                    <span aria-hidden="true" className="block h-2.5 w-1/2 rounded-sm bg-muted" />
                   </div>
                 </div>
               ))}

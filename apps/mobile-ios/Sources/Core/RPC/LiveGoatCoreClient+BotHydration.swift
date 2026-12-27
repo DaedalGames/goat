@@ -7,14 +7,16 @@ extension LiveGoatCoreClient {
     func handlePhoneAlertFrame(environmentID: String, socketID: String, event: HostPhoneAlertEvent) {
         _ = socketID
         guard PhoneAlertDeviceSwitch.isOn() else { return }
-        guard phoneAlertCoordinator.claimAlertEvent(event.eventID) else { return }
         let (privacy, appActiveOverride, testDeliver) = lock.withLock {
             (notificationPrivacy, phoneAlertAppActiveOverrideForTesting, onPhoneAlertDeliveredForTesting)
         }
         let presence = presenceAndPush.currentPresence()
         let appActive = appActiveOverride ?? (presence.focused && presence.visible)
-        let pushRegistered = presenceAndPush.pushTarget(for: environmentID) != nil
-        guard PhoneAlertCoordinator.shouldShowAlert(event, appActive: appActive, pushRegistered: pushRegistered) else {
+        // Only a push of this very computer can bring the alert instead, and only when this phone registered for it.
+        let pushRegistered = presenceAndPush.isRegisteredForPush(environmentID: environmentID)
+        guard PhoneAlertCoordinator.shouldShowAlert(event, appActive: appActive, pushRegistered: pushRegistered),
+              // Remembered once it is shown: the copy that follows a push that failed must still come through.
+              phoneAlertCoordinator.claimAlertEvent("\(environmentID)/\(event.eventID)") else {
             return
         }
         let scopedID = HostScopedThreadID.format(environmentID: environmentID, threadID: event.threadID)
@@ -22,7 +24,8 @@ extension LiveGoatCoreClient {
         let payload = PhoneAlertCoordinator.buildPayload(
             alert: event,
             privacy: privacy,
-            threadTitle: threadTitle
+            threadTitle: threadTitle,
+            key: sealedPush.key(pairedAs: environmentID)
         )
         NotificationCenter.default.post(
             name: .goatLivePhoneAlertDidReceive,
@@ -35,11 +38,34 @@ extension LiveGoatCoreClient {
         #if canImport(UserNotifications)
         if Bundle.main.bundleURL.pathExtension == "app" {
             let content = UNMutableNotificationContent()
-            content.title = payload.title
-            content.body = payload.body
-            content.sound = .default
-            content.threadIdentifier = payload.collapseID
-            content.userInfo = payload.userInfo
+            let defaults = sealedPush.sharedDefaults
+            payload.presentation.apply(to: content, conversation: payload.conversation) { PhoneAlertBurst.isQuiet(defaults) }
+            var info = payload.userInfo
+            if content.categoryIdentifier == InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier {
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                if let requestID = payload.requestID,
+                   let receiptID = ApprovalAlertReceipt.generateReceiptID(),
+                   sealedPush.receiptLedger.record(ApprovalAlertReceipt(
+                       receiptID: receiptID,
+                       source: .localHostFrame,
+                       notificationIdentifier: payload.identifier,
+                       eventID: payload.eventID,
+                       environmentID: payload.environmentID,
+                       threadID: payload.threadID,
+                       requestID: requestID,
+                       categoryIdentifier: content.categoryIdentifier,
+                       shownTitle: content.title,
+                       shownSubtitle: content.subtitle,
+                       shownBody: content.body,
+                       issuedAtMs: nowMs,
+                       expiresAtMs: nowMs + ApprovalAlertReceipt.defaultLocalTTLMs
+                   )) {
+                    info[ApprovalAlertReceipt.userInfoReceiptIDKey] = receiptID
+                } else {
+                    content.categoryIdentifier = InteractiveNotificationActionCoordinator.needsYouKindCategoryIdentifier
+                }
+            }
+            content.userInfo = info
             let request = UNNotificationRequest(identifier: payload.identifier, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
         }

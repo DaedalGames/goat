@@ -43,6 +43,7 @@ fn retry_fixture(name: &str) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) 
                 engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -84,6 +85,7 @@ async fn start_turn_and_get_turn_id(
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(host, id, |tx| Msg::Input(input, tx))
         .await

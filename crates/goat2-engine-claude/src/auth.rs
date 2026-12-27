@@ -17,7 +17,6 @@
 //! GOAT-managed variables on logout.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -116,6 +115,7 @@ fn base_state(target: &ProviderTarget) -> ProviderAuthState {
         interaction: None,
         credential_owner: Some(CredentialOwner::Provider),
         loopback_relay: None,
+        failure: None,
     }
 }
 

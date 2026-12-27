@@ -172,30 +172,6 @@ fn ui_receipts_persist_and_reopen() {
 }
 
 #[test]
-fn old_peer_commit_refusal_is_scoped_to_empty_id_bad_frame() {
-    let refusal = PeerRpcResponse::err(
-        String::new(),
-        ErrorCode::InvalidRequest,
-        "bad_frame",
-        "Invalid peer RPC request",
-        false,
-    );
-    assert!(old_peer_rejected_commits(true, &refusal));
-    assert!(!old_peer_rejected_commits(false, &refusal));
-    let other_id = PeerRpcResponse::err(
-        "other".into(),
-        ErrorCode::InvalidRequest,
-        "bad_frame",
-        "Invalid peer RPC request",
-        false,
-    );
-    assert!(!old_peer_rejected_commits(true, &other_id));
-    let other_error =
-        PeerRpcResponse::err(String::new(), ErrorCode::Unavailable, "busy", "busy", true);
-    assert!(!old_peer_rejected_commits(true, &other_error));
-}
-
-#[test]
 fn unparsable_state_is_moved_aside_and_the_next_write_starts_clean() {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("remote-dispatch");
@@ -364,6 +340,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
                 created_at: now_rfc3339(),
                 completion_seq: None,
                 personal_origin: false,
+                inside_origin: false,
             },
         );
     }
@@ -378,6 +355,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "hello within ceiling".into(),
         None,
         Some("rem-send-ok".into()),
+        false,
         None,
         AgentFiles::default(),
     )
@@ -418,6 +396,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "must fail caller ceiling".into(),
         None,
         Some("rem-send-refuse-1".into()),
+        false,
         None,
         AgentFiles::default(),
     )
@@ -441,6 +420,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "must fail binding ceiling".into(),
         None,
         Some("rem-send-refuse-2".into()),
+        false,
         None,
         AgentFiles::default(),
     )

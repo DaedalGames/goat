@@ -113,6 +113,7 @@ async fn worker_wake_without_human_anchor_nudges_then_notices_once() {
                 request_hash: None,
                 starts_run: true,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: run.clone(),
@@ -274,6 +275,7 @@ fn nudge_is_stale_after_a_new_human_was_already_consumed() {
         request_hash: None,
         starts_run: true,
         model_override: None,
+        quoted_message: None,
     });
     let lines = vec![
         goat2_contracts::LogLine::new(1, "2026-01-01T00:00:00Z", finished),
@@ -487,6 +489,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 request_hash: None,
                 starts_run: true,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: fast_run.clone(),
@@ -542,6 +545,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 request_hash: None,
                 starts_run: true,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: work_run.clone(),
@@ -558,6 +562,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
             LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                 run_id: work_run.clone(),
                 blob: None,
+                full_item: None,
                 engine_locator: None,
                 item: goat2_contracts::TurnItem {
                     id: goat2_contracts::ItemId::new("it-ack"),
@@ -774,6 +779,7 @@ fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
         accepted: Instant::now(),
         run: None,
         receipt: None,
+        covered: false,
         lang: ReceiptLang::En,
     };
     host.bot_services()
@@ -803,6 +809,7 @@ fn queued(input: &InputId) -> LogEvent {
         request_hash: None,
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     })
 }
 

@@ -18,7 +18,7 @@ public struct AgentStatusDot: View {
 /// provider icon is never empty (`SubagentRow.tsx:213-225`).
 func agentMetadataLabel(_ metadata: String?) -> String? {
     let trimmed = metadata?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return trimmed.isEmpty ? "Not reported" : trimmed
+    return trimmed.isEmpty ? GoatL10n.sourceText("Not reported") : trimmed
 }
 
 /// RN SubagentStatusDot.tsx:6-18: adaptive-sky, -emerald and -rose (Tailwind 600 in Light, 400 in Dark), fixed
@@ -50,6 +50,7 @@ public struct SubagentRowStop {
 }
 
 public struct SubagentRowView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     private let row: AgentRowModel
@@ -62,6 +63,7 @@ public struct SubagentRowView: View {
     private let details: ThreadAgentRowDetails?
     private let providerDriver: String?
     @State private var confirming = false
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public init(
         row: AgentRowModel,
@@ -102,7 +104,7 @@ public struct SubagentRowView: View {
                 .accessibilityLabel(stop.confirmation.accessibilityLabel(stopping: stop.stopping))
                 .alert(stop.confirmation.title, isPresented: $confirming) {
                     Button(stop.confirmation.confirmLabel, role: .destructive) { stop.perform() }
-                    Button("Cancel", role: .cancel) {}
+                    Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale), role: .cancel) {}
                 } message: {
                     Text(stop.confirmation.message)
                 }
@@ -168,10 +170,10 @@ public struct SubagentRowView: View {
                         Text(label).agentText(size: 13, relativeTo: .caption).lineLimit(1)
                     }
                     if let branch = details?.branch, !branch.isEmpty {
-                        workspaceItem("Branch", value: branch, symbol: "arrow.triangle.branch")
+                        workspaceItem(GoatL10n.sourceText("Branch", locale: effectiveLocale), value: branch, symbol: "arrow.triangle.branch")
                     }
                     if let folder = details?.folder, !folder.isEmpty {
-                        workspaceItem("Folder", value: folder, symbol: "folder")
+                        workspaceItem(GoatL10n.sourceText("Folder", locale: effectiveLocale), value: folder, symbol: "folder")
                     }
                 }
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -242,8 +244,7 @@ public struct ThreadAgentsSheetView: View {
     }
 
     public var body: some View {
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        let title = isKo ? "에이전트" : "Agents"
+        let title = GoatL10n.sourceText("Agents", locale: effectiveLocale)
         let visibleEntries = Array(rows.enumerated().map { (index: $0.offset, row: $0.element) })
             .filter { $0.row.model.childKind != .subthread }
         VStack(alignment: .leading, spacing: 0) {
@@ -266,14 +267,14 @@ public struct ThreadAgentsSheetView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isKo ? "닫기" : "Close agents")
+                    .accessibilityLabel(GoatL10n.sourceText("Close agents", locale: effectiveLocale))
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 4)
             if visibleEntries.isEmpty {
-                Text(isKo ? "이 턴에 실행된 에이전트가 없습니다." : "No agents in this turn.")
+                Text(GoatL10n.sourceText("No agents in this turn.", locale: effectiveLocale))
                     .agentText(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -333,29 +334,6 @@ private func zip2<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
     return (a, b)
 }
 
-/// RN `thread-list-v2-group-rows.tsx:16-20` `DOT_CLASS`:
-/// `attention` = adaptive-blue-600-400, `finished` = adaptive-emerald-600-400, `working` = foreground-muted (nil).
-func launchStateDotHex(_ state: LaunchChildState, dark: Bool) -> GoatHexColor? {
-    switch state {
-    case .attention: GoatHexColor(hex: dark ? 0x60A5FA : 0x2563EB)
-    case .finished: GoatHexColor(hex: dark ? 0x34D399 : 0x059669)
-    case .working: nil
-    }
-}
-
-struct LaunchStateDot: View {
-    var state: LaunchChildState
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Circle()
-            .fill(launchStateDotHex(state, dark: colorScheme == .dark)?.color ?? palette.foregroundMuted.color)
-            .frame(width: 6, height: 6)
-            .accessibilityHidden(true)
-    }
-}
-
 /// One line of a launch fold: RN's 30pt line (`thread-list-v2-group-rows.tsx:63-67`) at the top of a 44pt target.
 private struct LaunchFoldLine: ViewModifier {
     let depth: Int
@@ -374,100 +352,4 @@ private struct LaunchFoldLine: ViewModifier {
 
 extension View {
     func launchFoldLine(depth: Int, inset: CGFloat = 0) -> some View { modifier(LaunchFoldLine(depth: depth, inset: inset)) }
-}
-
-/// RN `ThreadListV2LaunchGroupRow`: the threads a row launched, folded to one thin line under it. A chevron, their
-/// count and a dot for each at the trailing edge, with no fill, border or divider.
-public struct ThreadLaunchGroupRowView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    private let label: String
-    private let states: [LaunchChildState]
-    private let depth: Int
-    private let expanded: Bool
-    private let disabled: Bool
-    private let onToggle: () -> Void
-
-    public init(
-        label: String,
-        states: [LaunchChildState],
-        depth: Int,
-        expanded: Bool,
-        disabled: Bool = false,
-        onToggle: @escaping () -> Void
-    ) {
-        self.label = label
-        self.states = states
-        self.depth = depth
-        self.expanded = expanded
-        self.disabled = disabled
-        self.onToggle = onToggle
-    }
-
-    public var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        Button(action: onToggle) {
-            HStack(spacing: 6) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .frame(width: 10)
-                Text(label)
-                    .agentText(size: 12, relativeTo: .caption, digits: true)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    ForEach(Array(states.enumerated()), id: \.offset) { _, state in
-                        LaunchStateDot(state: state)
-                    }
-                }
-            }
-            .launchFoldLine(depth: depth)
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-        .accessibilityLabel(isKo ? "시작한 스레드: \(label)" : "Launched threads: \(label)")
-        .accessibilityValue(isKo ? (expanded ? "펼쳐짐" : "접힘") : (expanded ? "Expanded" : "Collapsed"))
-        .accessibilityHint(foldAccessibilityHint(isKo: isKo))
-    }
-
-    private func foldAccessibilityHint(isKo: Bool) -> String {
-        isKo
-            ? (expanded ? "이 스레드에서 시작한 스레드를 접습니다." : "이 스레드에서 시작한 스레드를 펼칩니다.")
-            : (expanded ? "Collapses the threads this thread launched." : "Expands the threads this thread launched.")
-    }
-}
-
-/// RN `ThreadListV2LaunchMoreRow`: "+N more" under an open fold, one page a tap, in line with the fold's label.
-public struct ThreadLaunchMoreRowView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    private let hidden: Int
-    private let depth: Int
-    private let onShowMore: () -> Void
-
-    /// RN `(depth + 1) * 16 + 18`, less the 20pt of a row.
-    static let inset: CGFloat = 14
-
-    public init(hidden: Int, depth: Int, onShowMore: @escaping () -> Void) {
-        self.hidden = hidden
-        self.depth = depth
-        self.onShowMore = onShowMore
-    }
-
-    public var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let label = launchMoreLabel(hidden: hidden, locale: effectiveLocale)
-        Button(action: onShowMore) {
-            Text(label.text)
-                .agentText(size: 12, relativeTo: .caption, digits: true)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .launchFoldLine(depth: depth, inset: Self.inset)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label.accessibility)
-    }
 }

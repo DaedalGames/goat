@@ -11,8 +11,10 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
-import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { deleteArtifact, getArtifact, markArtifactOpened, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, useArtifactsFeed, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { servesArtifactLibrary } from "../host/artifacts.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactCopyIcon, ArtifactDownloadIcon, ArtifactKindIcon, ArtifactMoreIcon, ArtifactPinIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
@@ -21,8 +23,21 @@ import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
 import { openArtifactSourceThread, openInArtifacts, requestArtifactRevision } from "./navigation.ts";
 import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPaletteAction } from "./artifactPalette.ts";
 import { ArtifactCanvas } from "./ArtifactCanvas.tsx";
-import { artifactCodeLanguage, artifactLineCount, comparesVisually } from "./artifactPresentation.ts";
+import { artifactCodeLanguage, artifactLineCount, comparesVisually, fenced, previewMarkdown, svgDataUrl } from "./artifactPresentation.ts";
+import type { SavedCopyFallbackProps } from "./offline/SavedCopyFallback.tsx";
+import { keepOpenedArtifact } from "./offline/deferredCopies.ts";
+import { deferredSurface } from "../deferredSurface.ts";
+import { isHostedWeb } from "../hosted/hostedHttp.ts";
+import { connectedHostName } from "./artifactMachines.ts";
 import "./artifacts.css";
+
+// Not part of the panel's own chunk: sharing, and the copy shown while a machine is offline. Without its chunk the share
+// button is not there, and an artifact out of reach says only that.
+const ArtifactShareControl = deferredSurface(() => import("./share/ArtifactShareControl.tsx").then((m) => m.ArtifactShareControl), { failed: () => null });
+const noSavedCopy = ({ children }: SavedCopyFallbackProps) => children;
+const SavedCopyFallback = deferredSurface(() => import("./offline/SavedCopyFallback.tsx").then((m) => m.SavedCopyFallback), { pending: noSavedCopy, failed: noSavedCopy });
+
+interface ArtifactDraft { readonly text: string; /** The version it began from. */ readonly base: number }
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
 /** Preview width of an HTML artifact: the pane's own width, or a phone's (390 px) centered in it. */
@@ -43,29 +58,6 @@ function newRequestKey(): string {
   return "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
 }
 
-/** A Markdown fence long enough that no run of backticks inside the text can close it. */
-export function fenced(text: string, language: string): string {
-  let longest = 2;
-  for (const run of text.match(/\x60+/g) ?? []) longest = Math.max(longest, run.length);
-  const fence = "\x60".repeat(longest + 1);
-  return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
-}
-
-/** What the Preview tab draws for a kind that is not a frame (P1-C: the shell draws every kind but html). */
-export function previewMarkdown(kind: string, text: string): string | null {
-  switch (kind) {
-    case "markdown": return text;
-    case "mermaid": return fenced(text, "mermaid");
-    case "chart_json": return fenced(text, "chart-json");
-    case "code": return fenced(text, "");
-    default: return null;
-  }
-}
-
-export function svgDataUrl(text: string): string {
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
-}
-
 export interface ArtifactViewerProps {
   readonly client: HostClient;
   readonly artifact: ArtifactRef;
@@ -74,8 +66,7 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
-  /** Header actions. The person's Publish / Unpublish control plugs in here once public publishing ships
-   * (docs/design/artifacts-publish.md section 5); nothing publishes yet. */
+  /** Header actions of the place that shows the viewer, after its own. */
   readonly actions?: ReactNode;
   /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
   readonly renderMarkdown: (text: string) => ReactNode;
@@ -128,12 +119,22 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const webT = useWebT();
   const helpId = useId();
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  /** The artifact this viewer has reported as opened: once each time it shows one. */
+  const openedRef = useRef<string | null>(null);
+  const feed = useArtifactsFeed(client);
+  const hasLibrary = servesArtifactLibrary(feed, artifact.machine);
   const viewerRoot = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
   const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
   // Retry after the owning machine was out of reach: every read runs again.
   const [attempt, setAttempt] = useState(0);
-  const [tab, setTab] = useState<ArtifactViewerTab>("preview");
+  // An edit waits for its artifact while the viewer shows another one or is closed; it opens on it again. Until something
+  // is typed the opened text is only this viewer's.
+  const [keptDraft, keepDraftText] = useKeptText<ArtifactDraft>(keptPlace("artifact", artifact.machine?.nodeId, artifact.artifactId));
+  const [openedDraft, setOpenedDraft] = useState<ArtifactDraft | null>(null);
+  const draft = keptDraft ?? openedDraft;
+  const setDraft = (next: ArtifactDraft | null) => { keepDraftText(undefined); setOpenedDraft(next); };
+  const [tab, setTab] = useState<ArtifactViewerTab>(keptDraft ? "code" : "preview");
   const [viewport, setViewport] = useState<ArtifactViewport>("desktop");
   const [compareMode, setCompareMode] = useState<ArtifactCompareMode>("lines");
   const [base, setBase] = useState<number | null>(null);
@@ -145,7 +146,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [deletedLocally, setDeletedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
   const [starOverride, setStarOverride] = useState<boolean | null>(null);
-  const [draft, setDraft] = useState<{ readonly text: string; readonly base: number } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [latestText, setLatestText] = useState<string | null>(null);
   const [latestBase, setLatestBase] = useState<number | null>(null);
@@ -173,17 +173,18 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const liveVersion = record?.latestVersion ?? null;
   // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
   const artifactRef = useLatestRef(artifact);
+  const keptDraftRef = useLatestRef(keptDraft);
 
   // oxlint-disable-next-line goat/react-effect-budget -- A feed update supersedes the optimistic star shown after a command.
   useEffect(() => { setStarOverride(null); }, [record?.starred, artifact.artifactId, machineKey]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Never carry a draft or delete confirmation into another artifact.
   useEffect(() => {
-    setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
+    setOpenedDraft(null); if (keptDraftRef.current) setTab("code"); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
     setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); setMoreOpen(false);
     if (moreMenuRef.current) moreMenuRef.current.open = false;
     updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
-  }, [artifact.artifactId, machineKey]);
+  }, [artifact.artifactId, machineKey, keptDraftRef]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Dismiss the More <details> menu on outside pointerdown and IME-safe Escape with summary focus restoration.
   useEffect(() => {
@@ -226,11 +227,18 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     let cancelled = false;
     void getArtifact(client, artifactRef.current).then((answer) => {
       if (cancelled) return;
-      if (answer.ok) { setDetail(answer.value); setLoadError(null); }
-      else setLoadError({ message: answer.message, reason: answer.reason });
+      if (answer.ok) {
+        setDetail(answer.value); setLoadError(null);
+        keepOpenedArtifact(client, artifactRef.current, answer.value.artifact);
+        const shownNow = artifact.artifactId + "@" + machineKey;
+        if (openedRef.current !== shownNow && hasLibrary) {
+          openedRef.current = shownNow;
+          void markArtifactOpened(client, artifactRef.current);
+        }
+      } else setLoadError({ message: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
-  }, [client, artifact.artifactId, machineKey, liveVersion, attempt, artifactRef]);
+  }, [client, artifact.artifactId, machineKey, liveVersion, attempt, artifactRef, hasLibrary]);
 
   const current = record ?? detail?.artifact ?? null;
   const latest = Math.max(current?.latestVersion ?? 0, detail?.artifact.latestVersion ?? 0);
@@ -262,14 +270,20 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const text = useVersionText(client, artifact, shown, wantText, attempt);
   const baseText = useVersionText(client, artifact, diffBase, tab === "diff", attempt);
   const remote = artifact.machine !== null;
-  const offline = remote && (
+  // On the hosted web the connected machine is another device, too.
+  const offline = (remote || isHostedWeb()) && (
     props.machineOffline === true ||
     isMachineOfflineReason(loadError?.reason) ||
     (text !== null && "error" in text && isMachineOfflineReason(text.reason))
   );
-  const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? "";
+  const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? connectedHostName();
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
-  const offlineState = <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />;
+  const offlineState = (
+    <SavedCopyFallback key={artifact.artifactId + "@" + machineKey} machine={artifact.machine} artifactId={artifact.artifactId} renderMarkdown={props.renderMarkdown}
+      actions={<button className="artifact-action artifact-ghost" type="button" data-artifact-offline-retry="" onClick={retry}>{webT("artifacts.offline.retry")}</button>}>
+      <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />
+    </SavedCopyFallback>
+  );
 
   if (props.deleted || deletedLocally) {
     return <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}><div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.deleted")}</div></div>;
@@ -341,7 +355,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setBusy(false);
     if (answer.ok) {
       setDetail((d) => d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions] } : d);
-      setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setSelected(null); updateKey.current = null;
+      keepDraftText(unlessChanged(keptDraft)); setOpenedDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setSelected(null); updateKey.current = null;
     } else if (answer.reason === "version_conflict") { setConflict(true); setLatestText(null); updateKey.current = null; }
     else setNotice(answer.message);
   };
@@ -363,7 +377,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const keepDraft = () => {
     if (latestBase === null) return;
-    setDraft((d) => d ? { ...d, base: latestBase } : d);
+    keepDraftText((d) => d && { ...d, base: latestBase });
+    setOpenedDraft((d) => d && { ...d, base: latestBase });
     setConflict(false); setLatestText(null); setLatestBase(null); updateKey.current = null;
   };
   const sourceAction = async (action: "copy" | "download") => {
@@ -448,7 +463,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   else if (tab === "preview" && framed) {
     body = (
       <div className="artifact-viewport" data-artifact-viewport="" data-viewport={viewport}>
-        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />
+        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} ai={feed.ai && current.capabilities.ai} machineOffline={offlineState} />
       </div>
     );
   } else if (tab === "code" && draft) {
@@ -468,7 +483,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         </div>
         <pre>{latestText}</pre>
       </div> : null}
-      <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} spellCheck={false} value={draft.text} onChange={(e) => { setDraft({ ...draft, text: e.target.value }); updateKey.current = null; }} />
+      <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} spellCheck={false} value={draft.text} onChange={(e) => { keepDraftText({ ...draft, text: e.target.value }); updateKey.current = null; }} />
     </div>;
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
@@ -546,9 +561,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           </span>
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <span className="artifact-header-spacer" />
-          <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
+          <div className="artifact-segmented goat2-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
             {tabs.map((t) => (
-              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment" onClick={() => setTab(t)}>
+              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment goat2-segment" onClick={() => setTab(t)}>
                 {webT(t === "preview" ? "artifacts.viewer.preview" : t === "code" ? "artifacts.viewer.code" : "artifacts.viewer.diff")}
               </button>
             ))}
@@ -572,6 +587,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
           {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-download="" aria-label={webT("artifacts.actions.download")} data-tooltip={webT("artifacts.actions.download")} onClick={() => void sourceAction("download")}><ArtifactDownloadIcon /></button>
+          {feed.shares && !remote && shown !== null ? <ArtifactShareControl key={artifact.artifactId} client={client} artifact={artifact} title={current.title} version={shown} /> : null}
           <details ref={moreMenuRef} className="artifact-actions-menu" onToggle={(event) => setMoreOpen(event.currentTarget.open)} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) { event.currentTarget.open = false; setMoreOpen(false); } }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
           <div className="artifact-actions-menu-items">
           {/* A narrow viewer (a thread's side panel) folds the header's icon actions in here; a wide one hides these. */}
@@ -594,9 +610,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         </div>
         {/* The view's own controls, one slim row: the HTML width, the source's language and Edit, or what Compare reads. */}
         {tab === "preview" && framed && shown !== null ? <div className="artifact-viewer-toolbar" data-artifact-toolbar="preview">
-          <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.viewportAria")}>
+          <div className="artifact-segmented goat2-segmented" role="radiogroup" aria-label={webT("artifacts.viewer.viewportAria")}>
             {(["desktop", "mobile"] as const).map((option) => (
-              <button key={option} type="button" role="radio" aria-checked={viewport === option} className="artifact-segment" data-artifact-viewport-option={option} onClick={() => setViewport(option)}>
+              <button key={option} type="button" role="radio" aria-checked={viewport === option} className="artifact-segment goat2-segment" data-artifact-viewport-option={option} onClick={() => setViewport(option)}>
                 {webT(option === "desktop" ? "artifacts.viewer.viewportDesktop" : "artifacts.viewer.viewportMobile")}
               </button>
             ))}
@@ -615,9 +631,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
                 {older.map((v) => <option key={v} value={v}>{webT("artifacts.viewer.compareWith", { version: v })}</option>)}
               </select>
             </label>
-            {comparesVisually(kind) ? <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.compareModeAria")}>
+            {comparesVisually(kind) ? <div className="artifact-segmented goat2-segmented" role="radiogroup" aria-label={webT("artifacts.viewer.compareModeAria")}>
               {(["lines", "visual"] as const).map((mode) => (
-                <button key={mode} type="button" role="radio" aria-checked={compareMode === mode} className="artifact-segment" data-artifact-compare-mode={mode} onClick={() => setCompareMode(mode)}>
+                <button key={mode} type="button" role="radio" aria-checked={compareMode === mode} className="artifact-segment goat2-segment" data-artifact-compare-mode={mode} onClick={() => setCompareMode(mode)}>
                   {webT(mode === "lines" ? "artifacts.viewer.compareLines" : "artifacts.viewer.compareVisual")}
                 </button>
               ))}

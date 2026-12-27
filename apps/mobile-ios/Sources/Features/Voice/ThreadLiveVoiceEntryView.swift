@@ -67,10 +67,11 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
         isMachineOffline: Bool = false,
         isStagingAttachments: Bool = false,
         awaitingQuestionAnswer: Bool,
-        isSessionActive: Bool
+        isSessionActive: Bool,
+        isOffered: Bool = true
     ) -> ThreadLiveVoiceEntryPolicy {
         let hasContent = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasStagedAttachments
-        guard !hasContent, !isEditingQueuedMessage else {
+        guard isOffered, !hasContent, !isEditingQueuedMessage else {
             return .standardSend
         }
         guard let target = resolveTarget(
@@ -97,9 +98,9 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
 /// Fail-closed Live Voice provider used when a thread client does not conform to
 /// `GoatCoreLiveVoiceProviding` (e.g., Preview mode); never silently falls back to dictation.
 struct ThreadUnattachedLiveVoiceProvider: GoatCoreLiveVoiceProviding {
-    private static let error = LiveVoiceV2Error.transportUnavailable(
-        "Connect a paired computer to start a Live Voice conversation."
-    )
+    private static var error: LiveVoiceV2Error {
+        .transportUnavailable(GoatL10n.sourceText("Connect a paired computer to start a Live Voice conversation."))
+    }
 
     func fetchLiveVoiceV2Capabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities { throw Self.error }
     func createLiveVoiceV2Session(environmentID: String, request: LiveVoiceV2StartRequest) async throws -> LiveVoiceV2Started { throw Self.error }
@@ -155,8 +156,8 @@ public struct ThreadLiveVoiceEntryButton: View {
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(!enabled)
-        .accessibilityLabel(isSessionActive ? "Open live voice" : "Start live voice")
-        .accessibilityHint("Starts a live voice conversation for this thread")
+        .accessibilityLabel(isSessionActive ? GoatL10n.sourceText("Open live voice") : GoatL10n.sourceText("Start live voice"))
+        .accessibilityHint(GoatL10n.sourceText("Starts a live voice conversation for this thread"))
     }
 }
 
@@ -181,7 +182,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     let store: ThreadLiveVoiceSessionStore
     let presenterID: UUID
-    /// Ends the call when the app goes to the background. The root overlay does that from the app's own window.
+    /// Follows the app into the background and back. The root overlay does that from the app's own window.
     let ownsLifecycle: Bool
     /// Set only by a composer that owns its call: switching to another thread then ends it.
     var boundThreadID: String?
@@ -190,8 +191,9 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         presenting(content)
             .onChange(of: scenePhase) { _, next in
-                guard next == .background, ownsLifecycle else { return }
-                Task { await store.handleBackgroundTransition() }
+                guard ownsLifecycle else { return }
+                if next == .background { Task { await store.handleBackgroundTransition() } }
+                if next == .active { Task { await store.handleForegroundTransition() } }
             }
             .onChange(of: store.controller?.phase) { previous, next in
                 // A new call begins idle too, in the place of one that had dropped.
@@ -211,17 +213,24 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
             }
         )
         #if os(iOS)
-        return content.fullScreenCover(isPresented: presented) { overlayContent }
+        return content.fullScreenCover(isPresented: presented) { modalContent }
         #else
-        return content.sheet(isPresented: presented) { overlayContent }
+        return content.sheet(isPresented: presented) { modalContent }
         #endif
+    }
+
+    /// VoiceOver stays in the notice and the call. On iOS the app is in another window, see VoiceOverlayWindowHost.
+    private var modalContent: some View {
+        overlayContent
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
     }
 
     @ViewBuilder
     private var overlayContent: some View {
         if let target = store.activeTarget, store.awaitsStart {
             LiveVoiceNoticeView(
-                target: target, computerName: store.computerName,
+                target: target, computerName: store.computerName, provider: store.noticeProvider, chat: store.noticeChat,
                 onStart: { store.startAfterNotice() },
                 onCancel: { Task { await store.endAndDismiss() } }
             )
@@ -249,7 +258,8 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 onEnd: { Task { await store.endCall() } },
                 onOpenThread: onOpenThread.map { navigate in
                     { threadID in store.openThread(threadID, navigate: navigate) }
-                }
+                },
+                onAskAgain: store.needsNotice ? { store.showNotice() } : nil
             )
             .environment(\.goatPalette, palette)
         }

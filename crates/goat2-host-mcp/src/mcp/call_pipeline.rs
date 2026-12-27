@@ -2,7 +2,10 @@
 //! for one MCP call; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
+use goat2_host_ports::mcp::secret_fetch::{
+    SECRET_FETCH_RECEIPT_EXTRA_MS, secret_fetch_receipt, secret_fetch_sent_nothing,
+};
+use goat2_host_ports::source_point::selected_run;
 
 fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
     serde_json::from_value(args)
@@ -54,6 +57,17 @@ fn create_settlement(result: &SurfaceResult) -> Settle {
     }
 }
 
+/// An approval covers one send, so the id stays used unless nothing reached the site.
+fn secret_fetch_settlement(result: &SurfaceResult) -> Settle {
+    match result {
+        SurfaceResult::NeedsHuman { .. } => Settle::Release,
+        SurfaceResult::Error { error } if secret_fetch_sent_nothing(&error.reason) => {
+            Settle::Release
+        }
+        _ => settlement(result),
+    }
+}
+
 impl Service {
     pub(super) async fn call_inner(
         &self,
@@ -78,6 +92,10 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if path == "screen.run" {
+            // The thread's code cells run in the same process and can return its globals.
+            self.private_threads.add(&grant.thread_id);
+        }
         let resolved_caller = if let Some(remote) = crate::auth::active_remote_mcp() {
             let caller = match self.host.caller(&grant).await {
                 Ok(c) => c,
@@ -147,10 +165,9 @@ impl Service {
         if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
             return error;
         }
-        if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
-            return error;
-        }
-        if let Some(error) = validate::validate_args(path, args.clone(), e) {
+        let refused = decode::validate_decoding(path, args.clone(), e)
+            .or_else(|| validate::validate_args(path, args.clone(), e));
+        if let Some(error) = check_input_loop(breaker, &grant.thread_id, path, &args, refused) {
             return error;
         }
         if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {
@@ -163,6 +180,10 @@ impl Service {
                 Err(err) => return err.into(),
             },
         };
+        if let Err(refused) = fence_rules::check(self.host.as_ref(), &caller, path, e, &args).await
+        {
+            return refused;
+        }
         // Two Plan detectors: the card-level one (`is_plan_mode`) also drives child Plan
         // inheritance, so the child-delegation paths (which refuse escalation with
         // `interaction_mode_escalation_denied`) pass only for it. Ask/report paths pass for
@@ -311,6 +332,7 @@ impl Service {
                 | "provider.set_enabled"
                 | "provider.update"
                 | "provider.set_default"
+                | "provider.use"
                 | "provider.check"
                 | "machine.connect"
                 | "machine.trust"
@@ -346,24 +368,30 @@ impl Service {
             path,
             "schedule.create" | "schedule.update" | "schedule.delete" | "schedule.run"
         ) {
-            let (target_task_id, mutates_execution) = match path {
+            let from_outside = |t: &schedule::ScheduleTriggerInput| t.kind.is_event_driven();
+            let (target_task_id, mutates_execution, event_driven) = match path {
                 "schedule.update" => {
                     let decoded: schedule::ScheduleUpdateArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
                     let mutates = decoded.mutates_execution();
-                    (Some(decoded.scheduled_task_id), mutates)
+                    let event_driven = decoded.schedule.as_ref().is_some_and(from_outside);
+                    (Some(decoded.scheduled_task_id), mutates, event_driven)
                 }
                 "schedule.delete" => {
                     let decoded: schedule::ScheduleDeleteArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.scheduled_task_id), true)
+                    (Some(decoded.scheduled_task_id), true, false)
                 }
                 "schedule.run" => {
                     let decoded: schedule::ScheduleRunArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.task_id), true)
+                    (Some(decoded.task_id), true, false)
                 }
-                _ => (None, true),
+                _ => {
+                    let decoded: schedule::ScheduleCreateArgs =
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
+                    (None, true, from_outside(&decoded.schedule))
+                }
             };
             // With host the task may live on another machine, which checks it there; a host naming
             // this machine reaches the local handler, which runs this gate again with the task id.
@@ -374,6 +402,7 @@ impl Service {
                 path,
                 target_task_id.as_deref(),
                 mutates_execution,
+                event_driven,
             );
             // A person asked to approve the write sees the machine it names.
             let gated = goat2_host_ports::remote_symmetry::with_schedule_machine(machine, gate);
@@ -574,8 +603,10 @@ impl Service {
                             result = outcome_unknown(path);
                         }
                         settle
+                    } else if path == "secret.fetch" {
+                        secret_fetch_settlement(&result)
                     } else {
-                        if (path == "thread.delete"
+                        if (matches!(path, "thread.delete" | "thread.delete_finished")
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))
                             || (path == "worktree.remove"
                                 && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found")))
@@ -633,10 +664,16 @@ impl Service {
                     // row stays running, which a later start reads as outcome_unknown.
                     let kept = match &keys {
                         Keys::Durable(store) => {
-                            let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                            let (r, completed_at) = if path == "secret.fetch" {
+                                let kept_until = now_ms() + SECRET_FETCH_RECEIPT_EXTRA_MS;
+                                (secret_fetch_receipt(&result), kept_until)
+                            } else {
+                                (result.clone(), now_ms())
+                            };
+                            let (store, k) = (store.clone(), key.clone());
                             let written = tokio::task::spawn_blocking(move || match settle {
                                 Settle::Release => store.release(&k),
-                                Settle::Complete => store.complete(&k, &r, now_ms()),
+                                Settle::Complete => store.complete(&k, &r, completed_at),
                                 Settle::Unknown => store.unknown(&k),
                             })
                             .await;

@@ -1104,6 +1104,7 @@ impl SignInFlows {
             interaction: Some(None),
             credential_owner,
             loopback_relay: None,
+            failure: None,
         };
         let key = instance_id.as_str().to_owned();
         self.end(&key);
@@ -1956,6 +1957,7 @@ mod pty {
                     libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &termios);
                 }
             }
+            goat2_engine_api::vault_fence::refuse_unasked()?;
             let child_env = launch.child_environment();
             let path_val = child_env
                 .iter()

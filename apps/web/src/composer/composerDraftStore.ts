@@ -1,13 +1,17 @@
 import { getActiveHostClient } from "../host/HostProvider.tsx";
+import { hostDraftScope } from "../host/hostIdentity.ts";
+import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
 // composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
 // wait only for the idle period, lifecycle transitions write synchronously, and drafts over 16 KiB live in IndexedDB.
-import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
+import { sanitizeQuotedMessage, wordsBeside } from "../quote/quotedMessage.ts";
 import { create } from "zustand";
 import {
   areContextRecordsEqual,
+  mergeContextRecords,
   pruneStaleTabContextRecords,
   sanitizeContextRecords,
 } from "./composerContextRecords.ts";
@@ -26,13 +30,33 @@ export const MAX_PERSISTED_DRAFTS = 50;
 export const MAX_PERSISTED_TOTAL_CHARS = 1_500_000;
 export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 300;
 
+/** The bot a bot-chat draft is addressed to, when that is not the chat's own bot ("Sending to ..."). */
+export interface ComposerBotTarget {
+  readonly botId: string;
+  readonly name: string;
+}
+
 export interface ComposerDraftEntry {
   readonly text: string;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly draftChips?: ComposerDraftChips;
+  /** Kept with the text, so text typed for one bot can never come back as a message to another. */
+  readonly botTarget?: ComposerBotTarget;
+  /** The message the draft replies to. */
+  readonly quotedMessage?: QuotedMessage;
   readonly updatedAt: number;
 }
+
+export function sanitizeBotTarget(raw: unknown): ComposerBotTarget | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const { botId, name } = raw as Record<string, unknown>;
+  if (typeof botId !== "string" || botId.trim() === "") return undefined;
+  return { botId, name: typeof name === "string" && name.trim() !== "" ? name : botId };
+}
+
+const isEmptyDraft = (entry: Pick<ComposerDraftEntry, "text" | "largePastes" | "botTarget" | "quotedMessage">) =>
+  entry.text.length === 0 && entry.largePastes.length === 0 && entry.botTarget === undefined && entry.quotedMessage === undefined;
 
 const EMPTY_CONTEXT_RECORDS: ReadonlyArray<ComposerContextRecord> = Object.freeze([]);
 
@@ -72,7 +96,9 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   const largePastes = rawPastes
     .map(sanitizeLargePasteChip)
     .filter((chip): chip is LargePasteChip => chip !== null);
-  if (text.length === 0 && largePastes.length === 0) return null;
+  const botTarget = sanitizeBotTarget(candidate.botTarget);
+  const quotedMessage = sanitizeQuotedMessage(candidate.quotedMessage);
+  if (text.length === 0 && largePastes.length === 0 && !botTarget && !quotedMessage) return null;
   const contextRecords = pruneStaleTabContextRecords(
     text,
     sanitizeContextRecords(candidate.contextRecords),
@@ -112,6 +138,8 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
         }
       : {}),
     ...(contextRecords.length > 0 ? { contextRecords } : {}),
+    ...(botTarget ? { botTarget } : {}),
+    ...(quotedMessage ? { quotedMessage } : {}),
     updatedAt,
   };
 }
@@ -166,7 +194,7 @@ function pruneDrafts(
   byKey: Readonly<Record<string, ComposerDraftEntry>>,
 ): Record<string, ComposerDraftEntry> {
   const entries = Object.entries(byKey)
-    .filter(([, entry]) => entry.text.length > 0 || entry.largePastes.length > 0)
+    .filter(([, entry]) => !isEmptyDraft(entry))
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt);
 
   const kept: Record<string, ComposerDraftEntry> = {};
@@ -245,6 +273,10 @@ function updateKey(
     readonly largePastes: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
     readonly draftChips?: ComposerDraftChips;
+    /** Absent keeps the current target; null clears it. */
+    readonly botTarget?: ComposerBotTarget | null;
+    /** Absent keeps the current quote; null clears it. */
+    readonly quotedMessage?: QuotedMessage | null;
   },
   options?: { readonly immediatePersist?: boolean },
 ): void {
@@ -254,7 +286,11 @@ function updateKey(
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
-    clears = nextContent.text.length === 0 && nextContent.largePastes.length === 0;
+    const botTarget = nextContent.botTarget === undefined ? current.botTarget : nextContent.botTarget ?? undefined;
+    const quotedMessage = nextContent.quotedMessage === undefined ? current.quotedMessage : nextContent.quotedMessage ?? undefined;
+    const kept = { ...(botTarget ? { botTarget } : {}), ...(quotedMessage ? { quotedMessage } : {}) };
+    const empty = isEmptyDraft({ text: nextContent.text, largePastes: nextContent.largePastes, ...kept });
+    clears = empty;
     const nextContextRecords = pruneStaleTabContextRecords(
       nextContent.text,
       nextContent.contextRecords ?? [],
@@ -266,11 +302,12 @@ function updateKey(
       nextContent.largePastes.length === current.largePastes.length &&
       nextContent.largePastes.every((p, i) => p === current.largePastes[i]);
     const sameContextRecords = areContextRecordsEqual(nextContextRecords, current.contextRecords);
-    if (sameText && samePastes && sameContextRecords && sameChips) return state;
+    const sameTarget = botTarget?.botId === current.botTarget?.botId && botTarget?.name === current.botTarget?.name;
+    if (sameText && samePastes && sameContextRecords && sameChips && sameTarget && quotedMessage === current.quotedMessage) return state;
 
     changed = true;
     const nextByKey: Record<string, ComposerDraftEntry> = { ...state.byKey };
-    if (nextContent.text.length === 0 && nextContent.largePastes.length === 0) {
+    if (empty) {
       delete nextByKey[key];
     } else {
       nextByKey[key] = {
@@ -278,6 +315,7 @@ function updateKey(
         largePastes: nextContent.largePastes,
         draftChips,
         ...(nextContextRecords.length > 0 ? { contextRecords: nextContextRecords } : {}),
+        ...kept,
         updatedAt: Date.now(),
       };
     }
@@ -295,12 +333,27 @@ function updateKey(
 
 export function composerDraftKeyForThread(threadId: string | null): string {
   const key = threadId ?? NEW_THREAD_DRAFT_KEY;
-  const scope = getActiveHostClient()?.storageScope;
+  const scope = hostDraftScope(getActiveHostClient());
   return scope ? `${scope}:${key}` : key;
 }
 
 export function getComposerDraft(key: string): ComposerDraftEntry {
   return useComposerDraftStoreInternal.getState().byKey[key] ?? EMPTY_COMPOSER_DRAFT;
+}
+
+/** A long draft is still being read back from IndexedDB: `getComposerDraft` does not know it yet. */
+export function composerDraftLoading(key: string): boolean {
+  return persistence.loading(key);
+}
+
+/** A long draft is stored but could not be read back here. The next write of this key replaces it. */
+export function composerDraftUnread(key: string): boolean {
+  return persistence.unread(key);
+}
+
+/** Runs `run` once this draft is read back or cannot be, at once when nothing is loading. Returns a cancel. */
+export function whenComposerDraftLoaded(key: string, run: () => void): () => void {
+  return persistence.whenLoaded(key, run);
 }
 
 export function setComposerDraftText(
@@ -324,11 +377,13 @@ export function setComposerDraft(
     readonly text: string;
     readonly largePastes?: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly botTarget?: ComposerBotTarget | null;
   },
 ): void {
   updateKey(
     key,
     (current) => ({
+      ...(next.botTarget !== undefined ? { botTarget: next.botTarget } : {}),
       text: next.text,
       largePastes: next.largePastes ?? current.largePastes,
       ...(next.contextRecords !== undefined
@@ -366,6 +421,33 @@ export function setComposerDraftContextRecords(
       contextRecords,
     }),
     { immediatePersist: false },
+  );
+}
+
+export function setComposerDraftBotTarget(key: string, botTarget: ComposerBotTarget | null): void {
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes,
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+      botTarget,
+    }),
+    { immediatePersist: true },
+  );
+}
+
+/** Sets or clears the message the draft replies to. */
+export function setComposerDraftQuote(key: string, quotedMessage: QuotedMessage | null): void {
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes,
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+      quotedMessage,
+    }),
+    { immediatePersist: true },
   );
 }
 
@@ -425,10 +507,38 @@ export function expandComposerLargePaste(key: string, chipId: string): string | 
 }
 
 export function clearComposerDraft(key: string): void {
-  updateKey(key, () => ({ text: "", largePastes: [], contextRecords: [] }), {
+  updateKey(key, () => ({ text: "", largePastes: [], contextRecords: [], botTarget: null, quotedMessage: null }), {
     immediatePersist: true,
   });
 }
+
+/**
+ * What was typed under a client nobody was confirmed for goes to the window's next client. A draft that is already there
+ * stays: its text comes first and the newly typed text after it, with the pastes, chips and records of both. A draft
+ * has one recipient: the newer draft's. An earlier draft that is still being read back is waited for.
+ */
+registerTypedCarrier((from) => (to) => {
+  const [before, after] = [hostDraftScope(from), hostDraftScope(to)];
+  if (before === null || after === null) return;
+  for (const [key, typed] of Object.entries(useComposerDraftStoreInternal.getState().byKey)) {
+    if (!key.startsWith(`${before}:`)) continue;
+    const target = after + key.slice(before.length);
+    whenComposerDraftLoaded(target, () => {
+      updateKey(target, (earlier) => ({
+        text: joinTyped(earlier.text, wordsBeside(earlier.quotedMessage, typed.quotedMessage, typed.text)),
+        quotedMessage: earlier.quotedMessage ?? typed.quotedMessage ?? null,
+        largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
+        contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
+        draftChips: {
+          pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
+          skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
+        },
+        botTarget: typed.botTarget ?? null,
+      }), { immediatePersist: true });
+      clearComposerDraft(key);
+    });
+  }
+});
 
 export function useComposerDraft(key: string | null) {
   const entry = useComposerDraftStoreInternal((state) =>
@@ -441,6 +551,7 @@ export function useComposerDraft(key: string | null) {
     readonly text: string;
     readonly largePastes?: ReadonlyArray<LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+    readonly botTarget?: ComposerBotTarget | null;
   }) => {
     if (key !== null) setComposerDraft(key, next);
   };
@@ -464,6 +575,8 @@ export function useComposerDraft(key: string | null) {
     largePastes: entry.largePastes,
     contextRecords: entry.contextRecords ?? EMPTY_CONTEXT_RECORDS,
     draftChips: entry.draftChips,
+    botTarget: entry.botTarget ?? null,
+    quotedMessage: entry.quotedMessage ?? null,
     setText,
     setDraft,
     addLargePaste,

@@ -1,3 +1,4 @@
+import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 // The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
 import { useEffect, useState } from "react";
@@ -6,12 +7,15 @@ import type { ThreadCard } from "../../host/wire.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
+import { quoteFor } from "../../quote/quotedMessage.ts";
+import { toastManager } from "../../components/ui/toast.tsx";
 import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
-import { useWebLocale, webT } from "../../i18n/index.ts";
+import { useWebLocale, webT, useWebT } from "../../i18n/index.ts";
 import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import type { HostSnapshot } from "../../host/client.ts";
 import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
+import "../../i18n/groups/threadView.ts";
 
 /** Publishes a main thread's composer for its side chat and Browser Ask, and gives a side chat its Send to main thread button. */
 export function useMainComposerBridge({ card, pending = false, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted }: {
@@ -32,17 +36,18 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   readonly setError: (message: string | null) => void;
   readonly mounted: { readonly current: boolean };
 }) {
+  const t = useWebT();
   // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
   // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
   // open approval cannot be declined while the host is not connected.
-  const followUpBlocked = dock.active === "question" ? "Answer the main thread's question first."
-    : modelPending ? "The main thread's model change is still being applied."
-    : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
+  const followUpBlocked = dock.active === "question" ? t("threadView.mainAnswerFirst")
+    : modelPending ? t("threadView.mainModelPending")
+    : dock.active === "approval" && snap.connection !== "open" ? t("threadView.mainApprovalOffline")
     : null;
   const followUpRef = useLatestRef(followUp);
   const cardRef = useLatestRef(card);
   // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
-  const typeRef = useLatestRef({ draft, onInput: dock.onInput });
+  const typeRef = useLatestRef({ draft, onInput: dock.onInput, setQuote: composer.setQuotedMessage, asking: dock.active === "question", editing: editing !== null });
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
   const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
@@ -56,10 +61,16 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
           ? followUpRef.current(
               cardRef.current,
               text,
-              options?.contextRecords?.length ? { contextRecords: options.contextRecords } : undefined,
+              { ...(options?.contextRecords?.length ? { contextRecords: options.contextRecords } : {}), ...(options?.quotedMessage ? { quotedMessage: options.quotedMessage } : {}) },
             )
           : Promise.resolve(false),
-      getDraft: () => typeRef.current.draft,
+      quote: (quote) => {
+        if (typeRef.current.asking) return false;
+        if (typeRef.current.editing) { toastManager.add({ type: "warning", title: webT("threadView.quoteFinishEdit") }); return true; }
+        typeRef.current.setQuote(quote);
+        requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+        return true;
+      },
       focusAtEnd: () => inputRef.current?.focusAtEnd(),
       // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
       insert: (text) => {
@@ -82,7 +93,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
   // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
   const mainComposer = useMainComposer(sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : null);
-  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
+  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? t("threadView.mainNotOpen") : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);
   const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
   const sendToMain = async () => {
@@ -106,9 +117,10 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
     }
     setSendingToMain(true);
     await (async () => {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, { ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}), ...(snapshot.quotedMessage ? { quotedMessage: quoteFor(sideChatOf.id, snapshot.quotedMessage, card?.id) } : {}) })) {
         setError(null);
-        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+        void noteSentSecrets(threadKey(sideChatOf.id, sideChatOf.machine), text).catch(() => undefined);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
       }
     })().finally(() => { if (mounted.current) setSendingToMain(false); });
   };

@@ -50,9 +50,10 @@ extension PreviewGoatCoreClient {
                     maxUploadBytes: 50 * 1024 * 1024
                 ),
                 providerSlashCommands: PreviewGoatCoreFixtures.sampleProviderSlashCommands,
-                sideChatAllowed: !sideChatDisallowedThreadIDs.contains(threadID)
+                sideChatAllowed: demoMode == nil && !sideChatDisallowedThreadIDs.contains(threadID)
                     && !sideChatChildByParentID.values.contains { $0.id == threadID },
-                feed: PreviewGoatCoreFixtures.sampleThreadFeed(threadID: threadID, messages: messagesByThreadID[threadID] ?? [])
+                feed: demoMode.map { $0.feed(threadID, messagesByThreadID[threadID] ?? []) }
+                    ?? PreviewGoatCoreFixtures.sampleThreadFeed(threadID: threadID, messages: messagesByThreadID[threadID] ?? [])
             )
         }
     }
@@ -75,20 +76,19 @@ extension PreviewGoatCoreClient {
             if let configuration {
                 composerConfigByThreadID[threadID] = configuration
             }
-            let attachmentSuffix = attachments.isEmpty
-                ? ""
-                : "\n\nAttachments: " + attachments.map(\.fileName).joined(separator: ", ")
             let message = ThreadMessageItem(
                 id: "msg-\(UUID().uuidString.prefix(8))",
                 role: .user,
                 authorLabel: "You",
-                body: trimmed + attachmentSuffix,
+                body: trimmed,
                 timestampLabel: "",
                 isStreaming: false,
                 createdAt: Date(),
-                updatedAt: Date()
+                updatedAt: Date(),
+                attachments: attachments.map(ThreadMessageAttachment.init(onPhone:))
             )
             messagesByThreadID[threadID, default: []].append(message)
+            if let demoMode { messagesByThreadID[threadID, default: []].append(demoMode.reply(after: message)) }
             return message
         }
     }
@@ -114,6 +114,25 @@ extension PreviewGoatCoreClient {
         text: String,
         attachments: [ComposerAttachmentItem],
         configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode,
+        clientRequestID: String
+    ) async throws -> ComposerDispatchResult {
+        let result = try await dispatchMessage(
+            threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode
+        )
+        // The thread's own copy names the send, as the host's log does.
+        lock.withLock {
+            guard let index = messagesByThreadID[threadID]?.lastIndex(where: { $0.id == result.message.id }) else { return }
+            messagesByThreadID[threadID]?[index].clientRequestID = clientRequestID
+        }
+        return result
+    }
+
+    public func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
         dispatchMode: ComposerDispatchMode
     ) async throws -> ComposerDispatchResult {
         lock.withLock { recordedDispatchModes.append(dispatchMode) }
@@ -127,7 +146,8 @@ extension PreviewGoatCoreClient {
             switch dispatchMode {
             case .queue where streamingActiveByThreadID[threadID] == true:
                 queueCountByThreadID[threadID, default: 0] += 1
-            case .auto where streamingActiveByThreadID[threadID] != true:
+            // Demo Mode has already answered, so no run stays open.
+            case .auto where streamingActiveByThreadID[threadID] != true && demoMode == nil:
                 streamingActiveByThreadID[threadID] = true
                 resumableThreadIDs.remove(threadID)
             default:
@@ -393,6 +413,7 @@ extension PreviewGoatCoreClient {
     }
 
     func markInlineApprovalResolved(decisionID: String, label: String) {
+        updateDemoThreadStatus()
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let approval = msg.inlineApproval, approval.decisionID == decisionID else { return msg }
@@ -412,6 +433,7 @@ extension PreviewGoatCoreClient {
     }
 
     func markInlineAskAnswered(decisionID: String, answer: String) {
+        updateDemoThreadStatus()
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let ask = msg.askRequest, ask.decisionID == decisionID else { return msg }

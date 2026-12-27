@@ -56,6 +56,10 @@ pub struct FfiRemoteCommandGateFlags {
     /// on another machine. Defaults to false, so a caller that does not pass it stays refused.
     #[uniffi(default = false)]
     pub remote_conversation_branching: bool,
+    /// host_status.multiAccountSettings: the host answers patch_provider_accounts. None before a status.
+    /// Defaults to None, so a caller that does not pass it stays refused.
+    #[uniffi(default = None)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
@@ -76,6 +80,7 @@ impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }
@@ -95,9 +100,12 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_secrets: v.remote_secrets,
             remote_memory: v.remote_memory,
             remote_fleet_routing: v.remote_fleet_routing,
+            // A phone reaches every machine itself, so it never sends cloud_agent for another one.
+            cloud_agents: false,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }
@@ -354,6 +362,24 @@ impl HostRpcClientHandle {
         .unwrap_or(Err(FfiRpcError::Poisoned))
     }
 
+    /// Zero-allocation authoritative attachment fencing check against `RpcMultiplexer`.
+    /// Fails closed (`false`) on empty/whitespace identifiers, detached/mismatched sockets, or a
+    /// poisoned RPC mutex.
+    pub(crate) fn is_attachment_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        if environment_id.trim().is_empty() || socket_id.trim().is_empty() {
+            return false;
+        }
+        self.with_mux(|mux| {
+            Ok(mux.is_attachment_active(environment_id, socket_id, attachment_epoch))
+        })
+        .unwrap_or(false)
+    }
+
     /// [Self::on_socket_closed] with the node's authenticated refusal reason. Not exported: only the
     /// native client's Pen pipeline knows the reason.
     pub(crate) fn on_socket_closed_with_refusal(
@@ -449,17 +475,6 @@ impl HostRpcClientHandle {
         self.with_mux(|mux| Ok(mux.cancel_request(&request_id).map(Into::into)))
     }
 
-    /// Fail all in-flight requests whose deadline is `<= now_ms`.
-    pub fn expire_deadlines(&self, now_ms: u64) -> Result<Vec<FfiRpcFailedRequest>, FfiRpcError> {
-        self.with_mux(|mux| {
-            Ok(mux
-                .expire_deadlines(now_ms)
-                .into_iter()
-                .map(Into::into)
-                .collect())
-        })
-    }
-
     /// Register a stream subscription on the active attachment and encode its subscribe frame.
     pub fn subscribe(
         &self,
@@ -519,21 +534,6 @@ impl HostRpcClientHandle {
         })
     }
 
-    /// Validate, epoch-fence, and route one raw inbound host WebSocket JSON frame.
-    pub fn handle_ingress_frame(
-        &self,
-        environment_id: String,
-        socket_id: String,
-        attachment_epoch: u64,
-        raw_json: String,
-    ) -> Result<FfiRpcInboundEvent, FfiRpcError> {
-        self.with_mux(|mux| {
-            mux.handle_ingress_frame(&environment_id, &socket_id, attachment_epoch, &raw_json)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     /// Handle socket close or teardown. Never latches revocation: a close without the node's
     /// refusal reason cannot tell a removed device from a GOAT that restarts.
     pub fn on_socket_closed(
@@ -553,5 +553,42 @@ impl HostRpcClientHandle {
     /// Snapshot attached sockets, pending counts, and revoked environments.
     pub fn snapshot(&self) -> Result<FfiRpcSessionSnapshot, FfiRpcError> {
         self.with_mux(|mux| Ok(mux.snapshot().into()))
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl HostRpcClientHandle {
+    /// Fail all in-flight requests whose deadline is `<= now_ms`.
+    pub fn expire_deadlines(&self, now_ms: u64) -> Result<Vec<FfiRpcFailedRequest>, FfiRpcError> {
+        self.with_mux(|mux| {
+            Ok(mux
+                .expire_deadlines(now_ms)
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+    }
+
+    /// Validate, epoch-fence, and route one raw inbound host WebSocket JSON frame.
+    pub fn handle_ingress_frame(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        raw_json: String,
+    ) -> Result<FfiRpcInboundEvent, FfiRpcError> {
+        self.with_mux(|mux| {
+            mux.handle_ingress_frame(&environment_id, &socket_id, attachment_epoch, &raw_json)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = self.inner.lock().expect("lock before test poison");
+            panic!("intentional test poison");
+        }));
     }
 }

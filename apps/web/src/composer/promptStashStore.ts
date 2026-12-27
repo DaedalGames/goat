@@ -1,13 +1,19 @@
 // Persistent bounded Prompt Stash store (localStorage-backed, synchronous durable writes).
 // Adapted from GOAT v1 apps/web/src/promptStashStore.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+import type { QuotedMessage } from "@goat2/contracts-rs";
 import { create } from "zustand";
+import { sanitizeQuotedMessage } from "../quote/quotedMessage.ts";
 import { resolveShortcutCommand } from "../keybindings";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import {
+  formatLargePasteLabel,
   hydrateLargePasteChip,
   type LargePasteChip,
 } from "./largePaste.ts";
 import { getLocalStorageSafe } from "~/lib/browserStorage.ts";
+import { sanitizeBotTarget, type ComposerBotTarget } from "./composerDraftStore.ts";
+import "../i18n/groups/composerView.ts";
+import { webT, type useWebT } from "../i18n/index.ts";
 
 export const PROMPT_STASH_STORAGE_KEY = "goat2:prompt-stash:v1";
 export const MAX_STASH_ENTRIES = 100;
@@ -18,6 +24,10 @@ export interface PromptStashEntry {
   readonly createdAt: string;
   readonly prompt: string;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
+  /** The bot the stashed text was addressed to, put back with it in a bot chat. */
+  readonly botTarget?: ComposerBotTarget;
+  /** The message the stashed text replies to. */
+  readonly quotedMessage?: QuotedMessage;
 }
 
 interface PersistedPromptStashPayload {
@@ -61,7 +71,9 @@ function sanitizeEntry(raw: unknown): PromptStashEntry | null {
     typeof candidate.createdAt === "string" && candidate.createdAt.length > 0
       ? candidate.createdAt
       : new Date(0).toISOString();
-  return { id: candidate.id, createdAt, prompt, largePastes };
+  const botTarget = sanitizeBotTarget(candidate.botTarget);
+  const quotedMessage = sanitizeQuotedMessage(candidate.quotedMessage);
+  return { id: candidate.id, createdAt, prompt, largePastes, ...(botTarget ? { botTarget } : {}), ...(quotedMessage ? { quotedMessage } : {}) };
 }
 
 function readStoredEntries(): ReadonlyArray<PromptStashEntry> | null {
@@ -104,7 +116,7 @@ function nextStashId(): string {
   return `stash-${Date.now()}-${stashSeq}`;
 }
 
-export function stashEntrySnippet(entry: PromptStashEntry): string {
+export function stashEntrySnippet(entry: PromptStashEntry, t: ReturnType<typeof useWebT> = webT): string {
   const trimmed = entry.prompt.trim().replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
@@ -115,10 +127,10 @@ export function stashEntrySnippet(entry: PromptStashEntry): string {
   if (entry.largePastes.length > 0) {
     const onlyPaste = entry.largePastes[0];
     return entry.largePastes.length === 1 && onlyPaste !== undefined
-      ? onlyPaste.label
-      : `(${entry.largePastes.length} pasted text blocks)`;
+      ? formatLargePasteLabel(onlyPaste.byteLength, onlyPaste.lineCount, t)
+      : t("composerView.stashPastes", { count: entry.largePastes.length });
   }
-  return "(empty)";
+  return t("composerView.stashBlank");
 }
 
 /**
@@ -158,6 +170,8 @@ interface PromptStashStoreState {
   readonly stashPrompt: (input: {
     readonly prompt: string;
     readonly largePastes?: ReadonlyArray<LargePasteChip>;
+    readonly botTarget?: ComposerBotTarget | null;
+    readonly quotedMessage?: QuotedMessage | null;
     readonly id?: string;
     readonly now?: () => Date;
   }) => StashWriteResult;
@@ -174,6 +188,8 @@ interface PromptStashStoreState {
     replacement: {
       readonly prompt: string;
       readonly largePastes?: ReadonlyArray<LargePasteChip>;
+      readonly botTarget?: ComposerBotTarget | null;
+      readonly quotedMessage?: QuotedMessage | null;
       readonly now?: () => Date;
     } | null,
   ) => StashSwapResult;
@@ -204,6 +220,8 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
       createdAt: (input.now ? input.now() : new Date()).toISOString(),
       prompt,
       largePastes,
+      ...(input.botTarget ? { botTarget: input.botTarget } : {}),
+      ...(input.quotedMessage ? { quotedMessage: input.quotedMessage } : {}),
     };
     const nextEntries = [entry, ...currentEntries];
     const { written, durable } = persistEntries(nextEntries);
@@ -238,6 +256,8 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
             createdAt: (replacement.now ? replacement.now() : new Date()).toISOString(),
             prompt: replacement.prompt,
             largePastes: replacementPastes,
+            ...(replacement.botTarget ? { botTarget: replacement.botTarget } : {}),
+            ...(replacement.quotedMessage ? { quotedMessage: replacement.quotedMessage } : {}),
           },
           ...remaining,
         ]

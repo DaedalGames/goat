@@ -8,7 +8,7 @@ export {
   selectPrimaryDesktopAgentCursor,
 } from "../agentCursor.ts";
 export { approvalRequestKind, isCodexHooksApproval, CODEX_HOOKS_REQUEST_SUMMARY_PREFIX, type ApprovalRequestKind } from "../approvalKind.ts";
-export { askAnswer } from "../askAnswer.ts";
+export { ASK_ANSWER_NOTE, askAnswer } from "../askAnswer.ts";
 export {
   withEmbeddedScripts,
   type EmbeddedScript,
@@ -177,6 +177,7 @@ export {
   resolveLauncherOwnerKey,
   resolveLauncherOwnerNode,
   resolveParentScope,
+  codexThreadLinkKey,
   resolveThreadLinkKey,
   resolveThreadOpenKey,
   scopeRemoteTurnItem,

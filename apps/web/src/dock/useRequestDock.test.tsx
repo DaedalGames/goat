@@ -2,7 +2,7 @@
 import { PROTECTED_SECRET_ARM_DELAY_MS } from "@goat2/client";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost, item } from "../host/fakeHost.ts";
@@ -10,13 +10,15 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { CommandResult, TurnItem } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import {
-  useV1RequestDock,
-  type Goat2ResolveRequest,
-  type V1RequestDock,
-} from "./useRequestDock.tsx";
+import { useV1RequestDock, type Goat2ResolveRequest, type V1RequestDock } from "./useRequestDock.tsx";
 import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
+import { DOCK_PANELS } from "./deferredDockPanels.tsx";
+
+// Its chunk loads after the first frame in the app.
+beforeAll(() => SecretRequestCard.preload());
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((panel) => panel.preload())); });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -288,7 +290,7 @@ describe("useV1RequestDock", () => {
       mergeBtn?.click();
     });
     await act(async () => {
-      await dMount.state.dock?.submit();
+      dMount.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(dMount.resolved).toEqual([{ requestId: "dec-1", outcome: "decided", optionId: "merge" }]);
 
@@ -316,7 +318,7 @@ describe("useV1RequestDock", () => {
       dropBtn?.click();
     });
     await act(async () => {
-      await rMount.state.dock?.submit();
+      rMount.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(rMount.resolved).toEqual([{ requestId: "resend:1", outcome: "dropped" }]);
   });
@@ -389,7 +391,7 @@ describe("useV1RequestDock", () => {
       hold?.click();
     });
     await act(async () => {
-      await picked.state.dock?.submit();
+      picked.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(picked.resolved).toEqual([{ requestId: "dec-2", outcome: "decided", optionId: "hold" }]);
   });

@@ -82,6 +82,7 @@ pub(super) fn agent_policy(policy: &ScreenBrowserPolicy) -> AgentPolicy {
     AgentPolicy {
         agent_access: policy.agent_access,
         blocked_hosts: policy.blocked_browser_hosts.clone(),
+        capture_redaction: policy.capture_redaction,
     }
 }
 
@@ -128,6 +129,7 @@ pub(super) async fn open_tab_request(
         external_tab_id,
         request_id: request_id.to_owned(),
         deadline,
+        frame: None,
     };
     let opened = ops_nav::open_navigate(&handle, url).await;
     if opened.get("kind").and_then(Value::as_str) != Some("ok") {

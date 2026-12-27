@@ -4,7 +4,9 @@ import hostSettingsFileSchema from "@goat2/contracts-rs/schema/HostSettingsFile.
 import {
   DEFAULT_HOST_SETTINGS,
   HOST_SETTINGS_ABSENT_BY_DEFAULT,
+  effectiveAutomaticAccountSwitching,
   effectiveComputerUseEnabled,
+  effectiveRunningSessionSwitchPolicy,
   isBuiltInSkillDisabled,
   nextDisabledBuiltInSkills,
 } from "./settings.ts";
@@ -52,6 +54,23 @@ describe("effectiveComputerUseEnabled", () => {
     expect(effectiveComputerUseEnabled({})).toBe(true);
     expect(effectiveComputerUseEnabled({ computerUseEnabled: true })).toBe(true);
     expect(effectiveComputerUseEnabled({ computerUseEnabled: false })).toBe(false);
+  });
+});
+
+describe("effectiveAutomaticAccountSwitching", () => {
+  it("is on while the host leaves it out and off only when a person turned it off", () => {
+    expect(effectiveAutomaticAccountSwitching(DEFAULT_HOST_SETTINGS)).toBe(true);
+    expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: true })).toBe(true);
+    expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: false })).toBe(false);
+  });
+});
+
+describe("effectiveRunningSessionSwitchPolicy", () => {
+  it("moves threads while nobody chose, and keeps every choice", () => {
+    expect(effectiveRunningSessionSwitchPolicy(DEFAULT_HOST_SETTINGS)).toBe("restart");
+    for (const chosen of ["ask", "restart", "keep"] as const) {
+      expect(effectiveRunningSessionSwitchPolicy({ runningSessionSwitchPolicy: chosen })).toBe(chosen);
+    }
   });
 });
 

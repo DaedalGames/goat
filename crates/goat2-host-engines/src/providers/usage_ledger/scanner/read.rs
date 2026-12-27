@@ -125,6 +125,7 @@ pub(super) fn scan_file(
         cursor.head_hash = None;
         cursor.parser = FileParserState::default();
         cursor.events.clear();
+        cursor.refused.clear();
         stats.files_reset_rotated += 1;
     }
 
@@ -291,6 +292,11 @@ pub(super) fn scan_file(
                 };
 
                 for event in parsed_events {
+                    if let Some(cutoff) = cursor.pruned_before_secs
+                        && event.timestamp.is_some_and(|ts| ts.timestamp() < cutoff)
+                    {
+                        continue;
+                    }
                     let added = match dedup_index.as_mut() {
                         Some(index) => cursor.upsert_event_indexed(event, index),
                         None => cursor.upsert_event(event),
@@ -434,6 +440,7 @@ where
         Err(_) => {
             stats.malformed_lines_skipped += 1;
             cursor.events.clear();
+            cursor.refused.clear();
         }
     }
 
@@ -641,6 +648,11 @@ fn replace_cursor_events_deduped(cursor: &mut FileCursor, incoming: Vec<UsageEve
     let mut fresh = FileCursor::default();
     let mut dedup_index = fresh.build_dedup_index();
     for ev in incoming {
+        if let Some(cutoff) = cursor.pruned_before_secs
+            && ev.timestamp.is_some_and(|ts| ts.timestamp() < cutoff)
+        {
+            continue;
+        }
         fresh.upsert_event_indexed(ev, &mut dedup_index);
     }
 
@@ -657,6 +669,7 @@ fn replace_cursor_events_deduped(cursor: &mut FileCursor, incoming: Vec<UsageEve
     }
 
     cursor.events = fresh.events;
+    cursor.refused = fresh.refused;
     new_keyed.saturating_add(new_unkeyed.saturating_sub(prev_unkeyed))
 }
 

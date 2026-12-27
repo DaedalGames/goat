@@ -1,6 +1,7 @@
 //! Grouped `Promise.all` desktop app calls, preflighted atomically before any member runs.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 impl CellState<'_> {
     /// One member of a desktop batch: buffer until the group is complete, then preflight and run it.
@@ -11,7 +12,7 @@ impl CellState<'_> {
         method: screen::app_port::AppMethod,
         engine: &Arc<dyn screen::app_port::AppEngine>,
         call_started: std::time::Instant,
-        batch_meta: (usize, usize),
+        batch_meta: BatchMeta,
     ) -> Result<Flow, ChildError> {
         let CellEnv {
             thread,
@@ -37,7 +38,7 @@ impl CellState<'_> {
             ..
         } = self;
         let input = &mut **input;
-        let (index, size) = batch_meta;
+        let BatchMeta { index, size, .. } = batch_meta;
         if index == 0 && !pending_batch.is_empty() {
             pending_batch.clear();
             *pending_batch_size = 0;
@@ -53,6 +54,8 @@ impl CellState<'_> {
         if pending_batch.len() < *pending_batch_size {
             return Ok(Flow::Continue);
         }
+        // Only the last member carries it, and that is the frame just received.
+        let wants_settle = batch_meta.settle;
         let batch_calls = std::mem::take(pending_batch);
         *pending_batch_size = 0;
         use screen::app_port::{AppCallCtx, AppReadiness};
@@ -67,7 +70,7 @@ impl CellState<'_> {
         };
         if let AppReadiness::NotReady { code, next_step } = ready {
             for item in batch_calls {
-                actions.lock().unwrap().note_app(item.method);
+                actions.locked().note_app(item.method);
                 let resp = json!({"error":{"code":code,"message":next_step,"nextStep":next_step,"effectStarted":false}});
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
@@ -82,7 +85,7 @@ impl CellState<'_> {
         }
         if let Some(halted_id) = cell_halted_by {
             for item in batch_calls {
-                actions.lock().unwrap().note_app(item.method);
+                actions.locked().note_app(item.method);
                 let resp = not_run_response(*halted_id);
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
@@ -91,6 +94,22 @@ impl CellState<'_> {
                     .unwrap()
                     .extend(resp.as_object().unwrap().clone());
                 send_frame(input, &reply).await?;
+                record_screen_call(actions, &item.frame, &resp, item.started);
+            }
+            return Ok(Flow::Continue);
+        }
+        let takes_desktop = batch_calls
+            .iter()
+            .any(|item| screen::lanes::takes_desktop(item.method));
+        if takes_desktop && !env.enter_lane(screen::lanes::Surface::Desktop).await {
+            let resp = screen::lanes::busy_response(screen::lanes::Surface::Desktop);
+            for item in batch_calls {
+                actions.locked().note_app(item.method);
+                send_frame(
+                    input,
+                    &json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"], "error":resp["error"]}),
+                )
+                .await?;
                 record_screen_call(actions, &item.frame, &resp, item.started);
             }
             return Ok(Flow::Continue);
@@ -106,7 +125,7 @@ impl CellState<'_> {
         let mut resolved = Vec::with_capacity(batch_calls.len());
         let mut stale_error_at: Option<(usize, u64)> = None;
         for (idx, item) in batch_calls.iter().enumerate() {
-            actions.lock().unwrap().note_app(item.method);
+            actions.locked().note_app(item.method);
             let mut args = item.frame["args"]
                 .as_array()
                 .and_then(|a| a.first())
@@ -114,10 +133,7 @@ impl CellState<'_> {
                 .unwrap_or_else(|| json!({}));
             let target = item.frame.get("targetRef");
             let argument_target = args.get("targetRef");
-            let binding = bindings
-                .lock()
-                .unwrap()
-                .resolve(turn_id, target, argument_target);
+            let binding = bindings.locked().resolve(turn_id, target, argument_target);
             let call_id = item.frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
             if binding.is_none() {
                 if stale_error_at.is_none() {
@@ -193,34 +209,26 @@ impl CellState<'_> {
             return Ok(Flow::Continue);
         }
         let mut batch_halted_by: Option<u64> = *cell_halted_by;
-        // C3 fast-path: a preflighted same-target `Promise.all`
-        // group of >= 2 `press_key` calls dispatches as a single
-        // `run_steps` driver RPC when the engine supports it.
-        let press_key_batch_target = if batch_halted_by.is_none()
+        // Fast path: the engine runs a preflighted group on one window as a batch when it can.
+        let one_window = batch_halted_by.is_none()
             && resolved.len() >= 2
+            && resolved[0]
+                .ctx
+                .binding
+                .is_some_and(|b| b.pid > 0 && b.window_id > 0)
             && resolved
                 .iter()
-                .all(|item| item.method == screen::app_port::AppMethod::PressKey)
-        {
-            let first = resolved[0].ctx.binding;
-            first.filter(|b| {
-                b.pid > 0
-                    && b.window_id > 0
-                    && resolved.iter().all(|item| item.ctx.binding == first)
-            })
-        } else {
-            None
-        };
-        let batched_outcomes = if press_key_batch_target.is_some() {
+                .all(|item| item.ctx.binding == resolved[0].ctx.binding);
+        let batched_outcomes = if one_window {
             for item in &resolved {
-                landed.lock().unwrap().insert(item.ctx.call_id);
+                landed.locked().insert(item.ctx.call_id);
             }
-            let batch_inputs: Vec<(AppCallCtx, Value)> = resolved
+            let batch_inputs: Vec<(AppCallCtx, screen::app_port::AppMethod, Value)> = resolved
                 .iter()
-                .map(|item| (item.ctx.clone(), item.args.clone()))
+                .map(|item| (item.ctx.clone(), item.method, item.args.clone()))
                 .collect();
             let batch_started = std::time::Instant::now();
-            match engine.call_press_key_batch(&batch_inputs).await {
+            match engine.call_action_batch(&batch_inputs).await {
                 Some(outcomes) if outcomes.len() == resolved.len() => {
                     Some((outcomes, batch_started))
                 }
@@ -228,7 +236,7 @@ impl CellState<'_> {
                     // Engine fell back to sequential dispatch:
                     // unmark speculative landed flags before running
                     // steps individually.
-                    let mut landed_guard = landed.lock().unwrap();
+                    let mut landed_guard = landed.locked();
                     for item in &resolved {
                         landed_guard.remove(&item.ctx.call_id);
                     }
@@ -238,7 +246,13 @@ impl CellState<'_> {
         } else {
             None
         };
-        if let Some((outcomes, batch_started)) = batched_outcomes {
+        if let Some((mut outcomes, batch_started)) = batched_outcomes {
+            if wants_settle
+                && outcomes.iter().all(group_goes_on)
+                && let (Some(item), Some(Ok(reply))) = (resolved.last(), outcomes.last_mut())
+            {
+                add_settle(engine, &item.ctx, reply).await;
+            }
             for (item, result) in resolved.into_iter().zip(outcomes) {
                 let step_started = batch_started;
                 let call_id = item.ctx.call_id;
@@ -247,16 +261,15 @@ impl CellState<'_> {
                     Err(error) => error.effect(),
                 };
                 if effect.may_have_landed() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 } else {
-                    landed.lock().unwrap().remove(&call_id);
+                    landed.locked().remove(&call_id);
                 }
                 let response = match result {
                     Ok(mut reply) => {
                         windows_opened.collect(&reply.value);
                         bindings
-                            .lock()
-                            .unwrap()
+                            .locked()
                             .learn(item.accepted.as_ref(), &reply.value);
                         let formatted = format_app_reply_response(item.method, &mut reply);
                         if formatted.halts_batch {
@@ -276,7 +289,7 @@ impl CellState<'_> {
                     }
                     Err(error) => {
                         if error.code() == PERMISSION_PENDING {
-                            actions.lock().unwrap().permission_pending = true;
+                            actions.locked().permission_pending = true;
                         }
                         if batch_halted_by.is_none() {
                             batch_halted_by = Some(call_id);
@@ -298,6 +311,7 @@ impl CellState<'_> {
             }
             return Ok(Flow::Continue);
         }
+        let last_call = resolved.last().map(|item| item.ctx.call_id);
         for item in resolved {
             if let Some(halted_id) = batch_halted_by {
                 let resp = not_run_response(halted_id);
@@ -314,24 +328,30 @@ impl CellState<'_> {
             let step_started = std::time::Instant::now();
             let call_id = item.ctx.call_id;
             if item.method.is_effecting() {
-                landed.lock().unwrap().insert(call_id);
+                landed.locked().insert(call_id);
             }
-            let result = engine.call(item.ctx, item.method, item.args).await;
+            let settle_ctx = (wants_settle && last_call == Some(call_id)).then(|| item.ctx.clone());
+            let mut result = engine.call(item.ctx, item.method, item.args).await;
+            if let Some(ctx) = settle_ctx
+                && group_goes_on(&result)
+                && let Ok(reply) = result.as_mut()
+            {
+                add_settle(engine, &ctx, reply).await;
+            }
             let effect = match &result {
                 Ok(reply) => reply.effect,
                 Err(error) => error.effect(),
             };
             if effect.may_have_landed() {
-                landed.lock().unwrap().insert(call_id);
+                landed.locked().insert(call_id);
             } else {
-                landed.lock().unwrap().remove(&call_id);
+                landed.locked().remove(&call_id);
             }
             let response = match result {
                 Ok(mut reply) => {
                     windows_opened.collect(&reply.value);
                     bindings
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .learn(item.accepted.as_ref(), &reply.value);
                     let formatted = format_app_reply_response(item.method, &mut reply);
                     if formatted.halts_batch {
@@ -351,7 +371,7 @@ impl CellState<'_> {
                 }
                 Err(error) => {
                     if error.code() == PERMISSION_PENDING {
-                        actions.lock().unwrap().permission_pending = true;
+                        actions.locked().permission_pending = true;
                     }
                     batch_halted_by = Some(call_id);
                     if error.effect().may_have_landed() {
@@ -369,5 +389,31 @@ impl CellState<'_> {
             record_screen_call(actions, &item.frame, &response, step_started);
         }
         Ok(Flow::Continue)
+    }
+}
+
+/// Whether the rest of a group may still run after this outcome.
+fn group_goes_on(outcome: &Result<screen::app_port::AppReply, screen::app_port::AppError>) -> bool {
+    let Ok(reply) = outcome else {
+        return false;
+    };
+    let category = reply.value.get("category").and_then(Value::as_str);
+    !matches!(category, Some("partial" | "suspected_noop" | "refused"))
+}
+
+/// Waits for the window to come to rest and puts how that went on the last step's reply.
+async fn add_settle(
+    engine: &Arc<dyn screen::app_port::AppEngine>,
+    ctx: &screen::app_port::AppCallCtx,
+    reply: &mut screen::app_port::AppReply,
+) {
+    let Some(settle) = engine.settle_action_batch(ctx).await else {
+        return;
+    };
+    if let Some(body) = reply.value.as_object_mut() {
+        if !body.get("result").is_some_and(Value::is_object) {
+            body.insert("result".into(), json!({}));
+        }
+        body.insert("settle".into(), settle);
     }
 }

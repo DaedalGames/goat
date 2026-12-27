@@ -18,7 +18,7 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         }
         "task.create" => serde_json::from_value::<api::TaskCreateArgs>(args.clone()).map(|_| ()),
         "thread.status" => {
-            serde_json::from_value::<api::ThreadStatusArgs>(args.clone()).map(|_| ())
+            serde_json::from_value::<api::ThreadStatusCallArgs>(args.clone()).map(|_| ())
         }
         "origin.report" => {
             serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
@@ -188,6 +188,7 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         "provider.set_default" => {
             serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
         }
+        "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(args.clone()).map(|_| ()),
         "provider.check" => {
             serde_json::from_value::<api::ProviderCheckArgs>(args.clone()).map(|_| ())
         }

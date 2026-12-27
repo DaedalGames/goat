@@ -9,6 +9,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     let bridge: any NativeClientBridgeProtocol
     let machineStore: NativePairedMachineStore
+    let machinePins: MachinePinStore
+    let approvalKey: any QrApprovalSigningKeyProvider
+    let socketKeys = SocketKeyBook()
+    /// Replaced by tests only, before the client connects.
+    var secretSealing: any SecretSealing = RustSecretSealing()
+    var secretSigner: any SecretApprovalSigning
     let identity: GoatAppIdentity
     let frames: LiveGoatCoreClientFrames
     let historyPages = ThreadHistoryPageStore()
@@ -63,6 +69,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     private let machineHydrationRetryLock = NSLock()
     private var machineHydrationPending = false
     var focusedThreadSurface: NativeClientSurface?
+    /// The thread as its screen asked for it. How it is reached can change while the screen is open.
+    var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
@@ -100,10 +108,14 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var inFlightReadRPCs: [ReadRPCFlightKey: SharedReadRPCFlight] = [:]
     var sharedFlightByRequestID: [String: SharedReadRPCFlight] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []
-    var inFlightMarkReadTasks: [String: Task<Void, any Error>] = [:]
+    var inFlightMarkReadTasks: [String: Task<String?, any Error>] = [:]
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
+    /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
+    var unbatchedReadMarkRoutes: Set<String> = []
+    let heldFirstCards = HeldFirstCards()
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
+    /// Shows the least until the saved choice arrives at app start (SettingsNotificationPrivacySync).
     var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
     var appearancePreference: AppearancePreference = .system
     var lastClearedLabel: String?, reviewedDiffKeys: Set<String> = []
@@ -148,11 +160,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.bridge = bridge
         self.identity = identity
         self.sealedPush = .live(identity: identity)
-        self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        let machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        self.machineStore = machineStore
+        self.machinePins = MachinePinStore(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        let approvalKey = KeychainQrApprovalSigningKeyProvider(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        self.approvalKey = approvalKey
+        self.secretSigner = OwnerCheckedApprovalSigner(key: approvalKey, owner: DeviceOwnerAuthorizer())
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
+        if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
@@ -170,6 +188,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv[rec.environmentID] = .offline
             frames.catalog.recordLocalNodeID(rec.environmentID, forTransport: rec.environmentID)
         }
+        historyPages.threadOnScreen = { [weak self] in self?.focusedThreadTarget()?.cacheScopedID }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
         if let homeID = activeMachineID { _ = socketGovernor.setHomeEnvironmentID(homeID); bridge.syncSupervisorHomeHost(homeID) }
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in self?.applyGovernorEvictions([evicted]) }
@@ -186,6 +205,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     private func wireFrameCallbacks() {
+        frames.inboxComputers = { [weak self] in self?.pairedInboxComputers() ?? [] }
         frames.onPhoneHello = { [weak self] envID, socketID in
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
@@ -199,6 +219,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onOfflineSummaryInvalidated = { [weak self] in self?.lock.withLock { self?.invalidateOfflineShellSummaryLocked() } }
         frames.shouldNotifyCardThreadChanged = { [weak self] envID, rawID in self?.isThreadObservedForCardNotifications(environmentID: envID, rawThreadID: rawID) ?? false }
         frames.onThreadChanged = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
+        frames.botSettings.runtimeStore.onReasoningStarted = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
         frames.onCardsCaughtUp = { [weak self] envID in
             guard let self else { return }
             let notify = self.lock.withLock { () -> Bool in
@@ -209,6 +230,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
+        frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }
+        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2) }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             self?.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self?.notifyTerminalsChanged()
@@ -319,7 +342,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     public func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw GoatCoreError.rpcFailure(message: "Enter a prompt before launching.") }
+        guard !trimmed.isEmpty else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter a prompt before launching.")) }
         let envID = try resolveEnvironmentID(explicit: nil)
         let raw = try await performCanonicalRPC(
             environmentID: envID, method: "start_thread",
@@ -333,7 +356,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             projectName: (obj?["projectName"] as? String) ?? "", machineName: machineDisplayName(for: envID),
             previewText: "", runState: .running, unreadCount: 0, isPinned: false, isArchived: false, isOwnedAgent: true,
             machineID: envID, status: .working, projectID: (obj?["projectId"] as? String) ?? "",
-            projectTitle: obj?["projectName"] as? String, updatedAt: Date(), botSession: true
+            projectTitle: obj?["projectName"] as? String, updatedAt: Date(), botSession: true, botID: botID
         )
     }
 
@@ -369,8 +392,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         if liveThreads.isEmpty, query.rootOnly, !hasStateFilter, needle.isEmpty, !query.includeArchived, !query.ownedAgentsOnly {
             let pageResult = (try? bridge.queryShellCardsPage(environmentID: machineFilter, rootOnly: true, limit: UInt32(clamping: pageLimit)))
                 ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
-            let projectedBase = pageResult.cards
-                .map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+            let projectedBase = savedThreads(pageResult.cards)
                 .filter { !$0.isArchived && $0.isVisibleBrowseRoot(inMachineID: machineFilter) }
             let merged = appendingUncoveredHotShell(to: projectedBase, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs) {
                 !$0.isArchived && $0.isVisibleBrowseRoot(inMachineID: machineFilter)
@@ -393,11 +415,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let pageResult = (try? bridge.queryShellCardsPage(environmentID: machineFilter, rootOnly: false, limit: UInt32(clamping: fetchLimit)))
                 ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
             bridgeHasMore = pageResult.hasMore
-            let hydrated = pageResult.cards.map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+            let hydrated = savedThreads(pageResult.cards)
             candidates = appendingUncoveredHotShell(to: hydrated, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs).combined
             if machineFilter != nil && query.rootOnly && hasStateFilter {
-                let allCards = ((try? bridge.queryShellCardsPage(environmentID: nil, rootOnly: false, limit: UInt32(clamping: fetchLimit)))?.cards ?? [])
-                    .map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+                let allCards = savedThreads((try? bridge.queryShellCardsPage(environmentID: nil, rootOnly: false, limit: UInt32(clamping: fetchLimit)))?.cards ?? [])
                 crossMachinePool = appendingUncoveredHotShell(to: allCards, machineFilter: nil, caughtUpEnvs: caughtUpEnvs).combined
             } else { crossMachinePool = candidates }
         }

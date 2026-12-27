@@ -32,6 +32,7 @@ struct ThreadSelectableProseText: UIViewRepresentable {
         // The string is built at the scaled size (GoatDynamicTypeMetrics), which also carries the in-app Text size.
         // UIKit's own scaling knows only the system size and would be applied on top of it.
         view.adjustsFontForContentSizeCategory = false
+        view.stopTextDrag()
         return view
     }
 
@@ -59,7 +60,7 @@ struct ThreadSelectableProseText: UIViewRepresentable {
         var perform: (ThreadFeedLinkMenu.Action) -> Void = { _ in }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
-            guard case .link(let url) = textItem.content else { return defaultAction }
+            guard let url = textItem.linkedURL else { return defaultAction }
             // A link whose destination cannot open has no tap action; its menu stays on long-press.
             if menuOnlyLinks.contains(url.absoluteString) { return nil }
             let open = open
@@ -69,7 +70,7 @@ struct ThreadSelectableProseText: UIViewRepresentable {
         func textView(
             _ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu
         ) -> UITextItem.MenuConfiguration? {
-            guard case .link(let url) = textItem.content, let menu = menus[url.absoluteString] else { return nil }
+            guard let url = textItem.linkedURL, let menu = menus[url.absoluteString] else { return nil }
             let perform = perform
             let actions = menu.actions.map { action in
                 UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in perform(action) }
@@ -121,6 +122,7 @@ extension ThreadInlineMarkdownRenderer {
                         style, to: result, range: NSRange(location: start, length: result.length - start), span: span,
                         body: body, bold: bold, codeBackground: UIColor(inlineCodeBackground)
                     )
+                    InlineMark(styleBits: style)?.apply(to: result, range: NSRange(location: start, length: result.length - start), palette: palette, drawsShapes: false)
                 }
             }
             switch span {
@@ -131,11 +133,13 @@ extension ThreadInlineMarkdownRenderer {
             case .strikethrough(let value):
                 append(value, [.font: body, .foregroundColor: UIColor(palette.foregroundMuted.color), .strikethroughStyle: NSUnderlineStyle.single.rawValue])
             case .inlineCode(let value):
-                append(value, [
+                var code: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: ThreadRNFeedStyle.inlineCodeFontSize, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),
-                ])
+                ]
+                if canOpenFeedFile { code[.link] = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
+                append(value, code)
             case .inlineMath(let value):
                 result.append(NativeInlineMathAttachment.attributedString(
                     for: value, font: body, color: base,
@@ -163,16 +167,14 @@ extension ThreadInlineMarkdownRenderer {
                 }
             case .threadReference(let label, let href):
                 let linkURL = URL(string: href)
-                let icon = NSTextAttachment()
-                icon.image = UIImage(systemName: "text.bubble")?
+                let symbol = UIImage(systemName: GoatArtifactLink.chipSymbol(href: href))?
                     .withConfiguration(UIImage.SymbolConfiguration(pointSize: ThreadRNFeedStyle.scaled(12), weight: .medium))
                     .withTintColor(UIColor(palette.iconMuted.color), renderingMode: .alwaysOriginal)
-                var iconAttributes: [NSAttributedString.Key: Any] = [
+                let iconAttributes: [NSAttributedString.Key: Any] = [
                     .backgroundColor: UIColor(chipBackground),
                     .paragraphStyle: paragraph,
                 ]
-                if let linkURL { iconAttributes[.link] = linkURL }
-                let iconPart = NSMutableAttributedString(attachment: icon)
+                let iconPart = NSMutableAttributedString(attachment: LinkIconTextAttachment.icon(symbol, linkURL: linkURL))
                 iconPart.addAttributes(iconAttributes, range: NSRange(location: 0, length: iconPart.length))
                 result.append(iconPart)
                 var attributes: [NSAttributedString.Key: Any] = [

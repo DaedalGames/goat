@@ -13,6 +13,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.features.richcontent.markdown.parseArtifactLinkHref
+import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
@@ -167,6 +172,7 @@ internal fun parseInlineMarkdownTokens(
                         threadId != null -> tokens += InlineMarkdownToken.ThreadRef(label, dest, threadId)
                         SAFE_EXTERNAL_URL_REGEX.matches(dest) ->
                             tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
+                        parseArtifactLinkHref(dest) != null -> tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
                         fileMentionPath != null -> tokens += InlineMarkdownToken.FileMention(label, fileMentionPath)
                         // The address of a mention means nothing to a reader, so only its name shows.
                         ComposerMentionLinks.isMentionTarget(dest) ->
@@ -222,7 +228,7 @@ internal fun parseInlineMarkdownTokens(
 
         // 7. Bare URL or bare goat-thread:// / t3-thread:// reference
         val precededByWord = i > 0 && raw[i - 1].isLetterOrDigit()
-        if (allowLinks && !precededByWord && (ch == 'h' || ch == 'g' || ch == 't')) {
+        if (allowLinks && !precededByWord && (ch == 'h' || ch == 'g' || ch == 't' || ch == 'c')) {
             val match = BARE_URL_OR_THREAD_REGEX.matchAt(raw, i)
             if (match != null) {
                 val boundedRaw = if (match.range.last >= lineEnd) raw.substring(i, lineEnd) else match.value
@@ -299,8 +305,11 @@ internal fun buildInlineMarkdownPresentation(
     onOpenThreadLink: ((String) -> Unit)? = null,
     highlightComposerTokens: Boolean = false,
     allowLeadingSlashCommand: Boolean = false,
+    /** Where a web address opens. Without it the system browser does. */
+    onOpenUrl: ((String) -> Unit)? = null,
+    markLook: (InlineMark) -> GoatMarkTheme.Look? = { null },
 ): InlineMarkdownPresentation {
-    val tokens = parseInlineMarkdownTokens(raw)
+    val tokens = parseInlineMarkdownTokens(InlineMarkScanner.guardingEscapes(raw))
     val externalLinkStyles = TextLinkStyles(
         style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
     )
@@ -323,9 +332,10 @@ internal fun buildInlineMarkdownPresentation(
             chips = chips,
             highlightComposerTokens = highlightComposerTokens,
             allowLeadingSlashCommand = allowLeadingSlashCommand,
+            onOpenUrl = onOpenUrl,
         )
     }
-    return InlineMarkdownPresentation(annotated = annotated, threadChips = chips)
+    return InlineMarkdownPresentation(annotated = annotated.withInlineMarks(markLook, drawsShapes = false), threadChips = chips)
 }
 
 internal fun AnnotatedString.Builder.appendInlineTokens(
@@ -337,6 +347,7 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
     chips: MutableList<ThreadRefChipSpec>,
     highlightComposerTokens: Boolean = false,
     allowLeadingSlashCommand: Boolean = false,
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     fun appendChildren(
         children: List<InlineMarkdownToken>,
@@ -351,6 +362,7 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
         chips = chips,
         highlightComposerTokens = highlight,
         allowLeadingSlashCommand = allowSlash,
+        onOpenUrl = onOpenUrl,
     )
 
     fun appendStyled(style: SpanStyle, children: List<InlineMarkdownToken>) {
@@ -399,14 +411,18 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
                 precededByBoundary = false
             }
             is InlineMarkdownToken.Link -> {
-                withLink(LinkAnnotation.Url(url = token.url, styles = externalLinkStyles)) {
+                val listener = onOpenUrl?.let { open -> LinkInteractionListener { open(token.url) } }
+                withLink(LinkAnnotation.Url(url = token.url, styles = externalLinkStyles, linkInteractionListener = listener)) {
                     // Never override link styling with composer token colors inside link labels.
                     appendChildren(token.children, highlight = false, allowSlash = false)
                 }
                 precededByBoundary = false
             }
             is InlineMarkdownToken.FileMention -> {
-                if (highlightComposerTokens) {
+                val open = mentionOpener(token, onOpenThreadLink, onOpenUrl)
+                if (open != null) {
+                    withLink(LinkAnnotation.Clickable(token.label, if (highlightComposerTokens) mentionLinkStyles(colors) else externalLinkStyles) { open() }) { append(token.label) }
+                } else if (highlightComposerTokens) {
                     pushStyle(ComposerInlineTokenPalette.spanStyleFor(ComposerInlineTokenType.MENTION, colors))
                     append(token.label)
                     pop()
@@ -441,3 +457,15 @@ internal fun buildInlineMarkdownAnnotatedString(
     highlightComposerTokens = highlightComposerTokens,
     allowLeadingSlashCommand = allowLeadingSlashCommand,
 ).annotated
+
+private fun mentionLinkStyles(colors: GoatColorTokens) = TextLinkStyles(style = ComposerInlineTokenPalette.spanStyleFor(ComposerInlineTokenType.MENTION, colors))
+
+/** What a tap on a mention opens: the thread or the file it names. A capability or an app has nothing to open. */
+internal fun mentionOpener(token: InlineMarkdownToken.FileMention, onOpenThreadLink: ((String) -> Unit)?, onOpenUrl: ((String) -> Unit)?): (() -> Unit)? {
+    val threadId = ComposerMentionLinks.threadIdOf(token.path)
+    return when {
+        threadId != null -> onOpenThreadLink?.let { open -> { open(threadId) } }
+        ComposerMentionLinks.isMentionTarget(token.path) -> null
+        else -> onOpenUrl?.let { open -> { open(token.path) } }
+    }
+}

@@ -18,9 +18,7 @@ extension LiveGoatCoreClient: GoatLibraryClientProtocol {
 
     public func loadHostMemorySnapshot(machineID: String) async throws -> HostMemorySnapshot {
         let snapshot = try await loadHostMemorySnapshot(environmentID: machineID)
-        let status = snapshot.status.map {
-            HostMemoryStatusSnapshot(syncEnabled: $0.syncEnabled, fileCount: $0.fileCount, conflictCount: $0.conflictCount)
-        }
+        let status = snapshot.status.map(HostMemoryStatusSnapshot.init)
         let files = snapshot.files.map {
             HostMemoryFileEntry(path: $0.path, bytes: $0.bytes, hasConflict: $0.hasConflict, provenance: $0.provenance,
                                 title: $0.title, subtitle: $0.subtitle, summary: $0.summary)
@@ -41,7 +39,7 @@ extension LiveGoatCoreClient: GoatLibraryClientProtocol {
         } catch {
             // If no explicit bot ID was supplied and the fallback main ID ("goat") returned not-found
             // on a legacy host whose main bot is named "main", retry once with "main".
-            let lower = error.localizedDescription.lowercased()
+            let lower = error.englishDescription.lowercased()
             if explicit.isEmpty, primaryID == "goat",
                lower.contains("not found") || lower.contains("botnotfound") || lower.contains("unknown bot") {
                 return try await listBotNotes(environmentID: machineID, botID: "main")

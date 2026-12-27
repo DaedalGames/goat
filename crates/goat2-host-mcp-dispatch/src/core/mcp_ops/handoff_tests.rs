@@ -21,6 +21,13 @@ fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
 fn test_host_with_app(
     app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
 ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
+    test_host_in_mode(app_engine, RuntimeMode::ApprovalRequired)
+}
+
+fn test_host_in_mode(
+    app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    runtime_mode: RuntimeMode,
+) -> (tempfile::TempDir, Host, ThreadId, Caller) {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
     let mut opts = HostOptions::new(
@@ -53,7 +60,7 @@ fn test_host_with_app(
                     model: "gpt-5.3-codex".into(),
                     options: None,
                 },
-                runtime_mode: RuntimeMode::ApprovalRequired,
+                runtime_mode,
                 cwd: dir.path().display().to_string(),
             },
             bot_work_kind: None,
@@ -256,26 +263,21 @@ async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
     assert!(value.get("droppedImageRefs").is_none(), "{value}");
     assert!(value.get("screenshotHint").is_none(), "{value}");
 
-    // 3. Failed cell took 2 screenshots -> both dropped and explicitly reported.
+    // 3. A cell that fails after 2 screenshots keeps both beside its error.
     let failed =
         run("await screen.list_apps(); await screen.list_apps(); throw new Error('boom')").await;
     let SurfaceResult::Ok { value, images, .. } = &failed else {
         panic!("{failed:?}")
     };
     assert_eq!(value["status"], "failed", "{value}");
-    assert!(images.is_empty());
-    assert_eq!(value["screenshotsDropped"], serde_json::json!(2), "{value}");
+    assert!(value["error"]["code"].is_string(), "{value}");
+    assert_eq!(images.as_slice(), [image("s6"), image("s7")]);
     assert_eq!(
-        value["droppedImageRefs"],
-        serde_json::json!(["s6", "s7"]),
+        value["imageMetadata"][1]["imageRef"],
+        serde_json::json!("s7"),
         "{value}"
     );
-    assert!(
-        value["screenshotHint"]
-            .as_str()
-            .is_some_and(|h| h.contains("2 of 2") && h.contains("did not complete")),
-        "incomplete cell dropping screenshots must report exact count and reason: {value}"
-    );
+    assert!(value.get("screenshotsDropped").is_none(), "{value}");
 }
 
 fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
@@ -386,7 +388,11 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
             .unwrap();
         assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
     }
-    assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
+    assert_eq!(
+        rows[1].len(),
+        1,
+        "a failed cell keeps what its answer carried"
+    );
 }
 
 /// G36: an app call refused while computer-use permission waits for the person answers
@@ -1222,6 +1228,10 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "imageRef": "img-shot-1",
             "observationId": "obs-1",
             "regionId": "reg-1",
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 2,
+            "pointsPerPixel": {"x": 2.0, "y": 2.0},
             "_observed": ["observed:window_opened:9001"]
         }),
         AppImage {
@@ -1263,6 +1273,9 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "width": 2,
             "height": 3,
             "byteLen": png.len(),
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 0.5,
         }]),
         "{value}"
     );
@@ -2348,4 +2361,202 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
     }
 
     host.shutdown().await;
+}
+
+/// A long return and a long console: the agent gets both ends and, in full access, a file with the
+/// whole redacted text. The engine hears what a finished cell showed.
+#[tokio::test]
+async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    #[derive(Default)]
+    struct Listening(std::sync::Mutex<Vec<serde_json::Value>>);
+    #[async_trait::async_trait]
+    impl AppEngine for Listening {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn note_cell_shown(&self, _: &ThreadId, value: &serde_json::Value) {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(value.clone());
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("the cell calls no app")
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(Listening::default());
+    let run = async |(_, host, _, caller): &(tempfile::TempDir, Host, ThreadId, Caller),
+                     code: &str| {
+        let request = serde_json::from_value(serde_json::json!({ "code": code })).unwrap();
+        let SurfaceResult::Ok { value, .. } = host.mcp().screen_run(caller, request, true).await
+        else {
+            panic!("the cell did not answer")
+        };
+        value
+    };
+    let token = ["sk", "-ant-", "api03-", &"a1B2c3D4".repeat(6)].concat();
+    let long =
+        format!("return {{ log: 'first\\n' + 'row of text\\n'.repeat(2500) + '{token}\\nlast' }}");
+
+    // Not full access: both ends, the counts and no path.
+    let asking = test_host_in_mode(Some(app.clone()), RuntimeMode::ApprovalRequired);
+    let value = run(&asking, &long).await;
+    let log = value["value"]["log"].as_str().unwrap();
+    assert!(log.starts_with("first\n") && log.ends_with("\nlast"));
+    assert!(log.len() < 17 * 1024 && log.contains("lines left out"));
+    let cut = &value["shortened"][0];
+    assert_eq!(cut["at"], "value.log");
+    assert!(cut["omittedLines"].as_u64().is_some_and(|n| n > 1000));
+    assert!(cut.get("path").is_none(), "{cut}");
+    assert_eq!(value["truncated"], serde_json::json!(["text"]));
+
+    let full = test_host_in_mode(Some(app.clone()), RuntimeMode::FullAccess);
+    let value = run(&full, &long).await;
+    let path = value["shortened"][0]["path"].as_str().expect("a path");
+    let whole = std::fs::read_to_string(path).unwrap();
+    assert!(whole.starts_with("first\n") && whole.ends_with("\nlast"));
+    assert_eq!(whole.matches("row of text").count(), 2500);
+    assert!(!whole.contains(&token) && !value.to_string().contains(&token));
+
+    let value = run(
+        &full,
+        "for (let n = 0; n < 300; n++) console.log('line ' + n); return 1",
+    )
+    .await;
+    let shown = value["console"].as_array().unwrap();
+    assert_eq!(shown.first().unwrap(), "line 0");
+    assert_eq!(shown.last().unwrap(), "line 299");
+    let cut = &value["shortened"][0];
+    assert_eq!(cut["at"], "console");
+    let whole = std::fs::read_to_string(cut["path"].as_str().unwrap()).unwrap();
+    assert_eq!(whole.lines().count(), 300);
+    assert!(value.get("consoleAll").is_none());
+
+    // The engine heard the shortened values of the two finished cells, not of the cut-off one.
+    let heard = app.0.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(heard.len(), 2);
+    assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
+}
+
+/// An app engine that is busy for another thread does not hold up a finished cell, and the answer says
+/// where the cell's time went.
+#[tokio::test]
+async fn a_busy_engine_does_not_hold_up_a_finished_cell_and_the_time_adds_up() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    struct Busy;
+    #[async_trait::async_trait]
+    impl AppEngine for Busy {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn note_cell_shown(&self, _: &ThreadId, _: &serde_json::Value) {
+            std::future::pending().await
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("the cell calls no app")
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let (_dir, host, thread, caller) =
+        test_host_in_mode(Some(Arc::new(Busy)), RuntimeMode::FullAccess);
+    let request = serde_json::from_value(serde_json::json!({ "code": "return 7" })).unwrap();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        host.mcp().screen_run(&caller, request, true),
+    )
+    .await
+    .expect("the finished cell waited for the engine");
+    let SurfaceResult::Ok { value, .. } = answer else {
+        panic!("the cell did not answer")
+    };
+    assert_eq!(value["value"], 7);
+    let part = |key: &str| value["timing"][key].as_u64().expect(key);
+    assert!(part("finishMs") >= 1000, "{}", value["timing"]);
+    let sum: u64 = ["slotMs", "startMs", "laneMs", "runMs", "finishMs"]
+        .into_iter()
+        .map(part)
+        .sum();
+    let stored = host
+        .store()
+        .read_after(&thread, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                goat2_contracts::TurnItemBody::ScreenCell { duration_ms, .. } => Some(duration_ms),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the stored cell");
+    assert_eq!(sum, stored, "{}", value["timing"]);
+}
+
+/// A saved answer goes into the thread's folder, and only for an agent that may read it there.
+#[tokio::test]
+async fn a_saved_answer_is_for_a_full_access_agent_only() {
+    let (_dir, host, thread, _) = test_host_in_mode(None, RuntimeMode::ApprovalRequired);
+    let asking = McpHost::write_tool_output(host.mcp(), &thread, "mcp-1.txt", "줄");
+    assert_eq!(asking, None);
+
+    let (dir, host, thread, _) = test_host_in_mode(None, RuntimeMode::FullAccess);
+    let path = McpHost::write_tool_output(host.mcp(), &thread, "mcp-1.txt", "줄").unwrap();
+    let folder = dir.path().join("threads").join(thread.as_str());
+    assert!(path.starts_with(folder.join("scratch")));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "줄");
+}
+
+/// A code cell read memory into a global; a screen cell of the same process returns it.
+#[tokio::test]
+async fn a_screen_cell_of_a_thread_with_private_answers_gets_no_file() {
+    crate::screen::test_support::ensure_helper();
+    let (dir, host, thread, caller) = test_host_in_mode(None, RuntimeMode::FullAccess);
+    let long = async || {
+        let code = serde_json::json!({"code": "return 'row of text\\n'.repeat(2500)"});
+        let request = serde_json::from_value(code).unwrap();
+        let SurfaceResult::Ok { value, .. } = host.mcp().screen_run(&caller, request, true).await
+        else {
+            panic!("the cell did not answer")
+        };
+        value["shortened"][0].clone()
+    };
+    assert!(long().await["path"].is_string());
+    let files = || walk_files(&dir.path().join("tool-output"));
+    let before = files();
+    McpHost::mark_private_cells(host.mcp(), &thread);
+    let cut = long().await;
+    assert!(
+        cut["omittedLines"].is_u64() && cut.get("path").is_none(),
+        "{cut}"
+    );
+    assert_eq!(files(), before);
+    host.shutdown().await;
+}
+
+fn walk_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => walk_files(&entry.path()),
+            _ => 1,
+        })
+        .sum()
 }

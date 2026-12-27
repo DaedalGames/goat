@@ -54,7 +54,7 @@ extension LiveGoatCoreClient {
         }
 
         if let explicitLastVisitedAt {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > explicitLastVisitedAt.timeIntervalSinceReferenceDate
             } ?? false
@@ -112,7 +112,7 @@ extension LiveGoatCoreClient {
         }
 
         if let localStoreRead {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > localStoreRead.timeIntervalSinceReferenceDate
             } ?? false
@@ -353,6 +353,13 @@ extension MobileBotForwarding {
     ) async throws {
         try await mobileLiveClient(self).goatBotSend(
             botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await mobileLiveClient(self).goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode, quote: quote
         )
     }
     public func goatBotCanReach(botID: String, chatID: String) async -> Bool {

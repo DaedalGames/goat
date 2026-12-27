@@ -7,7 +7,7 @@ import GoatClientCore
 struct LiveStructuredRPCError: Error, LocalizedError, Sendable {
     let reason: String
     let message: String
-    var errorDescription: String? { message }
+    var errorDescription: String? { GoatCoreErrorText.shown(message) }
 }
 
 // MARK: - RS-6 / R-19A HostRpcClientHandle Coordinator
@@ -203,6 +203,13 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     paramsJSON: LiveGoatCoreClient.sanitizedSubscriptionParamsJSON(topic: topic, paramsJSON: nextBase, cursor: nextCursor),
                     cursor: nextCursor
                 )
+                if scopeID.hasPrefix(Self.threadScopePrefix) {
+                    // Opened anew. The Rust client keeps a limited number of records and does not replace the old one itself.
+                    desiredBySubID = desiredBySubID.filter { $0.value.scopeID != existing.scopeID }
+                    #if canImport(GoatClientCore)
+                    _ = try? ffiHandle.removeScope(scopeId: existing.ffiScopeID)
+                    #endif
+                }
             } else {
                 if scopeID.hasPrefix(Self.threadScopePrefix) {
                     var threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }

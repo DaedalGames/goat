@@ -3,7 +3,7 @@ import { useLatestRef } from "../../lib/useLatest";
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
@@ -103,6 +103,7 @@ export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null
 
 const SANDBOX_ATTR = "allow-scripts allow-forms";
 const NO_UNSUBSCRIBE = () => {};
+const SUBSCRIBE_NOTHING = () => NO_UNSUBSCRIBE;
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 const GET_EMPTY_LINES = () => EMPTY_LINES;
 
@@ -271,19 +272,15 @@ export function McpAppFrame(props: McpAppFrameProps) {
     }
   }
 
-  const subscribeThreadLines = useCallback(
-    (listener: () => void) =>
-      hostClient && typeof hostClient.subscribe === "function"
-        ? hostClient.subscribe(listener)
-        : NO_UNSUBSCRIBE,
-    [hostClient],
-  );
-  const getThreadLinesSnapshot = useCallback(() => {
+  // The client's own subscribe (one identity per client), so the store keeps its subscription across renders.
+  const subscribeThreadLines =
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : SUBSCRIBE_NOTHING;
+  const getThreadLinesSnapshot = () => {
     if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
       return EMPTY_LINES;
     }
     return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
-  }, [hostClient, props.threadId]);
+  };
   const threadLines = useSyncExternalStore(
     subscribeThreadLines,
     getThreadLinesSnapshot,
@@ -689,7 +686,12 @@ export function McpAppFrame(props: McpAppFrameProps) {
             fail(-32000, "Links open only from a click in the app.");
             return;
           }
-          window.open(safeUrl, "_blank", "noopener,noreferrer");
+          const openExternal = typeof window !== "undefined" ? window.goat2Desktop?.openExternal : undefined;
+          if (typeof openExternal === "function") {
+            void openExternal(safeUrl).catch(() => undefined);
+          } else {
+            window.open(safeUrl, "_blank", "noopener,noreferrer");
+          }
           respond({});
           return;
         }
@@ -846,7 +848,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
         "min-w-0 overflow-hidden border border-border/70 bg-card/50 text-foreground",
         fullscreen
           ? "fixed inset-0 z-50 flex flex-col rounded-none bg-background"
-          : "rounded-xl shadow-xs",
+          : "rounded-(--radius-card) shadow-xs",
       )}
     >
       <header
@@ -910,9 +912,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
             data-mcp-app-skeleton=""
             className="flex size-full flex-col justify-center gap-2.5 p-4"
           >
-            <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+            <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
             <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-            <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+            <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
           </div>
         ) : errorMessage !== null ? (
           <div
@@ -968,9 +970,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
                 data-mcp-app-skeleton=""
                 className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-center gap-2.5 bg-background/95 p-4"
               >
-                <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+                <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
                 <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-                <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+                <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
               </div>
             ) : null}
             <iframe

@@ -15,6 +15,7 @@ export type SettingsKey =
   | keyof typeof ServerSettingsPatch.fields
   | "memoryOwnerSourceReadPolicy"
   | "memoryExternalSources"
+  | "protectedPhoneApps"
   | "defaultTheme"
   | "defaultThemeSetAt"
   | "defaultAppearance"
@@ -59,6 +60,9 @@ export const SETTINGS_ACCESS = {
   memoryExternalSources: person(
     "It lets memory read local folders on this machine; a person chooses them in Settings > Memory.",
   ),
+  // Phone Use: the apps a person adds to or takes out of the protected ones. Kept out of every settings
+  // patch; only a person's device configure request changes it.
+  protectedPhoneApps: person("It bounds which phone apps agents may see and use; a person decides."),
   memoryEnabled: path("memory.settings_update"),
   memoryModelSelection: path("memory.settings_update"),
   goatBotModelSelection: agent,
@@ -68,15 +72,17 @@ export const SETTINGS_ACCESS = {
     "A person controls cross-surface notification delivery, quiet hours, and preview redaction.",
   ),
   // One dedicated writer besides Settings: `bot.proactive_update`, in the main bot's own chat and only
-  // in a run the person's own messages started. It cannot add, turn on or unmute a Slack or Discord
-  // channel (goat2-host-bot proactive/chat_tool.rs), so reading a new place stays with the person.
+  // in a run the person's own messages started. It also adds, removes and mutes the Slack and Discord
+  // channels the bot reads (goat2-host-bot proactive/chat_tool.rs). The host itself picks a few public ones
+  // once, when a platform is connected (proactive/discovery.rs). Neither grants posting.
   proactiveBot: person(
-    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only when the person asks in its own chat, and never opens a channel.",
+    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only in its own chat with the person, where it also picks the channels it reads. Reading never lets it post.",
   ),
   channelAutoPlacement: agent,
   responseStreamingMode: agent,
   enableProviderUpdateChecks: agent,
   keepAwakeWhileAgentsWork: person("A person controls whether this machine is allowed to sleep."),
+  artifactStorageLimitGiB: person("It is this machine's storage limit for artifacts; a person sets it."),
   keepAwakeDisplay: person("A person controls whether this machine keeps its display awake."),
   hubStandbyReplication: person("A person decides whether bot data leaves its home machine."),
   hubStandbyMachines: person("A person decides which machines may hold a copy of bot data."),
@@ -87,9 +93,20 @@ export const SETTINGS_ACCESS = {
   penHubNodes: person("It decides which machines this server reaches; a person decides."),
   enableAgentBrowserAccess: person(GRANTS_AGENTS),
   blockedBrowserHosts: person("It controls which browser hosts agents may use; a person decides."),
+  browserCaptureRedaction: person(
+    "It decides where browser capture redaction runs; a person chooses in Settings.",
+  ),
   allowedModelProviders: person(
     "It restricts which model providers agents and threads may run on; a person sets the allowlist.",
   ),
+  driverDefaultAccounts: person("A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."),
+  providerAccountOrder: person("A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."),
+  pausedAccounts: person("A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."),
+  automaticAccountSwitching: person("A person decides whether work may move between their accounts."),
+  excludeApiKeysFromAutoSwitch: person("It decides whether work may bill an API key. A person chooses it."),
+  codexAllowExtraCredits: person("It spends paid credits. A person chooses it."),
+  runningSessionSwitchPolicy: person("A person decides what happens to running sessions."),
+  claudeOAuthUsageChecks: person("It uses the person's Claude sign-in. A person allows it."),
   projectAgentBrowserAccessOverrides: person(GRANTS_AGENTS),
   defaultAutoPull: agent,
   defaultProjectScripts: person(
@@ -106,6 +123,7 @@ export const SETTINGS_ACCESS = {
   finalConfirm: person(
     "A person chooses whether agents pause for final confirmation before external actions.",
   ),
+  vaultFenceEnabled: person("A person chooses whether agents run behind the Vault fence."),
   promptSuggestions: agent,
   defaultExecutionMachine: person("It decides where the person's new work runs; a person chooses it."),
   projectSettingsOverrides: person(

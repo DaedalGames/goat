@@ -12,6 +12,7 @@ public struct PullRequestActivityComment: Identifiable, Sendable, Equatable, Has
     public let createdAtMs: UInt64
     public let canEdit: Bool
     public var reactions: [PullRequestReactionSummary]
+    public let url: String?
 
     public init(
         id: String,
@@ -22,9 +23,11 @@ public struct PullRequestActivityComment: Identifiable, Sendable, Equatable, Has
         reviewState: String? = nil,
         createdAtMs: UInt64 = 0,
         canEdit: Bool = false,
-        reactions: [PullRequestReactionSummary] = []
+        reactions: [PullRequestReactionSummary] = [],
+        url: String? = nil
     ) {
         self.id = id
+        self.url = url
         self.kind = kind
         self.author = author
         self.body = body
@@ -58,6 +61,8 @@ public struct PullRequestActivityThread: Identifiable, Sendable, Equatable, Hash
     public let createdAtMs: UInt64
     public let nextCommentsCursor: String?
     public let commentMetadataByID: [String: PullRequestThreadCommentMeta]
+    /// Links of its comments and of the reviews that posted them.
+    public let linkURLs: [String]
 
     public init(
         id: String,
@@ -65,9 +70,11 @@ public struct PullRequestActivityThread: Identifiable, Sendable, Equatable, Hash
         starter: PullRequestActor? = nil,
         createdAtMs: UInt64 = 0,
         nextCommentsCursor: String? = nil,
-        commentMetadataByID: [String: PullRequestThreadCommentMeta] = [:]
+        commentMetadataByID: [String: PullRequestThreadCommentMeta] = [:],
+        linkURLs: [String] = []
     ) {
         self.id = id
+        self.linkURLs = linkURLs
         self.thread = thread
         self.starter = starter
         self.createdAtMs = createdAtMs
@@ -190,11 +197,11 @@ public enum PullRequestGuideAttentionKind: String, Sendable, Equatable, Hashable
 
     public var label: String {
         switch self {
-        case .tradeoff: return "A tradeoff to weigh"
-        case .contract: return "A contract to check"
-        case .product: return "A product call"
-        case .risk: return "A risk to judge"
-        case .accessibility: return "An accessibility call"
+        case .tradeoff: return GoatL10n.sourceText("A tradeoff to weigh")
+        case .contract: return GoatL10n.sourceText("A contract to check")
+        case .product: return GoatL10n.sourceText("A product call")
+        case .risk: return GoatL10n.sourceText("A risk to judge")
+        case .accessibility: return GoatL10n.sourceText("An accessibility call")
         }
     }
 }

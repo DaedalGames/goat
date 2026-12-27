@@ -6,7 +6,8 @@ import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { emptyState, emptyThread } from "../host/store.ts";
 import { item, line } from "../host/fakeHost.ts";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { CELL_END_LINGER_MS, collectComputerUseSessions, createActiveProjection, displayBrowserTarget, hasActiveBrowserControl, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { createActiveProjection, MAX_RUN_WATCHES } from "./activeProjectionController.ts";
+import { CELL_END_LINGER_MS, collectComputerUseSessions, displayBrowserTarget, hasActiveBrowserControl, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -112,7 +113,7 @@ it("does not enumerate unchanged cards on a direct card publication", async () =
 it("keeps the emergency stop subscriber quiet for active-thread text while responding to cursors", async () => {
   const state = emptyState();
   state.cards.t = { ...thread_card__example, id: "t", activeRunId: "r", archivedAt: null, fenced: null, machine: null } as never;
-  state.threads.t = emptyThread("t", null);
+  state.threads.t = { ...emptyThread("t", "s1"), caughtUp: true };
   let snapshot = { state, connection: "open" };
   const listeners = new Set<() => void>();
   let onCursor: ((event: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string } }) => void) | undefined;
@@ -149,7 +150,7 @@ it("uses one exact expiry timer only for recent completed targets and prunes cur
   const state = emptyState();
   const card = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null };
   state.cards.t = card as never;
-  state.threads.t = emptyThread("t", null);
+  state.threads.t = { ...emptyThread("t", "s1"), caughtUp: true };
   let snapshot = { state, connection: "open" };
   const listeners = new Set<() => void>();
   let onCursor: ((event: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string } }) => void) | undefined;
@@ -188,7 +189,7 @@ it("uses one exact expiry timer only for recent completed targets and prunes cur
     await act(async () => notify());
     expect(result?.desktopActive).toBe(false);
     const call = item("t", "r", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes" }] } } });
-    state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
+    state.threads.t = { ...emptyThread("t", "s1"), caughtUp: true, lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
     snapshot = { ...snapshot, state: { ...state, cards: { ...state.cards }, threads: { ...state.threads } } };
     const setTimeoutSpy = vi.spyOn(window, "setTimeout");
     await act(async () => notify());
@@ -201,7 +202,7 @@ it("uses one exact expiry timer only for recent completed targets and prunes cur
     await act(async () => vi.advanceTimersByTime(1));
     expect(result?.cards).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
-    expect(watchThread).toHaveBeenCalledTimes(1);
+    expect(watchThread).toHaveBeenCalledTimes(0);
   } finally { await act(async () => root.unmount()); }
 });
 
@@ -562,6 +563,60 @@ it("keeps the projection through a routine frame of an active card and changes i
   expect(archived.cards).toEqual([]);
 });
 
+it("keeps the projection while text streams and changes it for the lines, running items or checkpoint the sessions read", () => {
+  const project = createActiveProjection();
+  let state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", status: "running", activeRunId: "r", archivedAt: null, fenced: null, machine: null } as never;
+  state.threads.t = emptyThread("t", null);
+  const view = (patch: Partial<ReturnType<typeof emptyThread>>) => {
+    state = { ...state, threads: { ...state.threads, t: { ...state.threads.t!, ...patch } } };
+    return project({ state });
+  };
+  let last = project({ state });
+  expect(view({ streaming: { m: "Hel" } })).toBe(last);
+  expect(view({ streaming: { m: "Hello" } })).toBe(last);
+  for (const patch of [{ lines: [] }, { running: {} }, { checkpointFold: {} as never }]) {
+    const next = view(patch);
+    expect(next).not.toBe(last);
+    last = next;
+  }
+  const { t: _gone, ...threads } = state.threads;
+  state = { ...state, threads };
+  expect(project({ state })).not.toBe(last);
+});
+
+it("opens zero background transcript watches across multiple consumers and run transitions (P0-1)", async () => {
+  let state = emptyState();
+  const running = (id: string, activeRunId: string | null = "r") => ({ ...thread_card__example, id, status: activeRunId ? "running" : "idle", activeRunId, archivedAt: null, fenced: null, machine: null }) as never as ReturnType<typeof emptyState>["cards"][string];
+  for (let i = 0; i < 7; i++) state.cards["t" + i] = running("t" + i);
+  let snapshot = { state, connection: "open" };
+  const listeners = new Set<() => void>();
+  const calls: string[] = [];
+  const client = {
+    setDocumentHidden: () => {}, getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    watchThread: (id: string) => { calls.push("+" + id); return () => calls.push("-" + id); },
+    subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {},
+  };
+  const put = async (card: ReturnType<typeof running>) => {
+    state = { ...state, cards: { ...state.cards, [card.id]: card } };
+    snapshot = { ...snapshot, state };
+    await act(async () => { for (const listener of listeners) listener(); });
+  };
+  const root = createRoot(document.createElement("div"));
+  function Probe() { useComputerUseSessions({ trackPreviewExpiry: false }); return null; }
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /><Probe /><Probe /></HostProvider>));
+    expect(MAX_RUN_WATCHES).toBe(0);
+    expect(calls).toEqual([]);
+    await put(running("t7"));
+    await put({ ...running("t8"), updatedAt: "2030-01-01T00:00:00.000Z" });
+    await put(running("t3", null));
+    expect(calls).toEqual([]);
+  } finally { await act(async () => root.unmount()); }
+  expect(calls).toEqual([]);
+});
+
 it("preserves :popup:<n> imageRef on multi-target cells and keeps live opener popup binding until closed (UI-BR-1)", async () => {
   const at = "2026-12-08T00:00:00.000Z";
   vi.useFakeTimers();
@@ -902,4 +957,3 @@ it("Track 6A-3: a browser card carries the engine and EngineChoice its screen_ru
   const [card] = collectComputerUseSessions(state, [], Date.parse(at) + 1);
   expect(card).toMatchObject({ kind: "browser", tabId: "tab-1", engine: "aside", engineChoice: choice });
 });
-

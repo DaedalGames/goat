@@ -1,6 +1,6 @@
 // Dedicated C4 step-by-step Account Deletion Confirmation Dialog (App Store 5.1.1(v) & Play Policy).
-// Zero useEffect hooks, zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
-import { useId, useState, type CSSProperties, type KeyboardEvent } from "react";
+// Zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
+import { useId, useState, type CSSProperties } from "react";
 import { TriangleAlertIcon, XIcon } from "../solarEntry.ts";
 
 function TrashSvg() {
@@ -19,6 +19,7 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { useWebT } from "../i18n/index.ts";
+import { modalDialogRef } from "../ui-state/modalDialogRef.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   INPUT_STYLE,
@@ -46,12 +47,13 @@ const DIALOG_STYLE: CSSProperties = {
   overflowY: "auto",
   backgroundColor: "var(--goat2-surface)",
   border: "1px solid var(--goat2-border-strong)",
-  borderRadius: 14,
+  borderRadius: "var(--radius-menu)",
   boxShadow: "var(--goat2-shadow-dialog)",
   padding: "20px 22px",
   display: "flex",
   flexDirection: "column",
   gap: 14,
+  outline: "none",
 };
 const HEADER_ROW: CSSProperties = {
   display: "flex",
@@ -62,7 +64,7 @@ const HEADER_ROW: CSSProperties = {
 const CLOSE_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
   border: "1px solid var(--goat2-border)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: 5,
   color: MUTED,
@@ -81,7 +83,7 @@ const LIST_STYLE: CSSProperties = {
 const WARN_BOX: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
@@ -99,7 +101,7 @@ const PHRASE_CHIP: CSSProperties = {
   display: "inline-block",
   backgroundColor: "var(--goat2-surface-muted)",
   border: "1px solid var(--goat2-border)",
-  borderRadius: 5,
+  borderRadius: "max(1px, calc(var(--radius-mark) - 1px))",
   padding: "1px 6px",
   ...text(12, INK, 600),
   ...MONO_TEXT,
@@ -114,15 +116,15 @@ const FOOTER_ROW: CSSProperties = {
   flexWrap: "wrap",
 };
 const DANGER_SUBMIT_BUTTON: CSSProperties = {
-  backgroundColor: "var(--goat2-danger-strong, var(--signal-danger, var(--goat2-danger)))",
+  backgroundColor: "var(--danger-fill)",
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "6px 14px",
   display: "inline-flex",
   alignItems: "center",
   gap: 6,
-  ...text(12, "white", 600),
+  ...text(12, "var(--fg-on-danger)", 600),
 };
 
 export interface AccountDeletionDialogProps {
@@ -171,13 +173,6 @@ export function AccountDeletionDialog({
   const canSubmit = !busy && !inFlight && acknowledged && emailMatches && phraseMatches;
   const hasActiveRuns = typeof activeRunsCount === "number" && activeRunsCount > 0;
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onClose();
-    }
-  };
-
   const handleSubmit = () => {
     if (!canSubmit) return;
     void onConfirmDelete({
@@ -190,13 +185,14 @@ export function AccountDeletionDialog({
     <div
       role="presentation"
       data-account-delete-overlay=""
-      onKeyDown={handleKeyDown}
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
       style={OVERLAY_STYLE}
     >
       <div
+        ref={modalDialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -220,6 +216,7 @@ export function AccountDeletionDialog({
           <button
             type="button"
             data-account-delete-close=""
+            data-provider-action="cancel"
             aria-label={webT("settings.account.cancelAction")}
             disabled={busy}
             onClick={onClose}

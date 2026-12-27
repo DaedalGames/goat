@@ -22,7 +22,7 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
                 assert!(text.contains(&format!("'{package}@latest'")), "{text}");
                 assert!(text.contains("missing npm"), "{text}");
                 // npm's own prefix only when this user can write it, else ~/.local.
-                assert!(text.contains("[ -w \"$prefix\" ]"), "{text}");
+                assert!(text.contains("[ -w \"$prefix/$dir\" ]"), "{text}");
                 assert!(text.contains("--prefix \"$HOME/.local\""), "{text}");
             }
             Method::VendorScript { url } => {
@@ -57,18 +57,19 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
     }
 }
 
-/// Antigravity, Muse Code and fx install with the script each vendor's own install page gives
-/// (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
+/// Antigravity, OmO, Muse Code and fx install with the script each vendor's own install page gives
+/// (antigravity.google/docs/cli/getting-started, omo.dev/docs/install, dev.meta.ai/docs/muse-code,
 /// fx.sh/docs/getting-started/installation), each putting its CLI in `~/.local/bin`.
 #[cfg(unix)]
 #[test]
-fn antigravity_muse_and_fx_use_their_vendors_installers() {
+fn antigravity_omo_muse_and_fx_use_their_vendors_installers() {
     for (driver, url, binary) in [
         (
             "antigravity",
             "https://antigravity.google/cli/install.sh",
             "agy",
         ),
+        ("omo", "https://get.omo.dev/install.sh", "omo"),
         ("muse", "https://dev.meta.ai/install.sh", "muse"),
         ("fx", "https://fx.sh/setup.sh", "fx"),
     ] {
@@ -81,7 +82,7 @@ fn antigravity_muse_and_fx_use_their_vendors_installers() {
 
 /// Google's installer stops at once (exit 0) when `~/.local/bin/agy` exists, and the CLI updates
 /// itself: a reinstall or update of an installed Antigravity is refused with why, never reported as
-/// done. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
+/// done. OmO updates with its own command, which the refusal names. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
 #[test]
 fn a_self_updating_cli_is_never_reinstalled_over_itself() {
     let agy = recipe_for("antigravity");
@@ -91,7 +92,13 @@ fn a_self_updating_cli_is_never_reinstalled_over_itself() {
         assert!(why.contains("updates itself"), "{why}");
         assert_eq!(reinstall_refusal(agy, false), None);
     }
-    for recipe in RECIPES.iter().filter(|r| r.driver != "antigravity") {
+    if cfg!(unix) {
+        let omo = recipe_for("omo").expect("omo recipe");
+        let why = reinstall_refusal(omo, true).expect("refused while installed");
+        assert!(why.contains("omo update"), "{why}");
+        assert_eq!(reinstall_refusal(omo, false), None);
+    }
+    for recipe in (RECIPES.iter()).filter(|r| !["antigravity", "omo"].contains(&r.driver)) {
         assert_eq!(reinstall_refusal(recipe, true), None, "{}", recipe.driver);
     }
 }
@@ -111,6 +118,11 @@ fn the_installed_binary_is_found_in_node_manager_folders() {
     ] {
         assert!(dirs.contains(&home.path().join(dir)), "{dir}: {dirs:?}");
     }
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real one.
+    let dirs: Vec<PathBuf> = dirs
+        .into_iter()
+        .filter(|dir| dir.starts_with(home.path()))
+        .collect();
     let recipe = recipe_for("antigravity").expect("antigravity recipe");
     let volta = home.path().join(".volta/bin");
     std::fs::create_dir_all(&volta).unwrap();
@@ -160,15 +172,23 @@ fn failures_are_summaries_naming_what_is_missing() {
 #[test]
 fn the_installed_binary_is_found_in_the_user_folders_too() {
     let home = tempfile::tempdir().unwrap();
-    let bin = home.path().join(".opencode/bin");
+    // Windows starts only a launcher with an extension, and OpenCode is an npm package there.
+    let (folder, launcher) = if cfg!(windows) {
+        (".local/bin", "opencode.cmd")
+    } else {
+        (".opencode/bin", "opencode")
+    };
+    let bin = home.path().join(folder);
     std::fs::create_dir_all(&bin).unwrap();
     let recipe = recipe_for("opencode").expect("opencode recipe");
-    let dirs = search_dirs(
+    let mut dirs = search_dirs(
         Some(std::ffi::OsStr::new("/nonexistent-goat2")),
         Some(home.path()),
     );
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real OpenCode.
+    dirs.retain(|dir| dir.starts_with(home.path()));
     assert!(find_installed(recipe, &dirs).is_none());
-    let program = bin.join("opencode");
+    let program = bin.join(launcher);
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     #[cfg(unix)]
     {
@@ -618,6 +638,30 @@ fn a_repair_targets_only_a_proven_npm_global_install() {
     assert_eq!(repair_prefix(codex, Some(found)), None);
 }
 
+/// An OmO that npm installed before the vendor's installer was used is still found in its prefix, so a copy
+/// GOAT installed that way can still be removed.
+#[cfg(unix)]
+#[test]
+fn an_omo_that_npm_installed_is_still_recognized_and_removable() {
+    let dir = tempfile::tempdir().unwrap();
+    let omo = recipe_for("omo").unwrap();
+    let prefix = dir.path().join("npm");
+    let found = npm_global_install(&prefix, "omo-ai", "omo");
+    assert_eq!(
+        repair_prefix(omo, found.to_str()),
+        Some(std::fs::canonicalize(&prefix).unwrap())
+    );
+    let native = dir.path().join(".local/bin/omo");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+    assert_eq!(repair_prefix(omo, native.to_str()), None);
+    let remove = remove_script(omo).expect("npm removes it");
+    assert!(
+        remove.contains("npm uninstall -g") && remove.contains("omo-ai"),
+        "{remove}"
+    );
+}
+
 /// The repair prefix reaches npm as one argument (spaces and quotes stay literal); without one
 /// the recipe's usual prefix choice runs.
 #[cfg(unix)]
@@ -653,7 +697,7 @@ async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() 
     assert_eq!(
         lines[0],
         format!(
-            "[install][-g][--prefix][{}][@openai/codex@latest]",
+            "[install][-g][--prefix][{}][--include=optional][--allow-scripts=@openai/codex][@openai/codex@latest]",
             odd.display()
         )
     );
@@ -749,10 +793,12 @@ async fn npm_removes_from_the_given_prefix_and_explains_a_failure() {
             odd.display()
         )
     );
-    fake_npm(243, "npm ERR! code EACCES private-output-91b");
+    let token = "npm_0123456789abcdefghijklmnopqrstuvwxyz";
+    fake_npm(243, &format!("npm ERR! code EACCES {token}"));
     let refused = remove(path).await.unwrap_err();
     assert!(refused.contains("permissions"), "{refused}");
-    assert!(!refused.contains("private-output-91b"), "{refused}");
+    assert!(refused.contains("npm ERR! code EACCES"), "{refused}");
+    assert!(!refused.contains(token), "{refused}");
     let gone = remove("/nonexistent".into()).await.unwrap_err();
     assert!(gone.contains("npm is not on this machine's PATH"), "{gone}");
     // Vendor-script installs have no uninstaller to run.
@@ -831,4 +877,30 @@ fn cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install() {
         Some(dirs[0].join("pi"))
     );
     assert_eq!(find_installed(recipe, &dirs), Some(dirs[2].join("pi")));
+}
+
+#[cfg(unix)]
+#[path = "install_resilience_tests.rs"]
+mod resilience;
+
+/// The repair starts whatever is there, which can be a program of an agent.
+#[test]
+fn a_failed_npm_install_is_not_repaired_while_the_vault_fence_is_on() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let npm = (RECIPES.iter())
+        .find(|recipe| matches!(recipe.method, Method::Npm { .. }))
+        .unwrap();
+    let repairs = "clear_leftovers \"$into\"";
+    {
+        let _none = fence_for_this_thread(None);
+        assert!(script(npm).contains(repairs));
+    }
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let text = script(npm);
+    assert!(!text.contains(repairs) && text.contains("turn the Vault fence off"));
+    let removal = remove_script(npm).unwrap();
+    assert!(
+        removal.contains("trap '/bin/rm -rf \"$goat_work\"' EXIT"),
+        "{removal}"
+    );
 }

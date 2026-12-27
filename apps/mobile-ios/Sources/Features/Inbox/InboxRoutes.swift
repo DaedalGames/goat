@@ -43,10 +43,16 @@ public struct InboxRoutes {
     /// Whether Add Environment has a registered screen; the empty machine pill is disabled until it does.
     public var addEnvironmentAvailable: @MainActor () -> Bool = { true }
     public var openThread: @MainActor (String, String?) -> Void
+    /// Opens a thread a request links to: the link, then the computer and the thread that asked. The link may name another computer.
+    var openLinkedThread: (@MainActor (String, String, String) -> Void)?
+    /// Opens a file a request names, in the folder of the thread that asked. Nil draws such a link without a tap.
+    var openFile: (@MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)?)?
     public var machineFilterID: @MainActor () -> String?
     /// True when machineFilterID is the Machines sheet's shared selection: its nil means All machines
     /// (InboxTabScreen.tsx:430), not "use the tab's own filter".
     public var machineFilterIsShared = false
+    /// Who answers in a thread, for the question before an answer goes there.
+    var aiProvider: (@MainActor (_ threadID: String, _ computerID: String) async -> ThreadAIProvider?)?
     /// Clears the active machine filter back to All machines (used by Inbox no-match recovery).
     public var clearMachineFilter: (@MainActor () -> Void)?
     /// Sends a question request's answers keyed by question id (RN InboxTabScreen.tsx:1192,1541 through
@@ -129,6 +135,9 @@ public struct InboxRoutes {
             }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
+        routes.openLinkedThread = { workspace.openLinkedThread(threadID: $0, currentEnvironmentID: $1, currentThreadID: $2) }
+        routes.openFile = { ThreadFeedNavigation.openFile(navigator: navigator, thread: $0) }
+        routes.aiProvider = { await ThreadAIProvider.find(threadID: $0, computerID: $1, client: workspace.client) }
         routes.machineFilterIsShared = true
         routes.clearMachineFilter = { workspace.fleetUI.recordPick(nil, from: .inbox) }
         return routes

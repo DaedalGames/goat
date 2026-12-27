@@ -17,6 +17,7 @@ pub(super) async fn cards_answer(
     sub_id: &str,
     client: &mut CardsClient,
     mut remote: Option<&mut RemoteSide>,
+    cold_unread_warmed: Option<&AtomicBool>,
 ) -> CardsSeen {
     let resuming = client.cursor.is_some();
     let mut read = host.store().cards_after(client.cursor.as_ref());
@@ -26,15 +27,16 @@ pub(super) async fn cards_answer(
         _ => 0,
     });
     if let (Some(reason), Some(_)) = (read.reset, &client.cursor) {
-        send(
-            tx,
-            HostFrame::CardsReset {
-                machine: None,
-                sub_id: sub_id.to_owned(),
-                reason,
-                epoch: read.cursor.epoch.clone(),
-            },
-        );
+        let reset = HostFrame::CardsReset {
+            machine: None,
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch: read.cursor.epoch.clone(),
+        };
+        match &client.pages {
+            Some(pages) => pages.hidden.reset(None, || send(tx, reset)),
+            None => send(tx, reset),
+        }
     }
     // push/1 known cards: a client without a cursor names what it holds; same epoch and cardSeq is
     // not sent again, and a listed card the store no longer has is removed.
@@ -86,18 +88,32 @@ pub(super) async fn cards_answer(
                 card
             })
             .collect();
+        if let Some(r) = remote.as_deref() {
+            pages.hidden.archived.learn_bots(&r.hub);
+        }
         if pages.cross_machine() {
             if let Some(r) = remote.as_deref_mut() {
                 let mut prepared = r.prepare_bootstrap();
                 pages.bootstrap_fleet(&mut read.cards, &mut prepared.ready);
+                pages.hold_back_archived(&mut read.cards, &mut prepared.ready);
                 bootstrap_remote = Some(prepared);
             } else {
                 pages.bootstrap_fleet(&mut read.cards, &mut []);
+                pages.hold_back_archived(&mut read.cards, &mut []);
             }
         } else {
             pages.local(&mut read.cards);
+            pages.hold_back_archived(&mut read.cards, &mut []);
         }
     }
+    let archived = (client.pages.as_ref()).map(|pages| pages.hidden.archived.clone());
+    // Archived cards that a change after the cursor brings along, below the cursor's cardSeq.
+    let along = match &archived {
+        Some(archived) if !bootstrap => {
+            archived.recover(None, &mut read.cards, |c| Ok(c), || host.store().cards())
+        }
+        _ => Vec::new(),
+    };
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
@@ -110,9 +126,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 card
             };
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
@@ -132,6 +149,7 @@ pub(super) async fn cards_answer(
             sent += 1;
         }
     }
+    send_along(host, tx, sub_id, along);
     let mut gone_known: Vec<&ThreadId> = known_local
         .keys()
         .filter(|id| !present.contains(*id))
@@ -167,9 +185,8 @@ pub(super) async fn cards_answer(
     }
     let mut indexed = (client.pages.is_some() && !overlaid.is_empty()).then(|| {
         store
-            .cards()
+            .cards_by_ids(&overlaid)
             .into_iter()
-            .filter(|card| overlaid.binary_search(&card.id).is_ok())
             .map(|card| (card.id.clone(), card))
             .collect::<HashMap<_, _>>()
     });
@@ -185,11 +202,8 @@ pub(super) async fn cards_answer(
             if unknown {
                 deferred.push(card.id.clone());
             }
-            if client
-                .pages
-                .as_ref()
-                .is_none_or(|pages| pages.hidden.refresh(&card))
-            {
+            if let Some(named) = client.local_refreshed(&card) {
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 send(
                     tx,
                     HostFrame::CardChanged {
@@ -221,17 +235,22 @@ pub(super) async fn cards_answer(
     // the answer cursor before bots and CardsCaughtUp so every bot's session thread arrives
     // before caught-up and the live feed skips those already-sent versions via `seen`.
     let mut cursor = read.cursor;
-    let after_operational = host.store().cards_after(Some(&cursor));
+    let mut after_operational = host.store().cards_after(Some(&cursor));
     if after_operational.reset.is_none() {
+        let along = archived.as_ref().map(|archived| {
+            let cards = &mut after_operational.cards;
+            archived.recover(None, cards, |c| Ok(c), || host.store().cards())
+        });
         for card in after_operational.cards {
             if seen.fresh(&card.id, card.card_seq) {
                 let (card, unknown) = host.serve_snapshot_card(card);
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 if known_local.get(&card.id) == Some(&card.card_seq)
                     && !refreshed.contains(&card.id)
                 {
@@ -246,8 +265,67 @@ pub(super) async fn cards_answer(
                 );
             }
         }
+        send_along(host, tx, sub_id, along.unwrap_or_default());
         cursor = after_operational.cursor;
     }
+    send_bots(host, tx, sub_id, client);
+    // The store's cursor, read under its lock: the answer covers every change up to it, a
+    // deletion included. The newest card's seq would sit below a later deletion, and every
+    // answer for that cursor would be a reset.
+    // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
+    // remote cards keep their own positions (RemoteSide).
+    seen.floor = seen.floor.max(cursor.card_seq);
+    match remote {
+        None => {
+            if let Some(pages) = &mut client.pages {
+                pages.flush(tx, sub_id);
+            }
+            send(
+                tx,
+                HostFrame::CardsCaughtUp {
+                    remotes_truncated: Vec::new(),
+                    sub_id: sub_id.to_owned(),
+                    cursor: cursor.clone(),
+                    delta: false,
+                },
+            );
+            client.cursor = Some(cursor);
+        }
+        Some(r) => {
+            r.local = Some(cursor);
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(tx, sub_id, client);
+            }
+        }
+    }
+    // A resumed client can already hold cards that are absent from this delta. After a host
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards
+    // once per router/host lifetime; subsequent resumed reconnects skip the O(N) full-store scan.
+    let already_warmed = cold_unread_warmed.is_some_and(|flag| flag.load(Ordering::Acquire));
+    let full_initial_scan = !resuming || read.reset.is_some();
+    let mut ran_cold_scan = false;
+    if resuming && !bootstrap && !already_warmed {
+        ran_cold_scan = true;
+        for card in host.store().cards_after(None).cards {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id);
+            }
+        }
+    }
+    host.refresh_snapshot_cards(deferred);
+    if let Some(flag) = cold_unread_warmed
+        && after_operational.reset.is_none()
+        && (full_initial_scan || ran_cold_scan)
+    {
+        flag.store(true, Ordering::Release);
+    }
+    seen
+}
+
+/// The bots a client gets with an answer, their work rows, and what the main bot has waiting. Bots the client may
+/// still show that are gone are removed first.
+pub(super) fn send_bots(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
     let mut bots = host.bots();
     if !client.local_management {
         bots.retain(|b| b.archived_at.is_none() || host.bot_event_visible(&b.bot_id));
@@ -304,46 +382,22 @@ pub(super) async fn cards_answer(
             },
         );
     }
-    // The store's cursor, read under its lock: the answer covers every change up to it, a
-    // deletion included. The newest card's seq would sit below a later deletion, and every
-    // answer for that cursor would be a reset.
-    // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
-    // remote cards keep their own positions (RemoteSide).
-    seen.floor = seen.floor.max(cursor.card_seq);
     client.bots = current;
-    match remote {
-        None => {
-            if let Some(pages) = &mut client.pages {
-                pages.flush(tx, sub_id);
-            }
-            send(
-                tx,
-                HostFrame::CardsCaughtUp {
-                    remotes_truncated: Vec::new(),
-                    sub_id: sub_id.to_owned(),
-                    cursor: cursor.clone(),
-                    delta: false,
-                },
-            );
-            client.cursor = Some(cursor);
-        }
-        Some(r) => {
-            r.local = Some(cursor);
-            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
-                r.caught_up(tx, sub_id, client);
-            }
-        }
+}
+
+fn send_along(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    cards: Vec<goat2_contracts::ThreadCard>,
+) {
+    for card in cards {
+        send(
+            tx,
+            HostFrame::CardChanged {
+                sub_id: sub_id.to_owned(),
+                card: Box::new(host.serve_card(card)),
+            },
+        );
     }
-    // A resumed client can already hold cards that are absent from this delta. After a host
-    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
-    if resuming && !bootstrap {
-        for card in host.store().cards_after(None).cards {
-            let (card, unknown) = host.serve_snapshot_card(card);
-            if unknown {
-                deferred.push(card.id);
-            }
-        }
-    }
-    host.refresh_snapshot_cards(deferred);
-    seen
 }

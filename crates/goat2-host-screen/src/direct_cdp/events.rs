@@ -11,6 +11,7 @@ pub(crate) use transport::run_transport_events;
 
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
+use super::oopif::LogSource;
 use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
 use super::transport::{CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
@@ -79,6 +80,11 @@ pub(super) fn handle_with_target(
     let session = event.session_id.as_deref();
     let params = &event.params;
     match event.method.as_str() {
+        super::transport::EVENTS_MARK => {
+            if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                browser.transport.events_marked(id);
+            }
+        }
         "Fetch.requestPaused" => on_request_paused(browser, session, raw_target, params),
         "Target.attachedToTarget" => on_attached(browser, session, raw_target, params),
         "Target.detachedFromTarget" => {
@@ -103,7 +109,7 @@ pub(super) fn handle_with_target(
         "Target.targetDestroyed" => {
             if let Some(target) = str_at(params, "/targetId") {
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.pending_pages.remove(target);
+                state.new_pages.forget(target);
                 let tab = state
                     .tabs
                     .values()
@@ -120,7 +126,7 @@ pub(super) fn handle_with_target(
             if let Some(target) = str_at(params, "/targetId") {
                 let tab_info = {
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.pending_pages.remove(target);
+                    state.new_pages.forget(target);
                     let found = state
                         .tabs
                         .values()
@@ -183,7 +189,11 @@ pub(super) fn handle_with_target(
             }
         }
         "Page.frameDetached" => {
-            if let Some(frame) = str_at(params, "/frameId") {
+            // A "swap" is the frame moving to a process of its own: its child session has just
+            // attached and takes over, so nothing about the frame is gone.
+            if let Some(frame) = str_at(params, "/frameId")
+                && str_at(params, "/reason") != Some("swap")
+            {
                 let tab = tab_of_session(browser, session);
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
@@ -200,7 +210,7 @@ pub(super) fn handle_with_target(
             };
             let tab = tab_of_session(browser, session);
             let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.frames.navigated(frame, url, None);
+            state.frames.moved_within(frame, url);
             if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t))
                 && entry.main_frame_id == frame
             {
@@ -279,10 +289,49 @@ pub(super) fn handle_with_target(
             if method == "Network.webSocketCreated" {
                 on_socket_created(browser, session, params);
             }
-            if let Some(tab) = tab_of_session(browser, session) {
+            if let (Some(session), Some(tab)) = (session, tab_of_session_or_child(browser, session))
+            {
+                let (source, unjudged, document) = {
+                    let blocked_hosts = (browser.policy)().blocked_hosts;
+                    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if super::ops_logs::withhold_orphan(&mut state, &tab, session, method, params) {
+                        return;
+                    }
+                    let source = super::oopif::log_source(
+                        &mut state,
+                        &tab,
+                        session,
+                        method,
+                        params,
+                        &blocked_hosts,
+                    );
+                    let unjudged = super::ops_logs::unjudged(&state, &tab, session, method, params);
+                    let frame = match &source {
+                        Some(LogSource::Frame(frame)) => Some(frame.as_str()),
+                        _ => state.tabs.get(&tab).map(|t| t.main_frame_id.as_str()),
+                    };
+                    let document = frame.and_then(|frame| state.frames.loader.get(frame));
+                    let document = document.map(|(_, loader)| loader.clone());
+                    (source, unjudged, document)
+                };
+                let frame = match &source {
+                    Some(LogSource::Frame(frame)) => Some(frame.as_str()),
+                    _ => None,
+                };
                 browser.with_tab(&tab, |t| {
-                    t.logs.record(method, params);
-                    if method.starts_with("Network.") {
+                    let child = Some(session).filter(|s| *s != t.session_id);
+                    if source.is_some() {
+                        let from = super::ops_logs::LogOrigin {
+                            session,
+                            of_child_session: child.is_some(),
+                            child: frame,
+                            unjudged,
+                            document,
+                        };
+                        t.logs.record_from(&from, method, params);
+                    }
+                    // The network record holds the tab's own session only (network_record.rs).
+                    if child.is_none() && method.starts_with("Network.") {
                         let page = super::network_record::PageFacts {
                             main_frame_id: &t.main_frame_id,
                             url: &t.url,
@@ -294,13 +343,19 @@ pub(super) fn handle_with_target(
                     }
                 });
                 // What the page logs or sends may be a field value it clears next.
-                if matches!(
-                    method,
-                    "Runtime.consoleAPICalled"
-                        | "Runtime.exceptionThrown"
-                        | "Network.webSocketFrameSent"
-                ) {
-                    super::ops_logs::sweep_after_log(browser, &tab);
+                if source.is_some()
+                    && matches!(
+                        method,
+                        "Runtime.consoleAPICalled"
+                            | "Runtime.exceptionThrown"
+                            | "Network.webSocketFrameSent"
+                    )
+                {
+                    if let Some(frame) = frame {
+                        super::oopif::sweep_after_child_log(browser, &tab, session, frame);
+                    } else {
+                        super::ops_logs::sweep_after_log(browser, &tab);
+                    }
                 }
             }
         }
@@ -509,13 +564,22 @@ fn on_attached(
                 .contains_key(id)
         });
         if ours && !has_opener {
-            browser
+            let page = super::new_pages::WaitingPage {
+                target_id,
+                session: child,
+                context_id: context_id.unwrap_or_default(),
+                blank: matches!(
+                    str_at(params, "/targetInfo/url"),
+                    None | Some("" | "about:blank")
+                ),
+            };
+            let fate = browser
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .pending_pages
-                .insert(target_id, child);
-            browser.attached.notify_waiters();
+                .new_pages
+                .attached(page, Instant::now());
+            browser.settle_page(fate);
             return;
         }
         if ours {
@@ -560,33 +624,29 @@ fn on_attached(
                 .frame_sessions
                 .insert(target_id.clone(), child.clone());
             entry.network.frame_left(&target_id);
-            // A frame older than the attach of a Chrome tab never reports its navigation: its URL is
-            // named here, for the guard and the routes.
-            if entry.external_tab_id.is_some()
-                && let Some(url) = str_at(params, "/targetInfo/url").filter(|u| !u.is_empty())
-            {
-                state
-                    .frames
-                    .url
-                    .entry(target_id.clone())
-                    .or_insert_with(|| url.to_owned());
+            // A frame that loaded before we attached sends no frameNavigated for that document.
+            if let Some(url) = str_at(params, "/targetInfo/url").filter(|url| !url.is_empty()) {
+                let parent = str_at(params, "/targetInfo/parentFrameId");
+                state.frames.navigated(&target_id, url, parent);
             }
         }
         state.sessions.insert(
             child.clone(),
             SessionRole::Child {
-                tab,
+                tab: tab.clone(),
                 context: context_id,
                 worker_url,
             },
         );
     }
+    let tab_of_child = tab;
     let child_target = match external_tab_id {
         Some(ext_id) => CdpTarget::chrome_tab(ext_id, Some(child.clone())),
         None => CdpTarget::session(child.clone()),
     };
     let browser = browser.clone();
     let is_frame = kind == "iframe";
+    let console_tab = tab_of_child.filter(|_| is_frame && external_tab_id.is_none());
     tokio::spawn(async move {
         let call = |method: &'static str, params: Value| {
             let child_target = child_target.clone();
@@ -617,6 +677,21 @@ fn on_attached(
                 }),
             )
             .await;
+            // The tab's own session has these on for headless tabs only (browser.rs setup_session).
+            if external_tab_id.is_none() {
+                let _ = call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    json!({
+                        "source": super::ops_logs::HISTORY_SCRIPT.as_str(),
+                        "worldName": super::tab::WORLD_NAME,
+                    }),
+                )
+                .await;
+                let _ = call("Network.enable", json!({})).await;
+            }
+            if let Some(tab_id) = &console_tab {
+                super::ops_logs::enable_if_wanted(&browser, tab_id, &child, deadline).await;
+            }
         }
         let _ = call(
             "Target.setAutoAttach",
@@ -636,7 +711,12 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let loader = str_at(params, "/frame/loaderId").map(str::to_owned);
     let tab = tab_of_session(browser, session);
     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.frames.new_document(frame);
     state.frames.navigated(frame, url, parent);
+    if let (Some(session), Some(loader)) = (session, &loader) {
+        let reported = (session.to_owned(), loader.clone());
+        state.frames.loader.insert(frame.to_owned(), reported);
+    }
     let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) else {
         return;
     };
@@ -652,8 +732,15 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
             super::ops_network::record_soon(browser, &entry.tab_id, external);
         }
     }
-    if parent.is_some() || entry.main_frame_id != frame {
+    if parent.is_some() {
         return;
+    }
+    if entry.main_frame_id != frame {
+        // The first main-frame navigation an external tab reports also names its real main frame.
+        if entry.external_tab_id.is_none() {
+            return;
+        }
+        entry.main_frame_id = frame.to_owned();
     }
     let cross_document = entry.loader_id != loader;
     entry.url = url.to_owned();
@@ -662,13 +749,7 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
             .network
             .document_changed(loader.as_deref(), Instant::now());
         entry.loader_id = loader;
-        entry.doc_generation += 1;
-        entry.surface_generation += 1;
-        entry.world = None;
-        entry.pierced_closed_nodes.clear();
-        entry.pending_file_chooser = None;
-        entry.screenshot_scale = None;
-        entry.paint_state.mark_unpainted();
+        entry.invalidate_document();
     }
     entry.changed.notify_waiters();
 }

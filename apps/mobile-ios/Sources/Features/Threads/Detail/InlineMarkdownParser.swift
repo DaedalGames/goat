@@ -33,7 +33,8 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                 let suffix = key[key.utf8.index(key.utf8.startIndex, offsetBy: lastKey.utf8.count)...]
                 if !suffix.isEmpty, !suffixHasTrigger(suffix) {
                     let startsWithWS = suffix.first?.isWhitespace == true
-                    var canExtend = true
+                    // The next piece can be the rest of a mark's attributes, which must not become text.
+                    var canExtend = !InlineMarkScanner.mayContain(lastKey)
                     if let last = lastSpans.last {
                         switch last {
                         case .link, .boldLink, .threadReference: canExtend = false
@@ -268,7 +269,8 @@ public enum InlineMarkdownParser {
                 }
                 plain.append(contentsOf: chars[index..<(index + ticks)]); index += ticks; continue
             }
-            if ch == "[" {
+            // The brackets of `:mark[...]` belong to the mark.
+            if ch == "[", !String(chars[max(0, index - 5)..<index]).elementsEqual(":mark") {
                 if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
                 if let matches = linkMatches, let (rawLabel, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
                     let (label, labelBold) = stripOuterEmphasisDelimiters(from: rawLabel)
@@ -278,11 +280,23 @@ public enum InlineMarkdownParser {
                     {
                         emit(scheme == "goat-thread" ? .threadReference(label: label, urlString: urlStr)
                             : (isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr)))
+                    } else if case .thread(let threadID) = RustRichMarkdownBridge.classifyMarkdownLink(urlStr) {
+                        emit(.threadReference(label: label, urlString: RustRichMarkdownBridge.threadReferenceURL(threadID)))
+                    } else if GoatArtifactLink(urlStr) != nil {
+                        emit(.threadReference(label: GoatArtifactLink.chipLabel(label, href: urlStr), urlString: urlStr))
+                    } else if let url = URL(string: urlStr), GoatAppLink.destination(of: url) != nil {
+                        emit(isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                     } else if case .file = ThreadFeedLink.classify(urlStr) {
                         emit(isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                     } else { plain.append(label) }
                     index = nextIdx; continue
                 }
+            }
+            if ch == "c" || ch == "C", index == 0 || !(chars[index - 1].isLetter || chars[index - 1].isNumber),
+               let (link, threadID, end) = bareCodexLink(in: chars, from: index)
+            {
+                emit(.threadReference(label: link, urlString: RustRichMarkdownBridge.threadReferenceURL(threadID)))
+                index = end; continue
             }
             if (ch == "h" || ch == "H" || ch == "g" || ch == "G"),
                (index == 0 || !(chars[index - 1].isLetter || chars[index - 1].isNumber)),
@@ -500,6 +514,14 @@ public enum InlineMarkdownParser {
         var trimmedEnd = end
         while trimmedEnd > start + pLen, ".,;:!?".contains(chars[trimmedEnd - 1]) { trimmedEnd -= 1 }
         return trimmedEnd > start + pLen ? (String(chars[start..<trimmedEnd]), trimmedEnd) : nil
+    }
+
+    /// Only a whole session id is a link, so `codex://threads/new` stays text.
+    private static func bareCodexLink(in chars: [Character], from start: Int) -> (link: String, threadID: String, nextIndex: Int)? {
+        let end = start + CodexThreadLink.prefix.count + 36
+        guard end <= chars.count, let threadID = CodexThreadLink.threadID(ofLink: String(chars[start..<end])),
+              end == chars.count || !((chars[end].isASCII && (chars[end].isLetter || chars[end].isNumber)) || "-_/?#".contains(chars[end])) else { return nil }
+        return (String(chars[start..<end]), threadID, end)
     }
 
     private static func bareThreadDisplayLabel(from urlString: String) -> String {

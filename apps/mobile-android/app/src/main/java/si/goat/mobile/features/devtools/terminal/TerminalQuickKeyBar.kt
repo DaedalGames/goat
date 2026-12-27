@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.BorderStroke
@@ -68,6 +70,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.ffi.DirectTerminalErgonomicsUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -129,32 +132,43 @@ sealed interface TerminalBarAction {
     data object Paste : TerminalBarAction
     data object Clear : TerminalBarAction
     data object Compose : TerminalBarAction
+    data object Browse : TerminalBarAction
 }
 
-/**
- * Key order of RN `buildTerminalToolbarActions` (TerminalOverlayControls.tsx:43-101). Ctrl+C is Android's own key and
- * keeps its place after tab.
- */
-fun terminalKeyBarActions(platform: TerminalHostPlatform): List<TerminalBarAction> = buildList {
-    fun send(vararg keys: TerminalQuickKey) = keys.forEach { add(TerminalBarAction.Send(it)) }
-    send(TerminalQuickKey.ARROW_UP, TerminalQuickKey.ARROW_DOWN, TerminalQuickKey.ARROW_LEFT, TerminalQuickKey.ARROW_RIGHT, TerminalQuickKey.ESCAPE)
-    if (platform == TerminalHostPlatform.MAC) {
-        add(TerminalBarAction.Modify(TerminalModifier.META, "CMD"))
-        add(TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL"))
-    } else {
-        add(TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL"))
-        add(TerminalBarAction.Modify(TerminalModifier.META, "ALT"))
-    }
-    send(TerminalQuickKey.TAB, TerminalQuickKey.CTRL_C)
-    add(TerminalBarAction.Paste)
-    add(TerminalBarAction.Clear)
-    send(
-        TerminalQuickKey.TILDE, TerminalQuickKey.PIPE, TerminalQuickKey.SLASH, TerminalQuickKey.DASH,
-        TerminalQuickKey.HOME, TerminalQuickKey.END, TerminalQuickKey.PAGE_UP, TerminalQuickKey.PAGE_DOWN,
-        TerminalQuickKey.SHIFT_TAB, TerminalQuickKey.SHIFT_LEFT,
-    )
-    add(TerminalBarAction.Compose)
+/** The bar's own name and look for each key of the shared core (terminal_ergonomics.rs), which gives their order. */
+private fun terminalBarAction(id: String): TerminalBarAction? = when (id) {
+    "up" -> TerminalQuickKey.ARROW_UP
+    "down" -> TerminalQuickKey.ARROW_DOWN
+    "left" -> TerminalQuickKey.ARROW_LEFT
+    "right" -> TerminalQuickKey.ARROW_RIGHT
+    "escape" -> TerminalQuickKey.ESCAPE
+    "tab" -> TerminalQuickKey.TAB
+    "ctrl_c" -> TerminalQuickKey.CTRL_C
+    "tilde" -> TerminalQuickKey.TILDE
+    "pipe" -> TerminalQuickKey.PIPE
+    "slash" -> TerminalQuickKey.SLASH
+    "dash" -> TerminalQuickKey.DASH
+    "home" -> TerminalQuickKey.HOME
+    "end" -> TerminalQuickKey.END
+    "page_up" -> TerminalQuickKey.PAGE_UP
+    "page_down" -> TerminalQuickKey.PAGE_DOWN
+    "shift_tab" -> TerminalQuickKey.SHIFT_TAB
+    "shift_left" -> TerminalQuickKey.SHIFT_LEFT
+    else -> null
+}?.let(TerminalBarAction::Send) ?: when (id) {
+    "cmd" -> TerminalBarAction.Modify(TerminalModifier.META, "CMD")
+    "alt" -> TerminalBarAction.Modify(TerminalModifier.META, "ALT")
+    "ctrl" -> TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL")
+    "paste" -> TerminalBarAction.Paste
+    "clear" -> TerminalBarAction.Clear
+    "compose" -> TerminalBarAction.Compose
+    "browse" -> TerminalBarAction.Browse
+    else -> null
 }
+
+/** The keys from left to right. The same on iOS. */
+fun terminalKeyBarActions(platform: TerminalHostPlatform): List<TerminalBarAction> =
+    DirectTerminalErgonomicsUniFfi.keyBar(platform == TerminalHostPlatform.MAC).mapNotNull { terminalBarAction(it.id) }
 
 /**
  * Turns edits of the hidden input field into the exact keys the PTY needs, so typing reaches the shell at once
@@ -247,6 +261,7 @@ internal fun TerminalLiveInputField(
     onPasteShortcut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val inputLabel = stringResource(R.string.b25_a4_keyboard_input)
     fun sendAfterPending(keys: String) {
         onKeys(input.flush() + keys)
     }
@@ -280,7 +295,7 @@ internal fun TerminalLiveInputField(
                 sendAfterPending(keys)
                 true
             }
-            .semantics { contentDescription = "Terminal keyboard input" },
+            .semantics { contentDescription = inputLabel },
     )
 }
 
@@ -295,10 +310,12 @@ fun TerminalQuickKeysRow(
     onPaste: () -> Unit,
     onClear: () -> Unit,
     onOpenCompose: () -> Unit,
+    onBrowse: () -> Unit,
     onDismissKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val dismissLabel = stringResource(R.string.b25_a4_dismiss_keyboard)
     Column(modifier = modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
         Row(
@@ -315,7 +332,7 @@ fun TerminalQuickKeysRow(
                     when (action) {
                         is TerminalBarAction.Send -> TerminalAccessoryKeyButton(
                             label = action.key.label,
-                            contentDescription = action.key.contentDescription,
+                            contentDescription = action.key.spokenLabel(),
                             enabled = enabled,
                             isCircle = action.key.label.length == 1,
                             onClick = { onSendKey(action.key) },
@@ -323,18 +340,19 @@ fun TerminalQuickKeysRow(
                         is TerminalBarAction.Modify -> TerminalAccessoryKeyButton(
                             label = action.label,
                             contentDescription = when {
-                                action.modifier == TerminalModifier.CTRL -> "Control modifier"
-                                platform == TerminalHostPlatform.MAC -> "Command modifier"
-                                else -> "Alt modifier"
+                                action.modifier == TerminalModifier.CTRL -> stringResource(R.string.b25_a4_mod_ctrl)
+                                platform == TerminalHostPlatform.MAC -> stringResource(R.string.b25_a4_mod_cmd)
+                                else -> stringResource(R.string.b25_a4_mod_alt)
                             },
                             enabled = enabled,
                             active = activeModifier == action.modifier,
-                            stateText = if (activeModifier == action.modifier) "Active" else "Inactive",
+                            stateText = stringResource(if (activeModifier == action.modifier) R.string.b25_a4_active else R.string.b25_a4_inactive),
                             onClick = { onToggleModifier(action.modifier) },
                         )
-                        TerminalBarAction.Paste -> TerminalAccessoryKeyButton("Paste", "Paste clipboard into terminal", enabled, onClick = onPaste)
-                        TerminalBarAction.Clear -> TerminalAccessoryKeyButton("Clear", "Clear terminal scrollback", enabled, onClick = onClear)
-                        TerminalBarAction.Compose -> TerminalAccessoryKeyButton("Compose", "Compose multi-line terminal paste", enabled, onClick = onOpenCompose)
+                        TerminalBarAction.Paste -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_paste), stringResource(R.string.b25_a4_paste_a11y), enabled, onClick = onPaste)
+                        TerminalBarAction.Clear -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_clear), stringResource(R.string.b25_a4_clear_a11y), enabled, onClick = onClear)
+                        TerminalBarAction.Compose -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_compose), stringResource(R.string.b25_a4_compose_a11y), enabled, onClick = onOpenCompose)
+                        TerminalBarAction.Browse -> stringResource(R.string.b25_a4_browse).let { TerminalAccessoryKeyButton(it, it, enabled, onClick = onBrowse) }
                     }
                 }
             }
@@ -343,7 +361,7 @@ fun TerminalQuickKeysRow(
                     .size(GoatTokens.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismissKeyboard)
-                    .semantics { contentDescription = "Dismiss keyboard" },
+                    .semantics { contentDescription = dismissLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
@@ -400,6 +418,7 @@ private fun TerminalAccessoryKeyButton(
 @Composable
 internal fun TerminalFitPill(grid: TerminalDimensions, label: String, onFit: () -> Unit, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
+    val sizeText = stringResource(R.string.b25_a4_grid_size, grid.cols, grid.rows)
     Surface(
         onClick = onFit,
         shape = CircleShape,
@@ -407,7 +426,7 @@ internal fun TerminalFitPill(grid: TerminalDimensions, label: String, onFit: () 
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = label; stateDescription = "${grid.cols} by ${grid.rows}" },
+            .semantics { contentDescription = label; stateDescription = sizeText },
     ) {
         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(label, style = GoatTokens.TabularNumericStyle, color = colors.foreground, maxLines = 1)
@@ -447,8 +466,9 @@ internal class TerminalFontSizeController(
         readStored()?.let { sizePt = TerminalFontSize.effective(it.terminalCustomFont, it.terminalFontPt) }
     }
 
-    fun step(direction: Int) {
-        val next = TerminalFontSize.step(sizePt, direction)
+    fun step(direction: Int) = set(TerminalFontSize.step(sizePt, direction))
+
+    fun set(next: Double) {
         if (next == sizePt) return
         sizePt = next
         saveJob?.cancel()

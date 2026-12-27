@@ -365,7 +365,9 @@ impl ServiceCommands for SystemCommands {
     {
         Box::pin(async move {
             use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-            let mut cmd = tokio::process::Command::new(program);
+            let path = goat2_host_kit::fenced_start::unchangeable(Path::new(program));
+            let path = path.await.map_err(|error| error.to_string())?;
+            let mut cmd = tokio::process::Command::new(path);
             cmd.no_console_window();
             goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
             #[cfg(unix)]
@@ -410,6 +412,13 @@ pub trait NodeReady: Send + Sync {
     /// Waits (bounded) for a previously running daemon to stop answering on the control socket after its service was
     /// unloaded/ended, so `daemon.lock` and `control.sock` are released before the replacement binary starts.
     fn wait_stopped<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// Waits (bounded) until the daemon a failed restart started answers no more, before its definition is put back.
+    fn wait_gone<'a>(
         &'a self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(std::future::ready(()))
@@ -695,6 +704,9 @@ mod impl_tests;
 /// an unversioned build such as `pen dev`). Run once per supervisor (moved out of goat2-host's supervisor).
 pub async fn bundled_version(binary: &Path) -> Option<String> {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let binary = goat2_host_kit::fenced_start::unchangeable(binary)
+        .await
+        .ok()?;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.no_console_window();
     cmd.arg("version")
@@ -726,6 +738,9 @@ pub use switch::*;
 #[path = "pen_node_owner.rs"]
 mod owner;
 pub use owner::*;
+#[path = "pen_node_start.rs"]
+mod start;
+pub use start::*;
 
 #[cfg(test)]
 #[path = "pen_node_owner_tests.rs"]

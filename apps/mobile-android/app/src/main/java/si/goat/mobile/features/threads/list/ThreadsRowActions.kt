@@ -25,6 +25,13 @@ internal object ThreadRowActionResolver {
         return if (context.triageOnly && isTriageAction(swipe.primary?.action)) swipe else ThreadRowSwipeModel()
     }
 
+    /**
+     * A full left swipe commits in one fling, with no second look. One that cannot be taken back (Stop on a running thread)
+     * asks first; Settle, Archive, Read and Wake stay one fling because the list offers Undo or they lose nothing.
+     */
+    fun fullSwipeNeedsConfirmation(action: ThreadRowSwipeAction): Boolean =
+        action.destructive || action.action == ThreadRowAction.Stop
+
     private fun resolveLocalOrRemoteSwipe(ctx: ThreadRowActionContext): ThreadRowSwipeModel {
         val title = ctx.entry.thread.title
         if (ctx.isRemote) {
@@ -248,6 +255,7 @@ internal object ThreadRowActionResolver {
                 title = group.title.orEmpty(),
                 action = ThreadRowAction.MoveToGroup(group.environmentId, group.groupId),
                 titleRes = R.string.b22_list_untitled_group.takeIf { group.title.isNullOrBlank() },
+                titleIsName = true,
             )
         }
         val create = ctx.groups.creationEnvironmentId?.let {
@@ -315,6 +323,9 @@ internal object ThreadRowActionResolver {
 
     /** Web `threadMenu.ts:790-799`: move under another thread, or back to the top level when it has a parent. */
     private fun buildParentEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
+        if (ctx.canMoveToProject) {
+            add(ThreadRowMenuEntry("move-to-project", "Move to project…", ThreadRowAction.ChooseProject, ThreadRowActionIcon.MOVE_TO_PROJECT))
+        }
         if (!ctx.canSetParent) return@buildList
         add(ThreadRowMenuEntry("move-under-thread", "Move under thread…", ThreadRowAction.ChooseParent, ThreadRowActionIcon.MOVE_UNDER))
         if (hasDisplayParent(ctx.metadata)) {

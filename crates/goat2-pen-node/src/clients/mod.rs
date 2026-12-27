@@ -25,6 +25,7 @@
 //! integrator.
 
 mod account_hooks;
+pub mod activity;
 mod addrs;
 mod admission;
 pub mod desk;
@@ -49,9 +50,9 @@ pub use admission::{ClientTicket, Refusal, member_or_revoked, web_account_client
 pub use lane::{Clients, ClientsConfig, ClientsLane};
 pub use ops::OPS;
 pub use ports::{
-    AccountLock, AccountPort, Bound, CommitFn, ConfiguredPaths, Delivered, DirectAddrs, Goat2Reg,
-    Holder, MemberSessions, NoAccount, NoMemberSessions, NoRegistrations, PeerPaths, Registrations,
-    SignIn, bound_of,
+    AccountLock, AccountPort, Bound, CommitFn, ConfiguredPaths, Delivered, DeniedPhone,
+    DirectAddrs, Goat2Reg, Holder, MemberSessions, NoAccount, NoMemberSessions, NoRegistrations,
+    PeerPaths, Registrations, SignIn, bound_of,
 };
 pub use roomkey_sync::{
     ERR_PHONE_REVOKED, ERR_SCOPE_CHANGED, ERR_SYNC_REQUIRED, ERR_UNREADABLE, PEER_SYNC_TIMEOUT,

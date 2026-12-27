@@ -42,8 +42,23 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
     /// Starts replacing this machine's server with `version`, detached from this process, with
-    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater.
-    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String>;
+    /// [UPDATER_DEADLINE] as its deadline, and returns how to watch and end that updater. With
+    /// `stop_work_until` (unix ms, the update window's end) it stops running threads, and never
+    /// starts to after that time.
+    fn start_server_replacement(
+        &self,
+        version: &str,
+        stop_work_until: Option<u64>,
+    ) -> Result<UpdaterWatch, String>;
+    /// When the update window this machine's owner opted into ends (unix ms), while it is open
+    /// (#7237). None: updates wait until no thread works.
+    fn update_window_end(&self) -> Option<u64> {
+        None
+    }
+    /// Closes admission of new runs whatever runs now ([AutoUpdateHost::update_window_end]).
+    fn hold_new_work_now(&self) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// True once this host is stopping (a stop was accepted): it refuses new runs and will exit.
     fn stopping(&self) -> bool;
     fn now_ms(&self) -> u64;
@@ -91,6 +106,9 @@ struct PendingServer {
     from: Option<String>,
     to: String,
     started_ms: u64,
+    /// The end of the update window it may stop running threads in.
+    #[serde(default)]
+    until_ms: Option<u64>,
 }
 
 /// `<dataDir>/auto-update.json`.
@@ -125,6 +143,62 @@ struct Record {
     /// retry can fix (runtime_update_failure). Kept while that target stays given up.
     #[serde(default)]
     gave_up_reasons: BTreeMap<String, String>,
+    /// The server target whose update may have stopped running threads: it never does so again.
+    #[serde(default)]
+    interrupted: Option<String>,
+    /// This process started the pending server update. While it still runs nothing was stopped.
+    #[serde(skip)]
+    started_here: bool,
+}
+
+/// Each checked machine's automatic-update state: `own` for this one, the others' from the host status they last
+/// published over Pen (`published`, by target id).
+pub fn fleet_states(
+    check: &goat2_contracts::FleetUpdateCheckResult,
+    own: Option<FleetAutoUpdateState>,
+    published: impl Fn(&str) -> Option<FleetAutoUpdateState>,
+) -> Vec<goat2_contracts::FleetMachineAutoUpdate> {
+    let row = |host: &str, state| goat2_contracts::FleetMachineAutoUpdate {
+        host: host.to_owned(),
+        state,
+    };
+    let mut out: Vec<_> = own.map(|state| row("local", state)).into_iter().collect();
+    let mut seen = std::collections::BTreeSet::from(["local"]);
+    let runtimes = check.runtimes.iter().map(|r| {
+        let target = r.id.strip_suffix(&format!(":{}", r.runtime));
+        (r.host.as_str(), target)
+    });
+    let servers = check.app_and_servers.iter().map(|s| {
+        let target = s.id.strip_suffix(":server");
+        (
+            s.host.as_str(),
+            target.or_else(|| s.id.strip_suffix(":desktop")),
+        )
+    });
+    for (host, target) in runtimes.chain(servers) {
+        let Some(target) = target else { continue };
+        if seen.insert(host)
+            && let Some(state) = published(target)
+        {
+            out.push(row(host, state));
+        }
+    }
+    out
+}
+
+/// When `window` ends (unix ms) if `now_ms` is inside it, in this machine's local time.
+#[must_use]
+pub fn window_end(
+    window: Option<goat2_contracts::AutomaticUpdateWindow>,
+    now_ms: u64,
+) -> Option<u64> {
+    use chrono::{TimeZone, Timelike};
+    let now = chrono::Local
+        .timestamp_millis_opt(i64::try_from(now_ms).ok()?)
+        .single()?;
+    let left = window?.minutes_left(u16::try_from(now.hour() * 60 + now.minute()).ok()?)?;
+    let into_minute = u64::from(now.second()) * 1000 + now_ms % 1000;
+    Some(now_ms + u64::from(left) * 60_000 - into_minute)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,11 +543,19 @@ pub fn start_detached_command(
     let Some(program) = argv.first() else {
         return Err("nothing to start".into());
     };
-    let out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // The log can lie in a temporary folder, where agents could put a link in its place, or a pipe that waits for a reader.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let failed = |e: std::io::Error| format!("cannot open {}: {e}", log.display());
+    let out = options.open(log).map_err(failed)?;
+    if !out.metadata().map_err(failed)?.is_file() {
+        return Err(failed(std::io::Error::other("it is not a file")));
+    }
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let bus_env = user_bus_env();
     let placement = placement_here(bus_env.as_ref());
@@ -509,11 +591,13 @@ pub fn start_detached_command(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis())
     );
-    let mut cmd = Command::new(if in_unit {
-        "systemd-run"
+    let started = if in_unit {
+        goat2_engine_api::vault_fence::program::unchangeable("systemd-run")
+            .map_err(|e| format!("could not start systemd-run: {e}"))?
     } else {
-        program.as_str()
-    });
+        program.as_str().into()
+    };
+    let mut cmd = Command::new(started);
     if in_unit {
         with_manager_env(&mut cmd, &bus_env);
         cmd.args(["--user", "--collect", "--quiet", "--unit"])
@@ -554,6 +638,14 @@ pub fn start_detached_command(
     Ok("own process group".into())
 }
 
+/// A name that cannot start when agents could have changed the program and the Vault fence is on.
+fn systemctl() -> std::path::PathBuf {
+    goat2_engine_api::vault_fence::program::unchangeable("systemctl").unwrap_or_else(|error| {
+        goat2_host_kit::fenced_start::log_refusal("systemctl", &error);
+        "/nonexistent/changed-by-agents".into()
+    })
+}
+
 /// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`):
 /// true, or false once `until_ms` passed first. A failed or hung read is never an end, and neither is
 /// a unit systemd does not know (`LoadState=not-found`) unless it was confirmed started or `seen`
@@ -566,7 +658,11 @@ fn wait_for_unit_end(
 ) -> bool {
     use std::process::{Command, Stdio};
     super::updater_fence::poll_until(until_ms, Duration::from_secs(5), unix_ms_now, || {
-        let mut cmd = Command::new("systemctl");
+        let mut cmd = Command::new(systemctl());
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+        }
         // No --value: systemd before 230 rejects it (see systemd::property_value).
         with_manager_env(&mut cmd, bus_env);
         cmd.args([

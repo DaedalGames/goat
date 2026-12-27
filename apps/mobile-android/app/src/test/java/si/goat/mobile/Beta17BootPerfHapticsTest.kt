@@ -175,7 +175,7 @@ class Beta17BootPerfHapticsTest {
     // ---- B18-PERF-02: L1 Hot-Shell Cold-Start Snapshot ----
 
     @Test
-    fun b18_perf02_hotShellSnapshotCapsTop60RootCardsPrioritizesCompactsAndHandlesCorruption() {
+    fun b18_perf02_hotShellSnapshotCapsTop200RootCardsPrioritizesCompactsAndHandlesCorruption() {
         val nowMs = 1_770_000_500_000L
         val hosts = (0 until 35).map { idx ->
             HostConnectionSummary(
@@ -189,9 +189,9 @@ class Beta17BootPerfHapticsTest {
             )
         }
         val threads = buildList {
-            // 70 ordinary root threads
-            repeat(70) { i ->
-                add(sampleThread(id = "idle-$i", updatedEpochMs = nowMs - (100 - i) * 1_000L))
+            // 210 ordinary root threads
+            repeat(210) { i ->
+                add(sampleThread(id = "idle-$i", updatedEpochMs = nowMs - (300 - i) * 1_000L))
             }
             // 1 pinned (old timestamp, still must rank #1)
             add(sampleThread(id = "pinned-old", updatedEpochMs = nowMs - 999_000L, isPinned = true))
@@ -612,11 +612,17 @@ class Beta17BootPerfHapticsTest {
         val bridge = FakeNativeClientBridge()
         val rt = makeRuntime(listOf(hub, peer2, peer3), bridge, dispatcher)
         rt.activeEnvironmentId = hub.environmentId
+        /** A computer says hello first on every connection. The phone asks for cards after it. */
+        fun connect(socket: LiveGoatCoreClientRuntime.AttachedSocket) {
+            rt.onHostConnected(socket)
+            rt.firstCards.noteHello(socket.environmentId, socket.socketId, JSONObject().put("hello", JSONObject()))
+            rt.firstCards.afterHello(socket.environmentId)
+        }
 
         // Socket #1 (Home Hub): includeRemote MUST be true
         val hubSocket = LiveGoatCoreClientRuntime.AttachedSocket(hub.environmentId, "sock-hub-1", 1L)
         rt.attachedSockets[hub.environmentId] = hubSocket
-        rt.onHostConnected(hubSocket)
+        connect(hubSocket)
 
         val hubCardsSub = bridge.sentSubscriptions.lastOrNull {
             it.environmentId == hub.environmentId && it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS
@@ -630,7 +636,7 @@ class Beta17BootPerfHapticsTest {
         // Socket #2 (Direct Peer): includeRemote MUST be false
         val peerSocket = LiveGoatCoreClientRuntime.AttachedSocket(peer2.environmentId, "sock-peer-1", 1L)
         rt.attachedSockets[peer2.environmentId] = peerSocket
-        rt.onHostConnected(peerSocket)
+        connect(peerSocket)
 
         val peerCardsSub = bridge.sentSubscriptions.lastOrNull {
             it.environmentId == peer2.environmentId && it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS
@@ -655,7 +661,7 @@ class Beta17BootPerfHapticsTest {
 
         val peerSocket2 = LiveGoatCoreClientRuntime.AttachedSocket(peer2.environmentId, "sock-peer-2", 2L)
         rt.attachedSockets[peer2.environmentId] = peerSocket2
-        rt.onHostConnected(peerSocket2)
+        connect(peerSocket2)
 
         val replayedPeerSub = bridge.sentSubscriptions.lastOrNull {
             it.environmentId == peer2.environmentId && it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS
@@ -673,7 +679,7 @@ class Beta17BootPerfHapticsTest {
         rt.handleTerminalSocketClose(peer2.environmentId, peerSocket2.socketId, 2L, 1006, null)
         val peerSocket3 = LiveGoatCoreClientRuntime.AttachedSocket(peer2.environmentId, "sock-peer-3", 3L)
         rt.attachedSockets[peer2.environmentId] = peerSocket3
-        rt.onHostConnected(peerSocket3)
+        connect(peerSocket3)
         val peerSubAfterSwitch = bridge.sentSubscriptions.lastOrNull {
             it.environmentId == peer2.environmentId && it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS
         }
@@ -689,7 +695,7 @@ class Beta17BootPerfHapticsTest {
         bridge.sentSubscriptions.clear()
         val hubSocket2 = LiveGoatCoreClientRuntime.AttachedSocket(hub.environmentId, "sock-hub-2", 2L)
         rt.attachedSockets[hub.environmentId] = hubSocket2
-        rt.onHostConnected(hubSocket2)
+        connect(hubSocket2)
         val hubSubReclaimed = bridge.sentSubscriptions.lastOrNull {
             it.environmentId == hub.environmentId && it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS
         }

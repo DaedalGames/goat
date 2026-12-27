@@ -18,10 +18,10 @@ public enum IncomingPenLinkState: Sendable, Equatable {
 public struct HubRemovalPrompt: Sendable, Equatable {
     public let label: String
     public let notice: String
-    public var title: String { "Remove \(label)?" }
-    public var message: String { "The new hub is connected. \(notice)" }
-    public var keepTitle: String { "Keep \(label)" }
-    public static let removeTitle = "Remove"
+    public var title: String { GoatL10n.sourceText("Remove \(label)?") }
+    public var message: String { GoatL10n.sourceText("The new hub is connected.") + " " + notice }
+    public var keepTitle: String { GoatL10n.sourceText("Keep \(label)") }
+    public static var removeTitle: String { GoatL10n.sourceText("Remove") }
 }
 
 public enum PairingFeedback: Sendable, Equatable {
@@ -52,6 +52,16 @@ public final class PairingViewModel: Identifiable {
     /// every list that follows it show the same machines as this page without waiting for Done.
     @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
     var pairedMachinesLoaded = false
+    /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
+    public private(set) var isFirstConnection = false
+    enum Field { case code, link }
+    /// The fields of the page that have the cursor.
+    @ObservationIgnored private var typing: Set<Field> = []
+    var isTyping: Bool { !typing.isEmpty }
+
+    func setTyping(_ isTyping: Bool, in field: Field) {
+        if isTyping { typing.insert(field) } else { typing.remove(field) }
+    }
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -100,6 +110,9 @@ public final class PairingViewModel: Identifiable {
     /// Why an invite from the iOS Camera cannot be used, when the parser can tell.
     var incomingLinkProblem: PairingFailureReason?
     public internal(set) var hubRemovalPrompt: HubRemovalPrompt?
+    /// Another computer answers under the name of a checked one.
+    public internal(set) var replacePrompt: CheckedMachineReplacement?
+    @ObservationIgnored var replaceContinuation: CheckedContinuation<Bool, Never>?
     public internal(set) var feedback: (event: PairingFeedback, count: Int) = (.success, 0)
     public internal(set) var activePenTask: Task<Void, Never>?
 
@@ -137,7 +150,8 @@ public final class PairingViewModel: Identifiable {
         openedIntent ?? ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)
     }
 
-    public var title: String { PairingCopy.title(for: intent) }
+    /// With nothing paired when the page opened, it is about the first machine until the page is left, also for a link.
+    public var title: String { PairingCopy.title(for: isFirstConnection ? .hub : intent, hasMachines: !machines.isEmpty || !pairedMachines.isEmpty) }
     public var scanHint: String { PairingCopy.scanHint(for: intent) }
     var selectingHub: Bool { intent == .hub || intent == .changeHub }
     public var cameraAvailable: Bool { services.camera.isCameraAvailable }
@@ -219,20 +233,32 @@ public final class PairingViewModel: Identifiable {
     /// Loads the saved machines and hub; actions stay disabled until both are known (ConnectionsNewRouteScreen.tsx:105-131).
     public func load() async {
         cameraPermission = services.camera.currentStatus()
-        await refreshNotificationPermission()
+        // The card of the link is there before the rest of the page is ready, so nothing moves when the link was read.
+        if route.penDeepLink != nil { incomingLink = .loading }
         machines = (try? await client.loadMachines()) ?? []
+        // The greeting face comes with the moment the buttons start to work, so none of them moves under a finger.
+        let mayBeFirst = machines.isEmpty && route.routeFor == nil
+        if mayBeFirst { await refreshPairedMachines(showLoading: true) }
         do {
             storedHubId = try await services.hubStore.storedHubId()
             hubLoadError = nil
             pairingReady = true
+            noteFirstConnection()
         } catch {
-            hubLoadError = "Couldn't load the saved hub. Reopen this screen to try again."
+            hubLoadError = GoatL10n.sourceText("Couldn't load the saved hub. Reopen this screen to try again.")
         }
         if pairingReady && openedIntent == nil {
             openedIntent = ConnectHubIntent.resolve(requested: route.intent, routeFor: route.routeFor, savedEnvironmentCount: machines.count)
         }
-        await refreshPairedMachines(showLoading: true)
+        if !mayBeFirst { await refreshPairedMachines(showLoading: true) }
         await inspectIncomingLink()
+        // Last, because iOS can take many seconds to answer after a restart. Pairing does not need it.
+        await refreshNotificationPermission()
+    }
+
+    /// Called when the page knows its machines, and again when it opens again.
+    func noteFirstConnection() {
+        isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
     }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
@@ -240,6 +266,7 @@ public final class PairingViewModel: Identifiable {
         penAttempt &+= 1
         penHeldInvite = nil
         answerHubRemoval(remove: false)
+        answerReplacement(replace: false)
         cancelRunningPen(discardPending: !resumingPen)
     }
 
@@ -347,7 +374,7 @@ public final class PairingViewModel: Identifiable {
                 return true
             }
             penLinkInput = payload
-            startPenPairing(.payload(payload))
+            startPenPairing(.payload(payload), source: source)
             return true
         case .hubLink, .empty, .sasCode, .unrecognized:
             showPenError(PairingCopy.rejectedInput(classified) ?? PairingCopy.pairFailedFallback)
@@ -442,6 +469,18 @@ public final class PairingViewModel: Identifiable {
         hubRemovalPrompt = nil
         hubRemovalContinuation?.resume(returning: remove)
         hubRemovalContinuation = nil
+    }
+
+    func askReplacement(_ prompt: CheckedMachineReplacement) async -> Bool {
+        answerReplacement(replace: false)
+        replacePrompt = prompt
+        return await withCheckedContinuation { replaceContinuation = $0 }
+    }
+
+    public func answerReplacement(replace: Bool) {
+        replacePrompt = nil
+        replaceContinuation?.resume(returning: replace)
+        replaceContinuation = nil
     }
 
     public func done() {

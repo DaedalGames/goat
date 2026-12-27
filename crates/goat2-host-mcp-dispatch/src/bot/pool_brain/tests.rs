@@ -60,6 +60,7 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     host.command(send_input("start-promotion")).await.unwrap();
     let caller = tokio::time::timeout(Duration::from_secs(10), async {
@@ -236,6 +237,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
                 request_hash: None,
                 starts_run: true,
                 model_override: None,
+                quoted_message: None,
             }),
             goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: run.clone(),
@@ -1099,6 +1101,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -1409,6 +1412,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: Some(Box::new(model_override)),
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -1897,6 +1901,7 @@ async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
     let stop = || {
         crate::core::commands::ask(&host, &thread, |tx| Msg::Stop {
             hold: false,
+            fence: None,
             reply: Some(tx),
         })
     };
@@ -1940,6 +1945,7 @@ async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -1983,6 +1989,7 @@ async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_not
             match op {
                 "stop" => crate::core::commands::ask(&h, &t, |tx| Msg::Stop {
                     hold: false,
+                    fence: None,
                     reply: Some(tx),
                 })
                 .await

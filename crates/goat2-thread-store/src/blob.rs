@@ -4,18 +4,23 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
+use goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS;
 use goat2_contracts::limits::{
-    TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER, TOOL_OUTPUT_READ_MAX_BYTES,
-    TOOL_OUTPUT_TRUNCATED_MARKER,
+    CARD_TITLE_MAX_CHARS, TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_EARLIER_MARKER,
+    TOOL_OUTPUT_READ_MAX_BYTES, TOOL_OUTPUT_TRUNCATED_MARKER,
 };
+use goat2_contracts::tool_output::thread_send_entry;
 use serde_json::Value;
 
+mod fit;
 mod io;
 pub(crate) mod pack;
+pub use fit::bound_item;
+pub(crate) use fit::fit_event;
 #[cfg(test)]
 use io::read_bounded;
-pub(crate) use io::read_loose;
 pub use io::{read_blob, read_blob_bounded, write_blob};
+pub(crate) use io::{read_loose, valid_blob_name as is_blob_name};
 #[cfg(test)]
 mod bounded_tests;
 #[cfg(test)]
@@ -43,10 +48,12 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// (`patchOmitted: true`) and becomes the item's blob, redacted whole and kept up to
 /// [TOOL_OUTPUT_BLOB_MAX_BYTES] ([seal_file_change_patch]), or over the cap is not kept (no blob;
 /// `patchOmitted` stays so a unified diff is never cut mid-hunk).
-/// Any other item still over [BLOB_THRESHOLD_BYTES] moves its one main-text field out. These two
-/// uses never meet: tool items have no main-text field, and a `FileChange` with a kept `patch`
-/// blob cannot also move `diff_str` into the same one blob.
-pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
+/// Any other item over the line limit moves its one main-text field out. An item still too large
+/// (a long command beside its output, tool arguments, a long list) is cut on its line and kept
+/// whole in a second blob ([fit::fit_item], #7241), so no item is refused for its size.
+pub(crate) fn prepare_item(item: &mut ItemCompleted) -> Result<ItemBlobs> {
+    // The last barrier before the disk: a raw Google Workspace output is never stored.
+    strip_google_tool_data(&mut item.item);
     item.item.redact_screen_tool();
     redact_item_metadata(&mut item.item);
     let tool_output = match &mut item.item.body {
@@ -81,18 +88,39 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
         }
         _ => None,
     };
-    let size = encoded_len(item)?;
-    if size <= BLOB_THRESHOLD_BYTES {
-        return Ok(tool_output);
+    let mut blobs = ItemBlobs {
+        blob: tool_output,
+        full_item: None,
+    };
+    if encoded_len(item)? <= fit::ITEM_MAX {
+        return Ok(blobs);
     }
-    let kind = item.item.body.type_tag().to_owned();
-    if tool_output.is_some() {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is {size} bytes without its output",
-            item.item.id
-        )));
+    if blobs.blob.is_none()
+        && let Some(field) = main_text(&mut item.item.body)
+        && field.len() > HEAD_BYTES
+    {
+        let full = std::mem::take(field);
+        *field = clamp_bytes(&full, HEAD_BYTES);
+        blobs.blob = Some(full);
+        if encoded_len(item)? <= fit::ITEM_MAX {
+            return Ok(blobs);
+        }
     }
-    let field: Option<&mut String> = match &mut item.item.body {
+    blobs.full_item = Some(fit::fit_item(item)?);
+    Ok(blobs)
+}
+
+/// What an item's line leaves to blobs: its main text or output, and the whole item when its line
+/// was cut.
+#[derive(Default)]
+pub(crate) struct ItemBlobs {
+    pub blob: Option<String>,
+    pub full_item: Option<String>,
+}
+
+/// The one text of an item that moves to its blob as it is, for the readers of that text.
+fn main_text(body: &mut TurnItemBody) -> Option<&mut String> {
+    match body {
         TurnItemBody::UserMessage { text, .. }
         | TurnItemBody::AssistantMessage { text, .. }
         | TurnItemBody::Reasoning { text, .. } => Some(text),
@@ -102,23 +130,7 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
         TurnItemBody::SystemNotice { message, .. } => Some(message),
         TurnItemBody::Compaction { summary, .. } => summary.as_mut(),
         _ => None,
-    };
-    let Some(field) = field else {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is {size} bytes and has no field that can move to a blob",
-            item.item.id
-        )));
-    };
-    let full = std::mem::take(field);
-    *field = clamp_bytes(&full, HEAD_BYTES);
-    let after = encoded_len(item)?;
-    if after > BLOB_THRESHOLD_BYTES {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is still {after} bytes after moving its main text to a blob",
-            item.item.id
-        )));
     }
-    Ok(Some(full))
 }
 
 /// How far into a command's kept window the cut looks for a line start (v1 cut at the first
@@ -558,6 +570,7 @@ fn escaped_width(text: &str) -> usize {
 pub fn seal_tool_outputs(events: &mut [LogEvent]) {
     for event in events {
         if let LogEvent::ItemCompleted(done) = event {
+            strip_google_tool_data(&mut done.item);
             done.item.redact_screen_tool();
             redact_item_metadata(&mut done.item);
             seal_tool_output(&mut done.item.body);
@@ -569,8 +582,42 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
 
+/// A `thread.send` line keeps whom the message reached and a preview of it as one `outputMeta.threads`
+/// row, read from the result while the item still carries it ([thread_send_entry]). A result that is
+/// already off the line, or a row that is already there, changes nothing.
+fn attach_thread_send_target(
+    tool_name: Option<&str>,
+    input: &Value,
+    output: Option<&Value>,
+    meta: &mut Option<Box<goat2_contracts::CompactToolOutput>>,
+) {
+    if meta.as_deref().is_some_and(|m| m.threads.is_some())
+        || !goat2_contracts::is_thread_send_tool_call(tool_name, input)
+    {
+        return;
+    }
+    if let Some(entry) = output.and_then(thread_send_entry) {
+        meta.get_or_insert_default().threads = Some(vec![entry]);
+    }
+}
+
+/// Secrets leave the labels and the preview of every thread row whole, before each is cut to its
+/// length: a cut token can escape the rules.
+fn redact_thread_entries(meta: &mut goat2_contracts::CompactToolOutput) {
+    let clean = |field: &mut Option<String>, max: usize| {
+        *field = field.take().and_then(|text| {
+            goat2_contracts::single_line_text(&goat2_secret_redaction::redact_text(&text), max)
+        });
+    };
+    for entry in meta.threads.iter_mut().flatten() {
+        clean(&mut entry.title, CARD_TITLE_MAX_CHARS);
+        clean(&mut entry.bot_name, CARD_TITLE_MAX_CHARS);
+        clean(&mut entry.message_preview, MESSAGE_PREVIEW_MAX_CHARS);
+    }
+}
+
 /// Scrub secrets from `TurnItem.title`, `DynamicTool.tool_summary`, `output_meta.inner_calls`,
-/// and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
+/// the labels and previews in `output_meta.threads`, and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
 /// clears the title and resets the row title to `"Screen tool"`, and any secret in a target label
 /// drops that target.
 fn redact_item_metadata(item: &mut TurnItem) {
@@ -580,8 +627,13 @@ fn redact_item_metadata(item: &mut TurnItem) {
             input,
             tool_summary,
             output_meta,
+            output,
             ..
         } => {
+            attach_thread_send_target(tool_name.as_deref(), input, output.as_ref(), output_meta);
+            if let Some(meta) = output_meta.as_deref_mut() {
+                redact_thread_entries(meta);
+            }
             let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
             if is_screen {
                 if let Some(title) = item.title.as_deref()

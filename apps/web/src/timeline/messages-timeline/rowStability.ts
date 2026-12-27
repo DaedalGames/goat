@@ -1,6 +1,6 @@
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
-import type { HandoffTimelineRun } from "@goat2/client-runtime/handoff";
+import type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";
 import { htmlRenderReferencesEqual } from "@goat2/client/html-render";
 import { mcpAppReferencesEqual } from "@goat2/client/mcp-app";
 import { turnArtifactTargetsEqual } from "../../components/chat/turnArtifactTargets";
@@ -159,6 +159,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
+        a.repeatCount === bw.repeatCount &&
         a.turnDiffSummary === bw.turnDiffSummary &&
         Equal.equals(a.groupedEntries, bw.groupedEntries)
       );
@@ -199,6 +200,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bm = b as typeof a;
       return (
         a.message === bm.message &&
+        sameMessages(a.agentUpdates, bm.agentUpdates) &&
         a.showMemoryWork === bm.showMemoryWork &&
         a.projectedItem === bm.projectedItem &&
         a.durationStart === bm.durationStart &&
@@ -212,6 +214,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
   }
+}
+
+type AgentUpdates = Extract<MessagesTimelineRow, { kind: "message" }>["agentUpdates"];
+/** A peer bot's folded messages: one more, one less or one edited is another row. */
+function sameMessages(a: AgentUpdates, b: AgentUpdates): boolean {
+  return a === b || (a?.length === b?.length && a?.every((message, index) => message === b?.[index]) === true);
 }
 
 export function handoffRunsSignature(runs: ReadonlyArray<HandoffTimelineRun>): string {

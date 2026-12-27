@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import type { HostClient, HostSnapshot } from "../../host/client.ts";
 import { item as fakeItem, line as fakeLine } from "../../host/fakeHost.ts";
@@ -114,7 +114,7 @@ describe("ThreadAutomationsPanel", () => {
     expect(onToggleEnabled).toHaveBeenCalledWith("auto-1", false);
   });
 
-  it("populates automations automatically from live HostClient schedule.* log lines and reflects updates and deletes", () => {
+  it("populates automations automatically from live HostClient schedule.* log lines and reflects updates and deletes", async () => {
     const threadId = "t-live-sched";
     const lines: LogLine[] = [
       fakeLine(1, "2026-12-01T10:00:00.000Z", {
@@ -184,10 +184,12 @@ describe("ThreadAutomationsPanel", () => {
       demo: null,
       state: { threads: { [threadId]: { lines } }, cards: {}, bots: {} },
     } as unknown as HostSnapshot;
+    const command = vi.fn(async () => ({ ok: true, value: { pausedScheduledTaskIds: ["task-1"] } }));
     const mockClient = {
       subscribe: () => () => {},
       getSnapshot: () => snapshot,
       setDocumentHidden: () => {},
+      command,
     } as unknown as HostClient;
 
     const host = render(
@@ -202,6 +204,13 @@ describe("ThreadAutomationsPanel", () => {
     expect(host.textContent).toContain("Every 5m · next 10:05");
     // A succeeded last run maps to the silent default: no status badge, and never the failed one.
     expect(host.querySelector('[data-thread-automation-row="task-1"] [data-automation-status]')).toBeNull();
+
+    // One click pauses them all, and leaves with the last enabled one.
+    const pauseAll = () => host.querySelector<HTMLButtonElement>("[data-thread-automations-pause-all]");
+    await act(async () => pauseAll()?.click());
+    expect(command.mock.calls).toEqual([[{ type: "pause_thread_automations", threadId }]]);
+    expect(host.querySelector('[data-thread-automation-row="task-1"] [data-automation-status]')?.textContent).toBe("Paused");
+    expect(pauseAll()).toBeNull();
   });
 
   it("names only a schedule that deviates from its default, in neutral ink or danger red without a dot or border", () => {

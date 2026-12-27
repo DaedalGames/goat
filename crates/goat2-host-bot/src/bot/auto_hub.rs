@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::api::WsHost as _;
 use goat2_control::ControlNode;
 use goat2_control::state::{HubCommand, HubState, LineageId, Response};
-use goat2_host_core::mcp::remote_dispatch::fleet_hub_rpc;
+use goat2_host_core::mcp::remote_dispatch::{FleetHubSession, fleet_hub_rpc};
 use goat2_host_core::pen_links::PenHubState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +23,7 @@ pub(crate) mod board_wake;
 mod connectors;
 mod formation;
 mod rank;
+pub(crate) mod replacement;
 #[cfg(test)]
 pub(crate) mod standby_tests;
 #[cfg(test)]
@@ -51,6 +52,10 @@ pub(crate) struct Coordinator {
     /// data folder and holds only a weak reference).
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     standby: transfer::Standby,
+    replacement: replacement::Attempts,
+    /// Computers this leader last told to join without their bots. They retire them on that answer,
+    /// so a Grant of theirs that is still on its way must not be committed. Used under transitions.
+    refused: std::sync::Mutex<BTreeSet<String>>,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
@@ -59,6 +64,14 @@ pub(crate) struct Coordinator {
     lose_reply: std::sync::Mutex<Option<&'static str>>,
     #[cfg(test)]
     legacy_archive: std::sync::atomic::AtomicBool,
+    /// Tests: number of transfer sessions opened from this host (proves `send_copy` reuses 1).
+    #[cfg(test)]
+    transfer_dials: std::sync::atomic::AtomicUsize,
+    /// Tests: count of `BlockEncoded` vs legacy `Block` with data received on this host.
+    #[cfg(test)]
+    received_encoded_blocks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    received_legacy_blocks: std::sync::atomic::AtomicUsize,
     /// Tests: this machine refuses every Hub copy it receives (a failing replica store).
     #[cfg(test)]
     refuse_copies: std::sync::atomic::AtomicBool,
@@ -213,6 +226,8 @@ impl Mesh {
             let features = FleetHubFeatures {
                 boards: current,
                 proactive: current,
+                transfer_zstd: current,
+                adoption_receipt: current,
             };
             return Ok((
                 serde_json::from_value(response).map_err(|e| e.to_string())?,
@@ -227,6 +242,99 @@ impl Mesh {
             serde_json::from_value(response).map_err(|e| e.to_string())?,
             features,
         ))
+    }
+}
+
+enum TransferSessionInner {
+    Live(Box<FleetHubSession>),
+    #[cfg(test)]
+    TestFixture {
+        features: FleetHubFeatures,
+    },
+}
+
+/// A reusable transfer session to one bound Hub peer over a single Pen RPC stream.
+pub(super) struct TransferSession {
+    device: String,
+    cluster: String,
+    inner: TransferSessionInner,
+}
+
+impl TransferSession {
+    pub(super) async fn open(host: &Host, device_id: &str) -> Result<Self> {
+        let n = node(host)?;
+        let cluster = n.lineage().id.clone();
+        member(&n, device_id, &cluster)?;
+        let mesh = Mesh::current(host)?;
+        if !mesh.peers.contains_key(device_id) {
+            return Err("unbound Hub target".into());
+        }
+        #[cfg(test)]
+        host.bot_services()
+            .auto_hub
+            .transfer_dials
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(peers) = &mesh.fixtures {
+            let destination = peers.get(device_id).ok_or("test peer unavailable")?;
+            let current = !destination
+                .bot_services()
+                .auto_hub
+                .legacy_archive
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let features = FleetHubFeatures {
+                boards: current,
+                proactive: current,
+                transfer_zstd: current,
+                adoption_receipt: current,
+            };
+            return Ok(Self {
+                device: device_id.to_owned(),
+                cluster,
+                inner: TransferSessionInner::TestFixture { features },
+            });
+        }
+        let session = Box::pin(FleetHubSession::open(host, device_id)).await?;
+        Ok(Self {
+            device: device_id.to_owned(),
+            cluster,
+            inner: TransferSessionInner::Live(Box::new(session)),
+        })
+    }
+
+    pub(super) fn features(&self) -> FleetHubFeatures {
+        match &self.inner {
+            TransferSessionInner::Live(session) => session.features(),
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { features } => *features,
+        }
+    }
+
+    pub(super) async fn call(&mut self, host: &Host, request: Value) -> Result<Value> {
+        let n = node(host)?;
+        member(&n, &self.device, &self.cluster)?;
+        let msg = Request::Transfer {
+            cluster: self.cluster.clone(),
+            data: request,
+        };
+        match &mut self.inner {
+            TransferSessionInner::Live(session) => {
+                let req = serde_json::to_value(msg).map_err(|e| e.to_string())?;
+                Box::pin(session.call(host, req)).await
+            }
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { .. } => {
+                Mesh::current(host)?.ask(host, &self.device, msg).await
+            }
+        }
+    }
+
+    pub(super) async fn close(self) {
+        match self.inner {
+            TransferSessionInner::Live(session) => Box::pin(session.close()).await,
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { .. } => {}
+        }
     }
 }
 
@@ -381,7 +489,7 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
             if state(host).await?.generation != generation {
                 return Err("stale Hub selection".into());
             }
-            switch_local(host, &target, takeover).await?;
+            switch_local(host, &target, takeover, generation).await?;
             Ok(Value::Null)
         }
         Request::SetVoters {
@@ -532,6 +640,14 @@ async fn refresh_owner(
             pool_brain::keep_auto(host, n.clone()).await;
         }
         *previous = Some(key);
+    } else if hub.ready() && leader_ok && host.bot_runtime().bot_writes_frozen(host) {
+        // The key says nothing about what else recovery waits for, such as a grant that was called
+        // off between two passes. Without another try the bots here stay closed until a restart.
+        formation::recover_admission(host, n, hub).await?;
+        if !host.bot_runtime().bot_writes_frozen(host) {
+            pool_brain::resume_auto(host);
+            pool_brain::keep_auto(host, n.clone()).await;
+        }
     }
     Ok(())
 }
@@ -768,6 +884,13 @@ pub(crate) fn start(host: &Host) {
                     }
                 }
             }
+            // After the pass, without its lock: a move this computer coordinates takes that lock.
+            // Boxed like the Pen RPC it makes, to keep this task's stack small.
+            if enabled(&h)
+                && let Err(reason) = Box::pin(replacement::drive(&h)).await
+            {
+                tracing::debug!(%reason, "device replacement pending");
+            }
             tokio::select! {
                 _=tokio::time::sleep(delay)=>{},
                 _=coordinator.wake.notified()=>{},
@@ -783,20 +906,23 @@ pub(crate) fn start(host: &Host) {
     host.track(&task);
 }
 
-async fn switch_local(host: &Host, target: &str, takeover: bool) -> Result<()> {
+async fn switch_local(host: &Host, target: &str, takeover: bool, generation: u64) -> Result<()> {
     let _lock = host
         .bot_services()
         .auto_hub
         .transitions
         .try_lock()
         .map_err(|_| "Hub reconciliation in progress")?;
-    let snapshot = host.fleet().ok_or("Fleet unavailable")??;
+    let snapshot = voters::fleet_snapshot(host)?;
     crate::control_plane::hub_ops::check_machine_eligibility(&snapshot, target)
         .map_err(|e| e.message)?;
     if node(host)?.auto_has_pending_voters().await {
         return Err("Wait for the pending voter change to finish before switching Hub.".into());
     }
     let hub = state(host).await?;
+    if hub.generation != generation {
+        return Err("stale Hub selection".into());
+    }
     if crate::control_plane::hub_ops::is_machine_online(&snapshot, &hub.owner) == takeover {
         return Err("Hub availability changed. Refresh before switching.".into());
     }
@@ -818,17 +944,30 @@ pub(crate) async fn switch_hub(
     host: &Host,
     req: crate::control_plane::SetHubRequest,
 ) -> Result<crate::control_plane::HubMutationOutcome> {
+    switch_hub_from(host, req, None).await
+}
+
+/// [switch_hub], bound to the Hub the caller decided on if it names one: a Hub that moved on since
+/// refuses the request.
+async fn switch_hub_from(
+    host: &Host,
+    req: crate::control_plane::SetHubRequest,
+    decided: Option<HubState>,
+) -> Result<crate::control_plane::HubMutationOutcome> {
     if !enabled(host) || req.confirm_switch == req.confirm_takeover {
         return Err("Confirm the type of Hub move".into());
     }
     let n = node(host)?;
-    let h = state(host).await?;
+    let h = match decided {
+        Some(hub) => hub,
+        None => state(host).await?,
+    };
     let target = req.node_id;
     let view = n.metrics_view();
     let coordinator = view.leader.ok_or("No Hub leader")?;
     member(&n, &target, &n.lineage().id)?;
     if view.leading {
-        switch_local(host, &target, req.confirm_takeover).await?;
+        switch_local(host, &target, req.confirm_takeover, h.generation).await?;
     } else {
         Mesh::current(host)?
             .ask::<()>(

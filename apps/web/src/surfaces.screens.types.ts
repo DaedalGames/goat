@@ -47,6 +47,7 @@ export declare function setGoat2InboxSource(source: {
   readonly waiting: ReadonlyArray<string>;
   readonly unwatched?: ReadonlyArray<string>;
   readonly outdated?: ReadonlyArray<string>;
+  readonly loading?: boolean;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
@@ -104,11 +105,10 @@ export declare const V1BotFaceAt: ComponentType<{
   readonly imageCrop?: string | null | undefined;
   readonly main: boolean;
   readonly size: number;
-  readonly place: "rail" | "list" | "header";
+  readonly place: "rail" | "list" | "header" | "guide";
   readonly state: "idle" | "reading" | "working" | "connecting" | "waiting" | "failed" | "finished" | "sleeping";
   readonly title?: string | undefined;
   readonly seed?: string | null | undefined;
-  readonly alwaysAnimate?: boolean | undefined;
   readonly machineId?: string | null | undefined;
 }>;
 
@@ -343,6 +343,8 @@ export declare const V1PullRequestsScreen: ComponentType<{
     Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
   >;
   readonly projectsUnavailable: string | null;
+  readonly projectsLoaded?: boolean | undefined;
+  readonly onRetryProjects?: (() => void) | undefined;
   readonly externalFilters?: {
     readonly query?: string | undefined;
     readonly projectId?: string | undefined;
@@ -365,6 +367,12 @@ export declare const V1PullRequestsScreen: ComponentType<{
   }) => void) | undefined;
   readonly hideToolbarSearch?: boolean | undefined;
   readonly externalSearchInputRef?: import("react").RefObject<HTMLInputElement | null> | undefined;
+  readonly issues?: {
+    readonly shown: boolean;
+    readonly onShownChange: (shown: boolean) => void;
+    readonly filters: import("./forge/V1IssuesScreen.tsx").IssueListFilters;
+    readonly onFiltersChange: (filters: import("./forge/V1IssuesScreen.tsx").IssueListFilters) => void;
+  } | undefined;
 }>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
@@ -523,6 +531,7 @@ export interface ProviderUpdatesActionProps {
   readonly className?: string;
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
+export declare const ProviderUpdatesSidebarAction: ComponentType<ProviderUpdatesActionProps>;
 /** The rail's warning when a machine's memory, disk or CPU is critical (upstream t3code #44713); renders nothing otherwise. */
 export declare const RailHostPressureWarning: ComponentType<Record<string, never>>;
 

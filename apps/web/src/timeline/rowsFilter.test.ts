@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 // P3-R for P3-A (owner exception 2026-11-30, PROVENANCE "adapted" row): v1's lifted MessagesTimeline.tsx takes one
 // optional rowsFilter prop, applied once after deriveMessagesTimelineRows. The lift also adds turn-memory rendering
 // for user messages and expanded work rows. Pin these exact adaptations and v1's work summary after filtering.
 import { line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
@@ -18,10 +20,11 @@ const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", 
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
-// parser at its own client-runtime module; map them back before comparing with the GOAT 1 bytes.
+// parser at its own client-runtime module, as P13-M1-A does the subagent runtime in @goat2/client; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client/runtime/state/subagentRuntime"', '"@goat2/client-runtime/state/subagentRuntime"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
@@ -31,6 +34,13 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  // Audit of the desktop parity work (2026-12-24): the turn fold's ink is not thinned, so it reads above 4.5:1.
+  s = cut(s, "text-work-log text-secondary-label tabular-nums", "text-work-log text-secondary-label/85 tabular-nums");
+  // The app's own reduced motion setting (hooks/usePrefersReducedMotion.ts) decides with the system's.
+  s = cut(s, 'import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";\nimport { prefersReducedMotion } from "~/lib/reducedMotion.ts";\n', 'import { useMediaQuery } from "~/hooks/useMediaQuery";\n');
+  s = cut(s, "  const reducedMotion = usePrefersReducedMotion();\n", '  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");\n');
+  s = cut(s, "    reducedMotion,\n", "    reducedMotion: prefersReducedMotion,\n");
+  s = cut(s, "animated: !prefersReducedMotion(),", 'animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,');
   // Stage 3 PR-3 (2026-12-11): verbatimModuleSyntax, so the type-only import says so.
   s = cut(s, 'import type { ExpandedImagePreview } from "./ExpandedImagePreview";\n', 'import { ExpandedImagePreview } from "./ExpandedImagePreview";\n');
   // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.
@@ -40,6 +50,8 @@ function withoutAdaptation(source: string): string {
   s = cut(s, 'import { TurnThreadCardsRow } from "./TurnThreadCards";\nimport { TurnArtifactCardsRow } from "./TurnArtifactCards";\n', 'import { TurnThreadCardsRow } from "./TurnThreadCards";\n');
   s = cut(s, '                row.kind === "thread-cards" ||\n                row.kind === "artifact-cards" ||\n', '                row.kind === "thread-cards" ||\n');
   s = cut(s, '      {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}\n', "");
+  // Consecutive unresolved failed tool calls coalesce into one row with a ×N count badge.
+  s = cut(s, "              displayLabel={row.displayLabel}\n              repeatCount={row.repeatCount}\n", "              displayLabel={row.displayLabel}\n");
   s = cut(s, "// Scroll position changes independently of the timeline rows and their contexts.\nfunction createMinimapPositionStore() {\n  let snapshot: { data: unknown; index: number | null; atEnd: boolean } = { data: null, index: null, atEnd: false };\n  const listeners = new Set<() => void>();\n  return {\n    getSnapshot: () => snapshot,\n    subscribe: (listener: () => void) => {\n      listeners.add(listener);\n      return () => { listeners.delete(listener); };\n    },\n    publish: (data: unknown, index: number | null, atEnd: boolean) => {\n      if (snapshot.data === data && snapshot.index === index && snapshot.atEnd === atEnd) return;\n      snapshot = { data, index, atEnd };\n      for (const listener of listeners) listener();\n    },\n  };\n}\n\n", "");
   s = cut(s, "  const minimapPosition = useMemo(() => createMinimapPositionStore(), [listIdentityKey]);", "  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);\n  const [minimapAtEnd, setMinimapAtEnd] = useState(false);");
   s = cut(s, "    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    minimapPosition.publish(\n      rows,\n      nextCurrentIndex,\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );", "    setMinimapCurrentIndex((current) =>\n      current === nextCurrentIndex ? current : nextCurrentIndex,\n    );\n    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    setMinimapAtEnd(\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );");
@@ -399,6 +411,11 @@ function withoutAdaptation(source: string): string {
     "  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);\n",
   );
   s = cut(s, "    threadRef: citationThreadRef,\n    panelThreadRef,\n", "    threadRef: citationThreadRef,\n");
+  // Quoted replies: a click on a sent message's quote scrolls to the quoted message (quote/revealMessage.ts).
+  s = cut(s, 'import { revealMessage } from "../../quote/revealMessage.ts";\n', "");
+  s = cut(s, "  type AssistantCitation,\n  type QuotedMessageView,\n", "  type AssistantCitation,\n");
+  s = cut(s, "  const stableRevealMessage = useStableCallback((quote: QuotedMessageView) =>\n    revealMessage({ rows, quote, threadId: citationThreadRef?.threadId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));\n", "");
+  s = cut(s, "    onRevealMessage: stableRevealMessage,\n", "");
   // Wave 1 frontend-layer cleanup: openPullRequestLink moved from L2-kit (src/lib) to web:shell (src/forge).
   s = cut(
     s,
@@ -439,12 +456,12 @@ describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
     expect(rows.filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["final"]);
   });
   it("contains only the documented adaptations to the lifted file", () => {
-    const stripped = withoutAdaptation(readFileSync(LIFTED, "utf8"));
+    const stripped = withoutAdaptation(withClientRuntimeImports("MessagesTimeline.tsx", withEnglishInCode("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8"))));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);
   });
 
   it("rejects an unrecognized change to the lifted file", () => {
-    const source = readFileSync(LIFTED, "utf8");
+    const source = withClientRuntimeImports("MessagesTimeline.tsx", withEnglishInCode("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8")));
     const changed = source.replace('import { WorkLogBlock } from "./WorkLog";', 'import { WorkLogBlock } from "./UnexpectedWorkLog";');
     expect(changed).not.toBe(source);
     expect(createHash("sha256").update(withoutAdaptation(changed)).digest("hex")).not.toBe(V1_SHA256);

@@ -23,6 +23,7 @@ use super::auth::{
     VerifiedSession, begin_handshake, bridge_token_path, complete_handshake, generate_epoch,
     parse_pre_auth_frame, validate_hello, write_fresh_bridge_secret,
 };
+use super::event_bus::{EventBus, ReconciledEvents};
 use super::framing::{
     ChunkFrame, ChunkReassembler, FramingError, encode_host_outbound_frames, read_frame_async,
     write_frame_async,
@@ -33,167 +34,11 @@ use super::{
     MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION, SLEEP_WAKE_GRACE_MS, SLEEP_WAKE_JUMP_THRESHOLD_MS,
 };
 
-/// Public snapshot of one connected Chrome profile session.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectedProfileInfo {
-    pub profile_key: String,
-    pub profile_label: String,
-    pub instance_id: String,
-    pub extension_id: String,
-    pub extension_version: String,
-    pub browser_family: String,
-    pub chrome_version: String,
-    pub negotiated_capabilities: Vec<String>,
-    pub attached_tabs: Vec<i64>,
-}
-
-/// Structured broker errors with wire-compatible refusal codes.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum ChromeBridgeError {
-    #[error("chrome extension is not connected")]
-    ExtensionNotConnected,
-    #[error("multiple chrome profiles connected; specify a profile")]
-    ProfileSelectionRequired { profiles: Vec<ConnectedProfileInfo> },
-    #[error("requested chrome profile '{0}' is not connected")]
-    ProfileNotFound(String),
-    #[error("bridge request timed out")]
-    Timeout,
-    #[error("bridge connection disconnected")]
-    Disconnected,
-    #[error("remote bridge error ({code}): {message}")]
-    Remote {
-        code: String,
-        cdp_code: Option<i64>,
-        message: String,
-        nothing_sent: bool,
-        next_step: Option<String>,
-    },
-    #[error("framing error: {0}")]
-    Framing(String),
-    #[error("startup error: {0}")]
-    Startup(String),
-}
-
-impl ChromeBridgeError {
-    pub fn wire_code(&self) -> &str {
-        match self {
-            Self::ExtensionNotConnected | Self::ProfileNotFound(_) => "extension_not_connected",
-            Self::ProfileSelectionRequired { .. } => "profile_selection_required",
-            Self::Timeout => "timeout",
-            Self::Disconnected => "disconnected",
-            Self::Remote { code, .. } => code.as_str(),
-            Self::Framing(_) => "invalid_frame",
-            Self::Startup(_) => "startup_error",
-        }
-    }
-}
-
-/// Detach reason surfaced by the Chrome MV3 extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChromeDetachReason {
-    CanceledByUser,
-    ReplacedWithDevtools,
-    TargetClosed,
-    TransportLost,
-}
-
-/// Inbound unsolicited events emitted by connected Chrome extension profiles.
-#[derive(Debug, Clone)]
-pub enum ChromeBridgeEvent {
-    ProfileConnected(ConnectedProfileInfo),
-    ProfileDisconnected {
-        profile_key: String,
-        reason: String,
-    },
-    CdpEvent {
-        profile_key: String,
-        tab_id: i64,
-        session_id: Option<String>,
-        method: String,
-        params: Value,
-    },
-    CdpDetach {
-        profile_key: String,
-        tab_id: i64,
-        reason: ChromeDetachReason,
-    },
-    HumanYield {
-        profile_key: String,
-        tab_id: i64,
-        reason: String,
-        at_ms: u64,
-    },
-    HumanResume {
-        profile_key: String,
-        tab_id: i64,
-    },
-    DownloadEvent {
-        profile_key: String,
-        tab_id: Option<i64>,
-        download_id: String,
-        filename: String,
-        state: String,
-        mime: Option<String>,
-        total_bytes: Option<u64>,
-    },
-    TabUpdated {
-        profile_key: String,
-        tab_id: i64,
-        url: Option<String>,
-        title: Option<String>,
-        status: Option<String>,
-        discarded: bool,
-        minimized: bool,
-    },
-    TabRemoved {
-        profile_key: String,
-        tab_id: i64,
-    },
-}
-
-/// Deterministic wall-clock heartbeat tracker with OS sleep/wake jump grace.
-#[derive(Debug, Clone)]
-pub struct HeartbeatTracker {
-    last_pong_wall_ms: u64,
-    last_tick_wall_ms: u64,
-    grace_until_wall_ms: u64,
-}
-
-impl HeartbeatTracker {
-    pub fn new(now_ms: u64) -> Self {
-        Self {
-            last_pong_wall_ms: now_ms,
-            last_tick_wall_ms: now_ms,
-            grace_until_wall_ms: 0,
-        }
-    }
-
-    /// Record a received `pong` (or any inbound traffic proving liveness).
-    pub fn record_activity(&mut self, now_ms: u64) {
-        self.last_pong_wall_ms = now_ms;
-        self.last_tick_wall_ms = now_ms;
-        self.grace_until_wall_ms = 0;
-    }
-
-    /// Evaluate liveness at `now_ms`. Returns `true` if alive, `false` if timed out.
-    pub fn check_liveness(&mut self, now_ms: u64) -> bool {
-        let wall_delta = now_ms.saturating_sub(self.last_tick_wall_ms);
-        self.last_tick_wall_ms = now_ms;
-        if wall_delta > SLEEP_WAKE_JUMP_THRESHOLD_MS {
-            let candidate_grace = now_ms.saturating_add(SLEEP_WAKE_GRACE_MS);
-            if candidate_grace > self.grace_until_wall_ms {
-                self.grace_until_wall_ms = candidate_grace;
-            }
-            return true;
-        }
-        if now_ms < self.grace_until_wall_ms {
-            return true;
-        }
-        now_ms.saturating_sub(self.last_pong_wall_ms) <= HEARTBEAT_TIMEOUT_MS
-    }
-}
+mod types;
+pub use types::{
+    ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason, ConnectedProfileInfo,
+    HeartbeatTracker,
+};
 
 struct PendingRpc {
     tx: oneshot::Sender<Result<Value, ChromeBridgeError>>,
@@ -215,7 +60,7 @@ struct BrokerInner {
     sessions: StdMutex<HashMap<String, ActiveSession>>,
     instance_to_profile: StdMutex<HashMap<String, String>>,
     next_req_id: AtomicU64,
-    events: broadcast::Sender<ChromeBridgeEvent>,
+    events: EventBus,
 }
 
 /// Clonable handle to a running [`ChromeBridgeBroker`].
@@ -245,9 +90,15 @@ impl ChromeBridgeBrokerHandle {
         &self.endpoint_display
     }
 
-    /// Subscribe to unsolicited Chrome extension events.
+    /// Subscribe to unsolicited Chrome extension events. A receiver that falls behind loses events;
+    /// a consumer that keeps tab state uses [Self::subscribe_reconciled].
     pub fn subscribe_events(&self) -> broadcast::Receiver<ChromeBridgeEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// Subscribe to events with the state changes of `profile_key`'s tabs restored after a lag.
+    pub fn subscribe_reconciled(&self, profile_key: &str) -> ReconciledEvents {
+        self.inner.events.subscribe_reconciled(profile_key)
     }
 
     /// Snapshot all currently authenticated Chrome profiles.
@@ -459,7 +310,6 @@ impl ChromeBridgeBroker {
         let mut listener = IpcListener::bind(data_dir)
             .map_err(|e: IpcError| ChromeBridgeError::Startup(e.to_string()))?;
         let endpoint_display = listener.endpoint_display();
-        let (events_tx, _) = broadcast::channel(256);
         let inner = Arc::new(BrokerInner {
             epoch: generate_epoch(),
             host_version: host_version.into(),
@@ -468,7 +318,7 @@ impl ChromeBridgeBroker {
             sessions: StdMutex::new(HashMap::new()),
             instance_to_profile: StdMutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
-            events: events_tx,
+            events: EventBus::new(),
         });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_inner = inner.clone();
@@ -725,7 +575,7 @@ async fn run_authenticated_session(
         let _ = old.cancel_tx.send(Some("replaced_by_newer_connection"));
         fail_all_pending(&old.pending);
     }
-    let _ = inner.events.send(ChromeBridgeEvent::ProfileConnected(info));
+    inner.events.emit(ChromeBridgeEvent::ProfileConnected(info));
 
     let (mut ipc_read, mut ipc_write) = tokio::io::split(stream);
     // Dedicated reader task ensures `read_frame_async` is never cancelled mid-frame by `select!`.
@@ -846,7 +696,7 @@ async fn run_authenticated_session(
     };
     fail_all_pending(&pending);
     if was_current {
-        let _ = inner.events.send(ChromeBridgeEvent::ProfileDisconnected {
+        inner.events.emit(ChromeBridgeEvent::ProfileDisconnected {
             profile_key,
             reason: disconnect_reason,
         });
@@ -952,7 +802,7 @@ async fn handle_inbound_message(
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
             ) {
-                let _ = inner.events.send(ChromeBridgeEvent::CdpEvent {
+                inner.events.emit(ChromeBridgeEvent::CdpEvent {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     session_id: msg
@@ -972,7 +822,7 @@ async fn handle_inbound_message(
                     Some("target_closed") => ChromeDetachReason::TargetClosed,
                     _ => ChromeDetachReason::TransportLost,
                 };
-                let _ = inner.events.send(ChromeBridgeEvent::CdpDetach {
+                inner.events.emit(ChromeBridgeEvent::CdpDetach {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     reason,
@@ -981,7 +831,7 @@ async fn handle_inbound_message(
         }
         "human.yield" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::HumanYield {
+                inner.events.emit(ChromeBridgeEvent::HumanYield {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     reason: msg
@@ -998,14 +848,14 @@ async fn handle_inbound_message(
         }
         "human.resume" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::HumanResume {
+                inner.events.emit(ChromeBridgeEvent::HumanResume {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                 });
             }
         }
         "download.event" => {
-            let _ = inner.events.send(ChromeBridgeEvent::DownloadEvent {
+            inner.events.emit(ChromeBridgeEvent::DownloadEvent {
                 profile_key: profile_key.to_owned(),
                 tab_id: msg.get("tabId").and_then(Value::as_i64),
                 download_id: msg
@@ -1029,7 +879,7 @@ async fn handle_inbound_message(
         }
         "tab.updated" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::TabUpdated {
+                inner.events.emit(ChromeBridgeEvent::TabUpdated {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                     url: msg.get("url").and_then(Value::as_str).map(str::to_owned),
@@ -1048,7 +898,7 @@ async fn handle_inbound_message(
         }
         "tab.removed" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
-                let _ = inner.events.send(ChromeBridgeEvent::TabRemoved {
+                inner.events.emit(ChromeBridgeEvent::TabRemoved {
                     profile_key: profile_key.to_owned(),
                     tab_id,
                 });

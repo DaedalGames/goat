@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, projectGoat2Thread, withStreaming } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, withStreaming } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems, deriveTimelineEntriesFromVisibleTurnItemsWithState } from "../session-logic.ts";
 import { deriveMessagesTimelineRows, deriveMessagesTimelineRowsWithState } from "../components/chat/MessagesTimeline.logic.ts";
@@ -967,7 +968,9 @@ it("keeps mixed reasoning and assistant updates equivalent to a full projection"
   expect(deriveMessagesTimelineRowsWithState(final, next).rows).toEqual(deriveMessagesTimelineRows(final));
 });
 
-it.each([true, false])("keeps one Bot answer for a runless decision when the provider echoes first=%s", (echoFirst) => {
+it.each([
+  [true, { outcome: "decided", optionId: "new" }], [false, { outcome: "decided", optionId: "new" }], [false, { outcome: "answered", text: "Newest first" }],
+])("keeps one Bot answer for a runless decision when the provider echoes first=%s, resolved with %j", (echoFirst, resolved) => {
   const text = "Decision answered: Order\nDecision id: decision:t:sort\nAnswer: Newest first\nAnswered by: the person";
   const echo = (seq: number) => line(seq, at(seq), {
     type: "item.completed", runId: "run", engineLocator: null,
@@ -978,7 +981,7 @@ it.each([true, false])("keeps one Bot answer for a runless decision when the pro
   });
   const lines = [
     line(1, at(1), { type: "request.opened", origin: "agent", kind: "decision", requestId: "sort", runId: null, itemId: null, summary: "Order" }),
-    line(2, at(2), { type: "request.resolved", requestId: "sort", outcome: "decided", optionId: "new" }),
+    line(2, at(2), { type: "request.resolved", requestId: "sort", ...resolved }),
     line(3, at(3), { type: "input.accepted", inputId: "delivery", from: { kind: "system" }, mode: "followup", text, clientRequestId: "answer:sort" }),
     ...(echoFirst ? [echo(4), started(5, "run", ["delivery"])] : [started(4, "run", ["delivery"]), echo(5)]),
     accepted(6, "human", text), started(7, "human-run", ["human"]),

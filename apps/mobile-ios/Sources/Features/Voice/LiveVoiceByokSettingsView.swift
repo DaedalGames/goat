@@ -3,6 +3,9 @@ import SwiftUI
 /// Recessed Precision BYOK Live Voice provider & key management UI (`#6862` parity).
 public struct LiveVoiceByokSettingsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    @State private var callService = LiveVoiceCallServiceStore.shared
     @Bindable public var viewModel: LiveVoiceByokViewModel
 
     public init(viewModel: LiveVoiceByokViewModel) {
@@ -21,6 +24,7 @@ public struct LiveVoiceByokSettingsView: View {
                         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
                 }
 
+                callServiceSection
                 hearingSection
                 speakingSection
                 providersSection
@@ -28,14 +32,37 @@ public struct LiveVoiceByokSettingsView: View {
             .padding(GoatTokens.Layout.screenHorizontalPadding)
         }
         .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle("Live Voice Providers")
+        .navigationTitle(GoatL10n.sourceText("Live Voice Providers", locale: language))
         .task { await viewModel.load() }
         .onDisappear { viewModel.clearAllDraftSecrets() }
     }
 
+    private var callServiceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(LiveVoiceCallServiceL10n.string(.title, language))
+                .font(GoatTokens.Typography.sectionTitle)
+                .foregroundStyle(palette.foreground.color)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(LiveVoiceCallService.allCases) { option in
+                        choiceChip(label: option.title(language), selected: callService.service == option, disabled: false) {
+                            callService.service = option
+                        }
+                    }
+                }
+            }
+            Text(LiveVoiceCallServiceL10n.string(.hint, language))
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(GoatTokens.Layout.cardPadding)
+        .goatCardStyle(palette, radius: GoatTokens.Radius.card)
+    }
+
     private var hearingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Hearing (Speech-to-Text)")
+            Text(GoatL10n.sourceText("Hearing (Speech-to-Text)", locale: language))
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -44,7 +71,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.hearingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isHearingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isHearingProviderReady(option)
                         ) { Task { await viewModel.selectHearingProvider(option) } }
                     }
                 }
@@ -56,7 +83,7 @@ public struct LiveVoiceByokSettingsView: View {
 
     private var speakingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Speaking (Text-to-Speech)")
+            Text(GoatL10n.sourceText("Speaking (Text-to-Speech)", locale: language))
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -65,7 +92,7 @@ public struct LiveVoiceByokSettingsView: View {
                         choiceChip(
                             label: option.displayName,
                             selected: viewModel.settings.speakingProvider == option,
-                            disabled: viewModel.isBusy || !viewModel.isSpeakingProviderReady(option)
+                            disabled: !viewModel.canChangeSettings || !viewModel.isSpeakingProviderReady(option)
                         ) { Task { await viewModel.selectSpeakingProvider(option) } }
                     }
                 }
@@ -77,10 +104,10 @@ public struct LiveVoiceByokSettingsView: View {
 
     private var providersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Provider API Keys (Host Vault Only)")
+            Text(GoatL10n.sourceText("Provider API Keys (Host Vault Only)", locale: language))
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
-            Text("Keys are sent write-only over encrypted Pen 2 transport to your computer's secrets vault and are never stored on this device.")
+            Text(GoatL10n.sourceText("Keys are sent write-only over encrypted Pen 2 transport to your computer's secrets vault and are never stored on this device.", locale: language))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             ForEach(viewModel.providers) { providerCard($0) }
@@ -101,7 +128,7 @@ public struct LiveVoiceByokSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !isEditing {
-                    Button(entry.hasStoredKey ? "Replace key" : "Add key") { viewModel.beginEditingKey(for: entry.provider) }
+                    Button(GoatL10n.sourceText(entry.hasStoredKey ? "Replace key" : "Add key", locale: language)) { viewModel.beginEditingKey(for: entry.provider) }
                         .font(GoatTokens.Typography.pill)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 12)
@@ -112,7 +139,7 @@ public struct LiveVoiceByokSettingsView: View {
                         .disabled(viewModel.isBusy)
 
                     if entry.hasStoredKey {
-                        Button("Remove") { Task { await viewModel.removeKey(for: entry.provider) } }
+                        Button(GoatL10n.sourceText("Remove", locale: language)) { Task { await viewModel.removeKey(for: entry.provider) } }
                             .font(GoatTokens.Typography.pill)
                             .foregroundStyle(palette.danger.color)
                             .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -127,7 +154,7 @@ public struct LiveVoiceByokSettingsView: View {
                     get: { viewModel.draftKey(for: entry.provider) },
                     set: { viewModel.updateDraftKey($0, for: entry.provider) }
                 )
-                SecureField("Enter API key", text: draftBinding)
+                SecureField(GoatL10n.sourceText("Enter API key", locale: language), text: draftBinding)
                     .textContentType(.password)
                     .autocorrectionDisabled()
                     .font(GoatTokens.Typography.body)
@@ -137,10 +164,10 @@ public struct LiveVoiceByokSettingsView: View {
                     .background(palette.screen.color)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                    .accessibilityLabel("\(entry.label) API key")
+                    .accessibilityLabel(GoatL10n.sourceText("\(entry.label) API key", locale: language))
 
                 HStack(spacing: 10) {
-                    Button("Save key") { Task { _ = await viewModel.saveKey(for: entry.provider) } }
+                    Button(GoatL10n.sourceText("Save key", locale: language)) { Task { _ = await viewModel.saveKey(for: entry.provider) } }
                         .font(GoatTokens.Typography.pill)
                         .foregroundStyle(palette.primaryForeground.color)
                         .padding(.horizontal, 16)
@@ -150,7 +177,7 @@ public struct LiveVoiceByokSettingsView: View {
                         .buttonStyle(.plain)
                         .disabled(viewModel.isBusy)
 
-                    Button("Cancel") { viewModel.cancelEditingKey(for: entry.provider) }
+                    Button(GoatL10n.sourceText("Cancel", locale: language)) { viewModel.cancelEditingKey(for: entry.provider) }
                         .font(GoatTokens.Typography.pill)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
@@ -169,10 +196,10 @@ public struct LiveVoiceByokSettingsView: View {
             if !voices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Voice").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
+                        Text(GoatL10n.sourceText("Voice", locale: language)).font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color)
                         Spacer()
                         if entry.provider == .elevenlabs && entry.ready {
-                            Button("Load voices") { Task { await viewModel.refreshVoices(for: .elevenlabs) } }
+                            Button(GoatL10n.sourceText("Load voices", locale: language)) { Task { await viewModel.refreshVoices(for: .elevenlabs) } }
                                 .font(GoatTokens.Typography.badge)
                                 .foregroundStyle(palette.focus.color)
                                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)

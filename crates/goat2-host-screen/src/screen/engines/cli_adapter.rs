@@ -171,8 +171,15 @@ impl WrappedCliRunner for ProcessCliRunner {
         if !program.is_absolute() || !args.iter().all(|a| arg_ok(a)) {
             return Err(CliRunError::SpawnFailed);
         }
+        // It drives the person's own browser, so it cannot run behind the Vault fence.
+        let started = goat2_host_kit::fenced_start::unfenced(program).await;
+        let (program, first) = started.map_err(|error| {
+            tracing::warn!(%error, "a browser's command line tool is not used while the Vault fence is on");
+            CliRunError::SpawnFailed
+        })?;
         let mut command = tokio::process::Command::new(program);
         command
+            .args(first)
             .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -502,6 +509,7 @@ impl WrappedCliBrowserEngine {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             }),
             checked: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),

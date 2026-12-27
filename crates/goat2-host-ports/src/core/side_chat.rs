@@ -85,6 +85,7 @@ pub fn build_side_chat_created(
         request_hash: None,
         engine,
         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 
@@ -272,7 +273,10 @@ pub fn read_parent(
                             seq,
                             role: "user",
                             at: line.at,
-                            text: edit.unwrap_or(input.text),
+                            text: goat2_contracts::transcript_text(
+                                input.quoted_message.as_deref(),
+                                edit.as_deref().unwrap_or(&input.text),
+                            ),
                             streaming: false,
                         });
                     }

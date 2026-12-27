@@ -1,5 +1,5 @@
 // The host's `remote*` capability flags (host_status): which frames naming another machine the connected host
-// forwards to that machine. Web (apps/web HostClient) and the phone (client-runtime goat2 wire) read them through this one
+// forwards to that machine. Web (apps/web HostClient) and the phone read them through this one
 // extraction, so a flag the host adds reaches both clients at once and REMOTE_THREAD_OPS (@goat2/contracts-rs
 // remoteThreadOp) sees the same set on each.
 import type { HostFrame } from "@goat2/contracts-rs";
@@ -49,7 +49,9 @@ const FLAGS: { readonly [K in RemoteHostCapabilityFlag]: true } = {
   remoteProjects: true,
   remotePreview: true,
   remoteArtifacts: true,
+  remoteArtifactLibrary: true,
   remoteThreadContext: true,
+  remoteVault: true,
 };
 
 /** Every `remote*` flag of host_status, in contract order. */

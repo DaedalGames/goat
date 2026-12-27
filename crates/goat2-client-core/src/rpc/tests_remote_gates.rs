@@ -295,6 +295,16 @@ fn static_tables_are_strictly_sorted_disjoint_and_match_ts_source_1_to_1() {
 }
 
 #[test]
+fn a_project_move_reaches_a_linked_machine_and_unknown_frames_do_not() {
+    assert!(method_supports_remote_machine("set_thread_project"));
+    assert_eq!(
+        classify_client_frame_wire_header("set_thread_project"),
+        Some(ClientFrameWireHeaderKind::Command)
+    );
+    assert!(!method_supports_remote_machine("set_thread_projects"));
+}
+
+#[test]
 fn exhaustive_client_frame_contract_parity_across_all_344_variants() {
     let variants = parse_all_client_frame_variants();
     assert!(
@@ -390,6 +400,7 @@ fn exhaustive_client_frame_contract_parity_across_all_344_variants() {
     }
     assert!(method_supports_remote_machine("send_input"));
     assert!(method_supports_remote_machine("open_machine"));
+    assert!(method_supports_remote_machine("delete_finished_threads"));
     assert!(!method_supports_remote_machine("list_bot_notes"));
     assert!(!method_supports_remote_machine("rewind_branch"));
     assert!(!method_supports_remote_machine("switch_branch"));
@@ -462,7 +473,12 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
 
     // 4. Gates each Settings page on its own flag.
     type GateSetter = fn(&mut RemoteCommandGateFlags);
-    let cases: [(&str, GateSetter, RemoteGateCategory); 14] = [
+    let cases: [(&str, GateSetter, RemoteGateCategory); 16] = [
+        (
+            "patch_provider_accounts",
+            |f| f.multi_account_settings_supported = Some(true),
+            RemoteGateCategory::Settings,
+        ),
         (
             "provider_install_start",
             |f| f.remote_provider_setup = true,
@@ -496,6 +512,11 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
         (
             "fleet_routing",
             |f| f.remote_fleet_routing = true,
+            RemoteGateCategory::Settings,
+        ),
+        (
+            "cloud_agent",
+            |f| f.cloud_agents = true,
             RemoteGateCategory::Settings,
         ),
         (
@@ -582,6 +603,24 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
         .map(|b| b.category),
         Some(RemoteGateCategory::ProviderFlows)
     );
+
+    explicit_false.remote_settings = true;
+    assert!(
+        remote_command_capability_block(
+            "patch_provider_accounts",
+            false,
+            Some(&machine),
+            &explicit_false
+        )
+        .is_some(),
+        "remoteSettings alone does not forward an account edit"
+    );
+    let older = RemoteCommandGateFlags::from_host_status_json(r#"{"type":"host_status"}"#).unwrap();
+    assert_eq!(older.multi_account_settings_supported, Some(false));
+    assert_eq!(none.multi_account_settings_supported, None);
+    let current = r#"{"type":"host_status","multiAccountSettings":true}"#;
+    let current = RemoteCommandGateFlags::from_host_status_json(current).unwrap();
+    assert_eq!(current.multi_account_settings_supported, Some(true));
 
     // 7. Label falls back to nodeId when name is blank whitespace.
     let blank_name = WireMachineRef {

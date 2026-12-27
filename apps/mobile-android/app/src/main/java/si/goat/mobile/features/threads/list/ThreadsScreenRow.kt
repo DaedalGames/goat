@@ -23,7 +23,13 @@ internal class ThreadsScreenRowScope(
     val onRevealSwipeByKey: (String, Boolean) -> Unit,
     val onMenuExpandedByKey: (String, Boolean) -> Unit,
     val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit,
-)
+) {
+    /** The same rows for a place that opens a thread in its own way. */
+    fun opening(onOpenThread: (String, String) -> Unit) = ThreadsScreenRowScope(
+        state, hostAccess, manualUnread, snoozePresetsFor, canStartThreadOnBranch, hostRpc, groups, canArrange, onOpenThread, onOpenPullRequest,
+        onDismissWokeById, onRevealSwipeByKey, onMenuExpandedByKey, onRowActionForEntry,
+    )
+}
 
 /** One thread row with its swipe and long-press actions resolved against what its host allows. */
 @Composable
@@ -39,6 +45,7 @@ internal fun ThreadsScreenRow(
         listMetadata?.withHostAccess(scope.hostAccess.accessFor(entry.thread.environmentId))
     }
     val remoteDeleteArchive = scope.hostAccess.accessFor(entry.thread.environmentId)?.remoteDeleteArchive == true
+    val canMoveToProject = scope.hostRpc != null && ThreadProjectMove.isOffered(entry.thread, metadata, scope.hostAccess)
     val snoozePresets = scope.snoozePresetsFor(entry.thread.environmentId)
     val isMenuOpen = state.rowActions.openMenuRowKey == entry.key
     // Only an open menu lists the groups.
@@ -55,6 +62,7 @@ internal fun ThreadsScreenRow(
         scope.hostRpc,
         scope.canArrange,
         remoteDeleteArchive,
+        canMoveToProject,
         rowGroups,
     ) {
         ThreadRowActionContext(
@@ -68,6 +76,7 @@ internal fun ThreadsScreenRow(
             // A new thread needs the project this one works in.
             canStartThreadOnBranch = scope.canStartThreadOnBranch && !metadata?.projectId.isNullOrBlank(),
             canSetParent = scope.hostRpc != null && canHaveDisplayParent(entry.thread, metadata),
+            canMoveToProject = canMoveToProject,
             canArrange = scope.canArrange,
             remoteDeleteArchive = remoteDeleteArchive,
             groups = rowGroups,

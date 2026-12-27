@@ -718,6 +718,15 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
       expect.objectContaining({ turnCompleteMode: "always" }),
     );
 
+    // An older host without phoneDelivery follows phoneOnlyWhenAway; a choice writes both members.
+    const away = () => container.querySelector<HTMLElement>('[aria-label="Only notify my phone when I\'m away"]')!;
+    expect(container.querySelector("#held-escalation-delay")).not.toBeNull();
+    await act(async () => { away().click(); });
+    expect(onHostChange).toHaveBeenLastCalledWith(expect.objectContaining({ phoneDelivery: "always", phoneOnlyWhenAway: false }));
+    renderWith({ ...initial, phoneOnlyWhenAway: false });
+    expect(container.querySelector("#held-escalation-delay")).toBeNull();
+    expect(container.textContent).toContain("Your phone gets alerts even while your computer is on or in use.");
+
     // Toggling Hide notification previews calls onHostChange with hidePreviews=true.
     const hidePreviewsSwitch = container.querySelector<HTMLElement>('[aria-label="Hide notification previews"]');
     expect(hidePreviewsSwitch).not.toBeNull();
@@ -727,6 +736,52 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
     expect(onHostChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ hidePreviews: true }),
     );
+  });
+
+  it("shows Agents as All agents by default and saves Only my agents next to the other delivery settings", async () => {
+    const onHostChange = vi.fn();
+    const settings = {
+      quietHours: { enabled: true, start: "23:00", end: "07:00" },
+      turnCompleteMode: "always" as const,
+      phoneOnlyWhenAway: true,
+      awayAfterSecs: 60,
+      heldEscalationSecs: 30,
+      muteExemptNeedsYou: true,
+      hidePreviews: true,
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    const renderWith = (hostNotifications: typeof settings & { readonly agentScope?: "all_agents" | "owned_agents_only" }) =>
+      act(() => {
+        root.render(
+          createElement(V1I18n, null, createElement(NotificationSettingsScreen, {
+            threadAlerts: "needs_you",
+            onThreadAlertsChange: vi.fn(),
+            botAlerts: "needs_you",
+            onBotAlertsChange: vi.fn(),
+            botAlertsStatus: null,
+            botAlertsSaving: false,
+            hostNotifications,
+            onHostNotificationsChange: onHostChange,
+            hostNotificationsSaving: false,
+            hostNotificationsStatus: null,
+          })),
+        );
+      });
+    const row = () => container.querySelector<HTMLElement>("#agent-notification-scope")!;
+    renderWith(settings);
+    expect(row().textContent).toContain("All agents");
+    await selectOption(container, "Agents", "Only my agents");
+    expect(onHostChange).toHaveBeenLastCalledWith({ ...settings, agentScope: "owned_agents_only" });
+    renderWith({ ...settings, agentScope: "owned_agents_only" });
+    expect(row().querySelector('[role="combobox"]')?.textContent).toContain("Only my agents");
+    await selectOption(container, "Agents", "All agents");
+    expect(onHostChange).toHaveBeenLastCalledWith({ ...settings, agentScope: "all_agents" });
   });
 });
 

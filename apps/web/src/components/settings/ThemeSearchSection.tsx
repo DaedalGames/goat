@@ -1,7 +1,7 @@
 // GOAT 2 adaptation of GOAT 1's Open VSX theme search (@916b5ccc1b2): installed themes are kept by
 // seam/openVsxThemeLibrary.ts in GOAT 2's appearance store instead of v1's local theme library.
 import { msg, useGT, useLocale, useMessages } from "gt-react";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { ExternalLinkIcon, PackagePlusIcon, PaletteIcon, SearchIcon } from "~/components/solar";
 import { useState, type ReactNode } from "react";
@@ -33,6 +33,8 @@ import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
+import { useWebLocale } from "../../i18n/index.ts";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 const SEARCH_FAILED = msg("Open VSX search failed.");
 const SUGGESTED_SEARCHES = ["Dracula", "Catppuccin", "Nord", "Tokyo Night"];
@@ -238,6 +240,7 @@ export function ThemeSearchSection({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const webLocale = useWebLocale();
   const downloads = new Intl.NumberFormat(locale, {
     notation: "compact",
     maximumFractionDigits: 1,
@@ -394,7 +397,7 @@ export function ThemeSearchSection({
 
       {error ? (
         <Alert variant="error" role="status" aria-live="polite">
-          <AlertDescription>{error === SEARCH_FAILED ? m(SEARCH_FAILED) : error}</AlertDescription>
+          <AlertDescription>{error === SEARCH_FAILED ? m(SEARCH_FAILED) : localizeFixedMessage(error, webLocale)}</AlertDescription>
         </Alert>
       ) : null}
 

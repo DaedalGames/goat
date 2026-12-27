@@ -197,6 +197,7 @@ fn talk_command(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) -> 
                 })
             }),
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -1291,6 +1292,7 @@ async fn assigned_member_never_reverts_to_an_unfenced_local_bot_on_restart() {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await;
         assert!(send.is_err(), "former owner accepted a stale member write");
@@ -1428,6 +1430,16 @@ async fn auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters() 
 async fn auto_hub_standby_follows_the_chosen_list_whoever_leads() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third", "alpha"]).await;
     crate::bot::auto_hub::standby_tests::chosen_list(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_device_replacement_moves_the_hub_it_coordinates() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::replacement::tests::moves_the_hub_it_coordinates(&hosts).await;
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;

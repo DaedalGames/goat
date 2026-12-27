@@ -414,7 +414,7 @@ describe('desktop tray feed', () => {
     let wakeClient = () => {};
     let wakeUi = () => {};
     let action: ((a: DesktopTrayAction) => void) | undefined;
-    let pinned: string[] = [];
+    let opsPinned = false;
     let emergencyStopped = false;
     let openAsks = 0;
     const desktopToolItem = desktopCuaTool('a', 'computer_use.click');
@@ -427,7 +427,7 @@ describe('desktop tray feed', () => {
           cards: {
             a: card('a', { activeRunId: 'run-a', status: 'running', ...(openAsks > 0 ? { openAsks, needsYou: { kind: 'approval', summary: 'Approve' } } : {}) }),
             't-main': card('t-main', { kind: 'bot', botId: 'main' }),
-            't-ops': card('t-ops', { kind: 'bot', botId: 'ops' }),
+            't-ops': card('t-ops', { kind: 'bot', botId: 'ops', ...(opsPinned ? { pinnedAt: '2026-12-01T00:00:00Z' } : {}) }),
           },
           bots: {
             main: bot('main', 'Main', 'main', 't-main'),
@@ -450,7 +450,7 @@ describe('desktop tray feed', () => {
     const set = vi.fn();
     const ui = {
       set,
-      get: () => ({ pinned, railBots: [] }),
+      get: () => ({ pinned: [], railBots: [] }),
       subscribe: (fn: () => void) => {
         wakeUi = fn;
         return offUi;
@@ -478,7 +478,8 @@ describe('desktop tray feed', () => {
     // Tray needsYou tracks live host cards independently of OS notification badge muting.
     openAsks = 5;
     setNotificationBadge(0);
-    pinned = ['ops'];
+    // A pin made on any device.
+    opsPinned = true;
     wakeUi();
     wake();
     wake();
@@ -596,10 +597,10 @@ describe('desktop tray feed', () => {
     vi.runOnlyPendingTimers();
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]?.[0].computerUse).toBeUndefined();
-    // Watches local running background thread, never remote machines.
-    expect([...watched]).toEqual(['bg-1']);
+    // P0-1: tray never opens background transcript watches for ordinary running threads.
+    expect([...watched]).toEqual([]);
 
-    // Running-item start in view.running triggers tray refresh via client.subscribe without watchCards.
+    // Running-item start in an already-open view.running triggers tray refresh without background watchThread.
     vi.advanceTimersByTime(1500);
     threadsMap['bg-1'] = viewWithRunning('bg-1', {
       'tool-1': desktopCuaTool('bg-1', 'computer_use.click'),
@@ -609,7 +610,7 @@ describe('desktop tray feed', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[0].computerUse).toEqual({ threadCount: 1 });
 
-    // Running-item completion clears computerUse via client.subscribe without watchCards.
+    // Running-item completion clears computerUse.
     vi.advanceTimersByTime(1500);
     threadsMap['bg-1'] = viewWithRunning('bg-1', {});
     wakeClient();
@@ -637,15 +638,15 @@ describe('desktop tray feed', () => {
     expect(send).toHaveBeenCalledTimes(5);
     expect(send.mock.calls[4]?.[0].computerUse).toBeUndefined();
 
-    // Finishing the run unwatches bg-1 cleanly.
+    // Finishing the run leaves watched empty.
     vi.advanceTimersByTime(1500);
     cardsMap['bg-1'] = card('bg-1', { status: 'idle', updatedAt: '2026-12-01T12:05:00Z' });
     wakeCards();
     vi.runOnlyPendingTimers();
     expect([...watched]).toEqual([]);
-    expect(unwatchedLog).toEqual(['bg-1']);
+    expect(unwatchedLog).toEqual([]);
 
-    // Bounded cap: 10 running local cards only watch the 8 most recently updated, and dispose unwatches all.
+    // 10 running local cards open zero background transcript watches (P0-1).
     for (let i = 1; i <= 10; i++) {
       const id = `run-${String(i).padStart(2, '0')}`;
       cardsMap[id] = card(id, {
@@ -657,10 +658,7 @@ describe('desktop tray feed', () => {
     vi.advanceTimersByTime(1500);
     wakeCards();
     vi.runOnlyPendingTimers();
-    expect(watched.size).toBe(8);
-    expect(watched.has('run-10')).toBe(true);
-    expect(watched.has('run-03')).toBe(true);
-    expect(watched.has('run-01')).toBe(false);
+    expect(watched.size).toBe(0);
 
     stop();
     expect(watched.size).toBe(0);
@@ -668,6 +666,108 @@ describe('desktop tray feed', () => {
 });
 
 describe('tray Needs you count (N-0)', () => {
+  it('opens zero background transcript watches even when 12 threads run and churn updatedAt (P0-1)', () => {
+    vi.useFakeTimers();
+    let wakeCards = () => {};
+    const log: string[] = [];
+    let cards: Record<string, ThreadCard> = {};
+    const put = (id: string, patch: Partial<ThreadCard>) => { cards = { ...cards, [id]: card(id, { activeRunId: 'run-' + id, status: 'running', ...patch }) }; };
+    for (let i = 10; i < 22; i++) put('t' + i, { updatedAt: '2026-12-01T12:00:' + i + 'Z' });
+    const threads: Record<string, ThreadView> = {};
+    const client = {
+      getSnapshot: () => ({ connection: 'open', state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: (fn: () => void) => { wakeCards = fn; return () => {}; },
+      subscribe: () => () => {},
+      watchThread: (id: string) => { log.push('+' + id); return () => log.push('-' + id); },
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const bridge = { platform: 'darwin', setTrayMenu: vi.fn(), onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    const tick = () => { wakeCards(); vi.advanceTimersByTime(1500); };
+    vi.advanceTimersByTime(1500);
+    expect(log).toEqual([]);
+    for (let n = 0; n < 24; n++) {
+      put('t' + (10 + (n % 12)), { updatedAt: '2026-12-01T12:01:' + String(10 + n) + 'Z' });
+      tick();
+    }
+    expect(log).toEqual([]);
+    cards = { ...cards, t21: card('t21', { status: 'idle' }) };
+    tick();
+    expect(log).toEqual([]);
+    stop();
+  });
+
+  it('does not show false-positive Stop row for ordinary background running threads and still tracks foreground CUA', () => {
+    vi.useFakeTimers();
+    let wakeCards = () => {};
+    let wakeClient = () => {};
+    let cards: Record<string, ThreadCard> = {};
+    let threads: Record<string, ThreadView> = {};
+    let emergencyStopped = false;
+    for (let i = 10; i < 19; i++) cards['t' + i] = card('t' + i, { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T12:00:' + i + 'Z' });
+    const client = {
+      getSnapshot: () => ({ connection: 'open', computerUseState: { emergencyStopped }, state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: (fn: () => void) => { wakeCards = fn; return () => {}; },
+      subscribe: (fn: () => void) => { wakeClient = fn; return () => {}; },
+      watchThread: vi.fn(() => () => {}),
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const setTrayMenu = vi.fn();
+    const bridge = { platform: 'darwin', setTrayMenu, onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    const shown = () => setTrayMenu.mock.calls.at(-1)?.[0].computerUse;
+    const settle = () => vi.advanceTimersByTime(3000);
+    settle();
+    // Ordinary running background threads do not open watches or show a false-positive Stop row.
+    expect(shown()).toBeUndefined();
+    expect(client.watchThread).not.toHaveBeenCalled();
+    // Foreground view with active desktop CUA shows Stop row; emergency stop clears it.
+    threads = { ...threads, t10: viewWithRunning('t10', { 'tool-1': desktopCuaTool('t10', 'computer_use.click') }) };
+    wakeClient();
+    settle();
+    expect(shown()).toEqual({ threadCount: 1 });
+    emergencyStopped = true;
+    wakeClient();
+    settle();
+    expect(shown()).toBeUndefined();
+    emergencyStopped = false;
+    wakeCards();
+    settle();
+    expect(shown()).toEqual({ threadCount: 1 });
+    stop();
+  });
+
+  it('never enumerates the cards for streamed text', () => {
+    vi.useFakeTimers();
+    let wakeClient = () => {};
+    let enumerations = 0;
+    const cards = new Proxy({ t1: card('t1', { activeRunId: 'r', status: 'running' }) } as Record<string, ThreadCard>, {
+      ownKeys: (target) => { enumerations++; return Reflect.ownKeys(target); },
+    });
+    let threads: Record<string, ThreadView> = { t1: viewWithRunning('t1', {}) };
+    const client = {
+      getSnapshot: () => ({ connection: 'open', state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: () => () => {},
+      subscribe: (fn: () => void) => { wakeClient = fn; return () => {}; },
+      watchThread: () => () => {},
+      getThreadDesktopAgentCursor: () => null,
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const bridge = { platform: 'darwin', setTrayMenu: vi.fn(), onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    vi.advanceTimersByTime(1500);
+    enumerations = 0;
+    for (let n = 0; n < 60; n++) {
+      threads = { ...threads, t1: { ...threads.t1!, streaming: { m: 'x'.repeat(n) } } };
+      wakeClient();
+    }
+    expect(enumerations).toBe(0);
+    stop();
+  });
+
   it('counts what the host inbox counts, keeps the count with OS banners off, and stops watching the inbox on dispose', () => {
     vi.useFakeTimers();
     const send = vi.fn();

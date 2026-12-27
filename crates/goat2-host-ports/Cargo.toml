@@ -50,10 +50,12 @@ goat2-host-forge.workspace = true
 goat2-fleet.workspace = true
 goat2-mesh.workspace = true
 goat2-secret-redaction.workspace = true
+unicode-segmentation.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+hmac.workspace = true
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -76,6 +78,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 # Opens in tests what the host sealed.
 goat2-client-core.workspace = true
 goat2-host-device = { workspace = true, features = ["test-support"] }

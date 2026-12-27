@@ -378,12 +378,14 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             configuration: nextConfig
         )
 
+        // The app can ask for other things meanwhile, so only the two calls this is about are read, and once.
+        let changes = log.all.filter { ["change_thread", "update_bot"].contains($0.method) }
         XCTAssertEqual(
-            log.all.map(\.method),
+            changes.map(\.method),
             ["change_thread"],
             "Remote Hub bot secondary tab must send change_thread, never update_bot (which mutates global default)"
         )
-        let capturedParams = log.all.last.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
+        let capturedParams = changes.last.flatMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
         XCTAssertEqual(capturedParams?["threadId"] as? String, "thr-hub-tab-2")
         let machine = try XCTUnwrap(capturedParams?["machine"] as? [String: Any])
         XCTAssertEqual(machine["nodeId"] as? String, "hub-remote-1")
@@ -862,7 +864,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         // Resolver matrix: bot settled vs streaming
         XCTAssertEqual(
             GoatBotMessageActionsResolver.actionsForBotMessage(text: "Hello", isStreaming: false, canQuote: true),
-            [.copy, .selectText, .share, .quoteReply]
+            [.copy, .selectText, .share, .quoteReply, .report]
         )
         XCTAssertEqual(
             GoatBotMessageActionsResolver.actionsForBotMessage(text: "Hello", isStreaming: true, canQuote: true),
@@ -897,18 +899,6 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             [.edit, .copy, .selectText, .share, .quoteReply, .cancelQueued]
         )
 
-        // Quote formatting & idempotent merge
-        let longText = String(repeating: "a", count: 450)
-        let formattedLong = GoatBotMessageActionsResolver.formatQuotedReply(longText)
-        XCTAssertTrue(formattedLong.hasPrefix("> "))
-        XCTAssertTrue(formattedLong.contains("…\n\n"))
-        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: "My reply", messageText: "Line 1\nLine 2")
-        XCTAssertEqual(merged, "> Line 1\n> Line 2\n\nMy reply")
-        XCTAssertEqual(
-            GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: merged, messageText: "Line 1\nLine 2"),
-            merged
-        )
-
         // ViewModel quoteReply + cancelQueued + editMessageAction on server-queued row + error propagation
         let bot = GoatBotFullBot(
             id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
@@ -921,8 +911,10 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         await waitUntil { vm.loadPhase == .loaded }
 
         let focusBefore = vm.composerFocusRequestRevision
-        vm.quoteReply(text: "Bot answer")
-        XCTAssertEqual(vm.composerText, "> Bot answer\n\n")
+        vm.composerText = "My reply"
+        vm.quoteReply(to: GoatBotChatRow(id: "answer-1", kind: .bot, text: "Bot answer", createdAt: Date()))
+        XCTAssertEqual(vm.composerText, "My reply")
+        XCTAssertEqual(vm.composerQuote?.excerpt, "Bot answer")
         XCTAssertGreaterThan(vm.composerFocusRequestRevision, focusBefore)
 
         // Server cancel_queued failure must propagate to banner and keep row visible
@@ -931,15 +923,16 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         XCTAssertEqual(vm.banner, "Queue revision mismatch")
         XCTAssertTrue(vm.rows.contains(where: { $0.id == "inp-server-9" }))
 
-        // Clear quote draft so editMessageAction can proceed without triggering the unsent-draft guard.
+        // Clear the draft and its quote so editMessageAction can proceed without triggering the unsent-draft guard.
         vm.composerText = ""
-        // Server cancel_queued success removes row and editMessageAction loads text into composer
+        vm.removeComposerQuote()
+        // Editing loads the text into the composer. The message stays in the queue, with its files, until Send (Build 26 D2-NEW-01).
         await service.setCancelQueuedError(nil)
         await vm.editMessageAction(rowID: "inp-server-9")
         let cancels = await service.cancelQueuedCalls
-        XCTAssertEqual(cancels, ["inp-server-9", "inp-server-9"])
+        XCTAssertEqual(cancels, ["inp-server-9"])
         XCTAssertEqual(vm.composerText, "Queued msg")
-        XCTAssertFalse(vm.rows.contains(where: { $0.id == "inp-server-9" }))
+        XCTAssertTrue(vm.rows.contains(where: { $0.id == "inp-server-9" }))
 
         // Live RPC cancel_queued includes machine for remote Pool Hub bot
         let (client, bridge) = Self.makeClient()

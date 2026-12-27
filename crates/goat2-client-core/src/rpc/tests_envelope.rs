@@ -25,7 +25,22 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn auto_injects_machine_for_remote_peers_across_all_seq_802_regression_rpcs() {
     // Covers P0-A1, P0-A2, P0-A3, P0-A4 from AUDIT_B19_DEEP_SURFACES_FFI_DONE (seq 802).
-    let remote_cases: [(&str, Value, ClientFrameWireHeaderKind); 17] = [
+    let remote_cases: [(&str, Value, ClientFrameWireHeaderKind); 20] = [
+        (
+            "set_thread_project",
+            json!({ "threadId": "thr_1", "projectId": null }),
+            ClientFrameWireHeaderKind::Command,
+        ),
+        (
+            "list_codex_threads",
+            json!({ "archived": true }),
+            ClientFrameWireHeaderKind::Command,
+        ),
+        (
+            "import_codex_threads",
+            json!({ "threadIds": ["019b7d00-0000-7000-8000-00000000000a"] }),
+            ClientFrameWireHeaderKind::Command,
+        ),
         (
             "forge_providers",
             json!({}),
@@ -356,6 +371,21 @@ fn enforces_remote_command_gates_id_space_conflicts_and_header_shapes() {
             Err(RoutedRpcError::UnparsedRemoteThreadId)
         );
     }
+    let entries = json!({ "entries": [
+        { "threadId": "thr_1", "seq": 1 },
+        { "threadId": format!("goat2-remote:{PEER_ENV}:thr_2"), "seq": 2 },
+    ] });
+    assert_eq!(
+        build_routed_rpc_envelope(
+            "mark_read_many",
+            &entries.to_string(),
+            PEER_ENV,
+            HUB_ENV,
+            "r1",
+            Some("c1"),
+        ),
+        Err(RoutedRpcError::UnparsedRemoteThreadId)
+    );
     for (method, field) in [
         ("merge_back", "targetThreadId"),
         ("set_thread_parent", "parentThreadId"),

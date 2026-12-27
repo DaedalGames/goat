@@ -1,13 +1,13 @@
 import Foundation
 
-/// EN/KO localization for RemoteBrowser live-view resume, stop disclosure, and tab closing (`U-P2-2`, `U-P0-4`).
+/// Words of the live view. What a phone shows is in all nine languages (RemoteBrowserL10n.Key).
 public enum RemoteBrowserL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func defaultMachineLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("this machine", ko: "이 기기", locale: locale)
+        string(.thisMachine, locale: locale)
     }
 
     public static func stopDisclosure(
@@ -18,7 +18,7 @@ public enum RemoteBrowserL10n {
         let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
         return pick(
             "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. Tap Resume when ready.",
-            ko: "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
+            ko: "\(machine)의 브라우저, 화면 및 모바일 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
             locale: locale
         )
     }
@@ -41,11 +41,7 @@ public enum RemoteBrowserL10n {
                 locale: locale
             )
         }
-        return pick(
-            "Browser control stopped. The conversation keeps going.",
-            ko: "브라우저 제어가 중지되었어요. 대화는 계속 진행돼요.",
-            locale: locale
-        )
+        return string(.browserStopped, locale: locale)
     }
 
     public static func resumeButtonTitle(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -109,13 +105,8 @@ public enum RemoteBrowserL10n {
         }
     }
 
-    public static func closeTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Close tab", ko: "탭 닫기", locale: locale)
-    }
-
-    public static func closingTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Closing tab…", ko: "탭 닫는 중…", locale: locale)
-    }
+    public static func closeTabTitle(locale: Locale = GoatL10n.activeLocale) -> String { string(.closeTab, locale: locale) }
+    public static func closingTabTitle(locale: Locale = GoatL10n.activeLocale) -> String { string(.closingTab, locale: locale) }
 
     public static func closeTabFailed(
         error: any Error,
@@ -125,6 +116,36 @@ public enum RemoteBrowserL10n {
             let trimmed = serviceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return pick("Could not close browser tab.", ko: "브라우저 탭을 닫을 수 없었어요.", locale: locale)
+        return string(.closeTabFailed, locale: locale)
+    }
+
+    /// The thread float's close mark: it hides the preview on this phone only.
+    public static func hidePreview(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Hide browser preview", ko: "브라우저 미리보기 숨기기", locale: locale)
+    }
+
+    /// VoiceOver value of the float's "+N" badge.
+    public static func floatMoreTabs(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        count == 1
+            ? pick("1 more agent tab", ko: "에이전트 탭 1개 더 있음", locale: locale)
+            : pick("\(count) more agent tabs", ko: "에이전트 탭 \(count)개 더 있음", locale: locale)
+    }
+
+    /// The confirmation before a tab closes on the computer.
+    public static func closeTabConfirmTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close this tab on the computer?", ko: "컴퓨터에서 이 탭을 닫을까요?", locale: locale)
+    }
+
+    public static func closeTabConfirmMessage(
+        machineName: String?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        let trimmed = machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
+        return pick(
+            "The agent's tab closes in the browser on \(machine). Its page cannot be brought back from here.",
+            ko: "\(machine)의 브라우저에서 에이전트 탭이 닫혀요. 여기서는 그 페이지를 다시 열 수 없어요.",
+            locale: locale
+        )
     }
 }

@@ -160,6 +160,19 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     {
         return;
     }
+    // The wake quotes the question. A parent that may not have it leaves it to the person.
+    if host.admit_into_thread(&parent, [&child]).is_err() {
+        return;
+    }
+    // Re-check that the request is still open (a worker may withdraw a non-blocking ask
+    // before this spawned task runs).
+    if !store.fold(&child).is_some_and(|f| {
+        f.open_requests
+            .iter()
+            .any(|r| r.request_id == request.request_id)
+    }) {
+        return;
+    }
     let id = super::decisions::item_id(&child, &request);
     let fresh = with(&host, |routes| {
         if routes.contains_key(&id) {
@@ -221,12 +234,14 @@ fn ring_if_person(host: &Host, id: &str) {
     let Some(fold) = host.store().fold(&child) else {
         return;
     };
-    if !fold
+    let Some(request) = fold
         .open_requests
         .iter()
-        .any(|r| r.request_id == request_id)
-        || routed_to(host, id, false).0 != DecisionRoute::Person
-    {
+        .find(|r| r.request_id == request_id)
+    else {
+        return;
+    };
+    if routed_to(host, id, false).0 != DecisionRoute::Person {
         return;
     }
     let fresh = host
@@ -238,8 +253,8 @@ fn ring_if_person(host: &Host, id: &str) {
         .expect("routes")
         .notified
         .insert(id.to_owned());
-    if fresh {
-        host.ring_needs_you(&child);
+    if fresh && let (Some(bell), Some(card)) = (host.doorbell(), host.store().card(&child)) {
+        goat2_host_ports::push::ring::ring_for_request(bell, &card, request, card.applied_seq);
     }
 }
 

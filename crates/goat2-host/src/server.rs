@@ -5,6 +5,7 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -40,6 +41,7 @@ use goat2_host_assets::html_render::browser_install;
 use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
+use goat2_host_projects::vault_fence;
 
 /// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
 pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
@@ -99,43 +101,16 @@ fn holder_text(holder: &Option<Box<HostJson>>) -> String {
 /// supervisor reads it as "attach to that one", never as a crash.
 pub const ALREADY_RUNNING_EXIT: i32 = 75;
 
-/// This binary's version: `GOAT2_BUILD_VERSION` when stamped by a release build (matching the
-/// release tag / `latest` pointer, e.g. `goat2-v0.1.0`), otherwise the crate version plus the
-/// build commit when `GOAT2_BUILD_COMMIT` is set (scripts/build-dev-app.sh).
-pub fn version() -> String {
-    if let Some(ver) = option_env!("GOAT2_BUILD_VERSION")
-        && !ver.is_empty()
-    {
-        return ver.to_owned();
-    }
-    let base = env!("CARGO_PKG_VERSION");
-    match option_env!("GOAT2_BUILD_COMMIT") {
-        Some(commit) if !commit.is_empty() => {
-            format!("{base}+{}", &commit[..commit.len().min(12)])
-        }
-        _ => base.to_owned(),
-    }
-}
+pub use crate::version::version;
 
 /// Stamps [version] into goat2-host-kit's build info, which the crates below the facade read
-/// (PART_HOT_W2 section 3 rule 6). Every entry point calls it first: `goat2-host`'s `main`,
-/// [start_with_keep_awake] / [start_with_engine] / [start], and [run_cli]. The first call wins.
+/// (PART_HOT_W2 section 3 rule 6). Every entry point calls it first: `goat2-host`'s `main` and
+/// [start_with_keep_awake] / [start_with_engine] / [start]. The first call wins. `bin/goat2.rs` stamps for itself.
 pub fn stamp_build_info() {
     goat2_host_kit::build_info::set(version());
 }
 
-/// The `goat2` CLI's entry: stamps the build info, then runs the CLI on `argv` (without argv[0]).
-pub async fn run_cli(argv: Vec<String>) -> crate::cli::CliOutput {
-    stamp_build_info();
-    crate::cli::run_args(argv).await
-}
-
-/// [run_cli] on `std::env::args()` (skipping argv[0]); `bin/goat2.rs` calls it.
-pub async fn run_cli_from_env() -> crate::cli::CliOutput {
-    run_cli(std::env::args().skip(1).collect()).await
-}
-
-pub use goat2_host_kit::net::{PortGuard, bind_exclusive};
+pub use goat2_host_kit::net::{PortGuard, bind_exclusive, with_tcp_nodelay};
 
 pub struct Running {
     pub host: Host,
@@ -150,6 +125,7 @@ pub struct Running {
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
+    agent_listener: goat2_host_kit::agent_listener::AgentListener,
     snapshots: Arc<HostJsonSnapshots>,
     /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
@@ -170,6 +146,11 @@ impl Running {
         self.chrome_bridge.as_ref().map(|b| b.handle())
     }
 
+    /// The MCP endpoint of agent sessions, on their own port.
+    pub fn agent_mcp_url(&self) -> &str {
+        &self.agent_listener.mcp_url
+    }
+
     /// Stop engines and the server.
     pub async fn shutdown(self) {
         // A recovery in flight ends first, as when start itself ran it (never cut halfway).
@@ -188,6 +169,7 @@ impl Running {
         // when shutdown returns.
         let _ = self.server.await;
         drop(self.port_guard);
+        self.agent_listener.stop().await;
         // Still holding the store lock (self.host lives until the end of this function).
         self.snapshots.close();
     }
@@ -371,7 +353,11 @@ async fn start_inner(
         .with_worktree_runtime(Arc::new(
             goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
         ));
+    opts.cloud_runtime = Some(Arc::new(
+        goat2_host_cloud::cloud::CloudRuntimeDispatch::new(data_dir.clone()),
+    ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+    opts.image_tools = image_tools_port(real_engine);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
@@ -464,16 +450,7 @@ async fn start_inner(
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
     let phone_alerts =
         goat2_host_ports::push::phone_alerts::PhoneAlertHub::sealed(&data_dir, phones.clone());
-    let relay = goat2_host_core::push::config::PushRelayConfig::load(&data_dir).map(|cfg| {
-        let creds = goat2_host_core::push::doorbell::PenCredentials {
-            pen_home: crate::pen_service::pen_node(&data_dir).dir,
-            account_override: cfg.account_override.clone(),
-        };
-        goat2_host_ports::push::doorbell::Relay {
-            cfg,
-            creds: Arc::new(creds),
-        }
-    });
+    let relay = crate::pen_service::push_relay_for_server(&data_dir, real_engine);
     let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn_routes(
         relay,
         Arc::new(host.doorbell_gate()),
@@ -488,9 +465,11 @@ async fn start_inner(
     if real_engine {
         host.start_real_server_services()?;
     }
+    goat2_host_mcp_dispatch::overload_alerts::start(&host);
     cua_desk.attach(&host);
     if let Some(engine) = &cua_engine {
         engine.attach_settings(crate::api::WsHost::watch_settings(&host));
+        engine.start_run_end_worker();
     }
     if let Some((stopped_flag, signal)) = fake_preview_cua_stop
         && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)
@@ -517,6 +496,17 @@ async fn start_inner(
     if let Some(index) = &search {
         host.set_search(index.clone());
     }
+    // The provider rows hold the host's skills too: list them again when a skill file changes.
+    let (weak, runtime) = (host.downgrade(), tokio::runtime::Handle::current());
+    host.global_skills().on_change(move || {
+        use goat2_host_engines::ProvidersHost;
+        if let Some(host) = weak.upgrade() {
+            let rows = host.clone();
+            host.track(&runtime.spawn(async move {
+                rows.providers().reload_host_skills(&rows).await;
+            }));
+        }
+    });
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
@@ -530,7 +520,9 @@ async fn start_inner(
         host.enable_provider_install_recipes();
     }
 
-    let (listener, port_guard) = bind_exclusive(cfg.port)?;
+    let accounts = vault_fence_accounts(&cfg, &data_dir);
+    let (listener, port_guard) =
+        vault_fence::serve(cfg.port, &data_dir, host.settings_store(), accounts)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());
@@ -596,6 +588,18 @@ async fn start_inner(
     // The test-only overflow trigger: the same object registers this host's cards subscriptions and serves
     // POST /debug/overflow below.
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
+    // Before any run starts (they wait for restart recovery): secrets that came sealed stay blocked until the phone
+    // list and the first Pen snapshot were compared.
+    let intake = Arc::new(goat2_host_mesh::secret_intake::SecretIntake::open_in(
+        &data_dir,
+        Box::new(goat2_host_mesh::secret_intake::HostKeys {
+            pen_home: crate::pen_service::pen_node(&data_dir).dir,
+            phones: phones.clone(),
+        }),
+    ));
+    host.set_secret_intake(intake.clone());
+    goat2_host_mesh::machine_check::serve(&phones, crate::pen_service::pen_node(&data_dir).dir);
+    intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =
@@ -641,6 +645,7 @@ async fn start_inner(
             alerts: host.identity_alerts().clone(),
             current: host.pen_links_slot().clone(),
             phones,
+            secret_intake: Some(intake),
             on_change: Some(Arc::new(move || sched_touch.touch())),
             lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
                 switch: host.lan_switch().clone(),
@@ -651,6 +656,7 @@ async fn start_inner(
             local_device_id: Some(control_machine_id),
             raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
             speech: Some(speech.clone()),
+            devices: Some(host.devices().clone()),
             diagnostics: host.diagnostics().cloned(),
         },
     ));
@@ -679,6 +685,22 @@ async fn start_inner(
     // code cell scripts, mesh debug. Writes, non-200 and `no-store` bodies (frames, scripts) pass
     // untouched; never on ws tickets, speech, device proxy, uploads, MCP or OAuth routes.
     let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
+    // One router with one state, on both listeners.
+    let for_agents = crate::mcp::router_with_challenge_store(
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
+        http_guard.challenges(),
+        http_guard.config().require_mcp_runtime_challenge,
+    )
+    .merge(crate::assets::upload_router(host.attachment_uploads()))
+    .merge(host.mcp_oauth_gateway_router());
+    // Before the main server answers, so that a failure here leaves nothing running.
+    let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
+        goat2_host_control_runtime::control::agent_callers::only_agents(
+            crate::diagnostics::otlp::http::traced(for_agents.clone()),
+            host.clone(),
+        ),
+    )?;
+    host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
         .merge(gateway_router)
         .merge(goat2_host_ws::bot_api_http::router(&host))
@@ -747,11 +769,7 @@ async fn start_inner(
             host.devices().clone(),
             http_guard.clone(),
         ))
-        .merge(crate::mcp::router_with_challenge_store(
-            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
-            http_guard.challenges(),
-            http_guard.config().require_mcp_runtime_challenge,
-        ))
+        .merge(for_agents)
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(
             fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
@@ -761,14 +779,17 @@ async fn start_inner(
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
-        .merge(crate::assets::upload_router(host.attachment_uploads()))
         .merge(host.artifact_render_router().layer(wire()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
+        .merge(goat2_host_ws::stage_http::router(
+            cua_engine.clone(),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ))
-        .merge(host.mcp_oauth_gateway_router());
+        ));
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(
             crate::remote_links::debug_router(
@@ -784,13 +805,9 @@ async fn start_inner(
         http_guard,
         crate::http_guard::middleware,
     ));
+    let app = crate::diagnostics::otlp::http::traced(app);
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(
-            with_tcp_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        {
+        if let Err(err) = goat2_host_ws::ws::tcp_drain::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
         }
     });
@@ -802,10 +819,13 @@ async fn start_inner(
             crate::search::catch_up_at_start(index, recovering.store().clone()).await;
         }
         match recovering.start(&settled).await {
-            Ok(()) => goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
-                &recovering,
-                gateway_store,
-            ),
+            Ok(()) => {
+                goat2_host_control_runtime::control::account_moves::start(&recovering);
+                goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
+                    &recovering,
+                    gateway_store,
+                );
+            }
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }
     });
@@ -833,6 +853,7 @@ async fn start_inner(
         keep_awake_stop,
         keep_awake,
         port_guard,
+        agent_listener,
         snapshots,
         _owned_groups: owned_groups,
         _drain_listener: drain_listener,
@@ -843,27 +864,49 @@ async fn start_inner(
     })
 }
 
-fn enable_tcp_nodelay(tcp_stream: &mut tokio::net::TcpStream) {
-    if let Err(err) = tcp_stream.set_nodelay(true) {
-        tracing::debug!(%err, "failed to set TCP_NODELAY on accepted socket");
-    }
-}
-
-/// Enable TCP_NODELAY on each accepted connection.
-pub fn with_tcp_nodelay(
-    listener: tokio::net::TcpListener,
-) -> axum::serve::TapIo<tokio::net::TcpListener, fn(&mut tokio::net::TcpStream)> {
-    use axum::serve::ListenerExt as _;
-    listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
-}
-
 mod open_files;
 mod start_support;
 pub use open_files::*;
 pub(crate) use start_support::*;
 
+/// Reads the provider accounts for the Vault fence, when it asks. Neither of their crates knows the other.
+pub fn vault_fence_accounts(
+    cfg: &HostConfig,
+    data_dir: &std::path::Path,
+) -> vault_fence::AskChosen {
+    use goat2_contracts::EngineDriver::{Antigravity, ClaudeAgent, Codex, Fx, Grok};
+    use goat2_host_engines::providers::fence_choices::{chosen, host_programs};
+    let (programs, data_dir) = (
+        host_programs([
+            ("GOAT2_CODEX_BIN", Codex, cfg.codex_bin.clone()),
+            ("GOAT2_CLAUDE_BIN", ClaudeAgent, cfg.claude_bin.clone()),
+            ("GOAT2_GROK_BIN", Grok, cfg.grok_bin.clone()),
+            ("GOAT2_FX_BIN", Fx, cfg.fx_bin.clone()),
+            (
+                "GOAT2_ANTIGRAVITY_BIN",
+                Antigravity,
+                cfg.antigravity_bin.clone(),
+            ),
+        ]),
+        data_dir.to_path_buf(),
+    );
+    Arc::new(move || chosen(&data_dir, &programs))
+}
+
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The image readiness check for session instructions. Real engines only: it runs the signed-in
+/// image CLIs.
+fn image_tools_port(real_engine: bool) -> Option<goat2_host_core::core::ImageToolsPort> {
+    real_engine.then(|| -> goat2_host_core::core::ImageToolsPort {
+        Arc::new(|assets, data_dir| {
+            Box::pin(goat2_host_mcp::media_gen::session_image_tools(
+                assets, data_dir,
+            ))
+        })
+    })
+}
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -875,6 +918,9 @@ mod port_tests;
 /// stale host.json left by an exited process is not an error).
 #[cfg(test)]
 mod stop_tests;
+
+#[cfg(test)]
+mod image_port_tests;
 
 #[cfg(test)]
 mod fleet_cors_tests;

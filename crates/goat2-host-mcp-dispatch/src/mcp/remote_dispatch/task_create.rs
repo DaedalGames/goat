@@ -149,12 +149,9 @@ pub async fn task_create(
             Err(error) => return *error,
         };
         let wants_worktree = args.isolation == Some(ThreadStartMcpIsolation::Worktree)
-            || matches!(
-                args.workspace_strategy,
-                Some(
-                    WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. }
-                )
-            );
+            || (args.workspace_strategy.as_ref()).is_some_and(|s| {
+                s.makes_worktree() || matches!(s, WorkspaceStrategy::ExistingWorktree { .. })
+            });
         if caller_is_plan && wants_worktree {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
         }
@@ -173,12 +170,33 @@ pub async fn task_create(
         {
             return crate::core::interaction_mode_escalation_denied_error("Remote task");
         }
-        let mut model_selection = crate::api::child_options::remote_child_selection(
-            &caller_card.engine.model_selection,
-            requested_instance,
-            requested_model,
-            requested_options,
+        let asked_driver = args.target.as_ref().and_then(|t| t.driver.clone());
+        let start = asked_start(
+            host.provider_registry(),
+            &caller_card.engine.model_selection.without_persistence(),
+            Some(crate::api::LaunchModelSelection {
+                instance_id: requested_instance
+                    .clone()
+                    .map(goat2_contracts::ProviderInstanceId::new),
+                driver: asked_driver,
+                model: requested_model.clone(),
+                options: requested_options.clone(),
+            }),
         );
+        let account_selector = start.selector;
+        let own = &caller_card.engine.model_selection.instance_id;
+        let mut model_selection =
+            if account_selector.is_some() && start.selection.instance_id != *own {
+                // Another provider than the caller's: nothing of the caller's options carries over.
+                Some(start.selection)
+            } else {
+                crate::api::child_options::remote_child_selection(
+                    &caller_card.engine.model_selection,
+                    requested_instance,
+                    requested_model,
+                    requested_options,
+                )
+            };
         if caller_is_plan {
             let effective_runtime_mode = start_runtime_mode(
                 args.runtime_mode.clone(),
@@ -297,6 +315,8 @@ pub async fn task_create(
             args.cwd,
             None,
             model_selection,
+            account_selector,
+            sent.as_ref(),
             forwarded_runtime_mode,
             child_interaction_mode,
             workspace_strategy,
@@ -321,12 +341,13 @@ pub async fn task_create(
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
-            "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree or set target.host / host.",
+            "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree, use thread.launch for a local snapshot, or set target.host / host.",
             false,
         );
     }
     let target = args.target.map(|t| ThreadStartMcpTarget {
         provider_instance_id: t.provider_instance_id,
+        driver: t.driver,
         model: t.model,
         options: t.options,
     });

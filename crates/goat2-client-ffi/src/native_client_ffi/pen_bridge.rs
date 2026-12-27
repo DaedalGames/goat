@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
+
 use crate::pen_transport_ffi::{PenCloseEvent, PenListenerError, PenPathKind, PenSocketListener};
 use crate::supervisor_ffi::{
     FfiSupervisorCommand, FfiSupervisorEvictionReason, FfiSupervisorFreezeReason,
@@ -214,6 +216,10 @@ impl InternalPenSocketBridge {
         generation: u64,
         text: String,
     ) {
+        // P1-6: Reject oversized frames BEFORE `peek_frame_envelope` parses or allocates.
+        if text.len() > MAX_RPC_FRAME_BYTES {
+            return;
+        }
         let now_ms = self.current_ts_ms();
         let epoch = self.attachment_epoch.load(Ordering::SeqCst);
 
@@ -295,7 +301,7 @@ impl PenSocketListener for InternalPenSocketBridge {
         };
         self.last_path.store(path_to_u8(path), Ordering::SeqCst);
 
-        // Offer `client_ws.zstd/1` (+ pinned dict, and GSB1 when `include_schema_binary == true`)
+        // Offer `client_ws.zstd/1` and `client-ping/1` (+ pinned dict, and GSB1 when `include_schema_binary == true`)
         // BEFORE `attach_socket_internal` publishes `SocketStateChanged { connected: true }` so
         // `transport_negotiate` is deterministically frame #0 in `slot.outbound` even when
         // `wake_armed == false` and a concurrent `drain_changes` immediately enqueues `subscribe_cards`.
@@ -304,9 +310,10 @@ impl PenSocketListener for InternalPenSocketBridge {
         if !self.is_speech {
             let seq = NEXT_ZSTD_OFFER_SEQ.fetch_add(1, Ordering::Relaxed);
             let req_id = format!("zstd-{generation}-{seq}");
-            let _ = inner
-                .pen
-                .offer_zstd_for_socket(&socket_id, req_id, self.include_schema_binary);
+            let _ =
+                inner
+                    .pen
+                    .offer_for_managed_socket(&socket_id, req_id, self.include_schema_binary);
         }
         if let Ok(mut guard) = inner.lock_runtime() {
             guard.upsert_managed_socket_policy_fenced(

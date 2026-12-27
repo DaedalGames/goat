@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// After so many starts in a row the person hears about it.
+const MOST_FENCE_RESTARTS: u8 = 4;
+const FENCE_CHANGED: &str =
+    "What this session may access changed while it started. Ask for the goal again.";
+const FENCE_DOES_NOT_HOLD: &str = "This session was started several times, and its Vault fence did not hold each time. Send the message again, or turn the Vault fence off.";
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_started(&mut self, started: StartedPayload) -> BoxFuture<'_, ()> {
@@ -15,7 +21,7 @@ impl Actor {
             cwd,
             result,
             usage_epoch,
-            capabilities,
+            mut capabilities,
             approval_guards,
             frozen_l1,
             resumed_memory_state,
@@ -43,10 +49,7 @@ impl Actor {
             }
             drop(permit);
             self.workspace_hold = None;
-            self.fail_pending_goal_control(
-                Reason::RestartRequired,
-                "this thread could not save its log; restart GOAT to continue",
-            );
+            self.fail_pending_goal_control(Reason::RestartRequired, FENCED);
             return;
         }
         match result {
@@ -79,6 +82,32 @@ impl Actor {
                     self.maybe_start();
                     return;
                 }
+                // The same for the Vault fence. The access mode can have changed during the start, and the next turn takes
+                // the one that is saved now.
+                let fence = capabilities.vault_fence.as_deref();
+                if let Some(card) = self.host.inner.store.card(&self.id)
+                    && (self.host)
+                        .is_fence_outdated(&self.id, fence, &card.engine.runtime_mode)
+                        .await
+                {
+                    handle.session.shutdown().await;
+                    // Only messages start a session again by themselves.
+                    if self.pending_goal_control.is_some() {
+                        self.workspace_hold = None;
+                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
+                    }
+                    self.fence_restarts += 1;
+                    if self.fence_restarts >= MOST_FENCE_RESTARTS {
+                        self.fence_restarts = 0;
+                        self.fail_before_send(permit, FENCE_DOES_NOT_HOLD).await;
+                        return;
+                    }
+                    drop(permit);
+                    self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                    self.arm_tick();
+                    return;
+                }
+                self.fence_restarts = 0;
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;
@@ -155,6 +184,8 @@ impl Actor {
                     );
                 }
                 self.host.engine_groups_changed();
+                let vault_fence = capabilities.vault_fence.take();
+                (self.host).runtime_update(&self.id, |rt| rt.vault_fence = vault_fence);
                 let (
                     provided_receipt_recorded,
                     recalled_chunks,
@@ -192,6 +223,11 @@ impl Actor {
                         usage_epoch,
                         has_goat_tools: capabilities.has_goat_tools,
                         screen_capable: capabilities.screen_capable,
+                        transfer_fingerprint: self
+                            .host
+                            .transfer_fingerprint(&capabilities.provider_instance_id)
+                            // Replaced during the start, nobody knows which one the engine read.
+                            .filter(|now| capabilities.transfer_fingerprint.as_ref() == Some(now)),
                         provider_instance_id: capabilities.provider_instance_id,
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
                         mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
@@ -264,6 +300,7 @@ impl Actor {
                 }
             }
             Err(reason) => {
+                self.fence_restarts = 0;
                 self.host.revoke_tokens(&self.id);
                 if let Some(pending) = self.pending_goal_control.take() {
                     drop(permit);
@@ -379,10 +416,11 @@ impl Actor {
         reply: Reply<goat2_contracts::GoalControlResult>,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let Some((session, driver, pgen)) = self
-                .session
-                .as_ref()
-                .map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
+            // Archived while its engine started: a goal goes on only in an open thread (#7240).
+            let archived = action == goat2_contracts::GoalControlAction::Resume && self.archived();
+            let session = self.session.as_ref().filter(|_| !archived);
+            let Some((session, driver, pgen)) =
+                session.map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
             else {
                 let had_permit = permit.is_some();
                 drop(permit);
@@ -390,10 +428,13 @@ impl Actor {
                     self.phase = Phase::Idle;
                     self.workspace_hold = None;
                 }
-                let _ = reply.send(Err(Refusal::new(
-                    Reason::NotAvailable,
-                    "no provider session is running for this thread",
-                )));
+                let _ = reply.send(Err(match archived {
+                    true => Refusal::new(Reason::NotAllowed, "the thread is archived"),
+                    false => Refusal::new(
+                        Reason::NotAvailable,
+                        "no provider session is running for this thread",
+                    ),
+                }));
                 if had_permit {
                     self.maybe_start();
                 }
@@ -411,9 +452,38 @@ impl Actor {
                 return;
             };
             let is_resume = matches!(action, goat2_contracts::GoalControlAction::Resume);
+            if is_resume
+                && let Some(refusal) = self
+                    .host
+                    .thread_transfer_refusal(&self.id, &card.engine.model_selection)
+                    .or_else(|| {
+                        // The goal goes on in the live session, which has the old sign-in.
+                        self.transfer_account_changed().then_some(
+                            crate::core::google_ai_transfer::TransferRefusal::Unavailable,
+                        )
+                    })
+            {
+                let had_permit = permit.is_some();
+                drop(permit);
+                if had_permit {
+                    self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                }
+                let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, refusal.message())));
+                if had_permit {
+                    self.maybe_start();
+                }
+                return;
+            }
+            if is_resume {
+                self.record_transfer_receiver(&card.engine.model_selection);
+            }
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
+                // A resumed goal carries no message.
+                self.host
+                    .runtime_update(&self.id, |rt| rt.run_has_person = false);
                 if session.reports_turn_started() {
                     self.host.open_start_gate(
                         &self.id,
@@ -487,6 +557,7 @@ impl Actor {
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
                                 self.phase = Phase::Running(ActiveRun {
+                                    started_ms: goat2_engine_api::now_ms(),
                                     persistent: false,
                                     pause_requested: false,
                                     wait,
@@ -628,7 +699,59 @@ impl Actor {
     /// when it is one.
     #[inline(never)]
     pub(super) fn turn_model<'a>(&'a self, card: &'a ThreadCard) -> BoxFuture<'a, TurnModelResult> {
-        Box::pin(self.turn_model_inner(card))
+        Box::pin(async move {
+            let plan = self.turn_model_inner(card).await?;
+            if self.batch_from(&self.pending()).is_empty()
+                || (self.held && self.start_only.is_none())
+            {
+                return Ok(plan);
+            }
+            // Before an engine starts, on the model that will really run.
+            let selection = plan
+                .as_ref()
+                .map_or(&card.engine.model_selection, |(selection, _)| selection);
+            match self.host.thread_transfer_refusal(&self.id, selection) {
+                Some(refusal) => Err((refusal.message(), None)),
+                None => Ok(plan),
+            }
+        })
+    }
+
+    /// Remembers which sign-in the live session's turn goes to, for its tool calls.
+    pub(super) fn record_transfer_receiver(&self, selection: &goat2_contracts::ModelSelection) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let receiver = crate::core::google_ai_transfer::TransferReceiver {
+            process_generation: session.pgen,
+            selection: selection.clone(),
+            fingerprint: session.transfer_fingerprint.clone(),
+        };
+        self.host.runtime_update(&self.id, |rt| {
+            rt.transfer_receiver = Some(receiver);
+            rt.transfer_session_stale = false;
+        });
+    }
+
+    /// The thread holds Google Workspace data and the session was started for another account.
+    pub(super) fn transfer_account_changed(&self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let holds_data = goat2_thread_store::off_async_workers(|| {
+            self.host
+                .workspace_data_of(&self.id)
+                .is_ok_and(|data| !data.is_empty())
+        });
+        let refused_call = self
+            .host
+            .runtime_of(&self.id)
+            .is_some_and(|rt| rt.transfer_session_stale);
+        (holds_data || refused_call)
+            && self
+                .host
+                .transfer_fingerprint(&session.provider_instance_id)
+                != session.transfer_fingerprint
     }
 
     pub(super) async fn turn_model_inner(&self, card: &ThreadCard) -> TurnModelResult {
@@ -716,9 +839,8 @@ impl Actor {
             .inner
             .mesh
             .machine()
-            .get()
-            .and_then(|m| m.as_ref().ok())
-            .map(|m| m.node_id.clone());
+            .and_then(Result::ok)
+            .map(|m| m.node_id);
         Some(Box::new(crate::bot::model_policy::actual_execution(
             &settings.model_selection,
             provider,
@@ -931,7 +1053,14 @@ impl Actor {
                 (q.clone(), eng.clone(), resolved, delegated_local_history)
             })
             .collect();
+        let (store, thread) = (self.host.inner.store.clone(), self.id.clone());
+        let quoted = batch.to_vec();
         let transformed = tokio::task::spawn_blocking(move || {
+            let quotes = goat2_host_ports::core::quoted_message::prompt_blocks(
+                store.as_ref(),
+                &thread,
+                &quoted,
+            );
             let effective_cwd =
                 crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
             let discovered_roots = if personal_skills {
@@ -955,7 +1084,8 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, mut eng, resolved_threads, delegated_local_history)| {
+                .zip(quotes)
+                .map(|((q, mut eng, resolved_threads, delegated_local_history), quote)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -1012,6 +1142,12 @@ impl Actor {
                                 &resolved_threads,
                             )
                     {
+                        if !eng.text.is_empty() {
+                            eng.text.push_str("\n\n");
+                        }
+                        eng.text.push_str(&block);
+                    }
+                    if let Some(block) = quote {
                         if !eng.text.is_empty() {
                             eng.text.push_str("\n\n");
                         }

@@ -14,8 +14,8 @@ export interface SeedThread {
   readonly prompt: string;
 }
 
-/** A PNG of a phone screen mock (dark frame, header bar, cards), standing in for a goat_screen_run screenshot. */
-export function mockScreenshotPng(width = 180, height = 360): Buffer {
+/** A PNG of a phone screen mock (dark frame, header bar, cards; the card at "done" is green), standing in for a goat_screen_run screenshot. */
+export function mockScreenshotPng(width = 180, height = 360, done = 1): Buffer {
   const rows: Buffer[] = [];
   for (let y = 0; y < height; y++) {
     const row = Buffer.alloc(1 + width * 3);
@@ -24,7 +24,7 @@ export function mockScreenshotPng(width = 180, height = 360): Buffer {
       const inset = x >= 10 && x < width - 10;
       if (inset && y >= 14 && y < 40) rgb = [38, 38, 42]; // header
       for (const top of [56, 120, 184, 248]) {
-        if (inset && y >= top && y < top + 52) rgb = top === 120 ? [24, 70, 52] : [28, 28, 31]; // cards, one "done"
+        if (inset && y >= top && y < top + 52) rgb = top === 56 + 64 * done ? [24, 70, 52] : [28, 28, 31]; // cards, one "done"
       }
       if (x >= width - 46 && x < width - 14 && y >= 20 && y < 34) rgb = [230, 230, 230]; // chip
       row.set(rgb, 1 + x * 3);
@@ -50,6 +50,14 @@ export function mockScreenshotPng(width = 180, height = 360): Buffer {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
+
+/** Images the harness writes into the seeded project; the "gallery" thread shows them, so a phone can page its full-screen viewer. */
+export const SEED_GALLERY: ReadonlyArray<{ readonly path: string; readonly alt: string }> = [
+  { path: "shots/pairing-1.png", alt: "Pairing step 1" },
+  { path: "shots/pairing-2.png", alt: "Pairing step 2" },
+  { path: "shots/pairing-3.png", alt: "Pairing step 3" },
+  { path: "shots/pairing-4.png", alt: "Pairing step 4" },
+];
 
 export const SEED_THREADS: ReadonlyArray<SeedThread> = [
   {
@@ -98,20 +106,47 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     title: "Forty release checks",
     prompt: "[seed:list] List all forty release checks as one numbered list, then say how many there are.",
   },
+  {
+    key: "gallery",
+    title: "Pairing screens, step by step",
+    prompt: "[seed:gallery] Show me the pairing screens one after another.",
+  },
 ];
 
 export const SEED_BOT_NAME = "GOAT Bot";
 export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const SEED_BOT_ARTIFACT_PROMPT = "[seed:artifact] 조사 결과를 아티팩트로 정리해 줘.";
+export const SEED_ARTIFACT = {
+  title: "게임 설계 블루프린트 (1~13번)",
+  kind: "markdown",
+  text: "# 게임 설계 블루프린트\n\n조사 결과와 단계별 로드맵입니다.\n\n1. 엔진 선택\n2. 좌표와 물리\n3. 자동 QA\n",
+} as const;
 export const LIVE_TURN_PROMPT = "[live] Walk through the pairing flow once more and stream your reasoning.";
 
 const tool = (id: string, title: string, kind: string, rawInput: unknown, output: string): ReplayStep => ({
   tool: { id, title, kind, rawInput, output },
 });
 
+/** A bot turn that made an artifact. The link stands below the height a phone folds a long reply to. */
+function artifactTurn(artifactId: string): ReplayScript["turns"][number] {
+  const { title, kind } = SEED_ARTIFACT;
+  const intro = "다섯 분야 조사(배포 사례, 실전 구조, 엔진과 모델링, 시나리오와 자동 QA, 생태계)를 통합해 **마스터 아티팩트**와 **스캐폴딩**을 완성했습니다.";
+  const link = "- [" + title + "](goat-artifact://v1/" + artifactId + ")";
+  const rest = Array.from({ length: 12 }, (_, i) => "- **" + (i + 1) + "단계:** 산출물과 확인 방법을 문서에 적었습니다.").join("\n");
+  return {
+    match: "[seed:artifact]",
+    steps: [
+      tool("a1", "mcp__goat__goat_call", "other", { path: "artifact.create" }, JSON.stringify({ artifact: { artifactId, title, kind, latestVersion: 1 } })),
+      { text: [intro, "### 1. 통합 연구와 설계 아티팩트", "전체 답변, 통합 전략, 출처, 단계별 로드맵은 아래 아티팩트에서 바로 보실 수 있습니다. 문서에는 각 단계의 순서와 근거, 확인 방법, 남은 위험과 다음에 결정할 일까지 차례대로 들어 있습니다.", link, "### 2. 스캐폴딩", rest].join("\n\n") },
+    ],
+  };
+}
+
 /** The Replay (dev) script answering every seed prompt and the live turn. */
-export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
+export function replayScript(screenshot: Buffer = mockScreenshotPng(), artifactId?: string): ReplayScript {
   return {
     turns: [
+      ...(artifactId === undefined ? [] : [artifactTurn(artifactId)]),
       {
         match: "[seed:board]",
         steps: [
@@ -190,6 +225,10 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         steps: [
           { text: Array.from({ length: 40 }, (_, index) => `${index + 1}. Release check ${index + 1}`).join("\n") + "\n\nThat is all 40 checks." },
         ],
+      },
+      {
+        match: "[seed:gallery]",
+        steps: [{ text: "The four pairing screens in order:\n\n" + SEED_GALLERY.map((image) => "![" + image.alt + "](" + image.path + ")").join("\n\n") }],
       },
       {
         match: "[seed:bot]",

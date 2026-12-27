@@ -2,8 +2,9 @@
 //!
 //! Incrementally scans CLI session logs across Codex, Claude, Gemini CLI, Antigravity,
 //! OpenCode (legacy JSON + SQLite), and Cursor, persists byte-offset cursors, file identity
-//! state and parsed events in `<data_dir>/usage-ledger-cursor.sqlite3` (imported once from the
-//! legacy `usage-ledger-cursor.json`, which stays as the rollback checkpoint), calculates per-model
+//! state and parsed events in `<data_dir>/usage-ledger-cursor.sqlite3` (imported once from any
+//! legacy `usage-ledger-cursor.json`, which is unlinked once migrated unless legacy export is
+//! opted in), collapses `>90d` raw events into durable rollup buckets, calculates per-model
 //! USD costs via a layered LiteLLM-compatible pricing catalog (per-host overrides > cached
 //! LiteLLM catalog > pinned offline defaults), aggregates usage across `today`, `7d`, `30d`,
 //! `90d`, and `all` windows, and supports deterministic Pen Fleet multi-host rollups.
@@ -20,8 +21,10 @@ mod ledger_db_rollup;
 pub mod pricing;
 pub mod pricing_catalog;
 mod provider_scanners;
+mod refused;
 pub mod scanner;
 pub mod service;
+pub mod stored_receipt;
 pub mod types;
 
 #[cfg(test)]
@@ -255,7 +258,7 @@ impl UsageLedger {
     /// the event is persisted in SQLite (`active = -1` cursor slot) and incrementally merged into
     /// materialized rollups so it survives host restarts and idle releases.
     pub fn record_event(&mut self, event: UsageEvent) {
-        if !event.tokens.is_zero() || event.reported_cost_usd.is_some() {
+        if event.accepted && (!event.tokens.is_zero() || event.reported_cost_usd.is_some()) {
             self.raw_cache = OnceLock::new();
             if let Backend::Database(db) = &mut self.backend {
                 if let Err(err) = db.append_direct_event(&event, &self.pricing) {
@@ -408,6 +411,25 @@ impl UsageLedger {
     #[cfg(test)]
     pub fn cursor_store_archived_len(&self) -> usize {
         self.store.archived_files.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_legacy_checkpoint_export(&mut self, enabled: bool) {
+        if let Backend::Database(db) = &mut self.backend {
+            db.set_legacy_checkpoint_export(enabled);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prune_controls(
+        &mut self,
+        now_override: Option<DateTime<Utc>>,
+        cooldown_secs: i64,
+        batch_limit: usize,
+    ) {
+        if let Backend::Database(db) = &mut self.backend {
+            db.set_prune_controls(now_override, cooldown_secs, batch_limit);
+        }
     }
 
     /// Collect all usage events after cross-file deduplication (collapsing matching

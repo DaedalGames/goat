@@ -31,7 +31,7 @@ pub struct ColdPolicy {
 impl Default for ColdPolicy {
     fn default() -> Self {
         Self {
-            min_idle: Duration::from_secs(7 * 24 * 60 * 60),
+            min_idle: Duration::from_secs(24 * 60 * 60),
             archived_min_idle: Duration::from_secs(24 * 60 * 60),
             seal_min_log_bytes: 64 * 1024,
         }
@@ -331,16 +331,18 @@ impl Store {
             Err(e) => return Err(e.into()),
         }
         pack::remove_partials(&blobs_dir)?;
-        let loose = loose_text_blobs(&blobs_dir)?;
+        let (loose, skipped_legacy) = loose_text_blobs(&blobs_dir)?;
         let existing = match pack::Pack::open(&slot.dir) {
             Ok(existing) => existing,
             Err(e) => {
                 // A pack that does not read back is left for a person: nothing is changed.
                 report.skipped = Some(format!("the thread's blob pack cannot be read: {e}"));
+                report.loose_files_kept = skipped_legacy + loose.len() as u64;
                 return Ok(());
             }
         };
         if loose.is_empty() {
+            report.loose_files_kept = skipped_legacy;
             report.pack_bytes = pack_size(&blobs_dir);
             return Ok(());
         }
@@ -354,7 +356,7 @@ impl Store {
                 candidates.push((name, *size));
             }
         }
-        report.loose_files_kept = (loose.len() - candidates.len()) as u64;
+        report.loose_files_kept = skipped_legacy + (loose.len() - candidates.len()) as u64;
         if candidates.is_empty() {
             report.pack_bytes = pack_size(&blobs_dir);
             return Ok(());
@@ -370,14 +372,14 @@ impl Store {
                 report.skipped = Some(format!(
                     "{total} bytes of blobs is too many to pack at once"
                 ));
-                report.loose_files_kept = loose.len() as u64;
+                report.loose_files_kept = skipped_legacy + loose.len() as u64;
                 return Ok(());
             }
             match existing.read_all() {
                 Ok(all) => blobs = all,
                 Err(e) => {
                     report.skipped = Some(format!("the thread's blob pack cannot be read: {e}"));
-                    report.loose_files_kept = loose.len() as u64;
+                    report.loose_files_kept = skipped_legacy + loose.len() as u64;
                     return Ok(());
                 }
             }
@@ -385,7 +387,7 @@ impl Store {
             report.skipped = Some(format!(
                 "{total} bytes of blobs is too many to pack at once"
             ));
-            report.loose_files_kept = loose.len() as u64;
+            report.loose_files_kept = skipped_legacy + loose.len() as u64;
             return Ok(());
         }
         let mut unlink: Vec<(String, u64)> = Vec::new();
@@ -401,6 +403,8 @@ impl Store {
                 Some(held) if *held == bytes => unlink.push((name.clone(), size)),
                 // Never replace packed bytes with different ones; the loose file stays.
                 Some(_) => report.loose_files_kept += 1,
+                // Skip already-compressed binary media formats: zstd adds CPU/RAM cost with no gain.
+                None if is_already_compressed_media(&bytes) => report.loose_files_kept += 1,
                 None => {
                     report.blobs_packed += 1;
                     report.blob_bytes_packed += size;
@@ -409,6 +413,10 @@ impl Store {
                     added = true;
                 }
             }
+        }
+        if !added && unlink.is_empty() {
+            report.pack_bytes = pack_size(&blobs_dir);
+            return Ok(());
         }
         if added {
             pack::write_pack(&blobs_dir, &blobs, self.opts.fsync)?;
@@ -482,9 +490,12 @@ impl Store {
     }
 }
 
+/// The fields of an `item.completed` line that name a blob.
+const ITEM_BLOB_KEYS: [&str; 2] = ["blob", "fullItem"];
+
 /// Blob references found in a thread's lines, by file name inside `blobs/`.
 #[derive(Default)]
-struct BlobRefs {
+pub(super) struct BlobRefs {
     /// `item.completed` blobs and their recorded size (None when two lines disagree).
     items: BTreeMap<String, Option<u64>>,
     /// Names any other reference points at.
@@ -492,10 +503,18 @@ struct BlobRefs {
 }
 
 impl BlobRefs {
-    fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
+    /// Every name found.
+    pub(super) fn names(&self) -> std::collections::BTreeSet<String> {
+        self.items.keys().chain(&self.other).cloned().collect()
+    }
+
+    pub(super) fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
         let value: Value = serde_json::from_slice(raw)?;
         let item_line = value.get("type").and_then(Value::as_str) == Some("item.completed");
-        if item_line && let Some(blob) = value.get("blob") {
+        for blob in ITEM_BLOB_KEYS.iter().filter_map(|key| value.get(key)) {
+            if !item_line {
+                break;
+            }
             match blob_name(blob) {
                 Some(name) => {
                     let size = blob.get("sizeBytes").and_then(Value::as_u64);
@@ -510,7 +529,7 @@ impl BlobRefs {
         match &value {
             Value::Object(map) => {
                 for (key, v) in map {
-                    if !(item_line && key == "blob") {
+                    if !(item_line && ITEM_BLOB_KEYS.contains(&key.as_str())) {
                         self.walk(v);
                     }
                 }
@@ -546,9 +565,96 @@ fn blob_name(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Plain `.txt` files in `blobs/` (links, folders and dot files left out), with their sizes.
-fn loose_text_blobs(blobs_dir: &Path) -> Result<BTreeMap<String, u64>> {
+/// Legacy thread asset files saved with a `.txt` suffix by older hosts (`asset-png-*.txt`, etc.).
+fn is_legacy_binary_asset_txt(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("asset-")
+        .and_then(|s| s.strip_suffix(".txt"))
+    else {
+        return false;
+    };
+    let Some((ext, _)) = rest.split_once('-') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "bmp"
+            | "ico"
+            | "heic"
+            | "heif"
+            | "tiff"
+            | "apng"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "ogv"
+            | "mkv"
+            | "avi"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "m4a"
+            | "weba"
+            | "flac"
+            | "aac"
+            | "opus"
+            | "bin"
+    )
+}
+
+/// Magic-byte check for already-compressed image/video formats that should stay loose rather than
+/// waste CPU/RAM being packed into zstd.
+fn is_already_compressed_media(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+    {
+        return true;
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if (12..=4096).contains(&box_size) && (box_size as usize) <= bytes.len() {
+            return matches!(
+                &bytes[8..12],
+                b"avif"
+                    | b"avis"
+                    | b"heic"
+                    | b"heix"
+                    | b"hevc"
+                    | b"hevx"
+                    | b"mif1"
+                    | b"msf1"
+                    | b"heif"
+                    | b"qt  "
+                    | b"isom"
+                    | b"iso2"
+                    | b"mp41"
+                    | b"mp42"
+                    | b"M4V "
+                    | b"M4A "
+                    | b"M4B "
+            );
+        }
+    }
+    false
+}
+
+/// Plain `.txt` files in `blobs/` (links, folders and dot files left out), with their sizes,
+/// plus the count of legacy binary `asset-<media>-*.txt` files skipped without scanning the log.
+fn loose_text_blobs(blobs_dir: &Path) -> Result<(BTreeMap<String, u64>, u64)> {
     let mut out = BTreeMap::new();
+    let mut skipped_legacy = 0u64;
     for entry in fs::read_dir(blobs_dir)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
@@ -558,11 +664,16 @@ fn loose_text_blobs(blobs_dir: &Path) -> Result<BTreeMap<String, u64>> {
             continue;
         }
         let meta = fs::symlink_metadata(entry.path())?;
-        if meta.is_file() {
-            out.insert(name, meta.len());
+        if !meta.is_file() {
+            continue;
         }
+        if is_legacy_binary_asset_txt(&name) {
+            skipped_legacy += 1;
+            continue;
+        }
+        out.insert(name, meta.len());
     }
-    Ok(out)
+    Ok((out, skipped_legacy))
 }
 
 fn pack_size(blobs_dir: &Path) -> u64 {

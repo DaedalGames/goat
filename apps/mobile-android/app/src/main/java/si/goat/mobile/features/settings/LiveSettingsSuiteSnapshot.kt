@@ -8,6 +8,10 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColors
+import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
+import si.goat.mobile.designsystem.theme.GoatDiffColors
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.PhoneAlertPreferences
@@ -16,7 +20,6 @@ import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
-import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
@@ -54,6 +57,18 @@ private fun readTextAppearance(prefs: SettingsLocalPrefsStore): GoatTextAppearan
 internal fun readSavedTextAppearance(context: Context): GoatTextAppearance =
     readTextAppearance(SettingsLocalPrefsStore { context })
 
+/** The saved color choices, read for the first themed frame like the text settings. */
+internal fun readSavedAccessibilityColors(context: Context): GoatAccessibilityColors =
+    accessibilityColorsOf(SettingsLocalPrefsStore { context })
+
+private fun accessibilityColorsOf(prefs: SettingsLocalPrefsStore): GoatAccessibilityColors {
+    val (toggles, choices, _) = prefs.snapshot()
+    return GoatAccessibilityColors(
+        highContrast = toggles[SettingsControlIds.APPEARANCE_HIGH_CONTRAST] ?: false,
+        diffColors = choices[SettingsControlIds.APPEARANCE_DIFF_COLORS]?.let(GoatDiffColors.entries::getOrNull) ?: GoatDiffColors.RED_GREEN,
+    )
+}
+
 /**
  * Carries the Word break setting into the pull request diffs. Only a changed setting is applied, so a diff's own
  * wrap button keeps its choice while other settings change.
@@ -82,6 +97,7 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
     val rustPrefs = preferencesStore.snapshot()
     val (toggles, choices, steps) = snapshotLocalPrefs()
     val textAppearance = GoatTextAppearanceStore.publish(contextProvider()) { readTextAppearance(localPrefsStore) }
+    val accessibility = GoatAccessibilityColorsStore.publish(contextProvider()) { accessibilityColorsOf(localPrefsStore) }
     SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(ws.threads)
 
     val envs = ws.hosts.map { host ->
@@ -93,15 +109,16 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
             id = host.id, label = host.name, kind = SettingsEnvironmentKind.GOAT2,
             displayUrl = host.endpointSummary.ifBlank { null }, supportsHome = true,
             memoryReachable = memoryReachable, connected = connected, penTarget = host.id,
-            platform = cachedServerMetaByEnv[host.id]?.platform, mobileRoutineCrud = access.canEditRoutines,
+            platform = cachedServerMetaByEnv[host.id]?.platform ?: computerUseByEnv[host.id]?.platform, mobileRoutineCrud = access.canEditRoutines,
             settingsWrite = access.canWriteSettings, canOperateRoutines = access.canOperate,
             canToggleRoutines = access.canOperate, canRunRoutines = access.canOperate,
+            computerUseToolsAvailable = computerUseByEnv[host.id]?.ready,
         )
     }
     val machines = ws.hosts.map { host ->
         val connected = host.isOnline || runtime.isConnected(host.id)
         val enabled = pairedHostLookup(host.id)?.isEnabled ?: machineEnabledOverrides[host.id] ?: true
-        val prRouting = choices[PR_ROUTING_CONTROL_PREFIX + host.id]?.let(SettingsPullRequestRouting.entries::getOrNull) ?: SettingsPullRequestRouting.OFF
+        val prRouting = SettingsPullRequestRouting.entries[runtime.pullRequestRouting.of(host.id).ordinal]
         SettingsMachine(host.id, host.name, host.isActive, connected, host.endpointSummary.ifBlank { null }, enabled, connectionState = if (connected) "connected" else "offline", pullRequestRouting = prRouting)
     }
     val targetConnected = targetEnvId != null && (runtime.isConnected(targetEnvId) || ws.hosts.any { it.id == targetEnvId && it.isOnline })
@@ -142,6 +159,8 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
             codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
             codeFontPt = codeFontPtOf(steps),
             codeWordBreak = textAppearance.codeWordBreak,
+            highContrast = accessibility.highContrast,
+            diffColors = accessibility.diffColors,
         ),
         locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,
         keyboard = SettingsKeyboardPrefs(
@@ -190,6 +209,8 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         caches = cacheRows(ws, cacheSizes),
         about = SettingsAboutState(versionLabel = versionLabelProvider()),
         webSessions = cachedWebSessions,
+        webSessionsError = webSessionsError,
+        microphoneAvailable = contextProvider()?.packageManager?.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) ?: true,
         webSessionsPendingRevokeNotice = pendingWebSessionRevokeNotice,
         checklist = SettingsChecklistPrefs(dismissed = toggles["onboarding.checklistDismissed"] ?: false),
         voiceModelsByEnvironment = HashMap(cachedVoiceByEnv),
@@ -249,7 +270,7 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
         quietStart = quietObj?.optString("start").orEmpty().ifBlank { "22:00" },
         quietEnd = quietObj?.optString("end").orEmpty().ifBlank { "08:00" },
         needsYouBypassesQuietHours = notifObj.optBoolean("muteExemptNeedsYou", true),
-        onlyWhenAway = notifObj.optBoolean("phoneOnlyWhenAway", true),
+        onlyWhenAway = notifObj.optBoolean("phoneOnlyWhenAway", false),
         finishedTurns = finished,
         desktopGrace = grace,
         agentScope = if (hasConnectedHost) agentScope else null,
@@ -320,10 +341,12 @@ private fun LiveSettingsSuiteService.buildArchivedThreads(ws: WorkspaceSnapshot)
     val hostLabels = ws.hosts.associate { it.id to it.name }
     val localHubIds = runtime.pairedHostIds()
     val metaMap = runtime.frames.threadsListMetadata.value
+    val hostAccess = ThreadHostAccessStore.snapshot.value
     return ws.threads.filter { it.isArchived }.map { t ->
         val envId = t.environmentId
         val isRemote = envId.isNotBlank() && localHubIds.isNotEmpty() && envId !in localHubIds && runtime.frames.fleetState.relayHubForMachine(envId) != null
-        SettingsArchivedThread(t.id, t.title.ifBlank { "Untitled thread" }, hostLabels[envId] ?: t.environmentName.ifBlank { envId }, t.updatedEpochMs, envId, t.projectName, metaMap[t.id]?.originLabel?.takeIf { it.isNotBlank() }, metaMap[t.id]?.canOperate ?: true, isRemote)
+        SettingsArchivedThread(t.id, t.title.ifBlank { "Untitled thread" }, hostLabels[envId] ?: t.environmentName.ifBlank { envId }, t.updatedEpochMs, envId, t.projectName, metaMap[t.id]?.originLabel?.takeIf { it.isNotBlank() }, metaMap[t.id]?.canOperate ?: true, isRemote,
+            remoteDeleteArchive = isRemote && hostAccess.accessFor(envId)?.remoteDeleteArchive == true)
     }
 }
 
@@ -373,7 +396,8 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         for (p in rosterProfiles) if (!p.entry.isMain && p.entry.id != mainBotId && seen.add(p.entry.id)) {
             add(SettingsBotMember(p.entry.id, p.entry.name, false, p.entry.purpose.orEmpty(), cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, p.entry.id)] ?: false, true))
         }
-        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && seen.add(b.id)) {
+        // Only bots of the page's own computer, since that is where a change is sent.
+        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && (b.rosterEnvironmentId ?: homeEnvId) == homeEnvId && seen.add(b.id)) {
             add(SettingsBotMember(b.id, b.name, false, b.roleSummary, cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, b.id)] ?: false, true))
         }
     }

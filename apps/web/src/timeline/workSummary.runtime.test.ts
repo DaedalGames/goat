@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadWebLocale, setWebLocaleForTest } from '../i18n/index.ts';
 import { workSummaryList, workSummaryPhrase, workSummaryGoat, workSummaryGoatAction, workSummaryExtra, workSummarySentence } from '../i18n/workSummary.ts';
-import { summarizeToolGroup } from '../../../../packages/client-runtime/src/work-log/presentation.ts';
+import { summarizeToolGroup } from '@goat2/client/runtime/work-log/presentation';
 
 afterEach(() => setWebLocaleForTest(null));
 describe('localized GOAT tool summaries', () => {
@@ -9,7 +9,7 @@ describe('localized GOAT tool summaries', () => {
     ['ko', [
       ['goat_project_create', 2, 'completed', '프로젝트 등록: 2'],
       ['goat_thread_send', 2, 'completed', '메시지 전송: 2'],
-      ['goat_worktree_status', 2, 'completed', '작업 트리 상태 확인: 2'],
+      ['goat_worktree_status', 2, 'completed', '워크트리 상태 확인: 2'],
       ['goat_project_create', 1, 'failed', '프로젝트 등록: 1 시도'],
     ]],
     ['ru', [
@@ -37,8 +37,8 @@ describe('localized GOAT tool summaries', () => {
     await loadWebLocale('ko'); setWebLocaleForTest('ko');
     const localization = { action: workSummaryPhrase, list: workSummaryList, sentence: workSummarySentence, extra: workSummaryExtra, goat: workSummaryGoat, goatAction: workSummaryGoatAction };
     const entry = { id: '1', createdAt: '2026-12-07T00:00:00Z', label: 'device_list', toolTitle: 'device_list', tone: 'tool' as const, itemType: 'dynamic_tool' as const, toolLifecycleStatus: 'completed' as const };
-    expect(summarizeToolGroup([entry], localization).summary).toBe('기기 제어 1회 사용');
-    expect(summarizeToolGroup([{ ...entry, toolLifecycleStatus: 'failed' }], localization).summary).toBe('기기 제어 1회 사용 시도');
+    expect(summarizeToolGroup([entry], localization).summary).toBe('모바일 기기 제어 1회 사용');
+    expect(summarizeToolGroup([{ ...entry, toolLifecycleStatus: 'failed' }], localization).summary).toBe('모바일 기기 제어 1회 사용 시도');
   });
 
 

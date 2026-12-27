@@ -214,6 +214,16 @@ pub async fn handle_peer_rpc_body(
             }
             return ui_artifact_read(host, req_id, artifact_id, version, offset, len).await;
         }
+        PeerRpcBody::VaultPeer { call } => {
+            let access = access.map(AsRef::as_ref);
+            Box::pin(goat2_host_mesh::remote_vault::host::serve(
+                host,
+                &peer.node_id,
+                access,
+                call,
+            ))
+            .await
+        }
         PeerRpcBody::OpencodexChildLink { .. } => goat2_host_peer::rpc::child_link_off_socket(),
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
@@ -383,6 +393,7 @@ pub async fn handle_peer_rpc_body(
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiThreadPanel { .. }
         | PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
         | PeerRpcBody::UiProjects { .. }
         | PeerRpcBody::UiProviderFlow { .. }
         | PeerRpcBody::PhoneCall { .. }) => {
@@ -435,6 +446,7 @@ pub async fn handle_peer_rpc_body(
             scratch,
             model_selection,
             fallback_model_selection,
+            account_selector,
             runtime_mode,
             interaction_mode,
             workspace_strategy,
@@ -446,6 +458,7 @@ pub async fn handle_peer_rpc_body(
             launched_by,
             bot_work_kind,
             personal_origin,
+            inside_origin,
             grant,
             attachments,
         } => {
@@ -453,6 +466,10 @@ pub async fn handle_peer_rpc_body(
             // that the launch came from its person's own unrestricted thread; a narrower role
             // (Worker) still launches, without the vouch, so the person's @mentions never reach it.
             let personal_origin = personal_origin
+                && access
+                    .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
+            // The same peers may vouch that no outsider is behind the launch.
+            let inside_origin = inside_origin
                 && access
                     .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
             // Boxed: the launch future is the largest branch, and keeping it out of this future
@@ -470,6 +487,7 @@ pub async fn handle_peer_rpc_body(
                 scratch,
                 model_selection,
                 fallback_model_selection,
+                account_selector,
                 runtime_mode,
                 interaction_mode,
                 workspace_strategy,
@@ -481,6 +499,7 @@ pub async fn handle_peer_rpc_body(
                 launched_by,
                 bot_work_kind,
                 personal_origin,
+                inside_origin,
                 AgentFiles { grant, attachments },
             ))
             .await
@@ -493,6 +512,7 @@ pub async fn handle_peer_rpc_body(
             mode,
             client_request_id,
             reply_to: _,
+            inside_origin,
             grant,
             attachments,
         } => {
@@ -505,6 +525,7 @@ pub async fn handle_peer_rpc_body(
                 text,
                 mode,
                 client_request_id,
+                inside_origin,
                 access.map(Arc::as_ref),
                 AgentFiles { grant, attachments },
             )

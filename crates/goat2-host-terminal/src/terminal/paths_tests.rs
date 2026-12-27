@@ -43,6 +43,39 @@ fn socket_follows_hc_rules() {
     );
 }
 
+/// An agent can write herdr-core's config.toml. A socket it names elsewhere would give it a shell outside the fence.
+#[test]
+fn the_config_file_cannot_move_the_socket_out_of_its_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = home.join(".config/herdr-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let runtime = home.join("run");
+    let env = MapEnv([("XDG_RUNTIME_DIR", runtime.display().to_string())].into());
+    let socket_for = |socket: &Path| {
+        std::fs::write(&config, format!("socket = '{}'\n", socket.display())).unwrap();
+        core_socket_for(&env, home, u32::MAX, false)
+    };
+    let usual = runtime.join("herdr-core/default.sock");
+    let state = home.join(".local/state/herdr-core");
+    for allowed in [
+        runtime.join("herdr-core/mine.sock"),
+        state.join("work/work.sock"),
+    ] {
+        assert_eq!(socket_for(&allowed), allowed);
+    }
+    for refused in [
+        home.join("mine.sock"),
+        "/tmp/x/hc.sock".into(),
+        "herdr-core/mine.sock".into(),
+        state.clone(),
+        state.join("../../../mine.sock"),
+        home.join(".local/state/herdr-core-2/mine.sock"),
+    ] {
+        assert_eq!(socket_for(&refused), usual, "{refused:?}");
+    }
+}
+
 #[test]
 fn config_socket_reads_only_the_top_level_key() {
     assert_eq!(
@@ -469,4 +502,42 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
         ),
         PathBuf::from(r"\\.\pipe\from-xdg.sock")
     );
+}
+
+/// hc starts every terminal without the fence.
+#[cfg(unix)]
+#[test]
+fn an_hc_that_agents_can_change_does_not_count_while_the_fence_is_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use goat2_engine_api::vault_fence::fence_for_this_thread;
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+
+    struct Var(&'static str, std::ffi::OsString);
+    impl Env for Var {
+        fn var(&self, name: &str) -> Option<std::ffi::OsString> {
+            (name == self.0).then(|| self.1.clone())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (tools, install) = (dir.path().join("tools"), dir.path().join("install"));
+    for folder in [&tools, &install] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("hc"), "#!/bin/sh\n").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(folder.join("hc"), mode).unwrap();
+    }
+    let on_path = Var("PATH", tools.clone().into());
+    let set = Var("GOAT2_HC_BIN", tools.join("hc").into());
+    {
+        let (_fence, _seen) = FakeFence::working().with_writable(&tools).on_this_thread();
+        assert_eq!(hc_program(&on_path, None), None);
+        assert_eq!(hc_program(&set, None), None);
+        let beside = hc_program(&on_path, Some(&install.join("goat2-host")));
+        assert_eq!(beside, Some(install.join("hc")));
+    }
+    let _none = fence_for_this_thread(None);
+    for env in [&on_path, &set] {
+        assert_eq!(hc_program(env, None), Some(tools.join("hc")));
+    }
 }

@@ -137,6 +137,7 @@ import { AgentToolListing, DEFAULT_AGENT_TOOL_LISTING } from "./agentSurface/lis
 import { CuaSettingsFields, CuaSettingsPatchFields } from "./computerUseSettings.ts";
 import { SnoozeSettingsFields, SnoozeSettingsPatchFields } from "./snoozePresets.ts";
 import { BuiltInSkillProjectOverrideFields } from "./builtinSkills.ts";
+import * as AccountSettings from "./accountSettings.ts";
 import * as AllowedModelProviders from "./allowedModelProviders.ts";
 import * as BlockedBrowser from "./blockedBrowserHosts.ts";
 import * as NotificationSettings from "./notificationSettings.ts";
@@ -978,6 +979,8 @@ export interface BranchNamingOptions {
   instructions: string;
 }
 
+/** How much one machine's artifacts may use, in GiB (goat2-contracts ARTIFACT_MAX_STORAGE_LIMIT_GIB). */
+const ArtifactStorageLimitGiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 }));
 export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph"]);
 export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
 
@@ -1219,6 +1222,9 @@ export const ServerSettings = Schema.Struct({
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   keepAwakeDisplay: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  artifactStorageLimitGiB: ArtifactStorageLimitGiB.pipe(
+    Schema.withDecodingDefault(Effect.succeed(10)),
+  ),
   hubStandbyReplication: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   hubStandbyMachines: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1228,6 +1234,7 @@ export const ServerSettings = Schema.Struct({
   ...Restart.CodexAppServerSettingsFields,
   ...BlockedBrowser.BlockedBrowserSettingsFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsFields,
+  ...AccountSettings.AccountSettingsFields,
   ...NotificationSettings.NotificationSettingsFields,
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1250,6 +1257,8 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Pause once before externally visible sends, posts, purchases, deletions, or final submits. Default false. */
   finalConfirm: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Off unless a person turns it on. What it takes away is listed in crates/goat2-contracts/src/settings.rs. */
+  vaultFenceEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Offer a predicted next prompt in the composer after a run completes. Default true. */
   promptSuggestions: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** "last" and "hub" are reserved choices within the node id syntax. */
@@ -1694,6 +1703,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   keepAwakeDisplay: Schema.optionalKey(Schema.Boolean),
+  artifactStorageLimitGiB: Schema.optionalKey(ArtifactStorageLimitGiB),
   hubStandbyReplication: Schema.optionalKey(Schema.Boolean),
   hubStandbyMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   ...Restart.RestartSettingsPatchFields,
@@ -1701,6 +1711,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   automaticServerUpdates: Schema.optionalKey(Schema.Boolean),
   ...BlockedBrowser.BlockedBrowserSettingsPatchFields,
   ...AllowedModelProviders.AllowedModelProvidersSettingsPatchFields,
+  ...AccountSettings.AccountSettingsPatchFields,
   ...NotificationSettings.NotificationSettingsPatchFields,
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
@@ -1716,6 +1727,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   finalConfirm: Schema.optionalKey(Schema.Boolean),
+  vaultFenceEnabled: Schema.optionalKey(Schema.Boolean),
   promptSuggestions: Schema.optionalKey(Schema.Boolean),
   defaultExecutionMachine: Schema.optionalKey(MachineNodeId),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */

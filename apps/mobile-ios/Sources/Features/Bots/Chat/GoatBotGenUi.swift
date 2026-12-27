@@ -32,24 +32,21 @@ struct GoatBotReplyPart: Identifiable, Equatable {
 
 struct GoatBotCardReply: View {
     let parts: [GoatBotReplyPart]
-    let ink: Color
     let host: GenUiHostActions
-    var isFailure: Bool = false
+    /// The colour of the words of a reply that failed.
+    var ink: GoatHexColor? = nil
     var onOpenThreadReference: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(parts) { part in
                 switch part.content {
-                case .prose(let blocks):
-                    if isFailure {
-                        GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
-                    } else {
-                        ThreadMarkdownRendererView(
-                            parsedDocument: GoatBotReplyDocument.document(part.text, isStreaming: part.isStreaming),
-                            onOpenThreadReference: onOpenThreadReference
-                        )
-                    }
+                case .prose:
+                    ThreadMarkdownRendererView(
+                        parsedDocument: GoatBotReplyDocument.document(part.text, isStreaming: part.isStreaming),
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                    .environment(\.threadProseInk, ink)
                 case .card(let code, let isFinal, let title):
                     GenUiCardView(code: code, isFinal: isFinal, title: title) {
                         GoatBotCodeBlockView(code: code)
@@ -72,6 +69,12 @@ extension GoatBotFullViewModel {
                 guard let self, self.generation == opened, self.chatCanSend else { return }
                 let text = GenUiValidator.jsTrimmed(prompt)
                 guard !text.isEmpty else { return }
+                // A card has its own fields and no way to ask first.
+                guard !ComposerSecretScanner.containsSecret(text) else {
+                    self.banner = SecretVaultL10n.cardHoldsKey()
+                    return
+                }
+                guard self.allowsAIData(resume: { $0.enqueueMessage(text, attachments: []) }) else { return }
                 self.enqueueMessage(text, attachments: [])
             },
             composerPrefill: { [weak self] command in
@@ -93,7 +96,7 @@ extension GoatBotFullViewModel {
     /// Puts a card's command in an empty message box. What the person is writing or attached stays, and they hear why
     /// (RN GoatBotComposerPane.tsx draft, Android tryApplyDraft).
     private func draftCommand(_ command: String) {
-        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else {
+        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachmentSlotsInUse == 0 else {
             let locale = GoatL10n.activeLocale
             alert = GoatBotAlertMessage(title: BotL10n.messageStillInBox(locale), message: BotL10n.sendOrClearFirst(locale))
             return

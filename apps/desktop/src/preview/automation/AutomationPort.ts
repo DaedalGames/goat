@@ -38,9 +38,11 @@
 // Hand-off: Take over / Return are the person's actions in the Browser tab (UI-owned, not on this port). The port
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
 // person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, docs/structure/70).
+import type { ClickTargetState } from "./ClickTargetProbe.ts";
 import type { AutomationInspectPort } from "./AutomationInspectActions.ts";
 import type { ActionProbeOptions, ActionProbeResult, AutomationWitnessPort } from "./AutomationWitnessActions.ts";
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
+import { isRendererGone } from "../RendererCrashRecovery.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
 import type { EvaluateTruncation } from "./AutomationEvaluateResult.ts";
@@ -68,6 +70,18 @@ export function toAutomationNavState(
     canGoBack: history.canGoBack === true,
     canGoForward: history.canGoForward === true,
   };
+}
+
+/** net::ERR_BLOCKED_BY_CLIENT, what Chromium calls a request its embedder cancelled. */
+const BLOCKED_BY_CLIENT = -20;
+
+/**
+ * Why a new tab's page did not load, or null. A page that was cut off after it arrived is there to read, and a renderer
+ * that is gone has its own recovery.
+ */
+export function failedOpenReason(status: DesktopPreviewNavStatus | undefined): FailedOpenReason | null {
+  if (status?.kind !== "LoadFailed" || status.committed === true || isRendererGone(status)) return null;
+  return status.code === BLOCKED_BY_CLIENT ? "navigation_blocked" : "navigation_failed";
 }
 
 export interface AgentTabRef {
@@ -100,7 +114,11 @@ export type AutomationRefusalReason =
   | "capture_timeout" | "capture_surface_unavailable" | "transient_frame_navigation"
   | "image_too_large"
   | "unavailable"
+  /** The person opened the tab: the agent has not claimed it, may not close it, may never use it, or expected another page. */
+  | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
+  /** tab.dialog without an open JavaScript dialog; the browser itself is fine. */
+  | "no_open_dialog"
   /** Compare-and-write: a person changed the target field since the agent last knew its value. */
   | "user_edited_field"
   | "disconnected"
@@ -116,7 +134,12 @@ export interface AutomationRefusal {
   /** Always true: a refusal is decided before anything reaches the page. */
   readonly nothingSent: true;
   readonly message: string;
+  /** Screenshots refused as redaction_refused: why, in fixed words only. */
+  readonly diagnostic?: import("../ManagerErrors.ts").CaptureRefusalDiagnostic;
 }
+
+/** The page of a new tab did not load (navigation_blocked: GOAT's own rules stopped it), so the tab was closed. */
+export type FailedOpenReason = "navigation_failed" | "navigation_blocked";
 
 /** dispatched: the effect was handed to the page; unknown: it may or may not have reached it (lost channel, crash). */
 export type AutomationReceipt =
@@ -132,7 +155,7 @@ export type AutomationReceipt =
       readonly ref?: AgentTabRef;
       readonly at?: number;
       /** epoch_changed: the id belongs to an earlier desktop process; it may have been sent there, never here. */
-      readonly reason: "lost_channel" | "not_in_ledger" | "epoch_changed" | "evaluation_failed" | "redaction_refused" | "redaction_history_lost";
+      readonly reason: FailedOpenReason | "lost_channel" | "not_in_ledger" | "epoch_changed" | "evaluation_failed" | "redaction_refused" | "redaction_history_lost";
     };
 
 export type SurfaceResetReason = "opened" | "navigated" | "guest_replaced" | "taken_over" | "returned" | "closed";
@@ -192,6 +215,9 @@ export interface CaptureResult {
 }
 
 export interface CapturePngResult {
+  readonly fullPage?: boolean;
+  readonly nativePixels?: boolean;
+  readonly emulatedViewport?: boolean;
   readonly png: Uint8Array;
   readonly width: number;
   readonly height: number;
@@ -200,6 +226,8 @@ export interface CapturePngResult {
   readonly dpr?: number;
   readonly pageScaleFactor?: number;
   readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number };
+  /** For a region: where it lies in the whole capture, in this picture's pixels. */
+  readonly source?: import("../screencastCrop.ts").CaptureSource;
   readonly mimeType: "image/png" | "image/jpeg";
 }
 
@@ -234,6 +262,17 @@ export interface AgentTabSummary {
   readonly openerTabId?: string;
   readonly adopted?: boolean;
   readonly hidden?: boolean;
+  /** The person opened this tab and the agent claimed it. */
+  readonly openedBy?: "person";
+}
+
+/** A tab the person opened in this thread that its agent has not claimed: what the agent may know of it, and no more. */
+export interface UnclaimedTabSummary {
+  readonly tabId: string;
+  readonly owner: "unclaimed";
+  /** The page's site. */
+  readonly origin: string;
+  readonly title: string;
 }
 
 export interface AutomationPort extends AutomationInspectPort, AutomationWitnessPort {
@@ -257,7 +296,14 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     /** On deadlineClock (P3-S): past it nothing is opened (refused expired); carried to the renderer. */
     readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
-  closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
+  /** A tab the person opened closes only for the person (byPerson): the agent's close is refused user_owned_tab. */
+  closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number; readonly byPerson?: boolean }): Promise<AutomationReceipt>;
+  /** Claims a tab the person opened in this thread (AutomationPersonTabs.ts); an agent tab answers its own reference. */
+  claimPersonTab?(requestId: string, claim: import("./AutomationPersonTabs.ts").PersonTabClaim): ReturnType<AutomationPort["selectTab"]>;
+  /** A run ended: gives back every tab claimed by a request up to and including through. False for an unreadable id. */
+  releaseClaimedTabs?(through: string): boolean;
+  /** Gives the person back a tab or popup they opened, which stays open; false when this one is the agent's own. */
+  releasePersonTab?(ref: AgentTabRef): boolean;
   /** Wakes the tab when it hibernated for idleness and waits (bounded by deadlineAt) for its page; a no-op otherwise. */
   wakeAgentTab?(ref: AgentTabRef, deadlineAt?: number): Promise<void>;
   /**
@@ -294,7 +340,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** In-memory redacted PNG/JPEG capture through CaptureRedaction (used by screen relay `screenshot`). */
   capturePng(
     ref: AgentTabRef,
-    options?: { readonly deadlineAt?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
+    options?: { readonly deadlineAt?: number; readonly fullPage?: boolean; readonly nativePixels?: boolean; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
   ): Promise<CapturePngResult | AutomationRefusal>;
   /**
    * The paired person's own live-view JPEG frame (`live_frame` op, host-only): the page as the person sees it,
@@ -330,8 +376,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     url: string,
     options?: { readonly deadlineAt?: number },
   ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
-  /** Lists this thread's open agent tabs with masked URLs and titles. */
-  listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
+  /** Lists this thread's open agent tabs with masked URLs and titles, and the person's tabs nobody claimed by site and title. */
+  listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary>; readonly unclaimed?: ReadonlyArray<UnclaimedTabSummary> } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */
   selectTab(query: { readonly tabId?: string; readonly url?: string; readonly mentionId?: string; readonly identity?: string }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
   /** Claims agent control of a tab (refuses user_in_control while human holds control). */
@@ -347,6 +393,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     reason?: string,
     options?: { readonly deadlineAt?: number },
   ): Promise<{ readonly receipt: AutomationReceipt; readonly kept?: true; readonly reason?: string }>;
+  /** The document a tab shows now (new after a navigation), or null when the ref is not live. */
+  surfaceOf?(ref: AgentTabRef): number | null;
   /** Reads live tab status with masked URL and title. */
   tabStatus(ref: AgentTabRef): Promise<AgentTabSummary | AutomationRefusal>;
   readTabFavicon?(ref: AgentTabRef): { readonly origin: string; readonly dataUrl: string } | null;
@@ -397,7 +445,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
   probeDraggable?(ref: AgentTabRef, point: { readonly x: number; readonly y: number }, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly draggable: boolean; readonly text: string } | AutomationRefusal>;
   /** Read-only pre-click hit test: whether a click at point (target frame viewport) or the node's center lands on it. */
-  probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: "visible" | "not_in_viewport" | "occluded" | "unknown" } | AutomationRefusal>;
+  probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: ClickTargetState } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
   fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */
@@ -691,11 +739,12 @@ export function projectCdpEvent(method: string, params: unknown): { readonly [ke
   return projectObject(params, CDP_EVENT_SCHEMAS[method] as { readonly [key: string]: CdpSchema }) ?? {};
 }
 
-export const refusal = (reason: AutomationRefusalReason, message: string): AutomationRefusal => ({
+export const refusal = (reason: AutomationRefusalReason, message: string, diagnostic?: AutomationRefusal["diagnostic"]): AutomationRefusal => ({
   kind: "refused",
   reason,
   nothingSent: true,
   message,
+  ...(diagnostic ? { diagnostic } : {}),
 });
 
 /**
@@ -742,42 +791,6 @@ export function admitLeaseCall(
   const refused = checkLeaseCall(input);
   if (refused !== null) return refused;
   return checkCdpParams(input.method, input.params);
-}
-
-/** A subscriber's bounded queue: past maxQueued, one overflow notice is delivered and the subscription ends. */
-/** Subscriber queue bounds: a requested size outside 1..MAX_QUEUED uses DEFAULT_QUEUED (review P2 on c29c7e5). */
-export const DEFAULT_QUEUED = 256;
-export const MAX_QUEUED = 4096;
-
-export function createBoundedQueue(requested: number, deliver: (event: AutomationEvent) => void, end: () => void) {
-  const maxQueued = Number.isInteger(requested) && requested > 0 ? Math.min(requested, MAX_QUEUED) : DEFAULT_QUEUED;
-  const queue: AutomationEvent[] = [];
-  let dropped = 0;
-  let ended = false;
-  return {
-    push(event: AutomationEvent): void {
-      if (ended) return;
-      if (queue.length >= maxQueued) {
-        // Everything not delivered: the queued events and this one.
-        dropped += queue.length + 1;
-        ended = true;
-        queue.length = 0;
-        deliver({ kind: "overflow", dropped });
-        end();
-        return;
-      }
-      queue.push(event);
-    },
-    drain(): void {
-      while (!ended && queue.length > 0) deliver(queue.shift() as AutomationEvent);
-    },
-    get size(): number {
-      return queue.length;
-    },
-    get ended(): boolean {
-      return ended;
-    },
-  };
 }
 
 /**
@@ -909,7 +922,7 @@ function createThreadLedger(epoch: string, limit: number, spent: ReadonlyMap<str
      * closed before the open settled (review P2 on 31aea68): the open is still recorded as dispatched, but no dead ref
      * is kept for replay; a repeat answers unknown and opens nothing.
      */
-    settleOpen(requestId: string, outcome: AgentTabRef | AutomationRefusal, alive = true): void {
+    settleOpen(requestId: string, outcome: AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>, alive = true): void {
       const open = opens.get(requestId);
       if (open === undefined || open.ref !== undefined) return;
       if ("kind" in outcome || !alive) {
@@ -976,22 +989,12 @@ export class DispatchExpiredError extends Error {
   }
 }
 
-/**
- * The one clock every relay deadline on the desktop is measured on (P3-S): monotonic, so a wall-clock step cannot
- * extend a deadline. The relay adapter, the port, TabLife and the busy-page probe all read it; a deadlineAt is on this
- * clock in this process only (the renderer gets a separate stamp, see Manager.ts).
- */
-export const deadlineClock = (): number => performance.now();
-
-/**
- * Relay request ids the host cancelled while this desktop served them (screen_tab_cancel, GOAT 1 #1303): the cell
- * behind the request stopped waiting, so nothing more of it may reach the page. ScreenRelay adds an id when the
- * cancel arrives and removes it when the request settles, so the set holds only requests still being served.
- */
-const cancelledRelayRequests = new Set<string>();
-export const cancelRelayRequest = (requestId: string): void => void cancelledRelayRequests.add(requestId);
-export const settleRelayRequest = (requestId: string): void => void cancelledRelayRequests.delete(requestId);
-
-/** Whether a relay request may no longer act: its deadlineAt (on deadlineClock) passed, or the host cancelled it. */
-export const relayDeadlinePassed = (requestId: string, deadlineAt: number | undefined): boolean =>
-  cancelledRelayRequests.has(requestId) || (deadlineAt !== undefined && deadlineClock() >= deadlineAt);
+export { createBoundedQueue } from "./AutomationEventQueue.ts";
+export {
+  cancelRelayRequest,
+  deadlineClock,
+  onRelayRequestCancelled,
+  relayDeadlinePassed,
+  relayRequestSeq,
+  settleRelayRequest,
+} from "./relayDeadline.ts";

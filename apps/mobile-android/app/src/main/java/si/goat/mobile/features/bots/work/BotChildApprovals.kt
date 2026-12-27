@@ -4,10 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,7 +15,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -42,7 +38,7 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalCopy
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.rememberBotText
 import si.goat.mobile.features.inbox.InboxApprovalOption
-import si.goat.mobile.features.inbox.InboxFleetFanInDedup
+import si.goat.mobile.features.inbox.isApprovalLive
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -82,7 +78,7 @@ internal fun botChildApprovals(
         return false
     }
 
-    return InboxFleetFanInDedup.deduplicateQueueItems(items).mapNotNull { item ->
+    return items.mapNotNull { item ->
         val environmentId = item.environmentId ?: return@mapNotNull null
         val key = environmentId to raw(item.threadId)
         if (item.kind != InboxQueueKind.APPROVAL || key in own || !startedByBot(key)) return@mapNotNull null
@@ -102,7 +98,7 @@ private fun InboxQueueItem.offeredOptions(): List<InboxApprovalOption> =
 
 /** A request without an id here, such as one of a computer this phone cannot reach, is answered in its worker. */
 private fun InboxQueueItem.answerable(): Boolean =
-    requestRef() != null && canOperate && !paused && !responding && InboxFleetFanInDedup.isApprovalResumable(this, grouped = true)
+    requestRef() != null && canOperate && !paused && !responding && isApprovalLive(grouped = true)
 
 @Stable
 private class ChildApprovalAnswers(
@@ -179,9 +175,9 @@ internal fun BotChildApprovalsDock(
     val open = remember(approvals) { approvals.mapTo(HashSet()) { it.item.id } }
     LaunchedEffect(open, answers) { answers.forgetMissing(open) }
     if (approvals.isEmpty()) return
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.35f).dp
+    // The chat's docks share one height and scroll together (GoatBotChatDocksColumn), so this dock sets no cap of its own.
     Column(
-        Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         approvals.forEach { approval ->

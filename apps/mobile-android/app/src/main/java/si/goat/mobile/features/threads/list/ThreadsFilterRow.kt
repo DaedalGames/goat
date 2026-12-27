@@ -36,6 +36,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,12 +52,14 @@ import si.goat.mobile.core.transport.computeFleetCounts
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatCompactChip
+import si.goat.mobile.designsystem.components.GoatPillSpec
 import si.goat.mobile.designsystem.components.GoatPickerSheetHeader
 import si.goat.mobile.designsystem.components.GoatPickerSheetRow
 import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.fleet.MachinePill
 import si.goat.mobile.features.pairing.flow.openAddEnvironment
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -81,6 +87,10 @@ internal fun ThreadsFilterRow(
     var fleetSheetOpen by rememberSaveable { mutableStateOf(false) }
     var projectSheetOpen by rememberSaveable { mutableStateOf(false) }
     var projectMenuOpen by remember { mutableStateOf(false) }
+    var row by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var projectChip by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var projectMenuStart by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
 
     val terminalsWord = stringResource(R.string.threads_terminals)
     val allProjectsLabel = stringResource(R.string.threads_all_projects)
@@ -93,13 +103,13 @@ internal fun ThreadsFilterRow(
         if (it.scratch) noProjectLabel else it.label
     } ?: allProjectsLabel
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxWidth().onPlaced { row = it }) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(GoatPillSpec.StripGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (state.fleetMachines.isNotEmpty()) {
@@ -125,7 +135,8 @@ internal fun ThreadsFilterRow(
             }
 
             if (state.showsTerminalsChip) {
-                val runningCount = state.runningTerminalsCount
+                // The chip keeps its place without a number: it also leads to the ended terminals and to a new one.
+                val runningCount = state.runningTerminalsCount?.takeIf { it > 0 }
                 val label = if (runningCount == null) terminalsWord else "$terminalsWord $runningCount"
                 val a11y = if (runningCount == null) {
                     terminalsWord
@@ -156,7 +167,12 @@ internal fun ThreadsFilterRow(
                         accessibilityLabel = filterByProjectLabel,
                         selected = selectedProject != null,
                         trailingIcon = Icons.Outlined.ExpandMore,
-                        onClick = { projectMenuOpen = true },
+                        onClick = {
+                            // The strip scrolls, so the menu opens where its button is now.
+                            projectMenuStart = with(density) { startIn(row, projectChip).toDp() }
+                            projectMenuOpen = true
+                        },
+                        modifier = Modifier.onPlaced { projectChip = it },
                     )
                 }
             }
@@ -183,7 +199,7 @@ internal fun ThreadsFilterRow(
         DropdownMenu(
             expanded = projectMenuOpen && state.showsProjectsControl && !usesProjectSheet(state.availableProjects.size),
             onDismissRequest = { projectMenuOpen = false },
-            offset = DpOffset(x = 16.dp, y = 0.dp),
+            offset = DpOffset(x = projectMenuStart, y = 0.dp),
             containerColor = colors.card,
         ) {
             DropdownMenuItem(
@@ -242,7 +258,7 @@ internal fun ThreadsFilterRow(
             onClose = { fleetSheetOpen = false },
             onSelect = onSelectMachine,
             onPair = if (canOpenPairing) {
-                { navigator.openAddEnvironment() }
+                { navigator.openAddEnvironment(ConnectHubIntent.ADD_SERVER) }
             } else {
                 null
             },
@@ -264,6 +280,12 @@ internal fun ThreadsFilterRow(
             onSelectProject = onSelectProject,
         )
     }
+}
+
+/** Where [child] starts in [parent], in pixels. A part that is scrolled away on the left does not count. */
+private fun startIn(parent: LayoutCoordinates?, child: LayoutCoordinates?): Float {
+    if (parent?.isAttached != true || child?.isAttached != true) return 0f
+    return parent.localPositionOf(child, Offset.Zero).x.coerceAtLeast(0f)
 }
 
 /**

@@ -53,7 +53,7 @@ class WaveArchAndroidMig05Test {
         val initial = store.snapshot()
         assertEquals(RustThemePreference.SYSTEM, initial.theme)
         assertEquals(RustAgentVisibilityScope.OWNED_AGENTS_ONLY, initial.agentVisibility)
-        assertEquals(RustNotificationPrivacyMode.SAFE_GENERIC, initial.notificationPrivacy)
+        assertEquals(RustNotificationPrivacyMode.FULL_PREVIEW, initial.notificationPrivacy)
         assertFalse(initial.compactDensity)
         assertTrue(initial.hapticsEnabled)
         assertNull(initial.activeMachineId)
@@ -144,6 +144,16 @@ class WaveArchAndroidMig05Test {
         assertEquals("owned_agents_only", data.getString("agentScope"))
         assertEquals(90, data.getInt("awayAfterSecs"))
         assertEquals("preserved", data.getString("customSibling"))
+        assertFalse("nothing new is sent to a computer without the member", data.has("phoneDelivery"))
+
+        // A computer that has it: the settings page changes the older member, and both say the same.
+        fun merged(patch: String) = JSONObject(store.mergeNotificationPreferencesJson("env-2", patch).payloadJson).getJSONObject("data")
+            .let { it.getString("phoneDelivery") to it.getBoolean("phoneOnlyWhenAway") }
+        assertEquals("always" to false, merged("""{"phoneDelivery":"always","phoneOnlyWhenAway":false}"""))
+        assertEquals("when_away" to true, merged("""{"phoneOnlyWhenAway":true}"""))
+        assertEquals("when_away" to true, merged("""{"awayAfterSecs":90}"""))
+        assertEquals("always" to false, merged("""{"phoneOnlyWhenAway":false}"""))
+        assertTrue(store.removeEnvironment("env-2"))
         assertEquals(2L, patched.revision)
 
         // Bounds validation matches Rust SettingsSuiteStore (awayAfterSecs 5..=3600, heldEscalationSecs 0..=300).
@@ -581,55 +591,5 @@ class WaveArchAndroidMig05Test {
         assertEquals("light", appRes.colorScheme)
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
-    private fun TestScope.attachLiveClient(
-        bridge: FakeNativeClientBridge,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-        envId: String = "env-hub-1",
-    ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
-        val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject()
-                    .put("environmentId", envId)
-                    .put("label", "Mac Studio")
-                    .put("nodeId", "node-$envId")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
-                    .put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
-            ).toString(),
-        )
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = dispatcher,
-            applicationContext = appContext,
-        )
-        runCurrent()
-        SettingsSuiteViewModelHolder().forClient(client, appContext)
-        val socketId = bridge.openedManagedSockets.last().second.socketId
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 1L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = envId,
-                socketId = socketId,
-                attachmentEpoch = 1L,
-                connected = true,
-            ),
-        )
-        runCurrent()
-        return client to socketId
-    }
 }

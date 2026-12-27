@@ -47,6 +47,7 @@ fn thread(title: &str) -> ThreadCreated {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -59,6 +60,7 @@ fn approval(thread: &ThreadId, options: Option<Vec<ApprovalOption>>) -> LogEvent
         prompt: Some("cargo test".into()),
         reason: None,
         options,
+        exact: false,
     };
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,

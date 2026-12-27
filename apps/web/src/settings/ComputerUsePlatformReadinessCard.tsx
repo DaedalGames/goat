@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { StatusPill } from "./projects/styles.tsx";
 import type { ComputerUsePermissions, PlatformPreflightStatus } from "../host/computerUsePermissions.ts";
 import {
   cuaTroubleshootingTips,
@@ -11,7 +12,7 @@ import {
   type ComputerUsePlatformKind,
 } from "../host/computerUseViewModel.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import type { GuidePane } from "./PermissionsPage.tsx";
 import type { DriverInstallPhase } from "./useComputerUseDriverInstall.ts";
@@ -50,19 +51,6 @@ function withNode(template: string, name: string, node: ReactNode): ReactNode {
   );
 }
 
-function toneColor(tone: ComputerUseHealthTone): string {
-  switch (tone) {
-    case "ready":
-      return "var(--goat2-status-ready, #1F9D55)";
-    case "warn":
-      return "var(--goat2-status-warn, #C27A0E)";
-    case "danger":
-      return "var(--goat2-danger, #D83A3A)";
-    default:
-      return MUTED;
-  }
-}
-
 export function ComputerUseStatusPill({
   label,
   tone,
@@ -70,34 +58,7 @@ export function ComputerUseStatusPill({
   readonly label: string;
   readonly tone: ComputerUseHealthTone;
 }) {
-  const color = toneColor(tone);
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 6,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, INK, 600),
-        whiteSpace: "nowrap",
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 6,
-          height: 6,
-          borderRadius: 999,
-          backgroundColor: color,
-          flexShrink: 0,
-        }}
-      />
-      {label}
-    </span>
-  );
+  return <StatusPill label={label} tone={tone} dot />;
 }
 
 function grantDisplay(
@@ -184,6 +145,8 @@ export function ComputerUsePlatformReadinessCard({
   driverInstall,
 }: ComputerUsePlatformReadinessCardProps) {
   const t = useWebT();
+  // The texts below take the language as an argument: React Compiler keeps a call whose arguments did not change.
+  const locale = useWebLocale();
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
 
   if (platform === "macos") {
@@ -192,6 +155,7 @@ export function ComputerUsePlatformReadinessCard({
       bundleId: helper.bundleId,
       isHelperApp: helper.isHelperApp,
       source: helper.source,
+      locale,
     });
     return (
       <section aria-label={t("settings.computerUse.mac.title")} data-cua-permissions-card="" style={cardStyle}>
@@ -215,7 +179,7 @@ export function ComputerUsePlatformReadinessCard({
             style={{
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-border-strong, #DADADA)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "10px 12px",
               display: "flex",
               alignItems: "center",
@@ -253,7 +217,7 @@ export function ComputerUsePlatformReadinessCard({
             style={{
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-status-warn, #C27A0E)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "10px 12px",
               display: "flex",
               flexDirection: "column",
@@ -283,9 +247,8 @@ export function ComputerUsePlatformReadinessCard({
           <div
             role="status"
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 8,
+              backgroundColor: "var(--surface-code-well)",
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 12px",
               ...text(12, INK),
             }}
@@ -355,7 +318,7 @@ export function ComputerUsePlatformReadinessCard({
                     </div>
                     {waiting ? (
                       <p role="status" style={{ ...text(12, MUTED), margin: 0 }}>
-                        {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp })}
+                        {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp, locale })}
                       </p>
                     ) : null}
                   </div>
@@ -396,9 +359,8 @@ export function ComputerUsePlatformReadinessCard({
                     display: "flex",
                     flexDirection: "column",
                     gap: 10,
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    border: "1px solid var(--goat2-border, #ECECEC)",
-                    borderRadius: 8,
+                    backgroundColor: "var(--surface-code-well)",
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     padding: "12px 14px",
                   }}
                 >
@@ -451,7 +413,7 @@ export function ComputerUsePlatformReadinessCard({
 
   const platformReadiness =
     platform === "windows" || platform === "linux"
-      ? derivePlatformReadinessChecklist(platform, permissions)
+      ? derivePlatformReadinessChecklist(platform, permissions, locale)
       : null;
   const installPhase = driverInstall?.phase ?? null;
   // The banner shows while the host says it can install a driver (or one is installing); once the next check
@@ -464,10 +426,10 @@ export function ComputerUsePlatformReadinessCard({
     <section aria-label={t("settings.computerUse.platformAria")} data-cua-non-mac="" style={cardStyle}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <h2 style={{ ...text(15, INK, 600), margin: 0 }}>
-          {nonMacPlatformGuidance(platform).title}
+          {nonMacPlatformGuidance(platform, locale).title}
         </h2>
         <p style={{ ...text(12, MUTED), margin: 0 }}>
-          {nonMacPlatformGuidance(platform).detail}
+          {nonMacPlatformGuidance(platform, locale).detail}
         </p>
       </div>
 
@@ -478,7 +440,7 @@ export function ComputerUsePlatformReadinessCard({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-border-strong, #DADADA)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",
@@ -523,7 +485,7 @@ export function ComputerUsePlatformReadinessCard({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-border-strong, #DADADA)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
             display: "flex",
             flexDirection: "column",
@@ -578,9 +540,8 @@ export function ComputerUsePlatformReadinessCard({
           role="status"
           data-cua-non-mac-next-step=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 8,
+            backgroundColor: "var(--surface-code-well)",
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "8px 12px",
             ...text(12, INK),
           }}
@@ -622,7 +583,7 @@ export function ComputerUsePlatformReadinessCard({
                         flexWrap: "wrap",
                         backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                         border: "1px solid var(--goat2-border, #ECECEC)",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         padding: "6px 10px",
                       }}
                     >
@@ -681,9 +642,8 @@ export function ComputerUsePlatformReadinessCard({
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  border: "1px solid var(--goat2-border, #ECECEC)",
-                  borderRadius: 8,
+                  backgroundColor: "var(--surface-code-well)",
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   padding: "12px 14px",
                 }}
               >

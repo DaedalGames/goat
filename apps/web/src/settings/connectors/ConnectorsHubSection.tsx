@@ -13,7 +13,6 @@ import type {
 } from "@goat2/contracts-rs";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
-import { Badge } from "../../components/ui/badge.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { Label } from "../../components/ui/label.tsx";
@@ -21,6 +20,9 @@ import { Switch } from "../../components/ui/switch.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { KeptTextChanged } from "../../ui-state/KeptTextChanged.tsx";
+import { keptPlace, useKeptEdit } from "../../ui-state/keptText.ts";
+import { FactRow, StatusPill, type PillTone } from "../projects/styles.tsx";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
 import { ConnectorSidecarStatus } from "./ConnectorSidecarStatus.tsx";
@@ -38,6 +40,8 @@ import {
   updateConnector,
   useConnectorsSnapshot,
 } from "./connectorsStore.ts";
+import { openAppConnections } from "../../app-connections/appConnectionsStore.ts";
+import { googleAppOf } from "../../app-connections/googleApps.ts";
 
 type HubFilter = "all" | "mcp" | "channels";
 
@@ -88,24 +92,24 @@ function PlusIcon() {
   );
 }
 
-function statusBadgeVariant(
+function statusTone(
   state: ConnectorOnboardingState,
   health: ConnectorHealthStatus,
-): "default" | "outline" | "warning" | "error" {
-  if (health === "refused" || state === "failed") return "error";
+): PillTone {
+  if (health === "refused" || state === "failed") return "danger";
+  if (statusLabelKey(state, health) === "settings.connectors.status.needsAuth") return "needs";
   if (
     state === "pending_approval" ||
-    state === "needs_auth" ||
     state === "needs_reconsent" ||
     state === "expired" ||
-    health === "needs_auth" ||
     health === "degraded" ||
+    health === "unreachable" ||
     health === "needs_reconsent"
   ) {
-    return "warning";
+    return "warn";
   }
-  if (state === "connected" && health === "healthy") return "default";
-  return "outline";
+  if (state === "connected" && health === "healthy") return "ready";
+  return "muted";
 }
 
 function statusLabelKey(state: ConnectorOnboardingState, health: ConnectorHealthStatus) {
@@ -148,8 +152,9 @@ function InstalledConnectorCard({
   readonly defaultWriteTier: ToolApprovalTier | undefined;
 }) {
   const t = useWebT();
-  const [expanded, setExpanded] = useState(false);
-  const [instructions, setInstructions] = useState(connector.customInstructions ?? "");
+  const edit = useKeptEdit(keptPlace("connector-instructions", remoteMachineId, connector.id), connector.customInstructions ?? "");
+  const [expanded, setExpanded] = useState(edit.edited);
+  const instructions = edit.text;
   const [newAccountId, setNewAccountId] = useState("");
   const [newAccountLabel, setNewAccountLabel] = useState("");
   const [secretSlot, setSecretSlot] = useState("oauth_client_id");
@@ -169,6 +174,8 @@ function InstalledConnectorCard({
     void updateConnector(remoteMachineId, {
       connectorId: connector.id,
       customInstructions: instructions,
+    }).then((res) => {
+      if (res.ok) edit.saved(instructions);
     });
   };
   const instructionsFormProps = useImeSafeFormProps();
@@ -231,28 +238,17 @@ function InstalledConnectorCard({
               <span className="max-w-[200px] truncate text-sm font-medium text-foreground">
                 {connector.displayName}
               </span>
-              <Badge
-                variant={statusBadgeVariant(connector.onboardingState, connector.health)}
-                className="h-5 max-w-[132px] shrink-0 overflow-hidden whitespace-nowrap"
-              >
-                <span className="truncate">
-                  {t(statusLabelKey(connector.onboardingState, connector.health))}
-                </span>
-              </Badge>
-              <Badge
-                variant="outline"
-                className="h-5 max-w-[144px] shrink-0 overflow-hidden whitespace-nowrap"
-              >
-                <span className="truncate">{placementLabel}</span>
-              </Badge>
-              {draftToSendRequired ? (
-                <Badge
-                  variant="warning"
-                  className="h-5 max-w-[152px] shrink-0 overflow-hidden whitespace-nowrap"
-                >
-                  <span className="truncate">{t("settings.connectors.draftSendGuardBadge")}</span>
-                </Badge>
-              ) : null}
+              <FactRow>
+                <StatusPill
+                  dot
+                  tone={statusTone(connector.onboardingState, connector.health)}
+                  label={t(statusLabelKey(connector.onboardingState, connector.health))}
+                />
+                <StatusPill label={<span className="max-w-48 truncate">{placementLabel}</span>} />
+                {draftToSendRequired ? (
+                  <StatusPill dot tone="warn" label={t("settings.connectors.draftSendGuardBadge")} />
+                ) : null}
+              </FactRow>
             </div>
           </div>
           <Switch
@@ -276,7 +272,7 @@ function InstalledConnectorCard({
               {connector.accounts.map((acct) => (
                 <div
                   key={acct.id}
-                  className="inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1.5 overflow-hidden rounded-full border border-border bg-muted/50 px-2.5 text-xs text-foreground"
+                  className="inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1.5 overflow-hidden rounded-(--radius-control) border border-border bg-muted/50 px-2.5 text-xs text-foreground"
                 >
                   <span className="min-w-0 truncate">{acct.label}</span>
                   {acct.isDefault ? (
@@ -342,7 +338,7 @@ function InstalledConnectorCard({
                 variant={connector.onboardingState === "needs_auth" ? "default" : "outline"}
                 disabled={locked || isPendingApproval}
                 data-connector-oauth-login={connector.id}
-                onClick={() => void startConnectorOAuthLogin(remoteMachineId, connector.id)}
+                onClick={() => { if (remoteMachineId === null && googleAppOf(connector.catalogPresetId ?? connector.id, connector.spec.tierKind === "mcp" ? connector.spec.url : null) !== null) openAppConnections(connector.id); else void startConnectorOAuthLogin(remoteMachineId, connector.id); }}
               >
                 {connector.onboardingState === "connected"
                   ? t("settings.connectors.actionReauth")
@@ -407,13 +403,14 @@ function InstalledConnectorCard({
               maxLength={4096}
               disabled={locked}
               value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
+              onChange={(e) => edit.write(e.target.value)}
               placeholder={t("settings.connectors.customInstructionsPlaceholder")}
               className="text-xs"
             />
+            {edit.newer && !busy ? <KeptTextChanged onUseNew={edit.drop} /> : null}
             <div className="flex justify-end">
               <Button type="submit" size="sm" variant="outline" disabled={locked}>
-                {t("settings.connectors.saveInstructions")}
+                {t(edit.newer && !busy ? "common.keptTextReplace" : "settings.connectors.saveInstructions")}
               </Button>
             </div>
           </form>
@@ -532,13 +529,12 @@ export function ConnectorsHubSection({
       title={t("settings.connectors.hubTitle")}
       headerAction={
         <div className="flex flex-wrap items-center gap-2">
-          <Badge
-            variant="outline"
+          <StatusPill
+            dot
+            tone={isLive ? "ready" : "muted"}
             data-connectors-machine-scope=""
-            className="h-6 max-w-[180px] shrink-0 overflow-hidden whitespace-nowrap"
-          >
-            <span className="truncate">{targetLabel}</span>
-          </Badge>
+            label={<span className="max-w-44 truncate">{targetLabel}</span>}
+          />
           <Button
             size="sm"
             variant="outline"
@@ -569,7 +565,7 @@ export function ConnectorsHubSection({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5 sm:px-4">
-        <div className="flex items-center gap-1.5" role="tablist" aria-label={t("settings.connectors.hubTitle")}>
+        <div className="goat2-segmented" role="tablist" aria-label={t("settings.connectors.hubTitle")}>
           {(["all", "mcp", "channels"] as const).map((tab) => {
             const active = filter === tab;
             return (
@@ -580,11 +576,7 @@ export function ConnectorsHubSection({
                 aria-selected={active}
                 data-connectors-filter={tab}
                 onClick={() => setFilter(tab)}
-                className={
-                  active
-                    ? "h-7 shrink-0 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background"
-                    : "h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-                }
+                className="goat2-segment whitespace-nowrap"
               >
                 {t(`settings.connectors.filter.${tab}`)}
               </button>
@@ -609,7 +601,7 @@ export function ConnectorsHubSection({
 
       {pendingApprovals.length > 0 ? (
         <div className="flex flex-col gap-3 border-b border-border/60 p-3 sm:p-4" data-connectors-approvals="">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h4 className="text-xs font-medium text-muted-foreground">
             {t("settings.connectors.pendingApprovalsTitle")}
           </h4>
           {pendingApprovals.map((preview) => (
@@ -673,13 +665,12 @@ export function ConnectorsHubSection({
       {filter !== "mcp" && channels.length > 0 ? (
         <div className="border-t border-border/60 px-3 py-3 sm:px-4" data-connectors-channels="">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="text-xs font-medium text-muted-foreground">
               {t("settings.connectors.channelsGroupTitle")}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {channels.map((ch) => {
-              const isGithub = ch.platform === "github";
               const openTarget = () => {
                 if (onOpenChannel) {
                   onOpenChannel(ch.platform);
@@ -700,44 +691,28 @@ export function ConnectorsHubSection({
                         {ch.displayName}
                       </span>
                     </div>
-                    <Badge
-                      variant="outline"
-                      className="h-5 max-w-[88px] shrink-0 overflow-hidden px-1.5 whitespace-nowrap"
-                    >
-                      <span className="truncate">
-                        {t("settings.connectors.builtinBadge")}
-                      </span>
-                    </Badge>
+                    <StatusPill label={t("settings.connectors.builtinBadge")} />
                   </div>
                   <div className="flex min-w-0 items-center justify-between gap-2">
-                    <Badge
-                      variant={ch.connected ? "default" : "outline"}
-                      className="h-5 max-w-[116px] shrink-0 overflow-hidden px-1.5 whitespace-nowrap"
-                    >
-                      <span className="truncate">
-                        {ch.connected
+                    <StatusPill
+                      dot
+                      tone={ch.connected ? "ready" : "muted"}
+                      label={
+                        ch.connected
                           ? t("settings.connectors.channelConnected")
-                          : t("settings.connectors.channelNotConnected")}
-                      </span>
-                    </Badge>
+                          : t("settings.connectors.channelNotConnected")
+                      }
+                    />
                     <Button
                       size="sm"
                       variant="outline"
                       className="h-7 max-w-[176px] shrink-0 overflow-hidden px-2.5 text-xs whitespace-nowrap"
                       data-connector-channel-open={ch.platform}
-                      aria-label={
-                        isGithub
-                          ? t("settings.connectors.openSourceControlSettings", {
-                              name: ch.displayName,
-                            })
-                          : t("settings.connectors.openChannelSettings", { name: ch.displayName })
-                      }
+                      aria-label={t("settings.connectors.openChannelSettings", { name: ch.displayName })}
                       onClick={openTarget}
                     >
                       <span className="truncate">
-                        {isGithub
-                          ? t("settings.connectors.openSourceControl")
-                          : t("settings.connectors.openChannels")}
+                        {t("settings.connectors.openChannels")}
                       </span>
                     </Button>
                   </div>
@@ -750,7 +725,7 @@ export function ConnectorsHubSection({
 
       {standingGrants.length > 0 ? (
         <div className="border-t border-border/60 px-3 py-3 sm:px-4" data-connectors-standing-grants="">
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h4 className="mb-2 text-xs font-medium text-muted-foreground">
             {t("settings.connectors.standingGrantsTitle")}
           </h4>
           <div className="flex flex-col gap-2">

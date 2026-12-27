@@ -12,7 +12,7 @@ impl Shared {
         // Any inbound agent-to-client request (MCP, fs/read, terminal, permission, elicitation,
         // extension) proves the agent is actively working or waiting on the client.
         if (self.idle_turn_settlement.is_some() || self.transcript_settlement.is_some())
-            && let Some(turn) = self.state.lock().expect("state").turn.as_mut()
+            && let Some(turn) = self.state().turn.as_mut()
         {
             turn.idle_generation += 1;
             if let Some(timer) = turn.idle_timer.take() {
@@ -153,7 +153,7 @@ impl Shared {
                     response,
                 } => {
                     let mut out = Vec::new();
-                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    if let Some(turn) = self.state().turn.as_mut() {
                         // v1 `extractXAiExitPlanMarkdown(params, lastProposedPlanMarkdown)`.
                         let markdown = markdown
                             .or_else(|| turn.projector.last_proposed_plan())
@@ -174,7 +174,7 @@ impl Shared {
                     answer,
                 } => {
                     let mut out = Vec::new();
-                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    if let Some(turn) = self.state().turn.as_mut() {
                         let markdown = markdown
                             .or_else(|| turn.projector.last_proposed_plan())
                             .unwrap_or(fallback);
@@ -242,7 +242,14 @@ impl Shared {
                     .and_then(|()| terminals.create(&params));
                 respond_terminal(responder, result);
             }
-            "terminal/output" => respond_terminal(responder, terminals.output(&params)),
+            "terminal/output" => match terminals.output(&params) {
+                Ok(output) => {
+                    tokio::spawn(async move {
+                        respond_terminal(responder, Ok(output.await));
+                    });
+                }
+                Err(error) => respond_terminal(responder, Err(error)),
+            },
             "terminal/kill" => respond_terminal(responder, terminals.kill(&params)),
             "terminal/wait_for_exit" => {
                 tokio::spawn(async move {
@@ -269,13 +276,7 @@ impl Shared {
             Some("execute"),
             &crate::policy::ChangedPaths::Known(Vec::new()),
         );
-        let turn = self
-            .state
-            .lock()
-            .expect("state")
-            .turn
-            .as_ref()
-            .map(|t| t.turn_id.clone());
+        let turn = self.state().turn.as_ref().map(|t| t.turn_id.clone());
         let granted = self
             .execute_grants
             .lock()
@@ -361,7 +362,7 @@ impl Shared {
         // Which tool this approval is for, and the strict MCP sandbox's answer, decided under one
         // lock: a refusal is recorded in the critical section that decided it (STEER-01).
         let (step, recorded) = {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
             let call_id = text_field(&tool_call, "toolCallId");
             let permission = approval_identity::claim_of_payload_with_extra_goat_tools(
@@ -428,7 +429,7 @@ impl Shared {
         // lock that records a denial (STEER-01): no reply or prompt settle sees the request
         // handled before its decline is recorded.
         let disposition = {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let session = text_field(&params, "sessionId");
             let own = session
                 .as_deref()
@@ -543,7 +544,14 @@ impl Shared {
         }
         let mut out = Vec::new();
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
+            let call_id = text_field(&tool_call, "toolCallId");
+            let recorded_snapshot = call_id
+                .as_deref()
+                .and_then(|id| state.call_records.approval_snapshot(&call_session, id));
+            let unread = call_id
+                .as_deref()
+                .is_some_and(|id| state.unread_tool_calls.has(&call_session, id));
             let Some(turn) = state.turn.as_mut() else {
                 drop(state);
                 let _ = responder.respond(cancelled());
@@ -619,50 +627,28 @@ impl Shared {
                 call.insert("name".into(), Value::String("goat_run".into()));
                 call.insert("rawInput".into(), sanitized);
             }
-            let tool = turn.projector.observe_tool_call(&projected_call);
-            turn.projector.close_segments(&mut out);
-            let turn_id = turn.turn_id.clone();
-            let tool_item = tool
-                .as_ref()
-                .map(|t| turn.projector.tool_item_id(&t.tool_call_id));
-            state.request_counter += 1;
-            let key = format!("permission:{}", state.request_counter);
-            let kind = tool.as_ref().and_then(|t| t.kind.clone());
-            let request_kind = match kind.as_deref() {
-                Some("execute") => ProviderRequestKind::Command,
-                Some("edit" | "delete" | "move") => ProviderRequestKind::FileChange,
-                Some("read") => ProviderRequestKind::FileRead,
-                _ => ProviderRequestKind::Permission,
-            };
-            let title = if screen {
-                "Screen tool".to_owned()
-            } else if code_run {
-                tool.as_ref()
-                    .and_then(|t| {
-                        self.tool_redaction
-                            .scrub_safe_cell_title(t.cell_title.as_deref())
-                    })
-                    .unwrap_or_else(|| "Code mode".to_owned())
-            } else if request_kind == ProviderRequestKind::Command && identity.is_some() {
-                tool.as_ref()
-                    .and_then(|t| {
-                        crate::items::tool_command(t).or_else(|| {
-                            t.raw_input
-                                .as_ref()
-                                .and_then(|i| i.get("CommandLine"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                        })
-                    })
-                    .or_else(|| tool.as_ref().and_then(|t| t.title.clone()))
-                    .unwrap_or_else(|| "Permission requested".to_owned())
+            // P1-1: only root-session calls touch `turn.projector`; subagent toolCallIds may
+            // collide with root's, so `!root_session` never mutates or reads `turn.projector`.
+            let (tool, tool_item) = if root_session {
+                let observed = turn.projector.observe_tool_call(&projected_call);
+                let item_id = observed
+                    .as_ref()
+                    .map(|t| turn.projector.tool_item_id(&t.tool_call_id));
+                (observed, item_id)
             } else {
-                tool.as_ref()
-                    .and_then(|t| t.title.clone())
-                    .unwrap_or_else(|| "Permission requested".to_owned())
+                (None, None)
             };
+            let local_tool = if tool.is_none() {
+                Some(approval_prompt::local_tool_state(
+                    &projected_call,
+                    self.flavor.as_ref(),
+                ))
+            } else {
+                None
+            };
+            let active_tool = tool.as_ref().or(local_tool.as_ref());
+            let kind = active_tool.and_then(|t| t.kind.clone());
+            let cell_title = active_tool.and_then(|t| t.cell_title.as_deref());
             let suppress_session = signal
                 || identity
                     .as_ref()
@@ -676,19 +662,56 @@ impl Shared {
                     )
                 });
             }
+            let presentation =
+                match approval_prompt::build_approval_presentation(approval_prompt::ApprovalInput {
+                    screen,
+                    code_run,
+                    cell_title,
+                    identity: identity.as_ref(),
+                    kind: kind.as_deref(),
+                    tool_call: &tool_call,
+                    recorded: recorded_snapshot.as_ref(),
+                    tracked_tool: tool.as_ref(),
+                    unread,
+                    options: approval_options,
+                    redaction: &self.tool_redaction,
+                }) {
+                    approval_prompt::ApprovalBuild::Refused(reason) => {
+                        let events = record_refusal_on(turn, reason);
+                        drop(state);
+                        self.finish_refusal(events, &options, responder);
+                        return;
+                    }
+                    approval_prompt::ApprovalBuild::Ready(presentation) => presentation,
+                };
+            turn.projector.close_segments(&mut out);
+            let turn_id = turn.turn_id.clone();
+            state.request_counter += 1;
+            let key = format!("permission:{}", state.request_counter);
+            let suppress_session = suppress_session || presentation.suppress_session;
+            let shown_command = if presentation.track_command_toctou {
+                call_id.clone().map(|cid| PendingCommand {
+                    session: call_session.clone(),
+                    call_id: cid,
+                    expected_digest: presentation.expected_command_digest,
+                    recorded: recorded_snapshot.is_some(),
+                    was_dropped_for_size: presentation.was_dropped_for_size,
+                    opened_mutation_seq: presentation.opened_mutation_seq,
+                })
+            } else {
+                None
+            };
             let item = self.request_item(
                 &mut state,
                 &turn_id,
                 &key,
                 TurnItemBody::ApprovalRequest {
                     request_id: RequestId::new(key.as_str()),
-                    request_kind,
-                    prompt: Some(title.clone()),
-                    // The identity the approval is for (P2-B); an ordinary approval shows none.
-                    reason: identity
-                        .as_ref()
-                        .map(approval_identity::ToolIdentity::label),
-                    options: Some(approval_options),
+                    request_kind: presentation.request_kind,
+                    prompt: Some(presentation.prompt),
+                    reason: presentation.reason,
+                    options: Some(presentation.options),
+                    exact: false,
                 },
             );
             state.pending.insert(
@@ -701,6 +724,7 @@ impl Shared {
                         identity,
                         recorded,
                     }),
+                    shown_command,
                     suppress_session,
                     execute_turn: (kind.as_deref() == Some("execute")).then(|| turn_id.clone()),
                 },
@@ -710,7 +734,7 @@ impl Shared {
                 key,
                 item_id: tool_item,
                 kind: RequestKind::Approval,
-                summary: title,
+                summary: presentation.summary,
                 item: Some(Box::new(item)),
             });
         }
@@ -786,11 +810,15 @@ impl Shared {
         &self,
         state: &mut State,
         outcome: &RequestOutcome,
-        options: &[Value],
-        identity: Option<&PermissionIdentity>,
-        suppress_session: bool,
+        pending: PendingPermissionRef<'_>,
         out: &mut Vec<EngineEvent>,
     ) -> PermissionAnswer {
+        let PendingPermissionRef {
+            options,
+            identity,
+            shown_command,
+            suppress_session,
+        } = pending;
         let choice = match outcome {
             RequestOutcome::Accept => Some(PermissionChoice::Accept),
             RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
@@ -816,6 +844,16 @@ impl Shared {
                 None => shown.recorded,
             }
         });
+        let command_changed = shown_command.is_some_and(|shown| {
+            state.call_records.command_contradicts(
+                &shown.session,
+                &shown.call_id,
+                shown.expected_digest,
+                shown.recorded,
+                shown.was_dropped_for_size,
+                shown.opened_mutation_seq,
+            )
+        });
         let option = choice.and_then(|c| self.flavor.permission_option_id(options, c));
         let refusal = if changed
             && matches!(
@@ -823,6 +861,13 @@ impl Shared {
                 Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
             ) {
             Some("the tool call changed after the approval was shown")
+        } else if command_changed
+            && matches!(
+                choice,
+                Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
+            )
+        {
+            Some("the command changed after the approval was shown")
         } else if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none() {
             Some(
                 "this tool cannot be allowed for the session and the agent offered no allow-once option",
@@ -850,6 +895,14 @@ impl Shared {
             refusal,
         }
     }
+}
+
+/// Borrowed fields of `Pending::Permission` checked by [Shared::resolve_permission_answer].
+pub(in crate::engine) struct PendingPermissionRef<'a> {
+    pub(in crate::engine) options: &'a [Value],
+    pub(in crate::engine) identity: Option<&'a PermissionIdentity>,
+    pub(in crate::engine) shown_command: Option<&'a PendingCommand>,
+    pub(in crate::engine) suppress_session: bool,
 }
 
 /// [Shared::resolve_permission_answer]: the choice the person made, the agent's option for it,

@@ -104,12 +104,19 @@ public enum ThreadAutomationMessageClassifier {
     ) -> String? {
         guard let taskID = taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty,
               let envID = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines), !envID.isEmpty,
-              let envelope = try? store.snapshotSectionJSON(environmentID: envID, section: .scheduledTasks),
-              let data = envelope.payloadJSON.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let envelope = try? store.snapshotSectionJSON(environmentID: envID, section: .scheduledTasks) else {
             return nil
         }
+        return scheduledTaskTitle(taskID: taskID, in: envelope.payloadJSON)
+    }
+
+    /// The Rust core keeps the tasks by their ID (`ScheduledTasksDomainState`), the host sends them as a list.
+    static func scheduledTaskTitle(taskID: String, in payloadJSON: String) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any] else { return nil }
         let payload = (root["data"] as? [String: Any]) ?? root
+        if let row = (payload["tasks"] as? [String: Any])?[taskID] as? [String: Any] {
+            return (row["title"] as? String)?.trimmedNonEmpty
+        }
         let rows = (payload["scheduledTasks"] as? [[String: Any]])
             ?? (payload["tasks"] as? [[String: Any]])
             ?? (root["scheduledTasks"] as? [[String: Any]])
@@ -178,7 +185,7 @@ public enum ThreadAutomationMessageClassifier {
     /// and `[GOAT: ...]` internal delivery envelopes which keep their dedicated classifiers) into a left-aligned
     /// neutral recessed `ThreadInternalDeliveryPresentation` matching RN `renderMessageEntry.tsx:236-273`
     /// (`InternalSystemMessageRow` with `kind: "cross_thread"` — NEVER a right-aligned user bubble).
-    public static func classifyAgentDelivery(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
+    public static func classifyAgentDelivery(message: ThreadMessageItem, senderBot: CrossThreadBot? = nil) -> ThreadInternalDeliveryPresentation? {
         guard message.inputAttribution == .agent,
               message.role == .system || message.role == .user else {
             return nil
@@ -200,7 +207,7 @@ public enum ThreadAutomationMessageClassifier {
             kind: .crossThread,
             summary: summary,
             body: effectiveBody
-        )
+        ).recorded(sender: message.senderThreadID, bot: senderBot)
     }
 
     /// Returns the lifted `ThreadFeedState.disclosure.expandedWorkRowIDs` key matching RN
@@ -370,21 +377,19 @@ public struct ThreadAutomationMessageRowView: View {
     }
 
     public nonisolated static func localizedBadgeLabel(kind: ThreadFoldedPromptKind, locale: Locale) -> String {
-        let isKo = GoatSupportedLocale.resolve(from: locale) == .ko
         switch kind {
         case .automation:
-            return isKo ? "자동화" : "Automation"
+            return GoatL10n.sourceText("Automation", locale: locale)
         case .agent:
-            return isKo ? "다른 스레드 메시지" : "Message from another thread"
+            return GoatL10n.sourceText("Message from another thread", locale: locale)
         }
     }
 
     public nonisolated static func localizedOpenAutomationLabel(locale: Locale) -> String {
-        GoatSupportedLocale.resolve(from: locale) == .ko ? "자동화 열기" : "Open automation"
+        GoatL10n.sourceText("Open automation", locale: locale)
     }
 
     public var body: some View {
-        let isKo = GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
         let kindLabel = Self.localizedBadgeLabel(kind: presentation.kind, locale: effectiveLocale)
         let visibleAttachments = SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs)
         let trimmedBody = presentation.body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -392,8 +397,9 @@ public struct ThreadAutomationMessageRowView: View {
         let hasAttachments = !visibleAttachments.isEmpty
         let attachmentFallbackSummary: String = {
             guard hasAttachments else { return "" }
-            if isKo { return "첨부파일 \(visibleAttachments.count)개" }
-            return visibleAttachments.count == 1 ? "1 attachment" : "\(visibleAttachments.count) attachments"
+            return visibleAttachments.count == 1
+                ? GoatL10n.sourceText("1 attachment", locale: effectiveLocale)
+                : GoatL10n.sourceText("\(visibleAttachments.count) attachments", locale: effectiveLocale)
         }()
         let summaryText = presentation.summary.isEmpty ? attachmentFallbackSummary : presentation.summary
         let subtleIconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
@@ -443,11 +449,15 @@ public struct ThreadAutomationMessageRowView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(summaryText.isEmpty ? kindLabel : "\(kindLabel): \(summaryText)")
-                    .accessibilityValue(isExpanded ? (isKo ? "펼쳐짐" : "Expanded") : (isKo ? "접힘" : "Collapsed"))
+                    .accessibilityValue(
+                        isExpanded
+                            ? GoatL10n.sourceText("Expanded", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Collapsed", locale: effectiveLocale)
+                    )
                     .accessibilityHint(
                         isExpanded
-                            ? (isKo ? "프롬프트를 숨기려면 이중 탭하세요." : "Double tap to hide the prompt.")
-                            : (isKo ? "프롬프트를 보려면 이중 탭하세요." : "Double tap to show the prompt.")
+                            ? GoatL10n.sourceText("Double tap to hide the prompt.", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Double tap to show the prompt.", locale: effectiveLocale)
                     )
 
                     if isExpanded, hasBody || hasAttachments {
@@ -482,7 +492,7 @@ public struct ThreadAutomationMessageRowView: View {
             }
 
             if isExpanded {
-                expandedFooter(metaColor: metaColor, iconColor: subtleIconColor, isKo: isKo)
+                expandedFooter(metaColor: metaColor, iconColor: subtleIconColor)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -496,7 +506,7 @@ public struct ThreadAutomationMessageRowView: View {
     }
 
     @ViewBuilder
-    private func expandedFooter(metaColor: Color, iconColor: Color, isKo: Bool) -> some View {
+    private func expandedFooter(metaColor: Color, iconColor: Color) -> some View {
         let openAction = openAutomationAction
         let hasTimestamp = !timestampLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasCopyableText = !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -530,7 +540,7 @@ public struct ThreadAutomationMessageRowView: View {
 
                 if hasCopyableText {
                     Button {
-                        copyToClipboard(presentation.body)
+                        copyToClipboard(InlineMarkScanner.strip(presentation.body))
                         (haptics ?? GoatHaptics.shared).selectionTick()
                         didCopy = true
                     } label: {
@@ -543,12 +553,12 @@ public struct ThreadAutomationMessageRowView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(
                         didCopy
-                            ? (isKo ? "메시지 복사됨" : "Copied message")
-                            : (isKo ? "메시지 복사" : "Copy message")
+                            ? GoatL10n.sourceText("Copied message", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Copy message", locale: effectiveLocale)
                     )
                     .contextMenu {
                         if let link = ThreadPromptLink.link(forMessage: presentation.body) {
-                            Button(isKo ? "프롬프트 링크 복사" : "Copy prompt link", systemImage: "link") {
+                            Button(GoatL10n.sourceText("Copy prompt link", locale: effectiveLocale), systemImage: "link") {
                                 copyToClipboard(link)
                                 (haptics ?? GoatHaptics.shared).selectionTick()
                             }

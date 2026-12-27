@@ -93,7 +93,7 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>, activeThreadId: 
       cards: next, activeThreadId, foldOpen: true, onFoldOpenChange: noop, snoozedOpen: false, onSnoozedOpenChange: noop,
       onOpenThread: noop, onPin: noop, onUnpin: noop, onReorderPinned: async () => true, onRename: noop, onSettle: noop,
       onUnsettle: noop, onSnooze: noop, onUnsnooze: noop, onSetAutoSettle: noop, onArchive: noop, onRegenerateTitle: noop,
-      onDelete: noop, onError: noop, onMarkRead: async () => true, providers: null,
+      onDelete: noop, onError: noop, onMarkThreadsRead: async () => new Set<string>(), providers: null,
     } as ThreadSidebarListProps;
     act(() => {
       root.render(createElement(V1I18n, null, createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(ThreadSidebarList, props))));
@@ -187,12 +187,30 @@ describe("failed marks in the sidebar (GOAT 1 parity)", () => {
 
   it("matches the summary the host's start_failed_hold writes", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
-    // The actor is split into submodules (#5416); start_failed_hold and its summary live in actor/support.rs.
-    const actor = readFileSync(join(root, "crates/goat2-host-core/src/core/actor/support.rs"), "utf8");
-    // start_failed_hold writes the START_FAILED_SUMMARY constant (thread.resend matches it too), and that
-    // constant is the exact summary the screens look for.
-    const hold = actor.slice(actor.indexOf("fn start_failed_hold"));
-    expect(hold.slice(0, 1200)).toContain("summary: START_FAILED_SUMMARY.to_owned()");
-    expect(actor).toContain(`const START_FAILED_SUMMARY: &str = ${JSON.stringify(FAILED_START_SUMMARY)};`);
+    // start_failed_hold and its summary moved out of host-core's actor/support.rs with the other start helpers (#7472).
+    const support = readFileSync(join(root, "crates/goat2-host-ports/src/core/engine_start.rs"), "utf8");
+    // start_failed_hold's own body (up to its closing brace) uses the START_FAILED_SUMMARY constant, however it
+    // builds the request, and that constant is the exact summary the screens look for. The text a failed start
+    // really emits is checked in Rust: core_behaviour.rs an_engine_that_cannot_start_waits_for_resend_or_drop.
+    const hold = /\bfn start_failed_hold\([\s\S]*?\n\}/.exec(support)?.[0];
+    expect(hold).toMatch(/\bSTART_FAILED_SUMMARY\b/);
+    const summary = /\bconst START_FAILED_SUMMARY: &str =\s*("[^"]*");/.exec(support)?.[1];
+    expect(summary).toBe(JSON.stringify(FAILED_START_SUMMARY));
+  });
+});
+
+describe("a row whose run is going", () => {
+  it("offers no Mark done, which the host refuses, and still offers Reopen", () => {
+    const { container } = renderSidebar({
+      idle: makeCard("idle", "Idle thread", 0, { settledOverride: "active" }),
+      running: makeCard("running", "Running thread", 1, { status: "running" }),
+      queued: makeCard("queued", "Queued thread", 2, { status: "queued" }),
+    });
+    const row = (title: string) => [...container.querySelectorAll<HTMLElement>("[data-thread-item]")].find((el) => el.textContent?.includes(title))!;
+    const done = (title: string) => [...row(title).querySelectorAll("button")].filter((button) => button.getAttribute("aria-label") === "Mark done").length;
+    expect(row("Running thread")).toBeDefined();
+    expect(done("Idle thread")).toBeGreaterThan(0);
+    expect(done("Running thread")).toBe(0);
+    expect(done("Queued thread")).toBe(0);
   });
 });

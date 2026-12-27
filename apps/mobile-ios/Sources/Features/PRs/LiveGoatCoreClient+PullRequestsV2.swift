@@ -166,6 +166,17 @@ extension LiveGoatCoreClient {
         return (panel, cwd, rawThreadID)
     }
 
+    /// For a write the host first asks the forge what is allowed and then writes (pr_writes.rs in goat2-host-forge). A shorter limit here
+    /// reports a failure for a comment that is then posted, and the next try posts it twice. This covers two requests of 30 seconds. The
+    /// host lets one GitHub call take up to 120 seconds with its retries, so a very slow GitHub can still end after this limit.
+    static let forgeWriteTimeoutMs: UInt64 = 75_000
+    private static let forgeWriteMethods: Set<String> = [
+        "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment",
+        "pull_request_submit_review", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction",
+        "pull_request_set_file_viewed", "pull_request_request_reviewers", "pull_request_set_milestone", "pull_request_set_assignees",
+        "pull_request_set_labels", "issue_write",
+    ]
+
     func performPullRequestRPC(
         panel: PanelTransportContext,
         method: String,
@@ -183,7 +194,8 @@ extension LiveGoatCoreClient {
             environmentID: panel.transportEnvironmentID,
             method: method,
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(wire),
-            clientRequestID: UUID().uuidString
+            clientRequestID: UUID().uuidString,
+            timeoutMs: Self.forgeWriteMethods.contains(method) ? Self.forgeWriteTimeoutMs : Self.defaultRpcTimeoutMs
         )
     }
 
@@ -320,6 +332,7 @@ extension LiveGoatCoreClient {
         }
 
         if targetEnvs.isEmpty && !state.order.isEmpty {
+            if request.cursor?.isEmpty == false { throw GoatCoreError.rpcFailure(message: ForgeText.listOffline.string()) }
             return PullRequestListPage(
                 items: [],
                 nextCursor: nil,
@@ -355,14 +368,28 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let isSingleProjectQuery = queryPlans.count == 1
+        let requestCursor = request.cursor.flatMap { $0.isEmpty ? nil : $0 }
+        let projectCursors = PullRequestProjectCursors(raw: requestCursor)
+        let isSingleProjectQuery = queryPlans.count == 1 && projectCursors == nil
+        let reachable = Set(queryPlans.map(\.panel.logicalEnvironmentID))
+        if requestCursor != nil {
+            // The first page already said which computers cannot be listed.
+            errors = []
+        }
+        if let projectCursors {
+            queryPlans = queryPlans.filter {
+                projectCursors[PullRequestProjectCursors.key(environmentID: $0.panel.logicalEnvironmentID, projectID: $0.projectID)] != nil
+            }
+        }
         struct PlanOutcome: Sendable {
+            let key: String
             let items: [PullRequestListEntry]
             let nextCursor: String?
             let error: String?
         }
         let planOutcomes: [PlanOutcome] = await Self.runBounded(queryPlans) { [weak self] plan in
-            guard let self else { return PlanOutcome(items: [], nextCursor: nil, error: nil) }
+            let key = PullRequestProjectCursors.key(environmentID: plan.panel.logicalEnvironmentID, projectID: plan.projectID)
+            guard let self else { return PlanOutcome(key: key, items: [], nextCursor: nil, error: nil) }
             var payload: [String: Any] = [
                 "cwd": plan.cwd,
                 "state": request.controls.state.rawValue,
@@ -378,7 +405,7 @@ extension LiveGoatCoreClient {
             let labels = request.controls.filters.selectedLabels
             if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
             if request.refresh { payload["refresh"] = true }
-            if isSingleProjectQuery, let cursor = request.cursor, !cursor.isEmpty,
+            if let cursor = projectCursors?[key] ?? (isSingleProjectQuery ? requestCursor : nil),
                let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
                 payload["cursor"] = cursorObj
             }
@@ -390,27 +417,35 @@ extension LiveGoatCoreClient {
                     environmentLabel: self.resolvedEnvironmentLabel(for: plan.panel),
                     defaultProjectID: plan.projectID, defaultProjectName: plan.projectName
                 )
-                return PlanOutcome(items: parsed.items, nextCursor: parsed.nextCursor, error: nil)
+                return PlanOutcome(key: key, items: parsed.items, nextCursor: parsed.nextCursor, error: nil)
             } catch {
-                return PlanOutcome(items: [], nextCursor: nil, error: error.localizedDescription)
+                return PlanOutcome(key: key, items: [], nextCursor: nil, error: error.localizedDescription)
             }
         }
 
         var items: [PullRequestListEntry] = []
         var seenEntryIDs = Set<String>()
-        var nextCursor: String?
+        if requestCursor != nil, !planOutcomes.isEmpty, planOutcomes.allSatisfy({ $0.error != nil }) {
+            throw GoatCoreError.rpcFailure(message: planOutcomes.compactMap(\.error).first ?? "")
+        }
+        // A computer that went offline since the last page continues from the same place later.
+        var nextCursors = projectCursors?.outside(environmentIDs: reachable) ?? PullRequestProjectCursors()
+        if planOutcomes.isEmpty, !nextCursors.byProject.isEmpty {
+            throw GoatCoreError.rpcFailure(message: ForgeText.listOffline.string())
+        }
         for outcome in planOutcomes {
             if let err = outcome.error {
                 errors.append(err)
+                // Load more asks this project again from the same place.
+                nextCursors[outcome.key] = projectCursors?[outcome.key]
                 continue
             }
             for item in outcome.items where seenEntryIDs.insert(item.id).inserted {
                 items.append(item)
             }
-            if isSingleProjectQuery && nextCursor == nil {
-                nextCursor = outcome.nextCursor
-            }
+            nextCursors[outcome.key] = outcome.nextCursor
         }
+        let nextCursor = isSingleProjectQuery ? nextCursors.byProject.values.first : nextCursors.encoded
         let labelFacets = Dictionary(grouping: items.flatMap(\.labels), by: \.name).values.compactMap(\.first)
         let authorFacets = Array(Set(items.compactMap(\.author?.login))).sorted()
         let page = PullRequestListPage(

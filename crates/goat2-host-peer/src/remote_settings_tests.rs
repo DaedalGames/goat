@@ -317,6 +317,21 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
 }
 
 #[test]
+fn moving_threads_to_an_account_needs_control_threads() {
+    let needed = |edit: serde_json::Value| {
+        let body: crate::rpc::PeerRpcBody = serde_json::from_value(json!({
+            "op": "ui_patch_provider_accounts", "clientRequestId": "c", "driver": "codex", "edit": edit,
+        }))
+        .unwrap();
+        crate::access::required_peer_rpc_capability(&body)
+    };
+    let set_default = json!({ "kind": "set_default", "instanceId": "codex-2" });
+    assert_eq!(needed(set_default), PeerCapability::ManageSettings);
+    let move_threads = json!({ "kind": "move_threads", "instanceId": "codex-2" });
+    assert_eq!(needed(move_threads), PeerCapability::ControlThreads);
+}
+
+#[test]
 fn skills_mcp_frames_target_a_machine_and_need_their_capability() {
     let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
     for (raw, mutating) in [
@@ -567,6 +582,30 @@ fn codex_hooks_settings_boundary_refuses_cwd_or_thread_and_tracks_mutation() {
     .unwrap();
     assert!(settings_machine(&thread_scoped).is_none());
     assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS));
+}
+
+#[test]
+fn codex_import_frames_cross_as_settings_and_only_the_import_changes_something() {
+    let ids = json!(["019b7d00-0000-7000-8000-00000000000a"]);
+    for (kind, field, value, mutates) in [
+        ("list_codex_threads", "archived", json!(true), false),
+        ("import_codex_threads", "threadIds", ids, true),
+    ] {
+        let own = json!({"type": kind, "reqId": "r", "clientRequestId": "c", (field): value});
+        let envelope: SettingsEnvelope =
+            serde_json::from_value(json!({ "frame": own })).expect("allowlisted");
+        assert!(is_codex_import_frame(&envelope.frame));
+        assert_eq!(is_mutating_settings_frame(&envelope.frame), mutates);
+        assert!(settings_machine(&envelope.frame).is_none());
+
+        let mut asked = own;
+        asked["machine"] = json!({"nodeId": "dev-b", "name": "Mac Studio"});
+        let mut asked: ClientFrame = serde_json::from_value(asked).unwrap();
+        assert_eq!(settings_machine(&asked).unwrap().node_id, "dev-b");
+        assert!(clear_settings_machine(&mut asked));
+        assert!(settings_machine(&asked).is_none());
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_CODEX_IMPORT));
 }
 
 #[test]

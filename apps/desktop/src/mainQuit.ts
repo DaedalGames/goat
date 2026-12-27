@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import type { App, BrowserWindow, Dialog } from "electron";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { createQuitTrace, type QuitTrace, type QuitTraceTrigger } from "./app/quitTrace.ts";
@@ -7,6 +10,85 @@ import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
+const CRASHPAD_PS_TIMEOUT_MS = 500;
+const CRASHPAD_PS_MAX_BUFFER = 4 * 1024 * 1024;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Pure parser for `/bin/ps -axwwo pid=,command=` output: returns PIDs of `chrome_crashpad_handler` daemons bound
+ * strictly to one of `crashDirs` via `--database=<dir>`, handling spaces in `.app` and `dataDir` paths while
+ * ignoring wrapper commands (`sh`, `rg`) and sibling directories.
+ */
+export function findMatchingCrashpadPids(
+  psOutput: string,
+  crashDirs: readonly string[],
+  ownPid = process.pid,
+): number[] {
+  if (crashDirs.length === 0) return [];
+  const patterns = crashDirs
+    .filter((dir) => dir.length > 0)
+    .map((dir) => new RegExp(`(?:^|\\s)--database=${escapeRegExp(dir)}(?=$|\\s--)`));
+  if (patterns.length === 0) return [];
+  const pids: number[] = [];
+  for (const rawLine of psOutput.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const spaceIdx = trimmed.search(/\s/);
+    if (spaceIdx <= 0) continue;
+    const pid = Number.parseInt(trimmed.slice(0, spaceIdx), 10);
+    if (!Number.isFinite(pid) || pid <= 1 || pid === ownPid) continue;
+    const cmd = trimmed.slice(spaceIdx).trimStart();
+    const flagIdx = cmd.indexOf(" --");
+    if (flagIdx <= 0) continue;
+    const execPath = cmd.slice(0, flagIdx).trimEnd();
+    if (execPath !== "chrome_crashpad_handler" && !execPath.endsWith("/chrome_crashpad_handler")) continue;
+    const argsStr = cmd.slice(flagIdx + 1);
+    if (patterns.some((re) => re.test(argsStr))) pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Stops `chrome_crashpad_handler` daemons bound to this instance's `<dataDir>/crashes` database on macOS before
+ * `app.exit(0)`. Detached children (`goat2-host`, update swap helper) inherit Mach task exception ports across
+ * `posix_spawn`, which otherwise keeps old crashpad handlers alive indefinitely across updates and keep-host quits.
+ */
+function stopMacCrashpadHandlers(dataDir: string | undefined, log: (line: string) => void): void {
+  if (!dataDir) return;
+  const crashDir = join(dataDir, "crashes");
+  const dirs = new Set<string>([crashDir]);
+  try {
+    const resolved = realpathSync(crashDir);
+    if (resolved) dirs.add(resolved);
+  } catch {
+    // Directory may not exist yet; keep the literal path.
+  }
+  let psOutput: string;
+  try {
+    psOutput = execFileSync("/bin/ps", ["-axwwo", "pid=,command="], {
+      encoding: "utf8",
+      timeout: CRASHPAD_PS_TIMEOUT_MS,
+      maxBuffer: CRASHPAD_PS_MAX_BUFFER,
+      windowsHide: true,
+    });
+  } catch {
+    return;
+  }
+  const pids = findMatchingCrashpadPids(psOutput, [...dirs], process.pid);
+  let stopped = 0;
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+      stopped += 1;
+    } catch {
+      // Process may have already exited (ESRCH) or be inaccessible (EPERM).
+    }
+  }
+  if (stopped > 0) log(`quit: stopped ${stopped} crashpad handler(s)`);
+}
 
 export interface MainQuitApp {
   on(event: string, listener: (event: Electron.Event) => void): unknown;
@@ -35,6 +117,8 @@ export interface MainQuitContext {
     preservedHost(): { readonly pid: number } | null;
     stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
+    /** The downloaded version this quit would install, or null. */
+    installOnQuitVersion(): string | null;
     installOnQuit(): Promise<boolean>;
   };
   readonly passkey: () => { dispose(): Promise<void> | void };
@@ -47,6 +131,10 @@ export interface MainQuitContext {
   readonly localPreview: () => { revokeAll(): void };
   readonly previewManager: () => { destroy(): Promise<void> };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
+  /** #7090: notifies the agent-tab host when quit begins or is cancelled so it fails fast without spawning hidden windows. */
+  readonly onQuittingChange?: (quitting: boolean) => void;
+  /** Test seam for macOS crashpad teardown right before app exit. */
+  readonly cleanupCrashpad?: () => void;
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -60,11 +148,23 @@ export function createMainQuit(ctx: MainQuitContext): {
   let keepHost = false, skipInstall = false, fromSignal = false, fromTcc = false;
   let activeTrace: QuitTrace | null = null;
   const inst = ctx.isInstalled, sup = ctx.supervisor;
+  const cleanupCrashpad = () => {
+    try {
+      if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
+      else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
+    } catch {
+      // Never let best-effort crashpad cleanup block app exit.
+    }
+  };
   const ensureTrace = (trigger: QuitTraceTrigger): QuitTrace =>
     (activeTrace ??= createQuitTrace({ trigger, log: ctx.log }));
   const tccOf = (e: Electron.Event): MacTccQuitClassification =>
     ctx.classifyMacTccQuit?.(e) ?? { isTccQuit: false, source: "none" };
-  const reset = () => { quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false; activeTrace = null; };
+  const reset = () => {
+    quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false;
+    activeTrace = null;
+    ctx.onQuittingChange?.(false);
+  };
   const showBox = (opts: Electron.MessageBoxOptions) => {
     const win = ctx.mainWindow();
     return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
@@ -93,6 +193,13 @@ export function createMainQuit(ctx: MainQuitContext): {
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
     }
+    // A quit that installs an update takes an idle attached host of this app along: swapping only the app would leave
+    // it behind. Work keeps it, and with it the installed app, until a later quit.
+    const installs = !updating && !skipInstall && inst() && sup.state.mode === "attached" && ctx.updater().installOnQuitVersion();
+    if (installs) {
+      const { kind } = await sup.stopForUpdate(installs, false).catch((error: unknown) => ({ kind: String(error) }));
+      ctx.log("quit: attached host before the update to " + installs + ": " + (kind === "stopped" ? kind : "kept, " + kind));
+    }
     keepHost = !updating && sup.state.mode === "attached";
     ctx.log(sup.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
     if (inst()) ctx.cua().dispose();
@@ -109,12 +216,14 @@ export function createMainQuit(ctx: MainQuitContext): {
   }
 
   function finishWillQuit(event: Electron.Event): void {
+    ctx.onQuittingChange?.(true);
     const tcc = tccOf(event);
     if (tcc.isTccQuit) { fromTcc = true; skipInstall = true; }
     const trace = ensureTrace(fromTcc ? "restart" : "user");
     trace.mark("will-quit", `${ctx.isInstalled()}:${previewClosed}${fromTcc ? `:tcc(${tcc.cause ?? "active"})` : ""}`);
     if (!ctx.isInstalled()) {
       ctx.abandonSubsystems(); ctx.backgroundThrottling.releaseAll(); ctx.powerGuard.releaseAll();
+      cleanupCrashpad();
       trace.mark("will-quit-done"); return;
     }
     const updater = ctx.updater();
@@ -122,7 +231,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     ctx.backgroundThrottling.releaseAll(); ctx.cua().dispose(); ctx.powerGuard.releaseAll();
     ctx.permissionDock().destroy(); ctx.browserDownloads().dispose(); ctx.macSnapShot().dispose();
     ctx.localPreview().revokeAll(); ctx.desktopRuntime?.()?.dispose();
-    if (previewClosed) { updater.dispose(); return; }
+    if (previewClosed) { updater.dispose(); cleanupCrashpad(); return; }
     event.preventDefault();
     if (previewClosing) return;
     previewClosing = true;
@@ -147,7 +256,7 @@ export function createMainQuit(ctx: MainQuitContext): {
         if (!keepHost && !skipInstall) { await updater.installOnQuit(); trace.mark("update-install", "ok"); }
         else trace.mark("update-install", skipInstall ? "skipped:tcc" : "skipped");
       } catch (e) { ctx.log(`update install on quit failed: ${String(e)}`); trace.mark("update-install", "error"); }
-      updater.dispose(); previewClosed = true; trace.mark("app-exit", "code=0"); ctx.app.exit(0);
+      updater.dispose(); cleanupCrashpad(); previewClosed = true; trace.mark("app-exit", "code=0"); ctx.app.exit(0);
     })();
   }
 
@@ -171,6 +280,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       }
       if (quitting || (ctx.supervisor.state.phase === "stopping" && !updating && !fromTcc)) return;
       quitting = true;
+      ctx.onQuittingChange?.(true);
       const myGen = ++gen;
       const ask = !fromSignal && !fromTcc && !updating;
       fromSignal = false;

@@ -98,7 +98,7 @@ const NOTICE_TEXT_EXTENSIONS = new Set([
   ".txt",
   ".unlicense",
 ]);
-// GOAT 1 workspace packages are @goat/*, GOAT 2 ones @goat2/* (M-B: client-runtime now depends on @goat2/contracts-rs).
+// GOAT 1 workspace packages are @goat/*, GOAT 2 ones @goat2/*.
 const FIRST_PARTY_PACKAGE_PREFIXES = ["@goat/", "@goat2/"] as const;
 const isFirstPartyPackage = (name: string) => FIRST_PARTY_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix));
 
@@ -710,6 +710,29 @@ export async function generateThirdPartyLicenseManifest(input: {
     schemaVersion: 1,
     entries,
   };
+}
+
+const NOTICES_INTRO = [
+  "THIRD-PARTY NOTICES",
+  "GOAT 2 includes the third-party software listed here, each under its own license. A license text that several packages share is printed once, below their names.",
+  "Some parts bring their own notices beside them: Node.js (node/LICENSE), herdr-core (herdr-core/), the speech engine (speech-engine/licenses/) and Electron (LICENSES.chromium.html).",
+].join("\n\n");
+const NOTICES_RULE = "=".repeat(80);
+
+/** THIRD-PARTY-NOTICES.txt: the same entries as plain text, in an order that depends on the entries alone. */
+export function renderThirdPartyNotices(entries: ReadonlyArray<ThirdPartyLicenseEntry>): string {
+  if (entries.length === 0) throw new Error("There are no third-party packages to list.");
+  const packagesByText = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const text = entry.noticeText.replaceAll(/\r\n?/gu, "\n").replaceAll(/[ \t]+$/gmu, "").trim();
+    const title = [entry.name, entry.version, `(${entry.license})`, entry.sourceUrl].filter(Boolean).join(" ");
+    packagesByText.set(text, (packagesByText.get(text) ?? new Set()).add(title));
+  }
+  const byCodeUnit = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+  const sections = [...packagesByText]
+    .map(([text, titles]) => ({ text, titles: [...titles].sort(byCodeUnit).join("\n") }))
+    .sort((left, right) => byCodeUnit(left.titles, right.titles));
+  return `${[NOTICES_INTRO, ...sections.map(({ text, titles }) => `${titles}\n\n${text}`)].join(`\n\n${NOTICES_RULE}\n\n`)}\n`;
 }
 
 function moduleIdsFromBundle(bundle: unknown): ReadonlyArray<string> {

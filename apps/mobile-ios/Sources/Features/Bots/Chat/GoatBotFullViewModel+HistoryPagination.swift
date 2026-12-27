@@ -1,60 +1,6 @@
 import Foundation
 
 extension GoatBotFullViewModel {
-    /// Loads the next older history page before `oldestSeq`, prepending deduplicated rows while
-    /// preserving live/newer messages and guaranteeing `isLoadingOlderHistory` always clears.
-    public func loadOlderHistory() async {
-        guard !isLoadingOlderHistory,
-              hasMoreHistory,
-              let beforeSeq = oldestSeq,
-              beforeSeq > 0,
-              let bot,
-              let chatID else {
-            return
-        }
-        let captured = generation
-        let serviceBotID = canonicalServiceBotID(for: bot)
-        isLoadingOlderHistory = true
-        olderHistoryError = nil
-        defer {
-            if captured == generation {
-                isLoadingOlderHistory = false
-            }
-        }
-        do {
-            let older = try await service.loadOlderChat(
-                botID: serviceBotID,
-                chatID: chatID,
-                before: beforeSeq
-            )
-            guard captured == generation, !Task.isCancelled else { return }
-
-            var seen = Set(rows.map(\.id))
-            var uniqueOlder: [GoatBotChatRow] = []
-            uniqueOlder.reserveCapacity(older.rows.count)
-            for row in older.rows where seen.insert(row.id).inserted {
-                uniqueOlder.append(row)
-            }
-            if !uniqueOlder.isEmpty {
-                hasLoadedOlderPages = true
-                replaceRows(uniqueOlder + rows)
-            }
-
-            if let nextCursor = older.oldestSeq, nextCursor < beforeSeq {
-                hasLoadedOlderPages = true
-                oldestSeq = nextCursor
-                hasMoreHistory = older.hasMoreHistory && nextCursor > 1
-            } else {
-                // Guard against empty pages or stalled cursors so pull/scroll never spins forever.
-                hasMoreHistory = false
-                oldestSeq = nil
-            }
-        } catch {
-            guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
-            olderHistoryError = Self.message(for: error)
-        }
-    }
-
     /// Reconciles an incoming `.snapshot` against currently displayed rows so live thinking/streaming
     /// refreshes NEVER blank the viewport, drop earlier loaded pages, or oscillate active streaming row IDs:
     /// 1. Transient empty snapshot while `hasMoreHistory || turnRunning` preserves existing non-empty rows
@@ -68,12 +14,18 @@ extension GoatBotFullViewModel {
         hasMoreHistory: Bool,
         turnRunning: Bool,
         hasLoadedOlderPages: Bool,
-        baselineCounts: [String: Int]
+        baselineCounts: [String: Int],
+        sentAfter: [String: UInt64] = [:],
+        keepsSent: Bool = false
     ) -> [GoatBotChatRow] {
+        // A result once recognized stays one: the page can have moved past the report that explained it.
+        let results = Dictionary(existing.filter { $0.workResult != nil }.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         var reconciledLatest = reconcileOptimisticRows(
             existing: existing,
-            incoming: incoming,
-            baselineCounts: baselineCounts
+            incoming: results.isEmpty ? incoming : incoming.map { $0.workResult == nil ? results[$0.id] ?? $0 : $0 },
+            baselineCounts: baselineCounts,
+            sentAfter: sentAfter,
+            keepsSent: keepsSent
         )
 
         // Never wipe a populated chat to empty when the latest page only held tool/reasoning/system lines
@@ -130,7 +82,7 @@ extension GoatBotFullViewModel {
             if let firstOverlapIndex {
                 olderPrefixCandidates = stableExisting[..<firstOverlapIndex]
             } else if let latestWindowStart {
-                olderPrefixCandidates = ArraySlice(stableExisting.filter { $0.createdAt <= latestWindowStart })
+                olderPrefixCandidates = ArraySlice(stableExisting.filter { !(latestWindowStart < $0.createdAt) })
             } else {
                 // `reconciledLatest` holds only `"streaming-tail"` and/or `"local-*"` rows: keep all prior rows.
                 olderPrefixCandidates = stableExisting[...]
@@ -151,6 +103,7 @@ extension GoatBotFullViewModel {
         streamEpoch += 1
         let epoch = streamEpoch
         let stream = service.chatEvents(botID: canonicalServiceBotID(for: bot), chatID: chatID)
+        let connection = currentConnection()
         streamTask = Task { [weak self] in
             do {
                 for try await event in stream {
@@ -158,11 +111,14 @@ extension GoatBotFullViewModel {
                     self.recovery.noteStreamEvent()
                     self.apply(event)
                 }
+                // The stream has nothing more to say, but the chat is still open.
+                guard let self, captured == self.generation, epoch == self.streamEpoch, !Task.isCancelled else { return }
+                self.recoverChat(after: GoatBotRosterSyncing(), generation: captured, startedOn: connection)
             } catch {
                 guard let self, captured == self.generation, epoch == self.streamEpoch,
                       !(error is CancellationError), !Task.isCancelled else { return }
                 self.showRecoveryBanner(error)
-                self.recoverChat(after: error, generation: captured)
+                self.recoverChat(after: error, generation: captured, startedOn: connection)
             }
         }
     }
@@ -201,7 +157,7 @@ extension GoatBotFullViewModel {
             if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
                 next.removeAll { $0.id == "streaming-tail" }
             }
-            if row.kind == .bot && !row.isProactive {
+            if row.isBotMessage && !row.isProactive {
                 for idx in next.indices.reversed() {
                     if next[idx].kind == .user {
                         if next[idx].delivery == .sent {
@@ -285,26 +241,39 @@ extension GoatBotFullViewModel {
         }
     }
 
-    func replaceRows(_ next: [GoatBotChatRow]) {
+    /// True when the first rows were left out. They are read again from the first one that stays.
+    @discardableResult
+    func replaceRows(_ next: [GoatBotChatRow]) -> Bool {
         let capped: [GoatBotChatRow]
-        if next.count > GoatBotChatSnapshot.maxCachedRows {
+        // What the reader asked for stays, or the way up would end at the limit.
+        if !hasLoadedOlderPages, next.count > GoatBotChatSnapshot.maxCachedRows {
             capped = Array(next.suffix(GoatBotChatSnapshot.maxCachedRows))
         } else {
             capped = next
         }
-        // Skip redundant `@Observable` mutations on identical coalesced snapshots so SwiftUI `LazyVStack`
+        var isCut = false
+        if capped.count < next.count, let first = capped.first(where: { $0.origin.seq != nil })?.origin.seq {
+            isCut = true
+            if oldestSeq != first { oldestSeq = first }
+            if !hasMoreHistory { hasMoreHistory = true }
+        }
+        // Skip redundant `@Observable` mutations on identical coalesced snapshots so the chat
         // is never invalidated during active thinking/streaming ticks.
         if capped == rows && (capped.isEmpty == feedItems.isEmpty) {
-            return
+            // A row that was written live gets its place in the log from the page. The rows look the same.
+            if zip(capped, rows).contains(where: { $0.origin.seq != $1.origin.seq }) { rows = capped }
+            return isCut
         }
         let previous = rows
         let previousIndices = rowIndexByID
+        noteSavedReplies(from: previous, to: capped)
         rows = capped
         rowsRevision &+= 1
         rowIndexByID = Dictionary(capped.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, latest in latest })
         heldUTF16 = Dictionary(capped.map { ($0.id, $0.text.utf16.count) }, uniquingKeysWith: { _, latest in latest })
-        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
-        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        let shown = markdownByRowID.filter { rowIndexByID[$0.key] != nil }, cards = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        if shown.count != markdownByRowID.count { markdownByRowID = shown }
+        if cards.count != cardReplies.count { cardReplies = cards }
         for row in capped {
             if let old = previousIndices[row.id], previous[old] == row { continue }
             parseMarkdown(row)
@@ -321,6 +290,7 @@ extension GoatBotFullViewModel {
         if loadPhase == .loaded {
             syncUnreadStateAfterRowChange()
         }
+        return isCut
     }
 
     func rebuildFeed() {
@@ -331,6 +301,8 @@ extension GoatBotFullViewModel {
             unreadFirstRowID: unreadTracker.dividerRowID,
             unreadCount: unreadTracker.unreadCount
         )
+        let footers = goatBotReplyFooters(chatListItems)
+        if replyFooters != footers { replyFooters = footers }
         var index: [String: Int] = [:]
         for (position, item) in feedItems.enumerated() {
             if case .row(let row, _) = item { index[row.id] = position }
@@ -338,7 +310,14 @@ extension GoatBotFullViewModel {
         feedIndexByRowID = index
         var listIndex: [String: Int] = [:]
         for (position, item) in chatListItems.enumerated() {
-            if case .row(let row, _) = item { listIndex[row.id] = position }
+            switch item {
+            case .row(let row, _):
+                listIndex[row.id] = position
+                // One row holds all the messages another bot sent back to back.
+                if case .peer(let update) = row.kind { for message in update.messages { listIndex[message.id] = position } }
+            case .workResults(let rows, _): for row in rows { listIndex[row.id] = position }
+            case .dayStamp, .unreadDivider: break
+            }
         }
         chatListIndexByRowID = listIndex
     }
@@ -347,7 +326,8 @@ extension GoatBotFullViewModel {
     func refreshFeedRow(at rowIndex: Int) {
         let row = rows[rowIndex]
         rowsRevision &+= 1
-        guard let position = feedIndexByRowID[row.id],
+        // A folded row stands for several messages.
+        guard !row.isPeer, let position = feedIndexByRowID[row.id],
               case .row(_, let group) = feedItems[position],
               let listPosition = chatListIndexByRowID[row.id],
               case .row(_, let listGroup) = chatListItems[listPosition] else {
@@ -365,9 +345,10 @@ extension GoatBotFullViewModel {
         } else {
             parts = GoatBotReplyPart.split(row)
         }
-        cardReplies[row.id] = parts
-        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
-            ? MarkdownBlockParser.parseCached(row.text) : nil
+        let blocks = row.kind == .bot && parts == nil && !row.isStreaming ? MarkdownBlockParser.parseCached(row.text) : nil
+        // Every row on screen reads these two, so a piece of a reply that changes neither must not write them.
+        if cardReplies[row.id] != parts { cardReplies[row.id] = parts }
+        if markdownByRowID[row.id] != blocks { markdownByRowID[row.id] = blocks }
     }
 
     static func message(for error: any Error) -> String {
@@ -379,13 +360,11 @@ extension GoatBotFullViewModel {
     /// other error.
     static func translated(_ error: any Error) -> String? {
         let locale = GoatL10n.activeLocale
+        // The host's own words for a phone are not for the person.
+        if GoatBotRefusal.isRefusal(error) { return BotL10n.notPermitted(locale) }
         switch error {
         case GoatCoreError.environmentOffline(let name): return BotL10n.computerOffline(name, locale)
-        case GoatCoreError.rpcFailure(BotL10n.botUnavailable(Locale(identifier: "en"))): return BotL10n.botUnavailable(locale)
-        case GoatCoreError.rpcFailure(let message) where message.hasPrefix("Permission required to "):
-            // English names the action.
-            return GoatSupportedLocale.resolve(from: locale) == .en ? message : BotL10n.notPermitted(locale)
-        default: return nil
+        default: return GoatBotClientSentence.text(for: error, locale: locale)
         }
     }
 }

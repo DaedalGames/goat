@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">Could not check for updates.</string>
     <string name="b22_update_runtimes">Runtime updates available: %1$s</string>
     <string name="b22_update_runtime_failed">Could not check: %1$s</string>
-    <string name="b22_update_host_too_old">%1$s runs an older GOAT 2 that cannot report its updates here. Update GOAT 2 on %1$s itself, then check again.</string>
+    <string name="b22_update_host_too_old">%1$s runs an older GOAT2 that cannot report its updates here. Update GOAT2 on %1$s itself, then check again.</string>
     <string name="b22_update_relay_slow">%1$s is linked through the Pen relay and did not answer the update check in time. The relay may be slow; check again.</string>
-    <string name="b22_update_no_answer">%1$s did not answer the update check in time. GOAT 2 there may be busy or restarting; check again.</string>
+    <string name="b22_update_no_answer">%1$s did not answer the update check in time. GOAT2 there may be busy or restarting; check again.</string>
     <string name="b22_update_still_checking">%1$s is still checking its runtimes. They appear here when it finishes.</string>
     <string name="b22_update_unreachable">%1$s cannot be reached over Pen right now. Make sure it is on and linked, then check again.</string>
-    <string name="b22_update_on_machine">Update %1$s on that machine: open GOAT 2 there and choose Update, or keep its automatic updates on.</string>
+    <string name="b22_update_on_machine">Update %1$s on that machine: open GOAT2 there and choose Update, or keep its automatic updates on.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Change this on the computer. A phone can only read it.</string>
     <!-- Pairing, failure messages and the diagnosis card -->
@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">The relay is limiting connections right now. Wait a minute, then try again.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Network</string>
-    <string name="b22_pairing_step_hub">Hub responds</string>
+    <string name="b22_pairing_step_hub">Computer responds</string>
     <string name="b22_pairing_step_code">Pairing code</string>
     <string name="b22_pairing_state_passed">Passed</string>
     <string name="b22_pairing_state_failed">Failed</string>
     <string name="b22_pairing_state_unchecked">Not checked</string>
     <string name="b22_pairing_advice_offline">This phone is offline. Connect to Wi-Fi or cellular, then try again.</string>
-    <string name="b22_pairing_advice_tailnet">Can\'t reach the hub over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the hub. If it is on, check the hub is awake.</string>
-    <string name="b22_pairing_advice_network">Can\'t reach this address. Check the phone is on the same network as the hub, or use the hub\'s Tailscale QR code.</string>
-    <string name="b22_pairing_advice_hub">The address answered, but not as a GOAT hub this app can use. Check the address and that GOAT on the hub is up to date.</string>
-    <string name="b22_pairing_advice_code">The hub rejected the pairing code. It may be used or expired. Show a new QR code on the hub and scan again.</string>
+    <string name="b22_pairing_advice_tailnet">Can\'t reach the computer over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the computer. If it is on, check the computer is awake.</string>
+    <string name="b22_pairing_advice_network">Can\'t reach this address. Check the phone is on the same network as the computer, or use the computer\'s Tailscale QR code.</string>
+    <string name="b22_pairing_advice_hub">The address answered, but not as a computer with a GOAT this app can use. Check the address and that GOAT on the computer is up to date.</string>
+    <string name="b22_pairing_advice_code">The computer rejected the pairing code. It may be used or expired. Show a new QR code on the computer and scan again.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Full Access</string>
     <string name="b22_channels_mode_auto">Auto</string>

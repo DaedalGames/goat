@@ -141,11 +141,17 @@ public struct ThreadGitDefaultBranchConfirmCopy: Sendable, Equatable, Hashable {
 }
 
 public enum ThreadGitActionsLogic {
-    public static let pullUnavailableHint = "Branch is behind upstream. Pull or rebase in a terminal first."
-    public static let readOnlySourceControlReason = "This connection cannot change source control."
+    public static var pullUnavailableHint: String { GitL10n.pullUnavailableHint() }
+    public static var readOnlySourceControlReason: String { GitL10n.readOnlySourceControlReason() }
 
     public static func canCreateChangeRequest(_ status: ThreadGitStatusSnapshot?) -> Bool {
         status?.sourceControlProviderKind != .unknown
+    }
+
+    /// A folder can be published while it has a branch and no remote. The host refuses anything else.
+    public static func canPublish(_ status: ThreadGitStatusSnapshot?) -> Bool {
+        guard let status else { return false }
+        return status.isRepo && !status.hasPrimaryRemote && status.refName != nil && status.capabilities.canWriteSourceControl
     }
 
     public static func changeRequestTerminology(for status: ThreadGitStatusSnapshot?) -> ChangeRequestTerminology {

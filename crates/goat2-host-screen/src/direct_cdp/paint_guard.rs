@@ -7,13 +7,13 @@
 use super::lifecycle::ExternalTabSummary;
 use super::outcome::refused;
 use super::tab::{OpError, TabHandle};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Wire refusal reason emitted when an unpainted, hidden, discarded, or zero-viewport tab is gated.
 pub const UNPAINTED_TAB_CODE: &str = "unpainted_tab";
 
 /// Isolated-world probe reading document visibility, paint entries, and viewport dimensions.
-pub(crate) const PAINT_READINESS_FN: &str = "(function () { var paints = 0; try { if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') { paints = performance.getEntriesByType('paint').length; } } catch (_) {} return { visibilityState: String(document.visibilityState || ''), readyState: String(document.readyState || ''), innerWidth: Number(window.innerWidth || 0), innerHeight: Number(window.innerHeight || 0), paintEntries: paints, hasBody: Boolean(document.body) }; })";
+pub(crate) const PAINT_READINESS_FN: &str = "(function () { var paints = 0; try { if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') { paints = performance.getEntriesByType('paint').length; } } catch (_) {} return { visibilityState: String(document.visibilityState || ''), readyState: String(document.readyState || ''), innerWidth: Number(window.innerWidth || 0), innerHeight: Number(window.innerHeight || 0), paintEntries: paints, hasBody: Boolean(document.body), isBlank: /^about:blank/i.test(String(location.href || 'about:blank')) }; })";
 
 /// Paint lifecycle state reported by the browser backend for the current document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +63,13 @@ impl TabPaintState {
 
     /// Marks that the current document has painted.
     pub fn mark_painted(&mut self) {
+        self.readiness = PaintReadiness::Painted;
+    }
+
+    /// Marks a loaded page in the background of its window as usable; whether it is visible stays
+    /// unknown, as for a freshly registered background tab.
+    fn mark_loaded_in_background(&mut self) {
+        self.hidden = None;
         self.readiness = PaintReadiness::Painted;
     }
 
@@ -283,6 +290,47 @@ pub fn parse_paint_probe_result(raw: &Value, nav_phase: &str) -> Option<TabPaint
     })
 }
 
+/// Whether the probe shows a loaded page whose only negative signal is that it is not the visible tab
+/// of its window. Chrome lays such a tab out and answers input and capture for it, but it reports
+/// `hidden` and records no paint entry for as long as it stays in the background.
+fn is_loaded_in_background(raw: &Value) -> bool {
+    let text = |key: &str| raw.get(key).and_then(Value::as_str);
+    let size = |key: &str| raw.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    text("visibilityState") == Some("hidden")
+        && matches!(text("readyState"), Some("interactive" | "complete"))
+        && raw.get("hasBody") == Some(&Value::Bool(true))
+        && raw.get("isBlank") != Some(&Value::Bool(true))
+        && size("innerWidth") >= 1.0
+        && size("innerHeight") >= 1.0
+}
+
+/// How long a headless page behind another tab may take to paint once it is in front.
+const FIRST_PAINT_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The readiness probe. The tabs of one thread can share a window of the full Chrome in headless mode,
+/// where a page that loads behind another tab never paints and a capture of it never answers. Nobody
+/// looks at that window, so such a page is brought to the front until it has painted once. After
+/// that it can be captured from behind too. Another tab may be brought to the front meanwhile, so it is asked
+/// again until the time is up.
+async fn probe_when_visible(handle: &TabHandle) -> Result<Value, OpError> {
+    let until = handle
+        .deadline
+        .min(tokio::time::Instant::now() + FIRST_PAINT_BUDGET);
+    loop {
+        let raw = handle.call_world(PAINT_READINESS_FN, &[]).await?;
+        let painted = raw["paintEntries"].as_u64().unwrap_or(0) > 0;
+        if handle.external_tab_id.is_some()
+            || painted
+            || !is_loaded_in_background(&raw)
+            || tokio::time::Instant::now() >= until
+        {
+            return Ok(raw);
+        }
+        handle.cdp("Page.bringToFront", json!({})).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Checks whether a tab is painted and visible before executing interactive input or capture.
 ///
 /// Fails closed with `{"kind": "refused", "reason": "unpainted_tab"}` when discarded, hidden,
@@ -290,6 +338,11 @@ pub fn parse_paint_probe_result(raw: &Value, nav_phase: &str) -> Option<TabPaint
 /// settled (`nav_phase != "loading"`) and no modal JS dialog is blocking the renderer, runs a
 /// bounded isolated-world probe once so pages that finished loading before `firstPaint` arrived
 /// can promote to `Painted` cleanly.
+///
+/// A tab in the background of its window passes that probe when its page is loaded and not blank: the
+/// tab in front says nothing about this one. In a person's Chrome it stays there; a headless one is
+/// brought to the front first ([probe_when_visible]). Minimized windows and discarded tabs are refused
+/// before the probe.
 pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> {
     let Some((mut snapshot, has_dialog, doc_generation, window_minimized)) = handle.with_tab(|t| {
         (
@@ -361,8 +414,15 @@ pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> 
         return Err(refused(UNPAINTED_TAB_CODE));
     }
 
-    let probed = match handle.call_world(PAINT_READINESS_FN, &[]).await {
-        Ok(raw) => parse_paint_probe_result(&raw, &snapshot.nav_phase),
+    let mut in_background = false;
+    let probed = match probe_when_visible(handle).await {
+        Ok(raw) => {
+            // A headless page that painted can be captured from behind another tab.
+            let has_painted = raw["paintEntries"].as_u64().unwrap_or(0) > 0;
+            in_background =
+                (handle.external_tab_id.is_some() || has_painted) && is_loaded_in_background(&raw);
+            parse_paint_probe_result(&raw, &snapshot.nav_phase)
+        }
         Err(OpError::Closed) => return Err(refused("tab_closed")),
         Err(OpError::Expired) => return Err(refused("expired")),
         Err(OpError::Failed) => None,
@@ -382,11 +442,16 @@ pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> 
             if let Some((w, h)) = probed.viewport {
                 t.paint_state.record_viewport(w, h);
             }
-            if let Some(hidden) = probed.hidden {
-                t.paint_state.mark_hidden(hidden);
-            }
-            if probed.readiness == PaintReadiness::Painted {
-                t.paint_state.mark_painted();
+            let blank = t.url.is_empty() || t.url.starts_with("about:blank");
+            if in_background && !blank {
+                t.paint_state.mark_loaded_in_background();
+            } else {
+                if let Some(hidden) = probed.hidden {
+                    t.paint_state.mark_hidden(hidden);
+                }
+                if probed.readiness == PaintReadiness::Painted {
+                    t.paint_state.mark_painted();
+                }
             }
         }
         t.paint_state.snapshot(t.nav_phase)
@@ -419,7 +484,6 @@ pub(crate) fn check_and_record_layout_viewport(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn unpainted_hidden_discarded_and_zero_viewport_are_rejected() {

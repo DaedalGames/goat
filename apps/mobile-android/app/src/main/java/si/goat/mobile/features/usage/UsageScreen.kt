@@ -1,13 +1,12 @@
 package si.goat.mobile.features.usage
 
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +63,7 @@ import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.features.usage.widget.buildWidgetTheme
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Composable
 fun UsageScreen(
@@ -116,16 +116,7 @@ fun UsageScreen(
     }
 
     val openExternalUrl: (String) -> Unit = remember(context) {
-        { rawUrl ->
-            runCatching {
-                val uri = Uri.parse(rawUrl)
-                val scheme = uri.scheme?.lowercase()
-                if (scheme == "https" || scheme == "http") {
-                    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                }
-            }
-        }
+        { url -> RichContentWebLinks.openBrowserOrSay(context, url) }
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -458,6 +449,7 @@ private fun UsageEnvironmentFilterMenu(
     onToggleEnvironment: (String) -> Unit,
     onSelectPeer: (nodeId: String, name: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val peers = state.snapshot?.peers.orEmpty()
     val hasLedgerHost = state.environments.any { it.connected && it.canReadDiagnostics }
@@ -542,7 +534,10 @@ private fun UsageEnvironmentFilterMenu(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing),
+                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing).let { status ->
+                                // An error is in the words of the computer.
+                                if (env.errorMessage.isNullOrBlank()) tr(status) else tr.message(status)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 2,

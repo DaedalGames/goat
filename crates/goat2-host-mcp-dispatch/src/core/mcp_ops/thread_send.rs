@@ -1,8 +1,49 @@
 //! thread.send: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::core::scope_ceiling;
+
+/// `messagePreview` of a `thread.send` result. The host's whole redaction (registered values too) reads
+/// the full text before the cut: a cut value no longer matches.
+pub(crate) fn sent_message_preview(host: &Host, text: &str) -> Option<String> {
+    goat2_contracts::message_preview(&McpSurface::of(host).redact_text(text))
+}
 
 impl McpSurface {
+    /// Whom a delivered message reached and what it said, added to a `thread.send` result for the
+    /// clients' cards. The target's title and bot are what `thread.read` shows, so a caller that may
+    /// not read other threads gets the preview of its own text only. Only a bot's own chat names a
+    /// bot: a card's `botId` alone also marks threads a bot started.
+    async fn add_send_target(
+        &self,
+        caller: &Caller,
+        value: &mut Value,
+        target: &goat2_contracts::ThreadCard,
+        preview: Option<&str>,
+    ) {
+        if let Some(preview) = preview {
+            value["messagePreview"] = json!(preview);
+        }
+        if crate::core::cross_thread_access::authorize_history_access(
+            self, caller, &target.id, false, false,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+        value["title"] = json!(target.title);
+        value["targetKind"] = json!(target.kind);
+        if target.kind == ThreadKind::Bot
+            && let Some(bot_id) = &target.bot_id
+        {
+            value["targetBotId"] = json!(bot_id);
+            if let Some(bot) = self.bot(bot_id) {
+                value["targetBotName"] = json!(bot.name);
+            }
+        }
+    }
+
     /// Whether a person's inputs started the run. A log that cannot be read refuses.
     async fn started_by_person(&self, thread: &ThreadId, run: &goat2_contracts::RunId) -> bool {
         let (host, thread, run) = (self.0.clone(), thread.clone(), run.clone());
@@ -92,6 +133,9 @@ impl McpSurface {
                         "A restricted context cannot verify a remote recipient's capability ceiling.",
                     );
                 }
+                if let Err(refused) = scope_ceiling::refuse_other_machine(self, caller) {
+                    return refused.into();
+                }
             }
             // Attachments (lane AT): the files are this machine's, admitted against this thread's
             // boundary; the peer gets their bytes on the stream that carries the message.
@@ -127,6 +171,9 @@ impl McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        // The message and its files can hold private connector content. Marked before any delivery,
+        // also the later one of a message a person must approve first.
+        self.carry_private_output(&caller.thread_id, &child.id);
         let outside_client = outside_client_for_caller(caller);
         let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
             let Some(ref client) = outside_client else {
@@ -201,8 +248,8 @@ impl McpSurface {
                 &args.text,
                 sender_caps,
                 recipient_caps,
-                sender_bot.as_ref().and_then(|b| b.tools.as_ref()),
-                recipient_bot.as_ref().and_then(|b| b.tools.as_ref()),
+                sender_bot.as_ref(),
+                recipient_bot.as_ref(),
                 self.supplied_card_in_plan_mode(&sender),
                 interactive,
             );
@@ -409,6 +456,7 @@ impl McpSurface {
                 return refused;
             }
         }
+        let preview = sent_message_preview(self, &args.text);
         // Keyed per (parent thread, key): a retry after a lost reply or a host restart finds the
         // input it already made.
         let key = args
@@ -429,6 +477,8 @@ impl McpSurface {
                 "messageId": input_id,
                 "deduplicated": true,
             });
+            self.add_send_target(caller, &mut value, &child, preview.as_deref())
+                .await;
             self.add_baseline(&mut value, &child.id, &input_id, 0).await;
             // S3: a retry (after a lost answer or a restart that dropped the watch) watches the
             // message if nothing does, and says where its reply stands.
@@ -670,6 +720,7 @@ impl McpSurface {
             mode: crate::core::actor::agent_send_mode(args.mode),
             client_request_id,
             model_override: None,
+            quoted_message: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
         // own runtime mode, an outside client its token's (none for a read-only token).
@@ -721,7 +772,9 @@ impl McpSurface {
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
         };
         match admit {
-            Ok(InputAck { input_id, run_id }) => {
+            Ok(InputAck {
+                input_id, run_id, ..
+            }) => {
                 let mut value = json!({
                     "threadId": child.id,
                     "inputId": input_id,
@@ -729,6 +782,8 @@ impl McpSurface {
                     "steeredInto": run_id,
                     "runId": run_id,
                 });
+                self.add_send_target(caller, &mut value, &child, preview.as_deref())
+                    .await;
                 self.add_baseline(&mut value, &child.id, &input_id, before_send)
                     .await;
                 // S3: an outside client's message gets its reply filed in that client's inbox.

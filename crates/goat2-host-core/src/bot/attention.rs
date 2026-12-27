@@ -6,7 +6,7 @@ use goat2_host_ports::bot::attention as pure;
 
 use crate::core::Host;
 
-pub use pure::{Attention, TimerWake, is_news, stored_marks};
+pub use pure::{Attention, Reading, TimerWake, is_news, stored_marks};
 
 pub(crate) fn begin_timer_wake(
     host: &Host,
@@ -68,7 +68,7 @@ pub fn serve(host: &Host, card: ThreadCard) -> ThreadCard {
 }
 
 pub(crate) fn serve_snapshot(host: &Host, card: ThreadCard) -> (ThreadCard, bool) {
-    pure::serve_snapshot_with(&host.inner.bot.state().attention, card)
+    pure::serve_snapshot_with(&host.inner.bot.state().attention, &*host.inner.store, card)
 }
 
 pub(crate) fn refresh_snapshots(host: &Host, threads: Vec<ThreadId>) {
@@ -101,7 +101,7 @@ fn start_snapshot_worker(host: &Host) {
             };
             let h2 = h.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
-                h2.note_read_refreshed(&id);
+                h2.note_read_refreshed(std::slice::from_ref(&id));
                 h2.publish_refreshed(&id);
             })
             .await
@@ -113,19 +113,19 @@ fn start_snapshot_worker(host: &Host) {
     host.track(&task);
 }
 
-pub fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
-    let card = host.store().card(thread)?;
-    let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);
-    let advanced = pure::advance_read_mark(
-        &host.options().data_dir,
-        &host.inner.bot.state().attention,
-        thread,
-        &card,
-        last,
-        seq,
-    );
-    host.settle(thread, card.open_asks, |s| s.read(advanced));
-    Some(serve(host, card))
+/// Returns the threads marked and the ones this host does not have.
+pub fn mark_read(host: &Host, reading: pure::Reading) -> (Vec<ThreadId>, Vec<ThreadId>) {
+    let attention = &host.inner.bot.state().attention;
+    let dir = &host.options().data_dir;
+    let (found, missing) = pure::mark_found(dir, attention, host.store().as_ref(), reading);
+    let mut badge = None;
+    for (card, read) in &found {
+        host.settle(&card.id, card.open_asks, |s| s.read(read, &mut badge));
+    }
+    (
+        found.into_iter().map(|(card, _)| card.id).collect(),
+        missing,
+    )
 }
 
 pub fn flush(host: &Host) -> std::io::Result<()> {
@@ -198,6 +198,7 @@ mod tests {
                 })],
             )
             .unwrap();
+        // With `thread_marks` seeded by the store, cold snapshots resolve unread without scanning.
         host.inner
             .bot
             .state()
@@ -205,6 +206,29 @@ mod tests {
             .lock()
             .unwrap()
             .clear_news_cache(&id);
+        let (seeded, seeded_unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
+        assert!(!seeded_unknown);
+        assert!(seeded.unread);
+        host.store().flush().unwrap();
+        host.shutdown().await;
+        drop(host);
+
+        // Simulate a legacy index predating `thread_marks` (`through == 0 < applied_seq`).
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE thread_marks; DROP TABLE group_rollups;")
+            .unwrap();
+        drop(db);
+
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 2, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);
@@ -227,5 +251,6 @@ mod tests {
                 .0
                 .unread
         );
+        host.shutdown().await;
     }
 }

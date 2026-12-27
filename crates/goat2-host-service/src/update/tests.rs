@@ -1641,22 +1641,65 @@ fn switch_launchers_atomically_syncs_bundled_goat2_pen_without_clobbering_unmana
     );
 }
 
+/// The Linux desktop app links goat2 to its own CLI: a server update takes that slot, and a rollback gives it back.
+#[cfg(unix)]
+#[test]
+fn a_server_update_takes_goat2_from_the_desktop_app_only() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, bin) = (dir.path().join("prefix"), dir.path().join("bin"));
+    let version = prefix.join("versions/v1");
+    let app = dir.path().join("app");
+    for folder in [&version, &bin, &app.join("resources/bin")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    for name in ["goat2-host", "goat2"] {
+        fs::write(version.join(name), "v1").unwrap();
+        fs::write(app.join("resources/bin").join(name), "app").unwrap();
+    }
+    let slot = bin.join("goat2");
+    let desktop = app.join("resources/bin/goat2");
+    symlink(&desktop, &slot).unwrap();
+    // No desktop program in that folder: it only looks like one.
+    assert!(check_launchers(&prefix, &bin).is_err());
+    assert!(switch_launchers(&prefix, &bin, &version).is_err());
+    assert_eq!(fs::read_link(&slot).unwrap(), desktop);
+
+    fs::write(app.join("goat2-desktop"), "electron").unwrap();
+    let before = super::activation::snapshot_launchers(&bin).unwrap();
+    for gone in [false, true] {
+        super::activation::restore_launchers(&before).unwrap();
+        assert_eq!(fs::read_link(&slot).unwrap(), desktop);
+        if gone {
+            fs::remove_dir_all(&app).unwrap();
+        }
+        check_launchers(&prefix, &bin).unwrap();
+        switch_launchers(&prefix, &bin, &version).unwrap();
+        assert_eq!(fs::read_to_string(&slot).unwrap(), "v1", "{gone}");
+    }
+    // Only that one name: a goat2-host outside versions is another install.
+    fs::remove_file(bin.join("goat2-host")).unwrap();
+    symlink(app.join("resources/bin/goat2-host"), bin.join("goat2-host")).unwrap();
+    assert!(check_launchers(&prefix, &bin).is_err());
+}
+
 #[test]
 fn tar_program_resolves_system32_on_windows_and_bare_tar_on_unix() {
+    let default_sys = Path::new(r"C:\Windows\System32");
+    let custom_sys = Path::new(r"D:\WinDir\System32");
     assert_eq!(tar_program_for(false, None), "tar");
-    assert_eq!(tar_program_for(false, Some(r"D:\Windows")), "tar");
-    assert_eq!(tar_program_for(true, None), r"C:\Windows\System32\tar.exe");
+    assert_eq!(tar_program_for(false, Some(custom_sys)), "tar");
     assert_eq!(
-        tar_program_for(true, Some("")),
-        r"C:\Windows\System32\tar.exe"
+        tar_program_for(true, None),
+        default_sys.join("tar.exe").to_string_lossy()
     );
     assert_eq!(
-        tar_program_for(true, Some(r"D:\WinDir")),
-        r"D:\WinDir\System32\tar.exe"
+        tar_program_for(true, Some(Path::new(""))),
+        default_sys.join("tar.exe").to_string_lossy()
     );
     assert_eq!(
-        tar_program_for(true, Some(r"D:\WinDir\")),
-        r"D:\WinDir\System32\tar.exe"
+        tar_program_for(true, Some(custom_sys)),
+        custom_sys.join("tar.exe").to_string_lossy()
     );
 }
 
@@ -1691,4 +1734,43 @@ fn an_update_whose_fence_the_host_revoked_restarts_nothing() {
     );
     options.not_after_ms = Some(5);
     assert!(run::commit_to_restart(&options, 6).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_archive_refuses_symlink_source() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.tar.gz");
+    fs::write(&real, b"not-even-used-when-symlink-refused").unwrap();
+    let link = dir.path().join("link.tar.gz");
+    symlink(&real, &link).unwrap();
+    let sum = stage::digest(&real).unwrap();
+    let err = stage_archive(&dir.path().join("versions"), &link, Some(&sum))
+        .expect_err("stage_archive must refuse symlink archive sources");
+    assert!(
+        err.to_ascii_lowercase().contains("symlink")
+            || err.to_ascii_lowercase().contains("loop")
+            || err.to_ascii_lowercase().contains("regular"),
+        "expected symlink/regular-file refusal, got: {err}"
+    );
+
+    // Bounded copy refuses oversized archives without copying beyond the limit.
+    let big = dir.path().join("big.tar.gz");
+    fs::write(&big, vec![b'a'; 129]).unwrap();
+    let dst = dir.path().join("copied-big");
+    let err = stage::copy_regular_archive_bounded(&big, &dst, 128)
+        .expect_err("oversized archive must be refused");
+    assert!(err.contains("maximum allowed size"), "{err}");
+    assert!(!dst.exists(), "oversized copy must not create dst");
+
+    // Non-regular files (directories) must be refused.
+    let subdir = dir.path().join("not-a-file");
+    fs::create_dir(&subdir).unwrap();
+    let dst_dir = dir.path().join("copied-dir");
+    assert!(
+        stage::copy_regular_archive_bounded(&subdir, &dst_dir, 128).is_err(),
+        "directory must be refused"
+    );
 }

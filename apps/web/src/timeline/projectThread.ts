@@ -13,13 +13,15 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import { workspacePreparationLog } from "@goat2/client-runtime/state/turn-item-presentation";
-import type { ChatAttachment } from "@goat2/contracts-rs";
+import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
+import type { ChatAttachment, QuotedMessage } from "@goat2/contracts-rs";
+import { withQuote } from "../quote/quotedMessage.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
-import { botInputNotice, botNoticeText } from "@goat2/client/bot-input-notice";
+import { botInputNotice, botNoticeText, hasSenderNote } from "@goat2/client/bot-input-notice";
+import { localizeAskAnswer } from "../i18n/askAnswerText.ts";
 import { webT } from "../i18n/index.ts";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
 import { askAnswer } from "../host/askAnswer.ts";
@@ -27,7 +29,7 @@ import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
-import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -49,6 +51,7 @@ import {
 // The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
+import { unloadedQuestionNotice } from "./unloadedQuestionNotice.ts";
 export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
@@ -147,16 +150,47 @@ function withExtractedCapabilityContext<T extends Record<string, unknown>>(item:
   };
 }
 
-function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
+/**
+ * Who wrote an accepted input. The host logs an agent's thread.send as a system input written by an agent, so the author
+ * it recorded wins over the source, and an input that names a sending thread is never the person's own.
+ */
+function inputAuthor(source: string, createdBy: string | undefined, senderThreadId: string | undefined): "agent" | "system" | "user" {
+  if (source === "child" || createdBy === "agent" || senderThreadId) return "agent";
+  return source === "system" || createdBy === "system" ? "system" : "user";
+}
+
+type UserMessageItem = Extract<TurnItemKnown, { type: "user_message" }>;
+
+/**
+ * An engine's echo of another agent's message, with the sender the host logged for that input. Where the input line is
+ * before the replayed part, an engine-written echo that opens with GOAT's own sender note is still not the person's; it
+ * then names no sender, since the note's thread id is only text.
+ */
+function withAgentSender(
+  item: UserMessageItem,
+  input: { readonly createdBy?: string | undefined; readonly senderThreadId?: string | undefined } | undefined,
+): UserMessageItem {
+  if (input?.createdBy === "agent") {
+    if (item.createdBy === "agent" && (item.senderThreadId ?? undefined) === input.senderThreadId) return item;
+    return { ...item, createdBy: "agent", ...(input.senderThreadId ? { senderThreadId: input.senderThreadId } : {}) };
+  }
+  if (item.createdBy === "agent" || input !== undefined) return item;
+  if (item.senderThreadId || (item.creationSource === "provider" && hasSenderNote(item.text))) {
+    return { ...item, createdBy: "agent" };
+  }
+  return item;
+}
+
+function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null, quote?: QuotedMessage): Encoded {
   if (item.type === "command_execution" && Array.isArray(item.commandActions)) {
     return { ...item, commandActions: commandActionsForV1(item.commandActions), nodeId: null } as unknown as Encoded;
   }
   if (item.type === "user_message") {
-    return withExtractedCapabilityContext({
+    return withExtractedCapabilityContext(withQuote({
       ...item,
       attachments: attachmentMetadata(item.attachments),
       nodeId: null,
-    } as Record<string, unknown>) as unknown as Encoded;
+    } as Record<string, unknown>, quote)) as unknown as Encoded;
   }
   if (item.type === "assistant_message" && Array.isArray(item.attachments) && item.attachments.length > 0) {
     return {
@@ -255,6 +289,7 @@ function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: st
   if (key === enc.id) return enc;
   const e = { ...enc } as Record<string, unknown>;
   e["id"] = key;
+  if (typeof e["messageId"] === "string") e["hostMessageId"] ??= e["messageId"];
   if (typeof e["messageId"] === "string") e["messageId"] = e["messageId"] === enc.id ? key : String(e["messageId"]) + key.slice(String(enc.id).length);
   if (typeof e["parentItemId"] === "string") e["parentItemId"] = owners.key(e["parentItemId"], runId);
   return e as unknown as Encoded;
@@ -269,11 +304,6 @@ export interface ProjectedLines extends ProjectedThread {
   readonly botThread?: boolean | undefined;
   /** Bot threads: runs whose result already reached the person; their live assistant text is turn-closing chatter. */
   readonly postResultRunIds?: ReadonlySet<string> | undefined;
-}
-
-/** A whole thread: its lines, then the items still streaming. */
-export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards, undefined, input.isBotThread, input.botResultSeed), input);
 }
 
 export interface HistoryAddress {
@@ -336,7 +366,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
         id,
         runId: item.runId === null ? null : qualify(item.runId),
         parentItemId: parent === null ? null : qualifyHistoryItemId(source.threadId, parent.itemId, parent.runId),
-        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId) } : {}),
+        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId), hostMessageId: item.hostMessageId ?? original.messageId ?? item.messageId } : {}),
       };
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
@@ -372,6 +402,7 @@ export function projectGoat2Lines(
       creationSource?: string | undefined;
       childThreadId?: string | undefined;
       attachments?: readonly ChatAttachment[] | undefined;
+      quotedMessage?: QuotedMessage | undefined;
     }
   >();
   const shown = new Set<string>();
@@ -455,11 +486,14 @@ export function projectGoat2Lines(
       else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
       return webT("timeline.handoffRequested", { title, status });
     }
-    return resolved
-      ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`
-      : webT("ux.runtime.askWaiting", { question: r.summary.split("\n")[0] ?? "" });
+    const question = r.summary.split("\n")[0] ?? "";
+    const approval = r.kind === "approval";
+    if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
+    return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
-  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded; endedUnanswered?: boolean }>();
+  // How requests ended whose request.opened is not loaded.
+  const endedUnloaded = new Map<string, string>();
   // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.
   // A later checkpoint does not clear the set. Fold-only resend requests have no line here and are omitted.
   const openByRequestId = new Map<string, { itemId: string | null; runId: string | null }>();
@@ -513,21 +547,29 @@ export function projectGoat2Lines(
     inputId: string, runId: string | null, at: string, input: Parameters<typeof botInputNotice>[0],
     clientRequestId?: string,
   ) => {
-    const notice = botInputNotice(input);
-    if (!notice) return false;
+    const told = botInputNotice(input);
+    if (!told) return false;
+    const requestId = clientRequestId?.startsWith("answer:") ? clientRequestId.slice("answer:".length) : null;
+    const known = asks.get(requestId ?? "");
+    const notice = known ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId ?? ""));
     if (notice.kind === "hidden") return true;
+    // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
+    // keeps only the ones from another bot (botChatRows.ts).
+    if (notice.kind === "update" && input.senderThreadId != null) return false;
     const message = botNoticeText(notice, {
-      answered: webT("botChat.answered"),
-      update: webT("botChat.threadUpdate"),
-      closed: webT("botChat.questionClosed"),
+      answered: webT("botChat.answered"), update: webT("botChat.threadUpdate"),
+      closed: webT(known?.opened.kind === "question" || known?.opened.kind === "decision" ? "botChat.questionClosed" : "botChat.requestClosed"),
+      withNote: (answer, note) => webT("ux.runtime.askAnswer.withNote", { answer, note }),
     });
-    const prior = notice.kind !== "update" && clientRequestId?.startsWith("answer:")
-      ? asks.get(clientRequestId.slice("answer:".length)) : undefined;
+    const prior = notice.kind !== "update" ? known : undefined;
+    // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.
+    if (prior?.endedUnanswered) return true;
     if (prior) {
       prior.entry["message"] = message;
       prior.entry["updatedAt"] = at;
     } else {
-      const noticeId = notice.kind === "answer" ? `decision-answer:${inputId}` : `input:${inputId}`;
+      // The bot chat keeps what became of a question by this name (botChatRows.ts).
+      const noticeId = notice.kind !== "update" ? `decision-answer:${inputId}` : `input:${inputId}`;
       place({ ...base(threadId, noticeId, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
     }
     return true;
@@ -542,7 +584,7 @@ export function projectGoat2Lines(
     // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
     // A pull request watch update (goat2-host-core core/pr_watch.rs) is a system input too, but it shows as the same
     // folded event row as its engine echo (PrWatchEventRow), so it reads the same whether the engine echoed it or not.
-    if (a.from === "system" && parsePrWatchWake(a.text) === null) {
+    if (a.createdBy !== "agent" && a.from === "system" && parsePrWatchWake(a.text) === null) {
       order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
       return;
     }
@@ -581,16 +623,19 @@ export function projectGoat2Lines(
     }
     if (botThread && a.from === "child" && showBotNotice(inputId, runId, a.at, a)) return;
     order.push(
-      withExtractedCapabilityContext({
+      withExtractedCapabilityContext(withQuote({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
         type: "user_message",
-        createdBy: a.from === "child" ? "agent" : a.from === "system" ? "system" : "user",
-        creationSource: "web",
+        // Another agent's message is never drawn as the person's own, also before (or without) the engine's echo.
+        createdBy: a.createdBy ?? "user",
+        creationSource: a.from !== "child" && a.createdBy === "agent" ? a.creationSource ?? "mcp" : "web",
+        ...(a.senderThreadId ? { senderThreadId: a.senderThreadId } : {}),
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
+        hostMessageId: inputId,
         inputIntent: intent,
         text: a.text,
         attachments: attachmentMetadata(a.attachments ?? []),
-      }) as unknown as Encoded,
+      }, a.quotedMessage)) as unknown as Encoded,
     );
   };
 
@@ -619,11 +664,12 @@ export function projectGoat2Lines(
               text: q.text,
               at: line.at,
               from: q.source.kind,
-              createdBy: q.source.kind === "system" ? "system" : q.source.kind === "child" ? "agent" : q.createdBy ?? "user",
+              createdBy: inputAuthor(q.source.kind, q.createdBy, q.senderThreadId),
               senderThreadId: q.senderThreadId,
               creationSource: q.creationSource,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
               attachments: q.attachments,
+              quotedMessage: q.quotedMessage,
             });
           }
         }
@@ -644,12 +690,13 @@ export function projectGoat2Lines(
           text: line.text,
           at: line.at,
           from: line.from.kind,
-          createdBy: line.from.kind === "system" ? "system" : line.from.kind === "child" ? "agent" : line.createdBy ?? "user",
+          createdBy: inputAuthor(line.from.kind, line.createdBy, line.senderThreadId),
           senderThreadId: line.senderThreadId,
           creationSource: line.creationSource,
           clientRequestId: line.clientRequestId || undefined,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
+          quotedMessage: line.quotedMessage,
         });
         break;
       case "input.changed":
@@ -728,14 +775,19 @@ export function projectGoat2Lines(
           echoed.add(item.messageId);
           if (botThread && showBotNotice(item.messageId, line.runId, line.at, acceptedInput ?? item, acceptedInput?.clientRequestId)) break;
           // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row would be.
-          const echo = acceptedInput?.from === "system" ? { ...item, createdBy: "system" as const } : item;
+          const echo = acceptedInput?.createdBy !== "agent" && acceptedInput?.from === "system"
+            ? { ...item, createdBy: "system" as const } : withAgentSender(item, acceptedInput);
           if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {
-            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
           if (acceptedInput?.clientRequestId) {
-            const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
-            place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
+            const rewritten = { ...echo, hostMessageId: item.messageId, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            place(keyed(fromTurnItem(rewritten, null, acceptedInput.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
+            break;
+          }
+          if (echo !== item) {
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
         }
@@ -748,10 +800,10 @@ export function projectGoat2Lines(
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
           // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
-          if (resultWatermarks.hides(line.runId)) break;
+          if (resultWatermarks.hides(line.runId) || isBotWorkingNote(item)) break;
           // A whole-reply placeholder ("NO_REPLY", "No response.", or NO_REPLY + leaked prompt XML) says nothing for the person: no bubble.
           if (!item.streaming && isSuppressedBotAssistantReply(item.text)) break;
-          const sanitizedText = sanitizeBotAssistantText(item.text);
+          const sanitizedText = sanitizeBotAssistantText(item.text, item.streaming);
           if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, sanitizedText)) break;
           const sanitizedItem = sanitizedText === item.text ? item : { ...item, text: sanitizedText };
           place(keyed(fromTurnItem(sanitizedItem), owners, line.runId, owners.claim(item.id, line.runId)));
@@ -765,6 +817,11 @@ export function projectGoat2Lines(
         // routine firing missed while GOAT was off) are quiet system lines, never the bot's reply.
         if (botThread && line.kind === "notice" && (line.source === "watchdog" || line.source === "routine")) {
           place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
+          break;
+        }
+        // The host's word about the thread itself (a move to another machine that was not confirmed).
+        if (!botThread && line.kind === "notice" && line.source === "fixed") {
+          place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "warning" } as Encoded);
           break;
         }
         if (!botThread || ((line.kind === "result" || line.kind === "ack") && isSuppressedBotAssistantReply(line.text))) break;
@@ -844,8 +901,9 @@ export function projectGoat2Lines(
         const a = asks.get(line.requestId);
         if (a) {
           a.entry["message"] = formatAskNotice(a.opened, line);
+          a.endedUnanswered = line.outcome !== "answered" && line.outcome !== "decided";
           a.entry["updatedAt"] = line.at;
-        }
+        } else endedUnloaded.set(line.requestId, line.outcome);
         break;
       }
       case "thread.changed": {
@@ -894,17 +952,18 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { activeRunId, activeRunStartedAt } = projected;
   // Bot threads: the live run already delivered its result, so its assistant text is turn-closing chatter.
   const hidesLiveText = activeRunId !== null && projected.postResultRunIds?.has(activeRunId) === true;
+  const isBotNote = (item: { phase?: string | null | undefined }) => projected.botThread === true && isBotWorkingNote(item);
   const hidesLivePlaceholder = (text: string) => projected.botThread === true && couldBeSuppressedBotAssistantReplyPrefix(text);
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
   const order: Encoded[] = running
     .filter(shownAsRow)
     .filter((item) => !(item.type === "assistant_message" && item.runId !== null && projected.postResultRunIds?.has(item.runId) === true))
-    .filter((item) => !(item.type === "assistant_message" && hidesLivePlaceholder(input.streaming[item.id] ?? item.text)))
+    .filter((item) => !(item.type === "assistant_message" && (isBotNote(item) || hidesLivePlaceholder(input.streaming[item.id] ?? item.text))))
     .map((item) => {
       const normalized =
         projected.botThread === true && item.type === "assistant_message"
-          ? { ...item, text: sanitizeBotAssistantText(item.text) }
+          ? { ...item, text: sanitizeBotAssistantText(item.text, true) }
           : item;
       return { ...keyed(fromTurnItem(normalized), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ };
     });
@@ -917,7 +976,7 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
     const head = base(threadId, key, activeRunId, at, "running", ordinal++);
     switch (kind) {
       case "assistant_text": {
-        const displayText = projected.botThread === true ? sanitizeBotAssistantText(text) : text;
+        const displayText = projected.botThread === true ? sanitizeBotAssistantText(text, true) : text;
         // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
         order.push({ ...head, type: "assistant_message", messageId: key, text: displayText, streaming: true });
         break;

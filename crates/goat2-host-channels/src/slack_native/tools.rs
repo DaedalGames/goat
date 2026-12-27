@@ -556,14 +556,19 @@ fn is_slack_upload_url(raw: &str) -> bool {
     })
 }
 
-/// One open file, its size checked on that handle, read in full and never past the cap.
-async fn read_bounded(path: &str) -> Result<Vec<u8>, SlackError> {
+/// One open file, its size checked on that handle, read in full and never past the cap. held is the id of a file that
+/// was opened already, for an agent behind the Vault fence. Then the path is not opened.
+async fn read_bounded(path: &Path, held: Option<&str>) -> Result<Vec<u8>, SlackError> {
     let too_big = || {
         SlackError::validation(format!(
             "the file must exist and hold 1 to {UPLOAD_MAX_BYTES} bytes"
         ))
     };
-    let mut file = tokio::fs::File::open(path).await.map_err(|_| too_big())?;
+    let file = match held {
+        Some(id) => crate::fenced_upload::take(id).ok_or_else(too_big)?,
+        None => crate::attachments::open_channel_file(path).map_err(|_| too_big())?,
+    };
+    let mut file = tokio::fs::File::from_std(file);
     let info = file.metadata().await.map_err(|_| too_big())?;
     if !info.is_file() || info.len() == 0 || info.len() > UPLOAD_MAX_BYTES {
         return Err(too_big());
@@ -588,7 +593,24 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
     }
     goat2_host_secrets::check_outbound_upload_path(Path::new(&path))
         .map_err(|err| SlackError::validation(err.to_string()))?;
-    let bytes = read_bounded(&path).await?;
+    let held = match params.get(crate::fenced_upload::HELD_FILE) {
+        None => None,
+        Some(id) => Some(
+            id.as_str()
+                .ok_or_else(|| SlackError::validation("the id of an open file must be a string"))?,
+        ),
+    };
+    let bytes = if held.is_some() {
+        read_bounded(Path::new(&path), held).await?
+    } else {
+        // The file a link leads to is checked too, and it is that one which is read.
+        let real = tokio::fs::canonicalize(&path)
+            .await
+            .map_err(|_| SlackError::validation("the file does not exist"))?;
+        goat2_host_secrets::check_outbound_upload_path(&real)
+            .map_err(|err| SlackError::validation(err.to_string()))?;
+        read_bounded(&real, None).await?
+    };
     let filename = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -788,13 +810,20 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
     }
     let query = opt_text(params, "query", 100)?.map(|s| s.to_lowercase());
     let max = limit(params, "limit", 200, 1000)? as usize;
+    // Slack lists only the bot's own conversations here, without saying so on each of them.
+    let joined = params.get("joinedOnly") == Some(&Value::Bool(true));
+    let api = if joined {
+        "users.conversations"
+    } else {
+        "conversations.list"
+    };
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
     let mut raw = Vec::new();
     for _ in 0..5 {
         let answer = ctx
             .call(
-                "conversations.list",
+                api,
                 Body::new()
                     .put("types", types.as_str())
                     .put("exclude_archived", true)
@@ -879,7 +908,7 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
                 .put("id", text_field(Some(c), "id").unwrap_or_default())
                 .put("name", name)
                 .put("kind", kind)
-                .put("isMember", flag("is_member"))
+                .put("isMember", joined || flag("is_member"))
                 .opt("isArchived", c.get("is_archived").and_then(Value::as_bool))
                 .opt("topic", topic)
                 .opt("purpose", purpose)

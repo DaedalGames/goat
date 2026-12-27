@@ -22,6 +22,8 @@ use goat2_contracts::{ClientFrame, CommandValue, ProviderInstallSource};
 
 /// Beside the instances file: driver -> npm prefix of a CLI this host installed with its recipe.
 pub(super) const MANAGED_FILE: &str = "provider-managed-installs.json";
+/// How long a first install waits for the provider's own check when its CLI seems to be here already.
+const RECHECK_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 /// GOAT 1 `providerMaintenanceRunner.ts:420`.
 const NO_UPDATE: &str = "This provider does not support one-click updates.";
 
@@ -49,10 +51,16 @@ impl Drop for Removing<'_> {
 }
 
 pub(super) fn load_managed(path: &Path) -> BTreeMap<String, PathBuf> {
-    std::fs::read(path)
+    let recorded: BTreeMap<String, PathBuf> = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Records written before #7237 hold Windows' verbatim spelling of the prefix.
+    let plain = |prefix: PathBuf| goat2_engine_api::verbatim::plain_path(&prefix).into_owned();
+    recorded
+        .into_iter()
+        .map(|(driver, prefix)| (driver, plain(prefix)))
+        .collect()
 }
 
 impl Providers {
@@ -142,6 +150,59 @@ impl Providers {
         }
     }
 
+    /// Before a first install: whether `instance_id`'s CLI is here after all, by its provider's own check made
+    /// now. The last check may be from before the person installed it in a terminal. `seems_here`: PATH holds a
+    /// program of that name; nothing is checked otherwise. A copy that does not answer with its version still gets
+    /// the installer.
+    pub(super) async fn is_installed_after_all(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        seems_here: bool,
+    ) -> bool {
+        if !seems_here {
+            return false;
+        }
+        let until = tokio::time::Instant::now() + RECHECK_WITHIN;
+        let options = ProbeOptions::default();
+        let checked = self.refresh_for_command(host, Some(instance_id), options, until, until);
+        if checked.await.is_err() {
+            return false;
+        }
+        self.last_probe(instance_id)
+            .is_some_and(|probe| install_known(&probe) == Some(true) && probe.version.is_some())
+    }
+
+    /// What the last check of `instance_id` found.
+    pub(super) fn last_probe(&self, instance_id: &str) -> Option<ProviderProbeResult> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .probes
+            .get(instance_id)
+            .cloned()
+    }
+
+    /// The answer for [Self::is_installed_after_all]: done, with nothing installed.
+    pub(super) fn already_installed(recipe: &install_recipes::Recipe) -> ProviderInstallState {
+        ProviderInstallState {
+            driver: recipe.driver.to_owned(),
+            operation_id: Some(uuid::Uuid::new_v4().to_string()),
+            phase: ProviderInstallPhase::Succeeded,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            version: None,
+            installed_version: None,
+            executable_path: None,
+            source: None,
+            can_remove: false,
+            message: Some(format!(
+                "{} was already installed on this machine.",
+                recipe.display_name
+            )),
+        }
+    }
+
     /// `update_provider`: the vendor installer of an installed CLI, which always takes the latest
     /// release (install_recipes.rs), with the install's states and progress.
     pub async fn update_provider(
@@ -204,7 +265,7 @@ impl Providers {
         }
         // Admission under the driver's gate: no install runs, none starts until the removal ends.
         let gate = self.lifecycle_gate(&instance.driver);
-        let (prefix, _removing) = {
+        let (prefix, _removing, _held) = {
             let _admission = gate.lock().await;
             if self.is_removing(&instance.driver) {
                 return Err(ProviderRefusal::Invalid(format!(
@@ -238,6 +299,9 @@ impl Providers {
                     "Another provider runs a program from this {name} install (set in its details). GOAT does not remove it."
                 )));
             }
+            let _open = self.admit_install().await?;
+            // Nothing fenced may put another program at the place that becomes free.
+            let held = fence_install::hold(name).await?;
             self.removing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -246,7 +310,7 @@ impl Providers {
                 set: &self.removing,
                 driver: instance.driver.clone(),
             };
-            (prefix, removing)
+            (prefix, removing, held)
         };
         install_recipes::remove_for_host(&self.recipe_installs, recipe, &prefix)
             .await
@@ -307,6 +371,7 @@ impl Providers {
         callback_url: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // One credential change of the instance at a time ([Self::auth_gate]).
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let completion_key = (instance_id.to_owned(), flow_id.to_owned());
@@ -392,9 +457,14 @@ impl Providers {
                 "the driver answered for another sign-in flow".into(),
             ));
         }
-        let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // A check owns the flow's barrier and its re-probe from here.
+        if let Some(checking) = recorded.checking {
+            return Ok(checking);
+        }
+        let stored = recorded.stored;
         if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
             let _ = self
                 .release_flow_auth_barrier(host, instance_id, Some(flow_id))
@@ -410,7 +480,11 @@ impl Providers {
             );
             self.reprobe_after_sign_in(host, instance_id);
         }
-        Ok(state)
+        Ok(if stored {
+            state
+        } else {
+            self.end_shown(instance_id, state)
+        })
     }
 
     /// Run a provider setup command (sign-in start, answer, pasted address, cancel; install, cancel,
@@ -505,17 +579,29 @@ impl Providers {
 /// own path or the file it resolves to is in the package folder, or it is one of the package's links in
 /// `prefix/bin`.
 fn uses_package(path: &str, prefix: &Path, recipe: &install_recipes::Recipe) -> bool {
-    let install_recipes::Method::Npm { package, .. } = &recipe.method else {
+    let Some(package) = install_recipes::known_npm_package(recipe) else {
         return false;
     };
     let path = Path::new(path.trim());
-    let package_root = prefix.join("lib/node_modules").join(package);
+    // On Windows npm keeps its packages and links in the prefix itself.
+    let (modules, bin) = if cfg!(windows) {
+        ("node_modules", "")
+    } else {
+        ("lib/node_modules", "bin")
+    };
+    let package_root = prefix.join(modules).join(package);
     let links: Vec<PathBuf> = std::iter::once(recipe.binary)
         .chain(recipe.aliases.iter().copied())
-        .map(|name| prefix.join("bin").join(name))
+        .map(|name| prefix.join(bin).join(name))
         .collect();
-    let inside = |p: &Path| p.starts_with(&package_root) || links.iter().any(|l| l == p);
-    inside(path) || std::fs::canonicalize(path).is_ok_and(|real| inside(&real))
+    let link = |p: &Path| {
+        links
+            .iter()
+            .any(|l| l == p || (cfg!(windows) && *l == p.with_extension("")))
+    };
+    let inside = |p: &Path| p.starts_with(&package_root) || link(p);
+    let real = std::fs::canonicalize(path);
+    inside(path) || real.is_ok_and(|real| inside(&goat2_engine_api::verbatim::plain_path(&real)))
 }
 
 #[cfg(all(test, unix))]

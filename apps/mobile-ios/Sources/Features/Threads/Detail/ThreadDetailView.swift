@@ -16,7 +16,6 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var worktreeSetup = ThreadWorktreeSetupController()
-    @State private var floatingWidth: CGFloat = 0
     /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
     @State private var findBarHeight: CGFloat = 0
     /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
@@ -70,7 +69,8 @@ public struct ThreadDetailView: View {
         ) {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
-                .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
+                .environment(\.sentAttachmentConnection, viewModel.opening.liveSocketID)
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
@@ -89,16 +89,9 @@ public struct ThreadDetailView: View {
                 // RN floats the working control over the feed above the composer and insets the list by its
                 // coverage (`ThreadDetailScreen.tsx:1603-1665`); the feed scrolls under the band.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    let background = backgroundStatus
                     ThreadFloatingControlBand(
-                        state: ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background),
+                        state: floatingState,
                         actions: floatingActions,
-                        status: background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil },
-                        statusMaxWidth: ThreadFloatingControlLogic.backgroundLabelMaxWidth(
-                            availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
-                        ),
-                        onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
                         lift: ThreadFloatingControlLogic.popoverLift(
                             popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden,
                             pendingSlotHeight: max(0, composerTop - feedBottom)
@@ -114,20 +107,6 @@ public struct ThreadDetailView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).maxY } action: { feedBottom = $0 }
         } pending: {
-            // RN shows the background card first in the composer cards when the capsule has no room
-            // (ComposerStatusBanners.tsx:374-392).
-            // A base status may keep the capsule while the work moves here (floating-working-status.ts:515-519).
-            if let background = backgroundStatus, !background.cardBackgroundItems.isEmpty {
-                ThreadBackgroundWorkCard(
-                    title: floating.backgroundWork.flatMap(presentThreadBackgroundWork)?.title ?? background.label,
-                    items: background.cardBackgroundItems,
-                    waiting: floating.backgroundWork?.items.contains(where: \.waiting) ?? false,
-                    stopping: backgroundStopping,
-                    canOperateThread: floating.backgroundWork?.canOperateThread ?? false,
-                    onOpen: openBackgroundWork,
-                    onStop: stopBackgroundWork
-                )
-            }
             // Worktree setup progress/failure card (`B18-THR-01`).
             if let setupSnapshot = worktreeSetup.visibleSnapshot(for: currentLoadedDetail) {
                 ThreadWorktreeSetupCardView(
@@ -143,7 +122,6 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadTurnNoticesView(viewModel: viewModel)
-            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadRewoundBranchBannerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
@@ -156,6 +134,13 @@ public struct ThreadDetailView: View {
                 ThreadTasksProgressBannerView(snapshot: tasks)
             }
         } composer: {
+            // Force stop and the one status pill (computer use with Emergency Stop, goal, agents, background work, tabs, devices)
+            // sit outside the cards' capped scroll, so no card or keyboard can push a stop out of view.
+            ThreadRunStopBannerView(viewModel: viewModel)
+            ThreadStatusLineMount(
+                viewModel: viewModel, floating: floating, thread: floatingThread, isDraft: chrome.snapshot.isDraft,
+                destinations: resolvedDestinations
+            )
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
@@ -189,6 +174,7 @@ public struct ThreadDetailView: View {
             }
         }
         .coordinateSpace(.named(Self.columnSpace))
+        .modifier(ThreadForgeLinksModifier(viewModel: viewModel, destinations: destinations, projectID: forgeProjectID))
         .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
@@ -221,13 +207,13 @@ public struct ThreadDetailView: View {
         .modifier(ThreadMcpAppAlertHost())
         #endif
         .alert(
-            "Could not stop background work",
+            GoatL10n.sourceText("Could not stop background work", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
             isPresented: Binding(
                 get: { floating.backgroundStopFailure != nil },
                 set: { if !$0 { floating.backgroundStopFailure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: {
             Text(floating.backgroundStopFailure ?? "")
         }
@@ -237,7 +223,7 @@ public struct ThreadDetailView: View {
             isPresented: Binding(get: { chrome.alert != nil }, set: { if !$0 { chrome.alert = nil } }),
             presenting: chrome.alert
         ) { _ in
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: { alert in
             Text(alert.message)
         }
@@ -257,7 +243,8 @@ public struct ThreadDetailView: View {
         .sheet(isPresented: localModelPickerPresented) {
             ComposerModelPickerSheet(
                 models: viewModel.availableModels,
-                currentConfig: viewModel.composerConfig, favorites: .thread(viewModel)
+                currentConfig: viewModel.composerConfig, favorites: .thread(viewModel),
+                onModelPick: { viewModel.pickedModel($0) }
             ) { updated in
                 Task { await viewModel.updateComposerConfiguration(updated) }
             }
@@ -275,6 +262,8 @@ public struct ThreadDetailView: View {
             }
         }
         .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
+        .modifier(AIDataConsentPrompt(scope: viewModel.aiDataFeedScope))
+        .problemReports()
         .stopsReadingAloud(leaving: viewModel.threadID)
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {
@@ -303,6 +292,7 @@ public struct ThreadDetailView: View {
             )
         )
         .modifier(ThreadHistoryJumpModifier(viewModel: viewModel, chrome: chrome, scrolledMessageID: $scrolledMessageID, findBarHeight: findBarHeight))
+        .modifier(ThreadQuoteRevealModifier(viewModel: viewModel, scrolledMessageID: $scrolledMessageID))
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -374,23 +364,13 @@ public struct ThreadDetailView: View {
     }
 
     private var floatingState: FloatingControlState {
-        let entries = resolvedDestinations.floating
-        var input = ThreadFloatingControlInput()
-        input.isDraft = chrome.snapshot.isDraft
+        var input = ThreadFloatingControlInput(floating: floating, entries: resolvedDestinations.floating, isDraft: chrome.snapshot.isDraft)
         // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
         // (threadContentPresentation.ts:22-25); the background status uses the same rule.
         input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
-        input.devicePreviewCount = floating.devicePreviewCount
-        input.browserTabCount = floating.browserTabCount
-        input.agents = floating.agents
-        input.queuedCount = viewModel.outboxEntries.count
-        input.isRemoteMachineThread = ThreadFloatingControlLogic.isRemoteMachineThread(viewModel.threadID)
-        input.canOpenDevicePreview = entries.openDevicePreview != nil
-        input.canOpenBrowserPreview = entries.openBrowserPreview != nil
-        input.canOpenAgents = entries.openAgents != nil
-        input.canOpenQueue = entries.openQueue != nil
-        return ThreadFloatingControlLogic.state(input)
+        // The tabs and devices are on the status line above the composer, so the band keeps only scroll-to-end.
+        return ThreadFloatingControlLogic.bandState(input)
     }
 
     /// RN dismisses the keyboard before each segment opens its screen (`ThreadDetailScreen.tsx:330-361,1652-1664`).
@@ -405,8 +385,8 @@ public struct ThreadDetailView: View {
             openDevicePreview: open(onMachine(entries.openDevicePreview)),
             openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
             openAgents: open(onMachine(entries.openAgents)),
-            openQueue: open(onMachine(entries.openQueue)),
-            stop: stopBackgroundWork,
+            // Stop sits on the status line.
+            stop: {},
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
                 GoatHaptics.shared.trigger(.selectionTick)
@@ -425,30 +405,11 @@ public struct ThreadDetailView: View {
         )
     }
 
-    /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
-    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    /// The band's room above a pending card (P16N-02), from the same state the band draws.
     private var bandReserve: CGFloat {
-        let background = backgroundStatus
-        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
-        return ThreadFloatingControlLogic.pendingTopReserve(
-            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
-            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
+        ThreadFloatingControlLogic.pendingTopReserve(
+            floatingState, hasStatus: false, findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
             capsuleHeight: floatingCapsuleHeight
-        )
-    }
-
-    private var backgroundStatus: FloatingWorkingStatus? {
-        let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
-            || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
-        return ThreadFloatingControlLogic.backgroundStatus(
-            work: floating.backgroundWork,
-            isDraft: chrome.snapshot.isDraft,
-            isReady: ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState),
-            hasPendingRequest: pending,
-            stopping: backgroundStopping,
-            availableWidth: Double(floatingWidth),
-            control: floatingState,
-            canOpenSheet: resolvedDestinations.floating.openBackgroundWork != nil
         )
     }
 
@@ -467,19 +428,6 @@ public struct ThreadDetailView: View {
             machineID: viewModel.machineID,
             loadedMachineID: loadedMachineID
         )
-    }
-
-    private var backgroundStopping: Bool { floating.isBackgroundStopPending(thread: floatingThread) }
-
-    private var openBackgroundWork: () -> Void {
-        let open = resolvedDestinations.floating.openBackgroundWork
-        let environmentID = floatingThread.environmentId
-        return { viewModel.requestKeyboardDismissal(); open?(environmentID) }
-    }
-
-    private var stopBackgroundWork: () -> Void {
-        let thread = floatingThread
-        return { Task { await floating.stopBackgroundWork(thread: thread, client: viewModel.client) } }
     }
 
     private var localModelPickerPresented: Binding<Bool> {
@@ -543,8 +491,8 @@ public struct ThreadDetailView: View {
                 resolvedDestinations.openThread?(ref.threadId, ref.environmentId)
             case .ambiguous:
                 chrome.alert = ThreadChromeAlert(
-                    title: "Thread unavailable",
-                    message: "More than one machine has a thread with this id."
+                    title: GoatL10n.sourceText("Thread unavailable"),
+                    message: GoatL10n.sourceText("More than one machine has a thread with this id.")
                 )
             }
         } else {
@@ -556,10 +504,8 @@ public struct ThreadDetailView: View {
     /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`),
     /// enriched with live side-chat parent ID, error alerts, merge-back target, and built-in history search.
     private var resolvedDestinations: ThreadChromeDestinations {
-        let threadProjectID: String
-        if case .loaded(let detail) = viewModel.loadState { threadProjectID = detail.summary.projectID } else { threadProjectID = "" }
         var resolved = destinations.resolved(
-            projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID),
+            projectId: forgeProjectID,
             openExternalURL: openChangeRequestOutsideApp
         )
         if let threadRef = destinations.gitActionsThread, let navigator {
@@ -586,6 +532,10 @@ public struct ThreadDetailView: View {
         return resolved
     }
 
+    private var forgeProjectID: String? {
+        ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: currentLoadedDetail?.summary.projectID ?? "")
+    }
+
     /// View PR outside the app (RN `tryOpenWebLink`, `useOpenPullRequest.ts:31-36`); a URL the system refuses shows
     /// RN's alert (`ThreadGitControls.tsx:248-252`).
     private func openChangeRequestOutsideApp(_ url: URL) {
@@ -606,7 +556,7 @@ public struct ThreadDetailView: View {
 
     private var deliveryContext: ThreadDeliveryContext {
         ThreadDeliveryContext(
-            resolveThread: viewModel.resolveDeliveryThread,
+            resolveThread: viewModel.resolveNamedDeliveryThread,
             boardID: chrome.snapshot.board?.boardID,
             openBoard: composerBoardOpener
         )
@@ -646,7 +596,8 @@ public struct ThreadDetailView: View {
         return ThreadHeaderLogic.subtitle(
             snapshot: snapshot,
             projectLabel: summary?.projectLabel ?? seed?.projectName,
-            machineName: summary?.machineName ?? seed?.machineName ?? ""
+            machineName: summary?.machineName ?? seed?.machineName ?? "",
+            title: navigationTitle
         )
     }
 
@@ -672,15 +623,16 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available = ThreadHeaderLogic.phoneAllowed(chrome.available(with: resolvedDestinations))
+        let available = headerActions
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
+        let usableWidth = windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth
         #if os(iOS)
         if #available(iOS 26.0, *), usesCompactHeader {
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: windowMetrics?.usableWidth ?? 390, actions: items.count))
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count))
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -698,6 +650,7 @@ public struct ThreadDetailView: View {
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
+            usableWidth: usableWidth,
             onAction: { action in
                 chrome.perform(
                     action,
@@ -707,6 +660,11 @@ public struct ThreadDetailView: View {
                 )
             }
         )
+    }
+
+    private var headerActions: Set<ThreadChromeActionKind> {
+        ThreadHeaderLogic.phoneAllowed(chrome.available(with: resolvedDestinations))
+            .subtracting(liveSurfaces.browser == nil ? [.openBrowser] : [])
     }
 
     /// RN mounts the find bar over the top of the conversation (`ThreadDetailScreen.tsx:1543-1557`).
@@ -725,7 +683,7 @@ public struct ThreadDetailView: View {
                 placeholder: FindL10n.findInThread(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 olderHistory: ConversationFindOlderHistory(hasMore: viewModel.hasMoreHistory, isLoading: viewModel.isLoadingOlderHistory),
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
-                onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal() },
+                onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal(match) },
                 onLoadOlder: { Task { _ = await viewModel.loadOlderHistory() } },
                 onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
@@ -758,11 +716,14 @@ public struct ThreadDetailView: View {
             if let loaded = currentLoadedDetail {
                 // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
                 let detail = viewModel.branchVisibleDetail(viewModel.feedDetail ?? loaded)
-                if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
+                if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) ?? ThreadFeedPlaceholderView.hiddenContent(
+                    for: detail, rows: viewModel.feedState.rows(for: viewModel.feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder))
+                ) {
                     ThreadFeedNonScrollingContent { ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail) }
                 } else {
                     // Feed hook (lane s7 owns ThreadFeedScrollView).
                     ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)
+                        .findBar(height: chrome.findViewModel == nil ? 0 : findBarHeight)
                 }
             }
         }

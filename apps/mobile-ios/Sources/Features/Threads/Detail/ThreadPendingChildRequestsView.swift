@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ThreadChildRequestCopy {
-    private static func pick(_ locale: Locale, _ english: String, _ korean: String) -> String {
-        ThreadResendCardCopy.isKorean(locale) ? korean : english
+    private static func pick(_ locale: Locale, _ english: GoatL10nSourceText, _ korean: String) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func approvalFrom(_ title: String, _ locale: Locale) -> String {
@@ -66,7 +66,8 @@ struct ThreadChildRequestsSection: View {
                             Task { await model.answer(question, answers: answers, for: viewModel) }
                         },
                         onDismiss: { Task { await model.dismiss(question, for: viewModel) } },
-                        onCloseKeyboard: { viewModel.requestKeyboardDismissal() }
+                        onCloseKeyboard: { viewModel.requestKeyboardDismissal() },
+                        place: "child of \(viewModel.draftKey)"
                     )
                     failure(question.id)
                 }

@@ -1,7 +1,7 @@
 //! GOAT 2 host: the `goat2` CLI (`cli`) and `goat2 connect` (`connect`), moved out of goat2-host (PART_HOT
 //! Wave 2, W2-cli, `docs/lanes/PART_HOT_W2.md`). The two name each other, so they share this crate. goat2-host
 //! re-exports each at its old path (`goat2_host::cli::...`, `goat2_host::connect::...`), and
-//! `goat2_host::server::run_cli` stamps the build info before it calls [cli::run_args].
+//! goat2-host's `bin/goat2.rs` stamps the build info before it calls [cli::run_args].
 //!
 //! The module layout is goat2-host's, so moved files are git renames and their test names stay
 //! `cli::...` and `connect::...`.
@@ -32,6 +32,6 @@ pub(crate) mod pen_service {
 
 pub(crate) mod server {
     pub(crate) use goat2_host_service::host_process::{
-        HostJson, get_health, read_host_json, status,
+        HostJson, get_health, read_host_json, record_gone, status,
     };
 }

@@ -24,6 +24,8 @@ public final class SettingsProjectOverviewModel {
     @ObservationIgnored private let client: any GoatCoreClientProtocol
     @ObservationIgnored public let scopeStore: SettingsScopeStore
     @ObservationIgnored public var onLeavePage: @MainActor () -> Void
+    /// The records behind the edit controls.
+    @ObservationIgnored public let editing: SettingsProjectEditingModel
 
     public private(set) var snapshot: SettingsProjectOverviewSnapshot?
     public private(set) var isLoading = false
@@ -49,11 +51,30 @@ public final class SettingsProjectOverviewModel {
     public init(
         client: any GoatCoreClientProtocol,
         scopeStore: SettingsScopeStore = SettingsScopeStore(),
+        editing: SettingsProjectEditingModel? = nil,
         onLeavePage: @escaping @MainActor () -> Void = {}
     ) {
+        self.editing = editing ?? SettingsProjectEditingModel(
+            service: LiveSettingsProjectEditing(client: client), folders: LiveProjectFolderBrowsingClient(client: client)
+        )
         self.client = client
         self.scopeStore = scopeStore
         self.onLeavePage = onLeavePage
+        self.editing.onSaved = { [weak self] in
+            guard let self else { return }
+            await self.reloadSnapshotIfCurrent(generation: self.nextRequestGeneration(), loadActions: true)
+        }
+    }
+
+    /// The shown checkouts this phone may change. A hub's other machines have to be paired directly first.
+    public var editableMembers: [SettingsProjectOverviewMember] {
+        selectedMembers.filter { canOperate(environmentID: $0.environmentID) }
+    }
+
+    /// Actions and folders choose what the computer runs, so its host also asks for settings:write.
+    func canEditActions(_ member: SettingsProjectOverviewMember) -> Bool {
+        guard let environment = environment(for: member.environmentID) else { return false }
+        return environment.isConnected && environment.canOperate && environment.canWriteSettings
     }
 
     // MARK: - Derived Scope & Selection (RN settings-environment-filter.tsx + RouteScreen.tsx:88-94)
@@ -489,18 +510,18 @@ public final class SettingsProjectOverviewModel {
         let inherited = projectScriptsInheritDefaults(environment: env, member: member)
         let sourceLabel: String
         if effective.source == .projectFile {
-            sourceLabel = "Repository setup from \(file.relativePath)"
+            sourceLabel = GoatL10n.sourceText("Repository setup from \(file.relativePath)")
         } else if inherited {
-            sourceLabel = "Inherited from environment defaults"
+            sourceLabel = GoatL10n.sourceText("Inherited from environment defaults")
         } else {
-            sourceLabel = "Project"
+            sourceLabel = GoatL10n.sourceText("Project")
         }
         let canTurnOff = !optedOut && !effective.scripts.isEmpty && (effective.source == .projectFile || inherited)
         let refusal: String?
         if !env.supportsProjectSettingsOverrides {
-            refusal = "Update this environment's server to change project actions."
+            refusal = GoatL10n.sourceText("Update this environment's server to change project actions.")
         } else if !env.canWriteSettings {
-            refusal = "This connection cannot change environment settings."
+            refusal = GoatL10n.sourceText("This connection cannot change environment settings.")
         } else {
             refusal = nil
         }
@@ -512,15 +533,15 @@ public final class SettingsProjectOverviewModel {
             case .unread:
                 notice = nil
             case .unreadable:
-                notice = "This connection cannot read this checkout's repository actions."
+                notice = GoatL10n.sourceText("This connection cannot read this checkout's repository actions.")
             case .loading:
-                notice = "Loading repository actions…"
+                notice = GoatL10n.sourceText("Loading repository actions…")
             case .missing:
-                notice = "No actions. This checkout has no goat.json."
+                notice = GoatL10n.sourceText("No actions. This checkout has no goat.json.")
             case .invalid:
-                notice = "\(file.relativePath) is invalid, so its actions are ignored. Check the JSON syntax and icon values."
+                notice = GoatL10n.sourceText("\(file.relativePath) is invalid, so its actions are ignored. Check the JSON syntax and icon values.")
             case .valid:
-                notice = "No actions. \(file.relativePath) declares no worktree setup action."
+                notice = GoatL10n.sourceText("No actions. \(file.relativePath) declares no worktree setup action.")
             }
         }
         return SettingsProjectOverviewActionsPresentation(

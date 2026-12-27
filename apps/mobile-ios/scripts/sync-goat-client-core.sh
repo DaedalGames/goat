@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Syncs the freshly built iOS UniFFI artifacts from apps/mobile/modules/goat-pen-rs/ios/Vendor/
+# Syncs the freshly built iOS UniFFI artifacts from native/goat-pen-rs/ios/Vendor/
 # into apps/mobile-ios/Vendor/ so XcodeGen and SwiftPM (apps/mobile-ios/Package.swift:6-7) never
 # compile against a stale xcframework or mismatched GoatClientCore.swift binding.
 #
 #   apps/mobile-ios/scripts/sync-goat-client-core.sh [--check] [--source DIR] [--dest DIR]
 #
 # --check   Verify that apps/mobile-ios/Vendor/ matches source cleanly without modifying files.
-# --source  Override source Vendor dir (default: apps/mobile/modules/goat-pen-rs/ios/Vendor).
+# --source  Override source Vendor dir (default: native/goat-pen-rs/ios/Vendor).
 # --dest    Override destination Vendor dir (default: apps/mobile-ios/Vendor; must end in /Vendor).
 set -euo pipefail
 
@@ -14,7 +14,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 ios_dir="$(cd "$script_dir/.." && pwd)"
 repo_root="$(cd "$ios_dir/../.." && pwd)"
 
-src_dir="$repo_root/apps/mobile/modules/goat-pen-rs/ios/Vendor"
+src_dir="$repo_root/native/goat-pen-rs/ios/Vendor"
 dest_dir="$ios_dir/Vendor"
 check_only=0
 
@@ -78,14 +78,17 @@ fi
 src_xcf="$src_dir/GoatClientCoreFFI.xcframework"
 src_swift="$src_dir/GoatClientCore.swift"
 
-[ -d "$src_xcf" ] || die "missing xcframework: $src_xcf (run apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios first)"
+[ -d "$src_xcf" ] || die "missing xcframework: $src_xcf (run native/goat-pen-rs/scripts/build-goat-pen-rs.sh ios first)"
 [ -s "$src_xcf/Info.plist" ] || die "incomplete xcframework (missing Info.plist): $src_xcf"
 [ -s "$src_swift" ] || die "missing or empty Swift bindings: $src_swift"
 
-# Sanity-check that the xcframework contains at least one Apple slice framework binary
-# (trailing slash ensures top-level symlinked xcframework dirs are traversed).
-slice_count="$(find "$src_xcf/" -maxdepth 3 -name 'GoatClientCoreFFI.framework' -type d | wc -l | tr -d ' ')"
-[ "$slice_count" -ge 1 ] || die "xcframework has no GoatClientCoreFFI.framework slices: $src_xcf"
+# A slice is a static library. A static framework makes Xcode put a placeholder binary without a dSYM into the app.
+for old_slice in "$src_xcf"/*/GoatClientCoreFFI.framework; do
+  [ ! -d "$old_slice" ] || die "xcframework has framework slices of an older build: build it again with native/goat-pen-rs/scripts/build-goat-pen-rs.sh"
+done
+# (The trailing slash traverses a symlinked xcframework.)
+slice_count="$(find "$src_xcf/" -maxdepth 2 -name 'libGoatClientCoreFFI.a' -type f | wc -l | tr -d ' ')"
+[ "$slice_count" -ge 1 ] || die "xcframework has no GoatClientCoreFFI slices: $src_xcf"
 
 dest_xcf="$dest_dir/GoatClientCoreFFI.xcframework"
 dest_swift_dir="$dest_dir/GoatClientCore"

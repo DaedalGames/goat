@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -113,6 +114,13 @@ internal class ThreadComposerTriggerCoordinator(
         return meta.isSideChat || !meta.sideChatOfThreadId.isNullOrBlank()
     }
 
+    /** The thread runs on another computer, which this phone reaches through the paired one. Such a thread cannot be cleared. */
+    fun isRelayedThread(): Boolean {
+        val environmentId = resolveEnvironmentAndRawThreadId().first.ifBlank { null }
+        return ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, environmentId).second != null ||
+            (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadId)?.isRemoteMachine == true
+    }
+
     fun excludedSideChatThreadIds(): Set<String> {
         val listClient = coreClient as? ThreadsListClient ?: return emptySet()
         return listClient.threadsListMetadata.value
@@ -128,7 +136,7 @@ internal class ThreadComposerTriggerCoordinator(
     fun collectContextRecordsForText(text: String): List<ComposerContextWireRecord> =
         ComposerContextWireCodec.collectReferencedContextRecords(
             text = text,
-            trackedRecords = trackedContextRecords.values.toList(),
+            trackedRecords = trackedContextRecords.values.copyWhileShared(),
         )
 
     fun clearTrackedContextRecords() {
@@ -203,7 +211,7 @@ internal class ThreadComposerTriggerCoordinator(
                 suggestions = mergedSuggestions,
                 hasBoard = hasBoard,
                 offersSideChat = !isSideChat,
-                offersClear = !isSideChat,
+                offersClear = !isSideChat && !isRelayedThread(),
                 offersFork = !isSideChat,
                 offersPlanMode = providerOffersPlan,
                 providerOffersPlan = providerOffersPlan,
@@ -216,6 +224,7 @@ internal class ThreadComposerTriggerCoordinator(
                 threadRecordsBySuggestionId = liveTriggerData.threadRecordsBySuggestionId,
                 computerUseUnavailableReason = liveTriggerData.computerUseUnavailableReason,
                 isLoading = isLoadingTrigger,
+                bots = if (isRelayedThread()) emptyList() else mentionableBots(coreClient.workspace.value, envId, rawTid),
             )
         } else {
             null
@@ -299,7 +308,7 @@ internal class ThreadComposerTriggerCoordinator(
                 appFetchJob?.cancel(); appFetchJob = null
                 refreshThreads(needle)
             }
-            MentionKind.CAPABILITY, MentionKind.MODEL -> {
+            MentionKind.BOT, MentionKind.CAPABILITY, MentionKind.MODEL -> {
                 fileSearchJob?.cancel(); fileSearchJob = null
                 appFetchJob?.cancel(); appFetchJob = null
                 threadSearchJob?.cancel(); threadSearchJob = null

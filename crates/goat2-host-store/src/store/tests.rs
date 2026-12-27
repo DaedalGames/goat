@@ -41,6 +41,7 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -68,6 +69,7 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
                                 client_request_id: format!("k_{w}_{i}"),
                                 starts_run: false,
                                 model_override: None,
+                                quoted_message: None,
                             })],
                         )
                         .unwrap();
@@ -272,6 +274,7 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -296,6 +299,7 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
                     client_request_id: format!("cr_{n}"),
                     starts_run: false,
                     model_override: None,
+                    quoted_message: None,
                 })
             })
             .collect();
@@ -404,6 +408,7 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -445,6 +450,7 @@ fn write_lock_entries_go_with_their_last_writer() {
             client_request_id: format!("k_{id}"),
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     };
     for n in 0..40 {
@@ -529,6 +535,7 @@ fn lane_a_card_status_counts_equal_a_walk_over_its_cards() {
                 client_request_id: "k_q".into(),
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             })],
         )
         .unwrap();

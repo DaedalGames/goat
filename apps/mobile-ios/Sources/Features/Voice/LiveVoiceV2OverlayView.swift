@@ -137,7 +137,7 @@ public struct LiveVoiceVelvetOrbView: View {
 /// - Opaque `palette.screen` floor (`INV-06`, zero default blur) with top header, central Velvet
 ///   Orb + live waveform + scrollable transcript captions, and one raised `24pt` bottom thumb-zone
 ///   dock (`PHIL-01`, `PHIL-07`) with invariant control silhouette (`PHIL-04`).
-/// - Automatic `.onChange(of: scenePhase)` triggers clean audio teardown on background transitions.
+/// - `.onChange(of: scenePhase)` closes the microphone in the background and keeps the call.
 public struct LiveVoiceV2OverlayView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -156,8 +156,10 @@ public struct LiveVoiceV2OverlayView: View {
     public let onOpenSystemSettings: (() -> Void)?
     /// Opens a work card's thread and keeps the call. Nil hides the button.
     public let onOpenThread: ((String) -> Void)?
+    private let onAskAgain: (() -> Void)?
 
     @State private var showByokSettings = false
+    @State private var transcriptFollow = LiveVoiceTranscriptFollow()
 
     public init(
         controller: LiveVoiceV2SessionController,
@@ -169,7 +171,8 @@ public struct LiveVoiceV2OverlayView: View {
         onDismiss: @escaping () -> Void,
         onEnd: (() -> Void)? = nil,
         onOpenSystemSettings: (() -> Void)? = nil,
-        onOpenThread: ((String) -> Void)? = nil
+        onOpenThread: ((String) -> Void)? = nil,
+        onAskAgain: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.byokViewModel = byokViewModel
@@ -181,12 +184,24 @@ public struct LiveVoiceV2OverlayView: View {
         self.onEnd = onEnd
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenThread = onOpenThread
+        self.onAskAgain = onAskAgain
+    }
+
+    /// A provider that was set up since the notice has not been named yet, so the notice comes first.
+    private func tryAgain() {
+        if let onAskAgain { return onAskAgain() }
+        Task { await controller.retryLastSession(fallbackTarget: target) }
     }
 
     private var t: LiveVoiceL10n { LiveVoiceL10n(locale) }
 
     /// Kept with the call, so minimizing does not lose what was typed.
     private var typedReply: LiveVoiceTypedReply { controller.typedReply }
+
+    private func followTranscript(_ proxy: ScrollViewProxy) {
+        guard transcriptFollow.follows, let lastID = controller.transcriptSegments.last?.id else { return }
+        proxy.scrollTo(lastID, anchor: .bottom)
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -208,11 +223,17 @@ public struct LiveVoiceV2OverlayView: View {
                     .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                     .padding(.vertical, 20)
                 }
-                .onChange(of: controller.transcriptSegments.last?.text) { _, _ in
-                    if let lastID = controller.transcriptSegments.last?.id {
-                        proxy.scrollTo(lastID, anchor: .bottom)
-                    }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    LiveVoiceTranscriptFollow.isAtBottom(contentHeight: geometry.contentSize.height, visibleMaxY: geometry.visibleRect.maxY)
+                } action: { _, atBottom in
+                    transcriptFollow.observe(atBottom: atBottom)
                 }
+                .onScrollPhaseChange { _, phase in
+                    transcriptFollow.userScrollChanged(isScrolling: phase == .interacting || phase == .decelerating)
+                }
+                // A new line, a line that grows, or one put in before it: someone who scrolled up to reread keeps their place.
+                .onChange(of: controller.transcriptSegments.last) { _, _ in followTranscript(proxy) }
+                .onChange(of: controller.transcriptSegments.count) { _, _ in followTranscript(proxy) }
             }
 
             bottomControlDock
@@ -230,7 +251,9 @@ public struct LiveVoiceV2OverlayView: View {
             }
         }
         .onChange(of: scenePhase) { _, nextPhase in
-            guard handlesBackgroundTransitions, nextPhase == .background else { return }
+            guard handlesBackgroundTransitions else { return }
+            if nextPhase == .active { Task { await controller.handleForegroundTransition() } }
+            guard nextPhase == .background else { return }
             Task {
                 byokViewModel.clearAllDraftSecrets()
                 await controller.handleBackgroundTransition()
@@ -240,10 +263,19 @@ public struct LiveVoiceV2OverlayView: View {
 
     // MARK: - Header
 
+    /// What the header's × does. During a call it folds the call into its pill, as Minimize does, so only the dock's
+    /// labelled End hangs up. Without a call, or where nothing can hold a minimized call, it closes.
+    enum HeaderClose: Equatable { case minimize, close }
+
+    static func headerClose(isActiveSession: Bool, canMinimize: Bool) -> HeaderClose {
+        isActiveSession && canMinimize ? .minimize : .close
+    }
+
     private var headerBar: some View {
-        HStack(spacing: 12) {
+        let close = Self.headerClose(isActiveSession: controller.phase.isActiveSession, canMinimize: onMinimize != nil)
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
+                Text(target.shownTitle(locale))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
@@ -257,19 +289,6 @@ public struct LiveVoiceV2OverlayView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let onMinimize, controller.phase.isActiveSession {
-                Button {
-                    onMinimize()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t("Minimize Live Voice"))
-            }
-
             Button {
                 showByokSettings = true
             } label: {
@@ -282,7 +301,7 @@ public struct LiveVoiceV2OverlayView: View {
             .accessibilityLabel(t("Live Voice provider settings"))
 
             Button {
-                end()
+                if close == .minimize, let onMinimize { onMinimize() } else { end() }
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
@@ -290,7 +309,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(t("Close Live Voice"))
+            .accessibilityLabel(t(close == .minimize ? "Minimize Live Voice" : "Close Live Voice"))
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(minHeight: GoatTokens.Layout.workspaceHeaderHeight)
@@ -322,19 +341,42 @@ public struct LiveVoiceV2OverlayView: View {
                 }
             }
 
-            if controller.phase == .listening || controller.phase == .speaking {
-                VoiceWaveformMeterView(
-                    levels: controller.audioLevels,
-                    barCount: 24,
-                    barHeight: 22,
-                    reduceMotion: reduceMotion
-                )
-                .frame(maxWidth: 240)
-                .accessibilityHidden(true)
+            if controller.phase.isActiveSession {
+                HStack(spacing: 8) {
+                    VoiceWaveformMeterView(
+                        levels: controller.audioLevels,
+                        barCount: 24,
+                        barHeight: 22,
+                        reduceMotion: reduceMotion
+                    )
+                    .frame(maxWidth: 240)
+                    .opacity(controller.phase == .listening || controller.phase == .speaking ? 1 : 0)
+                    .accessibilityHidden(true)
+                    silenceRepliesButton
+                }
+                if controller.isReplySilenced {
+                    Text(t("Replies silenced"))
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
+    }
+
+    /// The call goes on in words only (Android LiveVoiceCallControls.kt).
+    private var silenceRepliesButton: some View {
+        Button {
+            Task { await controller.toggleReplySilence() }
+        } label: {
+            Image(systemName: controller.isReplySilenced ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle((controller.isReplySilenced ? palette.foregroundMuted : palette.foreground).color)
+                .goatMinTouchTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t(controller.isReplySilenced ? "Speak replies" : "Silence replies"))
     }
 
     private var orbState: String { controller.isMuted && controller.phase.isActiveSession ? "Muted" : controller.phase.displayLabel }
@@ -363,11 +405,7 @@ public struct LiveVoiceV2OverlayView: View {
             HStack(spacing: 10) {
                 switch cause.recoveryAction {
                 case .retry, .reconnect:
-                    Button(t(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again")) {
-                        Task {
-                            await controller.retryLastSession(fallbackTarget: target)
-                        }
-                    }
+                    Button(t(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again")) { tryAgain() }
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 16)
@@ -401,9 +439,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .buttonStyle(.plain)
 
                     // The computer is asked again, so a key added a moment ago counts.
-                    Button(t("Try Again")) {
-                        Task { await controller.retryLastSession(fallbackTarget: target) }
-                    }
+                    Button(t("Try Again")) { tryAgain() }
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 16)
@@ -446,6 +482,9 @@ public struct LiveVoiceV2OverlayView: View {
                         Task { await controller.decideWork(requestID: requestID, approve: approve) }
                     }
                 )
+                if work.state == .needsConfirmation, let id = work.requestID, controller.unsentDecisionIDs.contains(id) {
+                    LiveVoiceUnsentDecisionNote()
+                }
             }
         }
     }

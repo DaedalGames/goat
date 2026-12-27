@@ -7,6 +7,7 @@
 pub mod byos;
 pub mod capabilities;
 pub mod circuit_breaker;
+mod context;
 pub mod download;
 pub mod error;
 pub mod file_tokens;
@@ -22,6 +23,10 @@ pub mod validate;
 
 #[cfg(test)]
 mod byos_tests;
+#[cfg(all(test, unix))]
+mod fenced_tests;
+#[cfg(test)]
+mod options_tests;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +41,11 @@ pub use circuit_breaker::{
     ByokCircuitBreaker, ByokCircuitConfig, ByokCircuitConfigError, ByokCircuitOpen,
     ByokCircuitPermit, ByokCircuitSnapshot,
 };
+pub use context::{MediaExecutionContext, MediaReceiverCheck};
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;
-pub use service::{MediaExecutionContext, MediaGenService, validate_thread_id};
+pub use service::{MediaGenService, validate_thread_id};
+
+// Linked so its isolation runs before the tests: the vault stays out of the system keyring.
+#[cfg(test)]
+use goat2_host_testkit as _;

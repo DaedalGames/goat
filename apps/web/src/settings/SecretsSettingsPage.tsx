@@ -8,15 +8,15 @@ import {
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   StatusPill,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
 import { getSecretsCopy } from "./secrets/copy.ts";
 import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
+import { OnePasswordAccounts } from "./secrets/OnePasswordAccounts.tsx";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
+import { useVaultFenceIsOn, VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
@@ -76,6 +76,8 @@ type LoadState =
 
 export interface SecretsSettingsMainProps {
   readonly store?: SecretsStorePort;
+  /** The machine whose vault this is, when it is another one. */
+  readonly machineId?: string | undefined;
 }
 
 function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
@@ -97,7 +99,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: "34%",
                 height: 16,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -105,7 +107,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: 140,
                 height: 22,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -114,7 +116,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
             style={{
               width: "58%",
               height: 12,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             }}
           />
@@ -124,12 +126,13 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
+export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainProps = {}) {
   // Another machine's vault: this computer's OS passkeys are not part of it.
   const remoteVault = useContext(ForgetSecretValueOnFailure);
   const locale = useWebLocale();
   const webT = useWebT();
   const copy = getSecretsCopy(locale);
+  const isFenced = useVaultFenceIsOn() && !remoteVault;
   const hostClient = useOptionalHostClient();
   const searchId = useId();
 
@@ -283,7 +286,6 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
           aria-label={copy.safetyTitle}
           style={{
             ...CARD_STYLE,
-            backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
             gap: 10,
             padding: "14px 18px",
           }}
@@ -292,9 +294,9 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             <span style={text(13, INK, 600)}>{copy.safetyTitle}</span>
             <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
           </div>
-          {/* The host vault is storage only: no agent turn, routine or integration reads a saved value yet. */}
+          {/* Agents reach a saved value only through secret.fetch, which the host sends itself. */}
           <div
-            data-secrets-agent-access="unavailable"
+            data-secrets-agent-access="through-goat"
             style={{
               display: "flex",
               flexDirection: "column",
@@ -305,11 +307,13 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             }}
           >
             <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{isFenced ? webT("settings.vaultFence.secretUse") : copy.agentAccessBody}</p>
           </div>
         </section>
 
+        {remoteVault ? null : <VaultFenceCard />}
         {remoteVault ? null : <PasskeysStatusRow />}
+        <OnePasswordAccounts />
 
         {statusNotice ? (
           <div
@@ -337,6 +341,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
 
         {createOpen && canAdd ? (
           <SecretCreatePanel
+            machineId={machineId}
             copy={copy}
             onSubmit={handleCreateSecret}
             onCancel={() => setCreateOpen(false)}
@@ -352,10 +357,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             role="alert"
             style={{
               ...CARD_STYLE,
-              border:
-                loadState.kind === "error"
-                  ? "1px solid var(--goat2-danger-border, #F2C9C9)"
-                  : "1px solid var(--goat2-border, #ECECEC)",
+              ...(loadState.kind === "error" ? { border: "1px solid var(--goat2-danger-border, #F2C9C9)" } : {}),
             }}
           >
             <div style={text(14, INK, 600)}>
@@ -424,7 +426,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
                 <div
                   role="tablist"
                   aria-label={copy.scopeFilterLabel}
-                  style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
+                  className="goat2-segmented" style={{ flexWrap: "wrap" }}
                 >
                   {SCOPE_FILTERS.map((scopeItem) => {
                     const active = scopeFilter === scopeItem;
@@ -435,13 +437,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
                         role="tab"
                         aria-selected={active}
                         onClick={() => setScopeFilter(scopeItem)}
-                        style={{
-                          ...segmentButtonStyle(active),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
+                        className="goat2-segment"
                       >
                         <span>{copy.scopes[scopeItem]}</span>
                         <span style={text(12, active ? MUTED : FAINT)}>{counts[scopeItem]}</span>

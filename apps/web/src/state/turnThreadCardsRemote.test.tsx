@@ -20,7 +20,7 @@ import type { TurnThreadTarget } from "../components/chat/turnThreadTargets.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { lookupTurnThreadCard, TurnThreadContextNode } from "./turnThreadCardPlace.ts";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,14 +96,16 @@ function renderCards(
   return { container, onOpenThread, sent, client, emit };
 }
 
-// Card frames publish on a timer; wait (bounded) for the client's own publish instead of a fixed sleep.
+// Card frames publish on a timer; wait (bounded) for the client's own cards publish instead of a fixed sleep.
 function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
+  const before = client.getSnapshot().state.cards;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       off();
       reject(new Error(`host client did not publish within ${timeoutMs} ms`));
     }, timeoutMs);
-    const off = client.subscribe(() => {
+    const off = client.subscribeCards(() => {
+      if (client.getSnapshot().state.cards === before) return;
       clearTimeout(timer);
       off();
       resolve();
@@ -183,7 +185,8 @@ describe("turn thread cards for a thread on another machine", () => {
       expandedRunIds: new Set(),
     });
     const cardsRow = rows.find((r): r is CardsRow => r.kind === "thread-cards");
-    expect(cardsRow?.targets).toEqual([
+    // Each send also carries what it said (botCrossThread.test.ts).
+    expect(cardsRow?.targets.map(({ sentText: _sentText, ...target }) => target)).toEqual([
       { threadId: "t-remote", title: "Studio probe", via: "launch", host: "Mac Studio", nodeId: "peer-b" },
       { threadId: "t-local", title: "Local probe", via: "launch", host: null, nodeId: null },
       { threadId: "t-same", title: null, via: "send", host: null, nodeId: null },

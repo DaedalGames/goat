@@ -39,7 +39,7 @@
     <!-- Routes -->
     <string name="settings_suite_route_account">계정</string>
     <string name="settings_suite_route_account_delete">계정 삭제</string>
-    <string name="settings_suite_route_hub_devices">허브 기기</string>
+    <string name="settings_suite_route_hub_devices">연결된 기기</string>
     <string name="settings_suite_route_paired_hosts">페어링된 호스트</string>
     <string name="settings_suite_route_machines">기기</string>
     <string name="settings_suite_route_notifications">알림</string>
@@ -60,11 +60,11 @@
     <string name="settings_suite_route_archived_threads">보관된 스레드</string>
     <string name="settings_suite_route_memory">메모리</string>
     <string name="settings_suite_route_provider_accounts">프로바이더 계정</string>
-    <string name="settings_suite_route_new_threads">새 스레드</string>
+    <string name="settings_suite_route_new_threads">새 대화</string>
     <string name="settings_suite_route_source_control">소스 제어</string>
     <string name="settings_suite_route_agent_behavior">에이전트 동작</string>
     <string name="settings_suite_route_maintenance">유지 관리</string>
-    <string name="settings_suite_route_about">GOAT 2 정보</string>
+    <string name="settings_suite_route_about">GOAT2 정보</string>
     <string name="settings_suite_route_client_storage">이 기기의 저장 공간</string>
     <string name="settings_suite_route_open_source_licenses">오픈 소스 라이선스</string>
     <string name="settings_suite_route_legal">법적 고지</string>
@@ -105,7 +105,7 @@
     <string name="settings_suite_account_unbinding_mesh">메시 연결 해제 중…</string>
     <string name="settings_suite_account_delete_subtitle">GOAT Cloud 계정, 릴레이 접근 권한 및 연결을 영구적으로 삭제합니다.</string>
     <string name="settings_suite_account_no_machine_title">연결된 페어링 기기 없음</string>
-    <string name="settings_suite_account_no_machine_detail">계정을 보거나 메시 연결을 관리하거나 계정을 삭제하려면 먼저 GOAT 2 컴퓨터를 페어링해 주세요.</string>
+    <string name="settings_suite_account_no_machine_detail">계정을 보거나 메시 연결을 관리하려면 먼저 GOAT2 컴퓨터를 페어링해 주세요. 계정 삭제는 컴퓨터 없이도 할 수 있습니다.</string>
     <string name="settings_suite_account_pair_machine">기기 페어링</string>
     <string name="settings_suite_account_checking">계정 상태 확인 중…</string>
     <string name="settings_suite_account_load_error">계정 상태를 불러올 수 없어요.</string>
@@ -140,10 +140,10 @@
     <string name="settings_suite_word_break">줄바꿈</string>
     <string name="settings_suite_quiet_hours">방해 금지 시간</string>
     <string name="settings_suite_needs_you_bypasses">확인 필요 알림은 방해 금지 예외</string>
-    <string name="settings_suite_only_when_away">자리 비움일 때만 휴대폰 알림</string>
+    <string name="settings_suite_only_when_away">자리를 비웠을 때만 모바일 기기로 알림</string>
     <string name="settings_suite_delivery_quiet_hours">전달 및 방해 금지 시간</string>
     <string name="settings_suite_finished_turns">완료된 턴</string>
-    <string name="settings_suite_desktop_grace">휴대폰 알림 전 데스크톱 유예 시간</string>
+    <string name="settings_suite_desktop_grace">확인 요청을 보내기 전 대기 시간</string>
     <string name="settings_suite_allow_notifications">알림 허용</string>
     <string name="settings_suite_send_test_notification">테스트 알림 보내기</string>
     <string name="settings_suite_open_system_notifications">시스템 알림 설정 열기</string>
@@ -196,9 +196,9 @@
     <string name="settings_suite_version">버전</string>
     <string name="settings_suite_connection">연결</string>
     <string name="settings_suite_reconnect">다시 연결</string>
-    <string name="settings_suite_hub_role">허브 역할</string>
-    <string name="settings_suite_set_as_hub">허브로 설정</string>
-    <string name="settings_suite_current_hub">현재 허브</string>
+    <string name="settings_suite_hub_role">메인 기기 역할</string>
+    <string name="settings_suite_set_as_hub">메인 기기로 설정</string>
+    <string name="settings_suite_current_hub">현재 메인 기기</string>
     <string name="settings_suite_worktree_cleanup">워크트리 정리</string>
     <string name="settings_suite_check_for_updates">업데이트 확인</string>
     <string name="settings_suite_providers">프로바이더</string>

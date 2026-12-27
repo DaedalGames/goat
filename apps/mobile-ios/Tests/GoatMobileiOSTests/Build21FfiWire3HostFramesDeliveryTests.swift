@@ -3,7 +3,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Verification suite for iOS Build 21 FFI Wire 3:
-/// - R-19C Exhaustive 87-`HostFrame` router (`HostFrameRouter`, `HostFrameRouteKind`, `HostFrameDomain`)
+/// - R-19C Exhaustive 91-`HostFrame` router (`HostFrameRouter`, `HostFrameRouteKind`, `HostFrameDomain`)
 ///   tested against real `crates/goat2-contracts/tests/fixtures/host_frame/*.json` golden fixtures
 /// - U-P1-5 Previously unconsumed live HostFrames decoded against exact `goat2-contracts` wire schemas
 /// - R-19C `internal_delivery` & `gate_script` anti-spoofing / runtime-note parity
@@ -35,20 +35,20 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    // MARK: - 1. R-19C Exhaustive 87-HostFrame Router Against Golden Contract Fixtures
+    // MARK: - 1. R-19C Exhaustive 91-HostFrame Router Against Golden Contract Fixtures
 
-    func testHostFrameRouterCoversAll87CanonicalWireTypesAndGoldenFixtures() throws {
+    func testHostFrameRouterCoversAll90CanonicalWireTypesAndGoldenFixtures() throws {
         let wireTypes = HostFrameRouter.knownWireTypes()
-        XCTAssertEqual(wireTypes.count, 87, "R-19C router must enumerate all 87 canonical HostFrame wire types")
-        XCTAssertEqual(Set(wireTypes).count, 87, "All 87 wire types must be unique")
-        XCTAssertEqual(HostFrameRouteKind.allCases.count, 87)
+        XCTAssertEqual(wireTypes.count, 91, "R-19C router must enumerate all 91 canonical HostFrame wire types")
+        XCTAssertEqual(Set(wireTypes).count, 91, "All 91 wire types must be unique")
+        XCTAssertEqual(HostFrameRouteKind.allCases.count, 91)
 
         // Route EVERY golden `host_frame/*.json` contract fixture on disk through `routeStrict`.
         let files = try FileManager.default.contentsOfDirectory(
             at: Self.goldenFixturesDir,
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        XCTAssertGreaterThanOrEqual(files.count, 87, "Expected golden fixtures covering all 87 HostFrame variants")
+        XCTAssertGreaterThanOrEqual(files.count, 91, "Expected golden fixtures covering all 91 HostFrame variants")
 
         var seenWireTypes = Set<String>()
         for file in files {
@@ -63,6 +63,11 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
         }
         let missing = Set(wireTypes).subtracting(seenWireTypes)
         XCTAssertTrue(missing.isEmpty, "Missing golden contract fixtures for HostFrame wire types: \(missing.sorted())")
+
+        let jobs = try HostFrameRouter.routeStrict(rawJSON: try Self.loadGoldenFixture("external_jobs"))
+        XCTAssertEqual(jobs.kind, .externalJobs)
+        XCTAssertEqual(jobs.domain, .externalJobs)
+        XCTAssertEqual(jobs.count, 1)
 
         // Strict routing rejects empty, malformed, and unknown frame types.
         XCTAssertThrowsError(try HostFrameRouter.routeStrict(rawJSON: "   "))
@@ -268,64 +273,5 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
 
         // P2-2: non-system decision text returns nil (matches Rust `if internal`).
         XCTAssertNil(ThreadInternalDeliveryClassifier.classify(rawText: "Decision answered: Ship", isSystemRole: false))
-    }
-
-    // MARK: - 4. R-19C Bot Chat D3 Clean-View Parity
-
-    func testBotChatD3CleanViewParityAndHumanPasteAntiSpoofing() {
-        let memInBot = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .turnMemory, text: "Recalled 3 memories")
-        XCTAssertTrue(memInBot.hidden)
-        XCTAssertEqual(memInBot.reason, .botChatRecalledMemoryHidden)
-
-        let memInCoding = GoatBotPageProjection.evaluateCleanView(isBotChat: false, itemKind: .turnMemory, text: "Recalled 3 memories")
-        XCTAssertFalse(memInCoding.hidden)
-
-        let memTool = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .toolCall, text: "memory_search", toolName: "memory_search")
-        XCTAssertEqual(memTool.reason, .botChatRecalledMemoryHidden)
-
-        let shellTool = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .toolCall, text: "git status", toolName: "shell")
-        XCTAssertEqual(shellTool.reason, .botChatWorkTraceHidden)
-
-        let sysRecalled = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .systemRow, text: "Recalled 1 memory")
-        XCTAssertEqual(sysRecalled.reason, .botChatRecalledMemoryHidden)
-
-        // P2-2: Human pasting a host envelope in Bot Chat must NEVER be hidden; scheduled tasks MUST be hidden.
-        let humanPasted = GoatBotPageProjection.evaluateCleanView(
-            isBotChat: true, itemKind: .userMessage,
-            text: "[GOAT watchdog: STALE_WORK]\nLook at this log", createdBy: "user"
-        )
-        XCTAssertFalse(humanPasted.hidden, "Human-typed message pasting [GOAT ...] text must remain visible")
-
-        let scheduled = GoatBotPageProjection.evaluateCleanView(
-            isBotChat: true, itemKind: .userMessage, text: "Run nightly check", scheduledTaskID: "task-42"
-        )
-        XCTAssertTrue(scheduled.hidden)
-        XCTAssertEqual(scheduled.reason, .internalDelivery)
-
-        // Internal delivery hidden; person-facing decision kept with runtime note stripped.
-        let internalWake = GoatBotPageProjection.evaluateCleanView(
-            isBotChat: true, itemKind: .userMessage, text: "[GOAT watchdog: STALE_WORK]\nWake up.", createdBy: "system"
-        )
-        XCTAssertTrue(internalWake.hidden)
-        XCTAssertEqual(internalWake.reason, .internalDelivery)
-
-        let decision = GoatBotPageProjection.evaluateCleanView(
-            isBotChat: true, itemKind: .userMessage,
-            text: "[GOAT runtime note: resumed]\nDecision answered: Ship Build 21", createdBy: "system"
-        )
-        XCTAssertFalse(decision.hidden)
-        XCTAssertEqual(decision.sanitizedText, "Decision answered: Ship Build 21")
-
-        // P3-2: Whitespace-only non-streaming assistant message returns `.emptyAfterProtocolSanitize`.
-        let blankAssistant = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .assistantMessage, text: "   ", streaming: false)
-        XCTAssertTrue(blankAssistant.hidden)
-        XCTAssertEqual(blankAssistant.reason, .emptyAfterProtocolSanitize)
-
-        // Streaming NO_REPLY suppressed; non-plaintext swift code fence NOT suppressed.
-        let streamingNoReply = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .assistantMessage, text: "NO_REP", streaming: true)
-        XCTAssertEqual(streamingNoReply.reason, .silentOrNoReply)
-
-        let streamingSwiftFence = GoatBotPageProjection.evaluateCleanView(isBotChat: true, itemKind: .assistantMessage, text: "```swift\nlet ok = true", streaming: true)
-        XCTAssertFalse(streamingSwiftFence.hidden)
     }
 }

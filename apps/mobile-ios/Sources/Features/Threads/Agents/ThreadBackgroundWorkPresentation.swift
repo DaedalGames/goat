@@ -13,6 +13,14 @@ struct BackgroundWorkRow: Identifiable {
         case .backgroundTask: "Background task"
         }
     }
+    func localizedKindLabel(locale: Locale) -> String {
+        switch item.kind {
+        case .subagent: GoatL10n.sourceText("Subagent", locale: locale)
+        case .command: GoatL10n.sourceText("Command", locale: locale)
+        case .monitor: GoatL10n.sourceText("Monitor", locale: locale)
+        case .backgroundTask: GoatL10n.sourceText("Background task", locale: locale)
+        }
+    }
     var symbol: String {
         if item.kind == .subagent { return "person.2" }
         if item.taskID.hasPrefix("pull-request-watch:") { return "eye" }
@@ -33,23 +41,6 @@ func presentThreadBackgroundWork(_ work: ThreadBackgroundWork) -> BackgroundWork
     let simple = items.map { FloatingWorkingStatusInput.Background.Item(taskId: $0.taskID, kind: $0.kind.rawValue, label: $0.label) }
     return .init(title: FloatingWorkingStatus.backgroundTitle(items: simple, waiting: items.contains(where: \.waiting)),
                  rows: items.map { BackgroundWorkRow(item: $0) })
-}
-
-/// RN floating-working-status.ts:282–399. Each target is stopped even if a sibling fails.
-func stopThreadBackgroundWork(parent: String, work: ThreadBackgroundWork,
-    interrupt: @Sendable @escaping (String) async -> FloatingWorkingStatus.StopResult) async -> FloatingWorkingStatus.StopResult {
-    await FloatingWorkingStatus.stopBackgroundTargets(parent: parent,
-        tasks: work.items.map { .init(kind: $0.kind.rawValue, childThreadID: $0.childThreadID, description: $0.description) },
-        activeThreadBusy: work.parentBusy, delegateChildStopToParent: work.delegatesChildStopToParent, interrupt: interrupt)
-}
-
-func stopThreadBackgroundWork(environmentID: String, parent: String, work: ThreadBackgroundWork,
-                              client: any GoatCoreClientProtocol) async -> FloatingWorkingStatus.StopResult {
-    await stopThreadBackgroundWork(parent: parent, work: work) { id in
-        do { try await client.interruptThreadTurn(environmentID: environmentID, threadID: id); return .init(failed: false) }
-        catch is CancellationError { return .init(failed: true, interrupted: true) }
-        catch { return .init(failed: true, detail: error.localizedDescription) }
-    }
 }
 
 @MainActor

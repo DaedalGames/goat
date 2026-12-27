@@ -9,6 +9,7 @@ import {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  QuoteIcon,
 } from "~/components/solar";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
@@ -24,6 +25,10 @@ import {
 } from "../components/chat/RemoteReportsCard.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useQueueCasControl } from "./useQueueControl.ts";
+import "../i18n/groups/threadView.ts";
+import { QuoteBlock } from "../quote/QuoteBlock.tsx";
+import { shownQuote } from "../quote/quotedMessage.ts";
+import { quoteAuthor } from "../quote/quoteAuthor.ts";
 
 export type QueuedCommand = Parameters<HostClient["command"]>[0];
 export type QueuedCommandResult = Awaited<ReturnType<HostClient["command"]>>;
@@ -231,7 +236,7 @@ export function ComposerQueuedMessages({
               {effectiveHeld ? (
                 <span
                   data-queue-held-badge=""
-                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded-sm border border-border px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground"
                 >
                   {webT("composer.queued.heldBadge")}
                 </span>
@@ -275,7 +280,7 @@ export function ComposerQueuedMessages({
               aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
               aria-expanded={expanded}
               aria-controls={queueListId}
-              className="inline-flex cursor-pointer items-center gap-1 rounded bg-transparent px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-transparent px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onPointerDown={(event) => event.preventDefault()}
               onClick={toggleExpanded}
             >
@@ -303,7 +308,8 @@ export function ComposerQueuedMessages({
         <ComposerBanner.Scroll className={cn("max-h-32", !expanded && "hidden")}>
           <ComposerBanner.Children render={<ol />} id={queueListId}>
             {queued.map((q, index) => {
-              const preview = displayText ? displayText(q.text) : q.text;
+              const { text: words, quotedMessage: quote } = shownQuote(q.text, q.quotedMessage, false);
+              const preview = displayText ? displayText(words) : words;
               if (q.source.kind === "child") {
                 // A queued report from a launched thread reads as its reports, never the frame written for the agent.
                 const reports = parseRemoteReports(q.text)?.reports ?? null;
@@ -500,11 +506,13 @@ export function ComposerQueuedMessages({
                     </ComposerBanner.Icon>
                     <ComposerBanner.Content className="text-foreground/80">
                       {isEditing ? <span className="sr-only">{webT("composer.queued.editingPrefix")} </span> : null}
+                      {quote ? <QuoteIcon role="img" aria-label={webT("threadView.quotedMessage")} className="size-3 shrink-0 text-muted-foreground" /> : null}
                       <Tooltip>
                         <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
                           {preview}
                         </TooltipTrigger>
                         <TooltipPopup side="top" className="max-w-96 break-words">
+                          {quote ? <QuoteBlock author={quoteAuthor(quote, webT)} excerpt={quote.excerpt} className="mb-1" /> : null}
                           {preview}
                         </TooltipPopup>
                       </Tooltip>

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -199,7 +200,7 @@ object GitActionStateStore {
     }
 
     fun clearAllForTest() {
-        val existing = runners.values.toList()
+        val existing = runners.values.copyWhileShared()
         runners.clear()
         writeStores.clear()
         folders.clear()
@@ -295,9 +296,16 @@ class GitThreadActionRunner internal constructor(
         gitHostCalls: GitHostCalls,
         action: GitStackedAction,
         includesCommit: Boolean,
+    ): Deferred<CoreValueResult<GitStackedActionOutcome>> =
+        moveToFeatureBranchAndRunStackedAction(gitHostCalls, GitStackedActionRequest(action = action), includesCommit)
+
+    fun moveToFeatureBranchAndRunStackedAction(
+        gitHostCalls: GitHostCalls,
+        request: GitStackedActionRequest,
+        includesCommit: Boolean,
     ): Deferred<CoreValueResult<GitStackedActionOutcome>> {
         if (includesCommit) {
-            return runStackedAction(gitHostCalls, GitStackedActionRequest(action = action, featureBranch = true))
+            return runStackedAction(gitHostCalls, request.copy(featureBranch = true))
         }
         return runTracked(GitText.Res(R.string.a8_git_op_creating_branch)) { token ->
             val branchesResult = gitHostCalls.listGitBranches(ref.environmentId, ref.threadId, null, 100, GitRefKind.LOCAL, refresh = true)
@@ -321,7 +329,7 @@ class GitThreadActionRunner internal constructor(
                 }
             }
             store.updateTrackedOperation(ref, token, GitText.Res(R.string.a8_git_op_running_source_control))
-            executeStackedAction(gitHostCalls, GitStackedActionRequest(action = action), token)
+            executeStackedAction(gitHostCalls, request, token)
         }
     }
 

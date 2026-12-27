@@ -33,6 +33,9 @@ pub struct UpdateLock {
     _prefix: fs::File,
 }
 
+/// Why [lock_update] fails while another update holds a lock.
+const UPDATE_RUNNING: &str = "another update is running; try again when it ends";
+
 fn lock_file(path: &Path) -> Result<fs::File, String> {
     if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
         return Err("the update lock is not a regular file".into());
@@ -56,9 +59,7 @@ fn lock_file(path: &Path) -> Result<fs::File, String> {
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => {
-            Err("another update is running; try again when it ends".into())
-        }
+        Err(fs::TryLockError::WouldBlock) => Err(UPDATE_RUNNING.into()),
         Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock update: {e}")),
     }
 }
@@ -94,6 +95,19 @@ pub fn lock_update(prefix: &Path) -> Result<UpdateLock, String> {
         _launcher: launcher,
         _prefix: prefix,
     })
+}
+
+/// [lock_update], waiting up to `wait` for an update that holds it.
+pub fn lock_update_within(prefix: &Path, wait: std::time::Duration) -> Result<UpdateLock, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match lock_update(prefix) {
+            Err(e) if e == UPDATE_RUNNING && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// One launcher file before a switch.
@@ -269,6 +283,7 @@ impl Activation {
             previous: snapshot_launchers(bin)?,
             on_crash,
         };
+        let _ended = super::end_sessions::end_fenced_sessions()?;
         let bytes = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
         write_atomic(&journal_path(prefix), &bytes)?;
         let activation = Self {
@@ -314,10 +329,20 @@ impl Activation {
         if !self.owns_journal() {
             return Err("activation journal belongs to another update".into());
         }
+        let _ended = end_or_warn();
         restore_launchers(&self.journal.previous)?;
         let _ = fs::remove_file(journal_path(&self.prefix));
         Ok(())
     }
+}
+
+/// For a way back. A broken version must not stay linked, so it does not wait for sessions that do not end.
+pub(crate) fn end_or_warn() -> Option<super::end_sessions::FencedSessionsEnded> {
+    super::end_sessions::end_fenced_sessions()
+        .inspect_err(
+            |error| tracing::warn!(%error, "the links change with fenced sessions running"),
+        )
+        .ok()
 }
 
 fn now_ms() -> u64 {
@@ -384,6 +409,7 @@ fn recover_inner(
     if journal.pid != std::process::id() && young && alive(journal.pid) {
         return Err("another update is switching launchers now; try again when it ends".into());
     }
+    let _ended = end_or_warn();
     let done = match journal.on_crash {
         OnCrash::Complete if journal.target.is_dir() => complete(&journal.target).map(|()| {
             format!(
@@ -434,25 +460,42 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 /// removes nothing, since a version a service still names must never go.
 #[must_use]
 pub fn service_definition_texts() -> Option<Vec<String>> {
+    let all = service_definitions(crate::config::home_dir().as_deref())?;
+    Some(all.into_iter().map(|(_, text)| text).collect())
+}
+
+/// [service_definition_texts] of the account whose home folder is `home`, each with its file.
+#[must_use]
+pub fn service_definitions(home: Option<&Path>) -> Option<Vec<(PathBuf, String)>> {
+    let managed = crate::service::systemd::manager_unit_dirs().ok()?;
+    let mut dirs = managed.unwrap_or_default();
+    dirs.extend(usual_dirs(home));
+    definitions_in(&dirs)
+}
+
+/// [service_definitions] without asking a manager for its folders.
+#[must_use]
+pub fn usual_definitions(home: Option<&Path>) -> Option<Vec<(PathBuf, String)>> {
+    definitions_in(&usual_dirs(home))
+}
+
+fn usual_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(found) = crate::service::systemd::manager_unit_dirs().ok()? {
-        dirs.extend(found);
-    }
-    if let Some(home) = crate::config::home_dir() {
+    if let Some(home) = home {
         dirs.push(home.join(".config/systemd/user"));
-        dirs.push(crate::service::launchd::agents_dir(&home));
+        dirs.push(crate::service::launchd::agents_dir(home));
     }
     if let Some(config) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
         && config.is_absolute()
     {
         dirs.push(config.join("systemd/user"));
     }
-    definition_texts_in(&dirs)
+    dirs
 }
 
 /// Every `goat2` definition in `dirs` (a missing folder holds none), drop-in folders included;
 /// `None` as soon as one cannot be read.
-fn definition_texts_in(dirs: &[PathBuf]) -> Option<Vec<String>> {
+fn definitions_in(dirs: &[PathBuf]) -> Option<Vec<(PathBuf, String)>> {
     let mut texts = Vec::new();
     for dir in dirs {
         let entries = match fs::read_dir(dir) {
@@ -468,10 +511,13 @@ fn definition_texts_in(dirs: &[PathBuf]) -> Option<Vec<String>> {
             let path = entry.path();
             if path.is_dir() {
                 for drop_in in fs::read_dir(&path).ok()? {
-                    texts.push(fs::read_to_string(drop_in.ok()?.path()).ok()?);
+                    let drop_in = drop_in.ok()?.path();
+                    let text = fs::read_to_string(&drop_in).ok()?;
+                    texts.push((drop_in, text));
                 }
             } else {
-                texts.push(fs::read_to_string(&path).ok()?);
+                let text = fs::read_to_string(&path).ok()?;
+                texts.push((path, text));
             }
         }
     }

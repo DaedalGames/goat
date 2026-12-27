@@ -8,8 +8,11 @@ import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { needsYouCount } from '../requests/needsYouCount.ts';
 import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
+import { pinnedBotIds } from "../bot-home/botHomeModel.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { threadKey } from '../host/threadIdentity.ts';
+import { isLiveThreadView } from '../preview-sessions/activeProjectionController.ts';
+import { cardsSubscribeOf } from '../lib/cardsSubscribe.ts';
 import { threadProjectLabel } from '../threads/threadProject.ts';
 import type { Project } from '@goat2/contracts-rs';
 import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from '../bot-home/poolMainBot.ts';
@@ -22,7 +25,8 @@ type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
 type Action = Parameters<Parameters<NonNullable<Goat2DesktopBridge['onTrayAction']>>[0]>[0];
 
 const MAX_TRAY_BOTS = 5;
-const MAX_BACKGROUND_CUA_WATCHES = 8;
+/** Background transcript watches are disabled (P0-1): tray uses foreground views, desktop cursors, and card/status metadata. */
+const MAX_BACKGROUND_CUA_WATCHES = 0;
 const STOP_COMPUTER_USE_REASON = 'Stopped from desktop tray';
 const DESKTOP_CUA_TOOL_PREFIXES = ['computer_use', 'computer.', 'goat_computer_use', 'screen.app'] as const;
 const SCREEN_RUN_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -39,6 +43,8 @@ export interface DeriveTrayMenuOptions {
   readonly threads?: Readonly<Record<string, ThreadView>>;
   readonly activeDesktopCursorThreadIds?: ReadonlySet<string>;
   readonly computerUseEmergencyStopped?: boolean;
+  /** A local thread runs that nobody watches: whether it drives the desktop is unknown, so the Stop row shows. */
+  readonly unwatchedLocalRun?: boolean;
   /** The Pool's main bot on another desktop (host_status.poolMain): the tray's main row, as in the workspace. */
   readonly poolMain?: PoolSnapshot;
   /** The Pool's failover line, worded (trayPoolNotice). */
@@ -114,8 +120,14 @@ function isComputerUseRunningItem(item: ThreadView['running'][string]): boolean 
   return false;
 }
 
+const NO_APPS: readonly string[] = [];
+/** The apps by log: a thread's lines array stays the same while its text streams. */
+const openAppsByLines = new WeakMap<object, readonly string[]>();
+
 function openComputerUseAppsFromView(view: ThreadView | undefined): readonly string[] {
-  if (!view || view.lines.length === 0) return [];
+  if (!view || view.lines.length === 0) return NO_APPS;
+  const known = openAppsByLines.get(view.lines);
+  if (known) return known;
   const openByRequestId = new Map<string, string>();
   for (const line of view.lines) {
     if (line.type === 'request.opened' && line.computerUseApp?.app) {
@@ -124,7 +136,9 @@ function openComputerUseAppsFromView(view: ThreadView | undefined): readonly str
       openByRequestId.delete(line.requestId);
     }
   }
-  return [...openByRequestId.values()];
+  const apps = openByRequestId.size === 0 ? NO_APPS : [...openByRequestId.values()];
+  openAppsByLines.set(view.lines, apps);
+  return apps;
 }
 
 export function collectActiveComputerUse(
@@ -271,7 +285,9 @@ export function deriveTrayMenu(
           threadCount: activeComputerUse.threadIds.length,
           ...(activeComputerUse.appCount > 0 ? { appCount: activeComputerUse.appCount } : {}),
         }
-      : undefined;
+      : options?.unwatchedLocalRun === true && options.computerUseEmergencyStopped !== true
+        ? { threadCount: 1 }
+        : undefined;
   const bots = deriveTrayBots(cards, options);
   const poolNotice = options?.poolNotice ?? null;
   return {
@@ -330,25 +346,40 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let disposed = false;
   let syncingWatches = false;
   const watchedThreads = new Map<string, () => void>();
+  /** Running local threads past this feed's watches as of the last flush, and those whose first watch since has to catch up. */
+  let unwatchedIds: readonly string[] = [];
   const desktopCursorsByThread = new Map<string, Set<string>>();
   const poolMainReader = poolMainReaderFor(client);
   const poolBrainReader = poolBrainReaderFor(client);
   // "Needs you N" is the bell's total (N-0): the host's person inbox once loaded, independent of the OS banner mode.
   const inboxReader = inboxCountReaderFor(client);
 
-  const collectDesktopCursorThreadIds = (cards: readonly ThreadCard[]): ReadonlySet<string> => {
+  type HostSnapshotState = ReturnType<HostClient['getSnapshot']>['state'];
+
+  // A cursor exists only for a watched thread, and a watched thread has its view here.
+  const collectDesktopCursorThreadIds = ({ cards, threads }: HostSnapshotState): ReadonlySet<string> => {
     const ids = new Set<string>(desktopCursorsByThread.keys());
     if (typeof client.getThreadDesktopAgentCursor === 'function') {
-      for (const card of cards) {
-        if (card.machine != null) continue;
-        const key = threadKey(card.id, card.machine);
-        if (client.getThreadDesktopAgentCursor(key) !== null) {
-          ids.add(key);
-        }
+      for (const key in threads) {
+        const card = cards[key];
+        if (card && card.machine == null && client.getThreadDesktopAgentCursor(key) !== null) ids.add(key);
       }
     }
     return ids;
   };
+
+  /** The only cards computer use can be active on: those with a view here or a desktop cursor (collectActiveComputerUse). */
+  const computerUseCandidates = ({ cards, threads }: HostSnapshotState, cursorIds: ReadonlySet<string>): ThreadCard[] => {
+    const found: ThreadCard[] = [];
+    for (const key of new Set([...Object.keys(threads), ...cursorIds])) {
+      const card = cards[key];
+      if (card) found.push(card);
+    }
+    return found;
+  };
+
+  /** Another view may watch a thread past the limit; one that nobody watches reports neither its cursor nor its calls. */
+  const hasUnwatchedLocalRun = ({ threads }: HostSnapshotState): boolean => unwatchedIds.some((id) => !isLiveThreadView(threads[id]));
 
   const computeCuaReadinessSignature = (
     snapshot: ReturnType<HostClient['getSnapshot']>,
@@ -358,29 +389,41 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const emergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
     if (!ready) return `0:${emergencyStopped ? 1 : 0}`;
     if (emergencyStopped) return '1:1';
-    const cards = Object.values(snapshot.state.cards);
-    const cursorIds = precomputedCursorIds ?? collectDesktopCursorThreadIds(cards);
-    const active = collectActiveComputerUse(cards, snapshot.state.threads, cursorIds);
+    // Runs on every host change, streamed text included: it looks at the few threads held here, never at every card.
+    const cursorIds = precomputedCursorIds ?? collectDesktopCursorThreadIds(snapshot.state);
+    const active = collectActiveComputerUse(computerUseCandidates(snapshot.state, cursorIds), snapshot.state.threads, cursorIds);
     const sortedIds = active.threadIds.length > 1 ? [...active.threadIds].sort() : active.threadIds;
-    return `1:0:${active.appCount}:${sortedIds.join(',')}`;
+    return `1:0:${active.appCount}:${hasUnwatchedLocalRun(snapshot.state) ? 1 : 0}:${sortedIds.join(',')}`;
   };
 
   let lastCuaSignature = computeCuaReadinessSignature(client.getSnapshot());
 
   const syncBackgroundWatches = (ready: boolean, cards: readonly ThreadCard[]) => {
+    if (MAX_BACKGROUND_CUA_WATCHES <= 0) {
+      unwatchedIds = [];
+      return;
+    }
     if (typeof client.watchThread !== 'function' || syncingWatches) return;
     syncingWatches = true;
     try {
       const desired = new Set<string>();
+      const unwatched: string[] = [];
       if (ready && !disposed) {
+        // A watched thread keeps its place while it runs; the newest others take the free places. Following the newest eight
+        // instead swapped subscriptions with every update once more than eight threads ran, each a new transcript replay.
+        // The emergency stop (useComputerUseSessions) has the same limit. A thread past both reports no computer use, so the
+        // Stop row shows while there is one (hasUnwatchedLocalRun).
         const candidates = cards
           .filter(isWatchableRunningLocalCard)
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+          .sort((a, b) => Number(watchedThreads.has(b.id)) - Number(watchedThreads.has(a.id)) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+        const { threads } = client.getSnapshot().state;
         for (const card of candidates) {
-          if (desired.size >= MAX_BACKGROUND_CUA_WATCHES) break;
-          desired.add(card.id);
+          const watch = desired.size < MAX_BACKGROUND_CUA_WATCHES;
+          if (watch) desired.add(card.id);
+          if (!watch || (unwatchedIds.includes(card.id) && !isLiveThreadView(threads[card.id]))) unwatched.push(card.id);
         }
       }
+      unwatchedIds = unwatched;
       for (const [threadId, unwatch] of [...watchedThreads]) {
         if (!desired.has(threadId)) {
           watchedThreads.delete(threadId);
@@ -409,19 +452,20 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     cards = ready ? Object.values(snapshot.state.cards) : [];
     const uiState = typeof ui.get === 'function' ? ui.get() : undefined;
     const computerUseEmergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
-    const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
+    const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(snapshot.state) : undefined;
     lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
     const needsYou = ready ? needsYouCount(cards, inboxReader.get()) : 0;
     const poolMain = poolMainReader.snapshot();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
-      pinnedBotIds: uiState?.pinned ?? [],
+      pinnedBotIds: ready ? pinnedBotIds(poolMain ? poolMainRows(snapshot.state.cards, poolMain) : botRows(snapshot.state)) : [],
       railBotIds: uiState?.railBots ?? [],
       threads: ready ? snapshot.state.threads : {},
       ...(activeDesktopCursorThreadIds && activeDesktopCursorThreadIds.size > 0
         ? { activeDesktopCursorThreadIds }
         : {}),
       computerUseEmergencyStopped,
+      unwatchedLocalRun: ready && hasUnwatchedLocalRun(snapshot.state),
       ...(ready && poolMain ? { poolMain } : {}),
       ...(ready ? { poolNotice: trayPoolNotice(visibleFailoverHere(poolBrainReader.get()), cards) } : {}),
     });
@@ -452,12 +496,43 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     }
   };
 
+  const foregroundThreadSubs = new Map<string, () => void>();
+  const syncForegroundThreadSubs = () => {
+    if (disposed || typeof client.subscribeThread !== 'function') return;
+    const desired = new Set<string>(desktopCursorsByThread.keys());
+    const uiState = typeof ui.get === 'function' ? ui.get() : undefined;
+    if (uiState) {
+      if (uiState.threadId) desired.add(uiState.threadId);
+      if (uiState.panelThreadId) desired.add(uiState.panelThreadId);
+      if (uiState.splitThreadId) desired.add(uiState.splitThreadId);
+      if (uiState.mode === 'bots' && uiState.botId) {
+        const snapshot = client.getSnapshot();
+        const rows = botRows(snapshot.state);
+        const activeBot = rows.find((row) => row.botId === uiState.botId);
+        const key = activeBot ? botThreadKey(activeBot) : null;
+        if (key) desired.add(key);
+      }
+    }
+    for (const [threadId, off] of [...foregroundThreadSubs]) {
+      if (!desired.has(threadId)) {
+        foregroundThreadSubs.delete(threadId);
+        off();
+      }
+    }
+    for (const threadId of desired) {
+      if (!foregroundThreadSubs.has(threadId)) {
+        foregroundThreadSubs.set(threadId, client.subscribeThread(threadId, scheduleIfCuaChanged));
+      }
+    }
+  };
+
   // The action listener is registered before the first payload tells main that this renderer is ready.
   const offAction = onTrayAction((action) => routeTrayAction(action, ui, client));
   const offCards = client.watchCards(schedule);
-  const offClient = typeof client.subscribe === 'function'
-    ? client.subscribe(scheduleIfCuaChanged)
-    : () => {};
+  const offClient = cardsSubscribeOf(client)(() => {
+    syncForegroundThreadSubs();
+    scheduleIfCuaChanged();
+  });
   const offAgentCursor = typeof client.subscribeAgentCursor === 'function'
     ? client.subscribeAgentCursor((event) => {
         const targetId = event.snapshot.identity.targetId;
@@ -469,11 +544,15 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
             desktopCursorsByThread.set(event.threadId, targets);
           }
           targets.add(targetId);
-          if (!had) scheduleIfCuaChanged();
+          if (!had) {
+            syncForegroundThreadSubs();
+            scheduleIfCuaChanged();
+          }
         } else {
           const targets = desktopCursorsByThread.get(event.threadId);
           if (targets?.delete(targetId)) {
             if (targets.size === 0) desktopCursorsByThread.delete(event.threadId);
+            syncForegroundThreadSubs();
             scheduleIfCuaChanged();
           }
         }
@@ -487,10 +566,17 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
         } else if (!desktopCursorsByThread.delete(threadId)) {
           return;
         }
+        syncForegroundThreadSubs();
         scheduleIfCuaChanged();
       })
     : () => {};
-  const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
+  const offUi = typeof ui.subscribe === 'function'
+    ? ui.subscribe(() => {
+        syncForegroundThreadSubs();
+        schedule();
+      })
+    : () => {};
+  syncForegroundThreadSubs();
   // W2-Pool: the Pool's main bot on another desktop and the failover line follow host_status (both null with the Pool off).
   const offPoolMain = poolMainReader.subscribe(schedule);
   const offPoolBrain = poolBrainReader.subscribe(schedule);
@@ -501,6 +587,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
+    for (const off of foregroundThreadSubs.values()) off();
+    foregroundThreadSubs.clear();
     offDismissals();
     offInbox();
     offPoolBrain();

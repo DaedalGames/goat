@@ -22,22 +22,29 @@ fn personal_launch(key: &str) -> ThreadLaunchArgs {
         workspace_strategy: None,
         message: None,
         notify_on_completion: Some(false),
+        linked: None,
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     }
 }
 
 fn mention(id: &ThreadId, key: &str) -> ClientFrame {
     ClientFrame::SendInput {
         machine: None,
-        context_records: Some(vec![goat2_contracts::ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_mentioned".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        }]),
+        context_records: Some(vec![goat2_contracts::ComposerContextRecord::thread(
+            "thread_1",
+            "thr_mentioned",
+            Some("JOAT2GOAT"),
+            None,
+        )]),
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -47,6 +54,7 @@ fn mention(id: &ThreadId, key: &str) -> ClientFrame {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 

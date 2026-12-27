@@ -74,7 +74,8 @@ impl Translator {
                     if kind.ends_with("_delta") && !item.done {
                         let delta = s(d, "delta").unwrap_or("");
                         item.text.push_str(delta);
-                        if !delta.is_empty() {
+                        // An empty thinking delta says nothing, but the model is still thinking.
+                        if !delta.is_empty() || (item.reasoning && s(d, "delta").is_some()) {
                             let item_id = Self::item_id(turn_id, &item.id);
                             out.push(if item.reasoning {
                                 EngineEvent::ContentDelta {
@@ -104,12 +105,18 @@ impl Translator {
                 }
             }
             "message_end" if s(&record["message"], "role") == Some("assistant") => {
+                self.progress |= self
+                    .streams
+                    .values()
+                    .any(|item| !item.reasoning && !item.text.trim().is_empty());
                 out.extend(self.finish_streams(turn_id));
                 let m = &record["message"];
                 if s(m, "stopReason") == Some("error") {
-                    self.failure = Some(super::super::failure::safe(
+                    self.failure = Some(super::super::failure::safe_answer(
+                        self.name(),
                         s(m, "errorMessage"),
-                        "Pi reported a model error.",
+                        "reported a model error.",
+                        self.progress,
                     ));
                 }
                 if s(m, "stopReason") == Some("aborted") {
@@ -121,6 +128,7 @@ impl Translator {
                     return out;
                 };
                 let phase = s(record, "type").unwrap_or("");
+                self.progress |= phase == "tool_execution_end";
                 if phase == "tool_execution_start" {
                     self.tools.insert(
                         id.into(),
@@ -261,8 +269,9 @@ impl Translator {
                                 .unwrap_or_default()
                         );
                         Some(Value::String(super::super::failure::safe(
+                            self.name(),
                             Some(&detail),
-                            "Pi subagent failed.",
+                            "subagent failed.",
                         )))
                     } else {
                         tool_output(result, &name)
@@ -308,8 +317,9 @@ impl Translator {
                 let summary = s(result, "summary").map(str::to_owned).or_else(|| {
                     (status == TurnItemStatus::Failed).then(|| {
                         super::super::failure::safe(
+                            self.name(),
                             s(record, "errorMessage"),
-                            "Pi context compaction failed.",
+                            "context compaction failed.",
                         )
                     })
                 });
@@ -354,12 +364,12 @@ impl Translator {
             "extension_error" => {
                 // The extension path, event name and error text all come from Pi and can carry a
                 // credential: the item says only that an extension failed.
-                let name = "Pi extension";
-                let message = "Pi extension failed.".to_owned();
+                let name = format!("{} extension", self.name());
+                let message = format!("{name} failed.");
                 let id = format!("extension-error:{turn_id}:{}", self.ordinal);
                 let mut e = self.error(turn_id, &id, message);
                 if let EngineEvent::ItemCompleted { item, .. } = &mut e {
-                    item.title = Some(name.to_owned());
+                    item.title = Some(name);
                     if let TurnItemBody::Error { failure, .. } = &mut item.body {
                         failure.retryable = Some(false);
                     }
@@ -378,8 +388,9 @@ impl Translator {
                     .unwrap_or(attempt as u64)
                     .clamp(attempt as u64, u32::MAX as u64) as u32;
                 let safe_message = super::super::failure::safe(
+                    self.name(),
                     s(record, "errorMessage"),
-                    "Pi provider request failed.",
+                    "provider request failed.",
                 );
                 if super::super::failure::class_of(&safe_message).0
                     == goat2_contracts::ProviderFailureClass::UsageLimit
@@ -417,9 +428,11 @@ impl Translator {
                     }
                     self.failure = None;
                 } else {
-                    let message = super::super::failure::safe(
+                    let message = super::super::failure::safe_answer(
+                        self.name(),
                         s(record, "finalError"),
-                        "Pi auto-retry failed.",
+                        "auto-retry failed.",
+                        self.progress,
                     );
                     let attempt = record
                         .get("attempt")
@@ -437,11 +450,13 @@ impl Translator {
                 }
             }
             "agent_error" => {
-                self.failure = Some(super::super::failure::safe(
+                self.failure = Some(super::super::failure::safe_answer(
+                    self.name(),
                     s(record, "error")
                         .or_else(|| s(record, "message"))
                         .or_else(|| s(record, "errorMessage")),
-                    "Pi agent error.",
+                    "agent error.",
+                    self.progress,
                 ));
             }
             "agent_settled" if !self.finished => {
@@ -469,6 +484,15 @@ impl Translator {
                     TurnOutcome::Interrupted
                 } else if let Some(reason) = self.failure.take() {
                     let (failure_class, auth_required) = super::super::failure::class_of(&reason);
+                    // The reason is one of Pi's fixed sentences, which name the kind of refusal.
+                    if let Some(signal) = goat2_engine_api::AccountSignal::from_error(
+                        None,
+                        &[&reason],
+                        None,
+                        goat2_engine_api::now_ms(),
+                    ) {
+                        out.push(EngineEvent::AccountSignal { signal });
+                    }
                     if auth_required {
                         out.push(EngineEvent::AuthRequired {
                             key: None,

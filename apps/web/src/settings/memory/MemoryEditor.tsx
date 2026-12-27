@@ -1,7 +1,7 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
 // Settings > Memory Live WYSIWYG document editor powered by @tiptap/react + @tiptap/starter-kit.
 // Open editorial canvas: zero raw <textarea>, zero B/I/H2 Word toolbar, zero WYSIWYG/Markdown mode toggle.
-// Preserves Cmd/Ctrl+S, byte cap checks (evaluateFileSize), shrink confirmation, discard guard, and conflict resolution.
+// Preserves Cmd/Ctrl+S, byte cap checks (evaluateFileSize), shrink confirmation and conflict resolution.
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useRef, useState } from "react";
@@ -34,10 +34,9 @@ export interface MemoryEditorProps {
   readonly conflict: MemoryEditConflict | null;
   readonly requireShrinkConfirm: boolean;
   readonly dreamStage?: string | null | undefined;
-  readonly pendingDiscardPath?: string | null | undefined;
-  readonly onDirtyChange?: ((dirty: boolean) => void) | undefined;
-  readonly onConfirmDiscard?: (() => void) | undefined;
-  readonly onCancelDiscard?: (() => void) | undefined;
+  /** An unsaved edit of initialContent to go on with. */
+  readonly initialText?: string | undefined;
+  readonly onTextChange?: ((text: string) => void) | undefined;
   readonly onCancel: () => void;
   readonly onSave: (content: string, options?: { readonly allowShrink?: boolean }) => void;
   readonly onLoadTheirs: () => void;
@@ -54,10 +53,8 @@ export function MemoryEditor({
   conflict,
   requireShrinkConfirm,
   dreamStage,
-  pendingDiscardPath,
-  onDirtyChange,
-  onConfirmDiscard,
-  onCancelDiscard,
+  initialText = initialContent,
+  onTextChange,
   onCancel,
   onSave,
   onLoadTheirs,
@@ -65,22 +62,22 @@ export function MemoryEditor({
   onDismissShrinkPrompt,
 }: MemoryEditorProps) {
   const webT = useWebT();
-  const [draft, setDraft] = useState(initialContent);
+  const [draft, setDraft] = useState(initialText);
+  const [startText] = useState(initialText);
   const [baseContent, setBaseContent] = useState(initialContent);
   const [localShrinkPrompt, setLocalShrinkPrompt] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
 
-  const baseContentRef = useLatestRef(baseContent);
-  const localShrinkRef = useLatestRef(localShrinkPrompt);
+    const localShrinkRef = useLatestRef(localShrinkPrompt);
   const requireShrinkRef = useLatestRef(requireShrinkConfirm);
-  const onDirtyChangeRef = useLatestRef(onDirtyChange);
+  const onTextChangeRef = useLatestRef(onTextChange);
   const onDismissShrinkRef = useLatestRef(onDismissShrinkPrompt);
   // The file as loaded, block by block, so unchanged blocks save byte for byte (frontmatter, fact comments).
   const sourceMapRef = useRef<MarkdownSourceMap | null>(null);
 
-  const updateDraft = (next: string, nextBase?: string) => {
+  const updateDraft = (next: string) => {
     setDraft(next);
-    onDirtyChangeRef.current?.(next !== (nextBase ?? baseContentRef.current));
+    onTextChangeRef.current?.(next);
     if (localShrinkRef.current) setLocalShrinkPrompt(false);
     if (requireShrinkRef.current) onDismissShrinkRef.current();
   };
@@ -103,7 +100,7 @@ export function MemoryEditor({
 
   const editor = useEditor({
     extensions: [StarterKit],
-    content: markdownToEditorHtml(initialContent),
+    content: markdownToEditorHtml(startText),
     editable: !saving,
     editorProps: {
       attributes: {
@@ -124,11 +121,11 @@ export function MemoryEditor({
     },
     onCreate: ({ editor: createdEditor }) => {
       // An edit may already have mapped the loaded document (see onUpdate); never remap an edited one.
-      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(initialContent, createdEditor.getJSON());
+      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(startText, createdEditor.getJSON());
     },
     onUpdate: ({ editor: activeEditor, transaction }) => {
       // TipTap emits "create" on a timer; an edit that lands first maps the document it started from.
-      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(baseContentRef.current, transaction.before.toJSON());
+      if (sourceMapRef.current === null) sourceMapRef.current = createMarkdownSourceMap(startText, transaction.before.toJSON());
       const nextMarkdown = serializeEditorMarkdown(activeEditor.getJSON(), sourceMapRef.current);
       updateDraft(nextMarkdown);
     },
@@ -137,7 +134,8 @@ export function MemoryEditor({
   // oxlint-disable-next-line goat/react-effect-budget -- sync TipTap editable flag with saving state while write is in flight
   useEffect(() => {
     if (editor && editor.isEditable !== !saving) {
-      editor.setEditable(!saving);
+      // Without its update event: nobody typed, and a question that came with the end of the save has to stay.
+      editor.setEditable(!saving, false);
     }
   }, [editor, saving]);
 
@@ -157,9 +155,7 @@ export function MemoryEditor({
   const handleLoadTheirs = () => {
     if (!conflict) return;
     setBaseContent(conflict.currentContent);
-    baseContentRef.current = conflict.currentContent;
     setDraft(conflict.currentContent);
-    onDirtyChange?.(false);
     editor?.commands.setContent(markdownToEditorHtml(conflict.currentContent), { emitUpdate: false });
     sourceMapRef.current = editor ? createMarkdownSourceMap(conflict.currentContent, editor.getJSON()) : null;
     setLocalShrinkPrompt(false);
@@ -254,7 +250,7 @@ export function MemoryEditor({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "8px 10px",
             display: "flex",
             alignItems: "center",
@@ -269,36 +265,6 @@ export function MemoryEditor({
         </div>
       ) : null}
 
-      {pendingDiscardPath ? (
-        <div
-          role="alert"
-          data-memory-discard-confirm=""
-          style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
-            padding: "12px 14px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            flexWrap: "wrap",
-          }}
-        >
-          <span style={text(13, INK, 500)}>
-            {webT("settings.memory.editor.discardPrompt", { path: pendingDiscardPath })}
-          </span>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            <Button disabled={saving} onClick={() => onCancelDiscard?.()}>
-              {webT("settings.memory.editor.keepEditing")}
-            </Button>
-            <Button primary disabled={saving} onClick={() => onConfirmDiscard?.()}>
-              {webT("settings.memory.editor.discardChanges")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
       {conflict
         ? (() => {
             const deletedRemotely =
@@ -310,7 +276,7 @@ export function MemoryEditor({
                 style={{
                   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                   border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: "12px 14px",
                   display: "flex",
                   flexDirection: "column",
@@ -352,7 +318,7 @@ export function MemoryEditor({
                         alignItems: "center",
                         height: 28,
                         paddingInline: 10,
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         cursor: "pointer",
                         boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
                         backgroundColor: compareOpen
@@ -385,16 +351,15 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.yours")}
                       </div>
                       <pre
                         style={{
                           margin: 0,
                           padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
+                          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                          backgroundColor: "var(--surface-code-well)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -416,16 +381,15 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.theirs")}
                       </div>
                       <pre
                         style={{
                           margin: 0,
                           padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
+                          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                          backgroundColor: "var(--surface-code-well)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -453,7 +417,7 @@ export function MemoryEditor({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "12px 14px",
             display: "flex",
             alignItems: "center",
@@ -502,7 +466,7 @@ export function MemoryEditor({
           flex: "1 1 0%",
           flexDirection: "column",
           minHeight: 320,
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           border: `1px solid ${sizeInfo.overCap ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-border, #ECECEC)"}`,
           backgroundColor: "var(--goat2-canvas, #FFFFFF)",
           padding: "14px 18px",

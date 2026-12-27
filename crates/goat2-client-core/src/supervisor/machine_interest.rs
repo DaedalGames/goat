@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/machineInterest.ts
 //! One-hop mobile machine-interest folding (`fold_machine_interest`) and active-socket target
 //! selection under `MAX_ACTIVE_MOBILE_SOCKETS = 2`.
 //!
@@ -260,6 +261,11 @@ impl MachineInterestFolder {
             self.released_peer = None;
         }
         self.pending_evictions.retain(|id| id != environment_id);
+    }
+
+    /// When [`Self::tick`] lets the direct peer go.
+    pub(crate) fn next_deadline_ms(&self) -> Option<u64> {
+        self.direct_deadline.as_ref().map(|d| d.deadline_ms)
     }
 
     pub(crate) fn on_foreground_resumed(&mut self) {

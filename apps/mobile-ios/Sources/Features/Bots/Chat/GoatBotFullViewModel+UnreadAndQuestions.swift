@@ -295,11 +295,23 @@ extension GoatBotFullViewModel {
         questionErrors[requestID] = nil
     }
 
+    func questionSecretScope(_ requestID: String) -> String { SecretAnswerText.scope(requestID, in: secretScope) }
+
+    /// The typed answers of a card with each key replaced by its name.
+    func hideKeysInQuestion(_ requestID: String) {
+        questionDrafts[requestID] = questionDrafts[requestID]?.mapValues {
+            ThreadUserInputDraftAnswer(selectedOptionValues: $0.selectedOptionValues, customAnswer: SecretAnswerText.withoutKeys($0.customAnswer))
+        }
+    }
+
     public func submitQuestion(_ request: GoatBotQuestionRequest) async {
         guard canRespond(to: request),
               let answers = resolvedQuestionAnswers(for: request),
               let bot,
-              let chatID else {
+              let chatID,
+              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)),
+              await AIDataConsentGate.shared.confirm(aiDataRecipient, in: questionSecretScope(request.requestID)),
+              self.chatID == chatID, canRespond(to: request) else {
             return
         }
         let requestID = request.requestID
@@ -445,6 +457,7 @@ extension GoatBotFullViewModel {
     public var showsLiveStatusFooter: Bool {
         approvals.isEmpty
             && questions.isEmpty
+            && personRequests.isEmpty
             && bot?.isConnected == true
             && (liveStatus != nil || !activeWork.isEmpty)
     }
@@ -517,7 +530,7 @@ extension GoatBotFullViewModel {
     /// Inline bot question choice tap (RN `GoatBotQuestionCard` `onPick`).
     public func pickInlineQuestionOption(_ option: String) {
         let trimmed = option.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, chatCanSend else { return }
+        guard !trimmed.isEmpty, chatCanSend, allowsAIData(resume: { $0.pickInlineQuestionOption(option) }) else { return }
         enqueueMessage(trimmed, attachments: [])
     }
 
@@ -531,7 +544,7 @@ extension GoatBotFullViewModel {
     /// Resolves the `LiveVoiceV2Target` for the open bot chat matching RN `GoatBotComposer.tsx:397-412`,
     /// stripping any `envID::` scope prefix so `LiveVoiceV2TargetRefBuilder` always gets valid colon-free IDs.
     public var liveVoiceTarget: LiveVoiceV2Target? {
-        guard let bot, let chatID else { return nil }
+        guard !isDemo, let bot, let chatID else { return nil }
         let parsedBot = HostScopedThreadID.parse(bot.id)
         let parsedChat = HostScopedThreadID.parse(chatID)
         let envID = (bot.machineID ?? parsedBot?.environmentID ?? parsedChat?.environmentID ?? requestedMachineID ?? "")

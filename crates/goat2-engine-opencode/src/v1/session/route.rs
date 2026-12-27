@@ -14,18 +14,20 @@ use serde_json::{Value, json};
 use super::{
     Inner,
     state::{
-        Background, Detached, EarlyDelta, OrderedUsage, Pending, State, is_task_tool, json_bytes,
-        kind, props, task_child, text,
+        Background, Detached, EarlyDelta, OrderedUsage, Pending, Shared, State, is_task_tool,
+        json_bytes, kind, props, task_child, text, truthy,
     },
     turns::Signal,
 };
 use crate::{
     common::{
+        billing_retry,
         failures::{
-            FailureCategory, FailureSignal, extract_reset_at_from_text,
+            FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
             extract_reset_at_from_value, failure_category, safe_failure,
         },
         items::error_item_with_reset_at,
+        step_end::error_names_schema_failure,
     },
     v1::{
         permissions::{child_permission_rules, parse_rules, permission_rules, rules_json},
@@ -263,7 +265,7 @@ impl Inner {
         }
         if event_kind == "session.deleted" {
             if let Some(id) = text(info, "id") {
-                self.settle_child(&mut st.s, id, TurnItemStatus::Interrupted);
+                self.settle_session(&mut st.s, id, &TurnItemStatus::Interrupted);
             }
         } else if let Some(sid) = sid
             && (event_kind == "session.idle"
@@ -275,7 +277,19 @@ impl Inner {
             } else {
                 TurnItemStatus::Completed
             };
-            self.settle_child(&mut st.s, sid, status);
+            self.settle_session(&mut st.s, sid, &status);
+        }
+    }
+
+    /// Session `child` ended: every background task it ran for settles, and a call that still runs
+    /// remembers it ([super::state::Task::child_end]).
+    fn settle_session(&self, s: &mut Shared, child: &str, status: &TurnItemStatus) {
+        for part in s.detached_parts(child) {
+            self.settle_child(s, &part, status.clone());
+            s.tasks.entry(part).or_default().ended = true;
+        }
+        for task in s.running_tasks(child) {
+            task.child_end.get_or_insert_with(|| status.clone());
         }
     }
 
@@ -301,7 +315,7 @@ impl Inner {
         let info = properties.get("info").unwrap_or(&Value::Null);
         if event_kind == "session.deleted" {
             if let Some(id) = text(info, "id") {
-                self.settle_child(&mut st.s, id, TurnItemStatus::Interrupted);
+                self.settle_session(&mut st.s, id, &TurnItemStatus::Interrupted);
             }
             return;
         }
@@ -332,17 +346,23 @@ impl Inner {
             if !st.s.child_sessions.contains(sid) {
                 return;
             }
-            if st.s.detached_children.contains(sid)
-                && (event_kind == "session.idle"
-                    || (event_kind == "session.status" && status_type(properties) == Some("idle"))
-                    || event_kind == "session.error")
+            if event_kind == "session.idle"
+                || (event_kind == "session.status" && status_type(properties) == Some("idle"))
+                || event_kind == "session.error"
             {
                 let status = if event_kind == "session.error" {
                     TurnItemStatus::Failed
                 } else {
                     TurnItemStatus::Completed
                 };
-                self.settle_child(&mut st.s, sid, status);
+                self.settle_session(&mut st.s, sid, &status);
+                return;
+            }
+            if event_kind == "session.status" {
+                // It works again.
+                for task in st.s.running_tasks(sid) {
+                    task.child_end = None;
+                }
                 return;
             }
             match event_kind {
@@ -525,6 +545,9 @@ impl Inner {
         let id = text(&part, "id").unwrap_or("").to_owned();
         let message = text(&part, "messageID").unwrap_or("").to_owned();
         let part_kind = text(&part, "type").unwrap_or("").to_owned();
+        if matches!(part_kind.as_str(), "step-start" | "step-finish") {
+            turn.record_step(&id, &message, &part);
+        }
         if part_kind == "step-finish" {
             if let Some(usage) = context_usage(&part)
                 && !turn.usage_part_ids.contains(&id)
@@ -563,26 +586,36 @@ impl Inner {
             );
             return;
         }
+        if is_task_tool(&part) {
+            let time = part.get("state").and_then(|state| state.get("time"));
+            let compacted = truthy(time.and_then(|time| time.get("compacted")));
+            if compacted || s.tasks.get(&id).is_some_and(|task| task.ended) {
+                return;
+            }
+        }
         turn.parts.insert(id.clone(), part.clone());
         if matches!(part_kind.as_str(), "text" | "reasoning") {
             self.emit_text(turn, &part);
         }
+        let mut early_end = None;
         if is_task_tool(&part) {
             let state = part.get("state").unwrap_or(&Value::Null);
-            let child = task_child(&part).unwrap_or(&id).to_owned();
-            if child != id {
-                s.child_sessions.insert(child.clone());
+            let task = s.tasks.entry(id.clone()).or_default();
+            if let Some(child) = task_child(&part).filter(|child| !child.is_empty()) {
+                task.child = Some(child.to_owned());
+                s.child_sessions.insert(child.to_owned());
             }
             let status = text(state, "status").unwrap_or("");
-            let detached = child != id
+            let detached = task.child.is_some()
                 && status == "completed"
                 && state
                     .get("metadata")
                     .and_then(|metadata| metadata.get("background"))
                     == Some(&Value::Bool(true));
             if detached {
+                early_end = task.child.clone().zip(task.child_end.take());
                 s.detached_children.insert(
-                    child.clone(),
+                    id.clone(),
                     Detached {
                         part: part.clone(),
                         turn_id: turn.id.clone(),
@@ -590,6 +623,8 @@ impl Inner {
                         emitted: turn.emitted.clone(),
                     },
                 );
+            } else {
+                task.ended = matches!(status, "completed" | "error");
             }
             let update = if detached {
                 TurnItemStatus::Running
@@ -601,12 +636,16 @@ impl Inner {
                 }
             };
             self.sink
-                .subagent_update(Some(&turn.id), &child, update, text(state, "title"), None);
+                .subagent_update(Some(&turn.id), &id, update, text(state, "title"), None);
         }
         if part_kind == "tool"
             && text(&part, "tool").is_some_and(|tool| tool.to_lowercase() != "question")
         {
             self.finish_part(turn, &s.detached_children, &part);
+            self.start_part(turn, &s.detached_children, &part);
+        }
+        if let Some((child, status)) = early_end {
+            self.settle_session(s, &child, &status);
         }
         let _ = serial;
     }
@@ -652,12 +691,16 @@ impl Inner {
             }
             turn.parts.insert(part_id, updated.clone());
             self.emit_text(turn, &updated);
+            if delta.is_empty() && text(properties, "delta").is_some() {
+                self.empty_reasoning_delta(turn, &updated);
+            }
         }
     }
 
     /// Classify `session.status` retry frames for usage limits and retain any explicit reset time.
     fn record_status_retry(&self, turn: &mut super::state::Turn, properties: &Value) {
         let status = properties.get("status").unwrap_or(&Value::Null);
+        billing_retry::report(self.sink.as_ref(), &turn.id, status, status);
         let status_code = status
             .get("statusCode")
             .or_else(|| status.get("status"))
@@ -699,6 +742,11 @@ impl Inner {
                 &message,
                 turn.usage_limit_reset_at.as_deref(),
             );
+            if let Some(signal) =
+                account_signal(category, status, turn.usage_limit_reset_at.as_deref())
+            {
+                self.sink.account_signal(signal);
+            }
         }
     }
 
@@ -732,13 +780,18 @@ impl Inner {
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
-        let classified = failure_category(&FailureSignal {
+        if error_names_schema_failure(error) {
+            let message = self.schema_failure(turn);
+            self.finish(st, serial, TurnOutcome::Failed { reason: message });
+            return;
+        }
+        let category = failure_category(&FailureSignal {
             status,
             name,
             kind,
             text: (!combined.is_empty()).then_some(combined.as_str()),
-        })
-        .map(|category| safe_failure("OpenCode", category));
+        });
+        let classified = category.map(|category| safe_failure("OpenCode", category));
         let provider_auth = name == Some("ProviderAuthError");
         let auth = provider_auth || classified.as_ref().is_some_and(|(_, _, auth)| *auth);
         if auth {
@@ -768,6 +821,9 @@ impl Inner {
         } else {
             None
         };
+        if let Some(signal) = account_signal(category, error, reset_at.as_deref()) {
+            self.sink.account_signal(signal);
+        }
         let id = format!("{}:error", turn.id);
         let now = self.sink.now();
         let value = error_item_with_reset_at(

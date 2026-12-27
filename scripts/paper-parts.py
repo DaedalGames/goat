@@ -267,8 +267,6 @@ P("NavButtons", B, TB + ".0.1", "M9 21L9 3", "toggle: object; back: object; forw
 P("Bell", B, TB + ".0.3", "M7.5 19C8", "button: object; count: ReactNode", slots={"1.0": "{count}"}, attrs={"0": "{...button}"})
 P("TopTitle", B, TB + ".1.0", "Reviewer", "face: ReactNode; name: ReactNode; button: object",
   slots={"0.0": "{face}"}, texts={"Reviewer": "{name}"}, attrs={"": "{...button}"})
-P("TopActions", B, TB + ".1.1", "M12 3v18", "split: object; share: object; panel: object; stamp: ReactNode",
-  attrs={"0": "{...split}", "1": "{...share}", "2": "{...panel}"}, before={"0": "{stamp}"})
 P("TopRight", B, TB + ".1", "space-between", "children: ReactNode", slots={"0": "{children}"}, drop=["1"])
 
 # Rail
@@ -277,7 +275,7 @@ P("Rail", B, RAIL, "width: '44px'", "main: ReactNode; extra: ReactNode; home: Re
   drop=["5", "6", "7", "8", "9", "10", "13"])
 P("RailMainBot", B, RAIL + ".0", "#0D0D0D", "face: ReactNode; badge: ReactNode; button: object",
   slots={"0.0": "{face}", "1": "{badge}"}, attrs={"": "{...button}"})
-P("RailBadge", B, RAIL + ".0.1", "8.5px", "count: ReactNode", texts={"2": "{count}"})
+# RailBadge: retired; the rail draws its 12px count itself (apps/web/src/shell/RailBadge.tsx).
 P("RailHome", B, RAIL + ".1", "M15 21v-8", "button: object", attrs={"": "{...button}"})
 P("RailMore", B, RAIL + ".2", 'cx="19"', "button: object", attrs={"": "{...button}"})
 P("RailInbox", B, RAIL + ".5", "22 12 16 12", "button: object", drop=["1"], attrs={"": "{...button}"})
@@ -340,8 +338,6 @@ P("PanelSection", B, PANEL + ".2", "Machines", "label: ReactNode; extra: ReactNo
   texts={"Machines": "{label}"}, slots={"1": "{children}"}, drop=["2"], after={"0.0": "{extra}"})
 P("PanelSectionCount", B, PANEL + ".3", "Tasks", "label: ReactNode; count: ReactNode; children: ReactNode",
   texts={"Tasks": "{label}", "3": "{count}"}, slots={"1": "{children}"}, drop=["2", "3"])
-P("TaskRow", B, PANEL + ".3.2", "Review #7712", "icon: ReactNode; title: ReactNode; meta: ReactNode; root: object",
-  slots={"0": "{icon}"}, texts={"Review #7712": "{title}", "Wicked · 4m 12s": "{meta}"}, attrs={"": "{...root}"})
 P("TaskDoneIcon", B, PANEL + ".3.2.0", "svg")
 P("TaskRunningIcon", B, PANEL + ".3.1.0", "svg")
 P("RoutinesSection", B, PANEL + ".4", "Routines", "extra: ReactNode", drop=["1", "2"], after={"0.0": "{extra}"})

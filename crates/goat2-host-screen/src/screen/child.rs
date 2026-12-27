@@ -29,6 +29,7 @@ mod goat_call;
 mod goat_done;
 mod phone_call;
 mod replies;
+mod shot_dedupe;
 pub(super) mod tab_call;
 mod wire;
 mod write_task;
@@ -124,6 +125,8 @@ pub struct ScreenChild {
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     browser_policy: Arc<dyn super::browser_policy::BrowserPolicySource>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
+    /// The surfaces the running cell holds.
+    lanes: Option<Arc<super::lanes::CellLanes>>,
     surface_policy: Option<super::supervisor::SurfacePolicy>,
 }
 
@@ -228,6 +231,7 @@ impl ScreenChild {
                 site_notes: None,
                 browser_policy: Arc::new(super::browser_policy::DenyAllBrowserPolicy),
                 phone_engine: None,
+                lanes: None,
                 surface_policy: None,
             }
         };
@@ -245,6 +249,7 @@ impl ScreenChild {
                 site_notes: None,
                 browser_policy: Arc::new(super::browser_policy::DenyAllBrowserPolicy),
                 phone_engine: None,
+                lanes: None,
                 surface_policy: None,
             }
         };
@@ -295,7 +300,7 @@ impl ScreenChild {
         }
     }
 
-    fn kill_group(&self) {
+    pub(super) fn kill_group(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.child.id() {
             // SAFETY: the child is the leader of its own process group.
@@ -357,6 +362,10 @@ impl ScreenChild {
         phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
     ) {
         self.phone_engine = phone_engine;
+    }
+
+    pub(super) fn set_lanes(&mut self, lanes: Option<Arc<super::lanes::CellLanes>>) {
+        self.lanes = lanes;
     }
 
     pub(super) fn set_surface_policy(&mut self, policy: Option<super::supervisor::SurfacePolicy>) {
@@ -545,6 +554,11 @@ impl ScreenChild {
                     table.phones.clear();
                     table.tabs.clear();
                     table.tab_ids.clear();
+                    table.shot_hashes.clear();
+                    table.shown_shots.clear();
+                    table.last_shots.clear();
+                    table.attached_shots.clear();
+                    table.long_reads.clear();
                     table.phone_cursor_cache.clear();
                     std::mem::take(&mut table.cursor_targets)
                 } else {
@@ -589,6 +603,7 @@ impl ScreenChild {
         let site_notes = self.site_notes.as_deref();
         let browser_policy = self.browser_policy.clone();
         let phone_engine = self.phone_engine.clone();
+        let lanes = self.lanes.clone();
         let surface_policy = self.surface_policy.clone();
         let env = CellEnv {
             thread,
@@ -613,6 +628,7 @@ impl ScreenChild {
             site_notes,
             browser_policy: &*browser_policy,
             phone_engine: &phone_engine,
+            lanes: lanes.as_deref(),
             surface_policy: &surface_policy,
             code_limits,
             app_limits,

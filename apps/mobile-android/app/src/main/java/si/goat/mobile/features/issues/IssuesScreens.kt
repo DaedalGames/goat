@@ -1,5 +1,14 @@
 package si.goat.mobile.features.issues
 
+import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.features.richcontent.RichContentWebLinks
+import androidx.activity.compose.BackHandler
+import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.prs.activity.PullRequestMarkdownText
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,12 +70,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatStateCard
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.prs.ui.PullRequestCardHeader
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
@@ -197,7 +208,7 @@ internal fun IssuesScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.ErrorOutline,
                         headline = IssuesStrings.title(locale),
-                        detail = state.errorMessage.orEmpty(),
+                        detail = appCopy().phrase(state.errorMessage.orEmpty()),
                         primaryLabel = IssuesStrings.retry(locale),
                         onPrimaryClick = viewModel::loadIssues,
                     )
@@ -426,7 +437,7 @@ internal fun IssueDetailScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.ErrorOutline,
                         headline = IssuesStrings.title(locale),
-                        detail = state.detailErrorMessage.orEmpty(),
+                        detail = appCopy().phrase(state.detailErrorMessage.orEmpty()),
                         primaryLabel = IssuesStrings.retry(locale),
                         onPrimaryClick = onRetry,
                     )
@@ -452,12 +463,16 @@ internal fun IssueDetailScreen(
                                 border = BorderStroke(0.5.dp, colors.border),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = detail.body.ifBlank { IssuesStrings.noDescription(locale) },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (detail.body.isBlank()) colors.foregroundMuted else colors.foreground,
-                                    modifier = Modifier.padding(14.dp),
-                                )
+                                if (detail.body.isBlank()) {
+                                    Text(
+                                        text = IssuesStrings.noDescription(locale),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foregroundMuted,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                } else {
+                                    PullRequestMarkdownText(detail.body, Modifier.padding(14.dp), changeRequestUrl = detail.url)
+                                }
                             }
                             IssueMetadata(detail)
                             if (detail.bodyTruncated) {
@@ -466,6 +481,14 @@ internal fun IssueDetailScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.foregroundMuted,
                                 )
+                            }
+                            if (detail.url.startsWith("https://") || detail.url.startsWith("http://")) {
+                                val browser = LocalUriHandler.current
+                                val context = LocalContext.current
+                                OutlinedButton(onClick = { RichContentWebLinks.openBrowserOrSay(context, browser, detail.url) }) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(stringResource(R.string.b25_open_in_browser), color = colors.foreground, modifier = Modifier.padding(start = 6.dp))
+                                }
                             }
                         }
                     }
@@ -502,11 +525,7 @@ internal fun IssueDetailScreen(
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.foreground,
                                     )
-                                    Text(
-                                        text = comment.body,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.foreground,
-                                    )
+                                    PullRequestMarkdownText(comment.body, changeRequestUrl = detail.url)
                                 }
                             }
                         }
@@ -549,11 +568,16 @@ internal fun IssueCreateScreen(
     val locale = currentIssuesLocale()
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(viewModel) { viewModel.prepareNewIssue() }
+    val hasText = title.isNotBlank() || body.isNotBlank()
+    val discard = rememberDiscardGuard(isDirty = hasText, onClose = onNavigateBack)
+    BackHandler(enabled = hasText, onBack = discard::close)
+    GoatDiscardDialog(discard)
     Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {
         PullRequestCardHeader(
             title = IssuesStrings.newIssue(locale),
             subtitle = projectTitle,
-            onBack = onNavigateBack,
+            onBack = discard::close,
             titleAlignedStart = true,
         )
         Column(
@@ -577,6 +601,16 @@ internal fun IssueCreateScreen(
                 minLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
+            state.newIssue?.let { metadata ->
+                IssuePeopleAndLabels(
+                    metadata = metadata,
+                    enabled = !state.isSubmittingWrite,
+                    locale = locale,
+                    onSearch = viewModel::searchNewIssueCandidates,
+                    onToggleLabel = { name -> viewModel.updateNewIssue { copy(labels = labels.toggled(name)) } },
+                    onToggleAssignee = { name -> viewModel.updateNewIssue { copy(assignees = assignees.toggled(name)) } },
+                )
+            }
             Button(
                 onClick = { viewModel.createIssue(title, body, onCreated) },
                 enabled = title.isNotBlank() && !state.isSubmittingWrite,

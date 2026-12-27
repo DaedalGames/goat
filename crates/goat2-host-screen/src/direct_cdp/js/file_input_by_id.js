@@ -24,7 +24,8 @@
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
     var el = typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
-    if (!el || !el.isConnected) {
+    // A removed same-origin frame keeps its elements connected to a document nobody sees.
+    if (!el || !el.isConnected || (el.ownerDocument && !el.ownerDocument.defaultView)) {
       reg.idToEl.delete(id);
       if (el) reg.elToId.delete(el);
       return null;
@@ -42,6 +43,8 @@
   if (tag === "INPUT") {
     var inputType = (el.getAttribute("type") || "text").toLowerCase();
     if (inputType === "file") {
+      // Chromium enumerates one directory for a webkitdirectory input and takes plain files for any other.
+      if (el.hasAttribute("webkitdirectory") !== (args.directory === true)) return "params_not_allowed";
       if (args.fileCount > 1 && !el.multiple) return "params_not_allowed";
       return el;
     }

@@ -1,8 +1,9 @@
 // HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
 // @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
-import { apply, isToolOutputFrame } from "../hostStore.ts";
+import { apply, cardsSettled, isToolOutputFrame } from "../hostStore.ts";
 import type { HostFrame, LogLine } from "@goat2/contracts-rs";
-import { agentCursorEvent, cardFrameStep, foldBrowserOwnerFrame, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
+import { receiveBrowserOwnerFrame } from "../threadCommands.ts";
+import { agentCursorEvent, cardFrameStep, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
 import { attributeAnonymousRejection } from "../rejectionAttribution.ts";
 import { collectAcceptedClientRequestIds } from "../outbox.ts";
 import { foldComputerUseState } from "../computerUseState.ts";
@@ -23,13 +24,19 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.snapshot.accessRefused) return;
     if (this.pageReads.receive(frame)) return;
     if (frame.type === "card_page") {
-      if (frame.subId === this.snapshot.state.cardsSubId) this.pageAnswers.push(frame);
+      if (frame.subId !== this.snapshot.state.cardsSubId) return;
+      if (frame.update) {
+        this.mergePages(frame);
+        this.loadWatchedDescendants();
+      } else this.pageAnswers.push(frame);
+      return;
+    }
+    if (frame.type === "group_rollups") {
+      if (frame.subId === this.snapshot.state.cardsSubId) this.groupRollupsFeed.receive(frame);
       return;
     }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
-      const step = foldBrowserOwnerFrame(this.browserOwners, this.browserOwnersReady, frame, this.snapshot.state.threads[frame.threadId]?.subId);
-      if (step === "clear") this.clearBrowserOwners(frame.threadId);
-      if (step === "notify") for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      receiveBrowserOwnerFrame(this.browserOwnerRegistry, frame, this.snapshot.state.threads[frame.threadId]?.subId);
       return;
     }
     if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
@@ -38,14 +45,19 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.hostStatusFeed.onFrame(frame)) {
       if (frame.type === "host_status") this.applyCardsCapabilities();
+      else this.sendWaitingCards();
       return;
     }
     if (frame.type === "cards_changed") {
       for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
       return;
     }
-    if (this.refuseLaunchPages(frame)) return;
+    if (this.refuseCardPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
+    if (frame.type === "error" && frame.reqId !== undefined && this.outbox.onError(frame.reqId, frame.code, frame.message)) {
+      this.flushOutbox();
+      return;
+    }
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
     if (frame.type === "storage_cleanup_report") {
@@ -94,8 +106,9 @@ export abstract class HostClientFrames extends HostClientConnection {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync.cards : null;
       const step = cardFrameStep(frame, this.cardDraft?.cards ?? this.snapshot.state.cards, full);
       if (!step) return;
-      this.projectPages.changed(frame.type === "card_removed" ? frame.threadId : frame.card.id,
-        frame.type === "card_removed" ? frame.machine?.nodeId : frame.card.machine?.nodeId);
+      const [cardId, cardNode] = frame.type === "card_removed" ? [frame.threadId, frame.machine?.nodeId] : [frame.card.id, frame.card.machine?.nodeId];
+      this.projectPages.changed(cardId, cardNode);
+      this.pageReads.dropCard(cardId, cardNode);
       this.transientPageCards.delete(step.key);
       if (step.forgetUnfenced) this.replayKnownUnfenced.delete(step.key);
       this.writeCard(step.key, step.card);
@@ -437,6 +450,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.memoryFeed.onFrame(frame)) return;
     if (this.fleetUsageFeed.onFrame(frame)) return;
     if (this.attentionFeed.onFrame(frame)) return;
+    if (this.joinedFeeds.some((feed) => feed.onFrame(frame))) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       takeRefusedWatch(this.pullRequestSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;
@@ -519,14 +533,17 @@ export abstract class HostClientFrames extends HostClientConnection {
         usageWaiter.resolve(parsed);
         return;
       }
-      this.outbox.onResult(frame);
+      if (this.outbox.onResult(frame)) this.flushOutbox();
       const r = this.pending.get(frame.reqId);
       if (r) { this.pending.delete(frame.reqId); r(frame); }
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
-      this.pageReads.cancel(true);
+      this.cardsDropped = true;
+      if (this.foldsDescendants) this.pageReads.dropMachine(frame.machine?.nodeId);
+      else this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
+      this.groupRollupsFeed.reset(frame.machine?.nodeId);
       if (!frame.machine) this.pageAnswers.length = 0;
       this.platform.recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       this.platform.perfHook()?.("cards_reset");
@@ -539,9 +556,13 @@ export abstract class HostClientFrames extends HostClientConnection {
         this.transientPageCards.clear();
         if (!this.pageAnswers.length) this.projectPages.reset();
       }
-      for (const reply of this.pageAnswers.splice(0)) this.projectPages.replace(reply.pages, reply.nodeId);
+      for (const reply of this.pageAnswers.splice(0)) {
+        if (reply.update) this.projectPages.merge(reply.pages);
+        else this.projectPages.replace(reply.pages, reply.nodeId);
+      }
       if (this.projectPages.supported) {
         this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+        this.projectPages.archived.setSupport(this.subscribedArchivedPages);
       }
     }
     if (this.applyFullSync(frame)) return;
@@ -565,16 +586,24 @@ export abstract class HostClientFrames extends HostClientConnection {
       const accepted = collectAcceptedClientRequestIds(frame.lines, { includeEmpty: true });
       if (accepted.size > 0) this.outbox.onAccepted(accepted);
     }
-    if (frame.type === "thread_caught_up") this.saveCache();
+    if (frame.type === "thread_caught_up" && !this.platform.documentHidden()) {
+      if (this.cacheSavedFor === null) this.saveCache();
+      else this.saveCacheLazily();
+    }
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
+      if (cardsSettled(this.snapshot.state)) this.cardsDropped = false;
       const perf = this.platform.perfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
-      this.saveCache();
+      // The first full sync of a subscription is kept at once; the pushes after it can wait.
+      if (this.cacheSavedFor === frame.subId) this.saveCacheLazily();
+      else this.saveCache();
+      this.cacheSavedFor = frame.subId;
       this.flushOutbox();
       this.subscribeViewsWaitingForTheirMachine();
+      this.loadWatchedDescendants();
     }
   }
 

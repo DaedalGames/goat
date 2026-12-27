@@ -3,6 +3,8 @@ import SwiftUI
 /// Pending approvals and questions above the composer (RN `ThreadDetailScreen.tsx:1784-1853`,
 /// `PendingApprovalCard.tsx`, `PendingUserInputCard.tsx`, `PendingUserInputBody.tsx`, `PendingRequestPagerBar.tsx`).
 public struct ThreadPendingRequestsView: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Bindable public var viewModel: ThreadDetailViewModel
     @State private var approvalIndex = 0
     @State private var questionIndex = 0
@@ -40,7 +42,7 @@ public struct ThreadPendingRequestsView: View {
             ),
             presenting: viewModel.pendingRequestError
         ) { _ in
-            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
+            Button(GoatL10n.sourceText("OK", locale: locale), role: .cancel) { viewModel.pendingRequestError = nil }
         } message: { error in
             Text(error.message)
         }
@@ -84,23 +86,14 @@ public struct ThreadPendingRequestsView: View {
                     }
                     if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
                         VStack(spacing: 8) {
-                            ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
-                            ThreadSecretRequestCardView(
-                                card: secret,
-                                isSubmitting: viewModel.isDecisionBusy(secret.decisionID),
-                                onSubmit: { submission in
-                                    await viewModel.submitSecretRequest(decisionID: secret.decisionID, submission: submission)
-                                },
-                                onDecline: {
-                                    await viewModel.declineSecretRequest(decisionID: secret.decisionID)
-                                }
-                            )
+                            ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending secrets", locale: locale), index: $secretIndex, count: secrets.count)
+                            SecretRequestDock(viewModel: viewModel, card: secret).id(secret.decisionID)
                         }
                         .threadFeedTapExcluded()
                     }
                     if let handoff = handoffs[safe: min(handoffIndex, handoffs.count - 1)] {
                         VStack(spacing: 8) {
-                            ThreadPendingPagerBar(label: "Pending handoffs", index: $handoffIndex, count: handoffs.count)
+                            ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending handoffs", locale: locale), index: $handoffIndex, count: handoffs.count)
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
@@ -116,7 +109,7 @@ public struct ThreadPendingRequestsView: View {
                     }
                 if let approval = approvals[safe: min(approvalIndex, approvals.count - 1)] {
                     VStack(spacing: 8) {
-                        ThreadPendingPagerBar(label: "Pending approvals", index: $approvalIndex, count: approvals.count)
+                        ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending approvals", locale: locale), index: $approvalIndex, count: approvals.count)
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
@@ -131,7 +124,7 @@ public struct ThreadPendingRequestsView: View {
                 }
                 if let question = questions[safe: min(questionIndex, questions.count - 1)] {
                     VStack(spacing: 8) {
-                        ThreadPendingPagerBar(label: "Pending questions", index: $questionIndex, count: questions.count)
+                        ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending questions", locale: locale), index: $questionIndex, count: questions.count)
                         ThreadPendingQuestionCard(
                             request: question,
                             isCollapsed: $questionCollapsed,
@@ -167,7 +160,11 @@ public struct ThreadPendingRequestsView: View {
             // Requests that go away pull the pager back into range.
             .onChange(of: approvals.count) { _, count in approvalIndex = min(approvalIndex, max(0, count - 1)) }
             .onChange(of: questions.count) { _, count in questionIndex = min(questionIndex, max(0, count - 1)) }
-            .onChange(of: secrets.count) { _, count in secretIndex = min(secretIndex, max(0, count - 1)) }
+            // A secret request answered elsewhere must not swap the one on screen, or its open form would close.
+            .onChange(of: secrets.map(\.decisionID)) { old, new in
+                let shown = old[safe: min(secretIndex, old.count - 1)]
+                secretIndex = shown.flatMap(new.firstIndex(of:)) ?? min(secretIndex, max(0, new.count - 1))
+            }
             .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
         }
@@ -219,6 +216,8 @@ extension Array {
 
 /// "Pending approvals  ‹ 1 / 3 ›", shown only with two or more requests (`PendingRequestPagerBar.tsx:21-23`).
 struct ThreadPendingPagerBar: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     let label: String
     @Binding var index: Int
@@ -231,13 +230,13 @@ struct ThreadPendingPagerBar: View {
                 Text(label).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
-                    pagerButton("chevron.left", label: "Previous request", disabled: position <= 1) { index = max(0, index - 1) }
+                    pagerButton("chevron.left", label: GoatL10n.sourceText("Previous request", locale: locale), disabled: position <= 1) { index = max(0, index - 1) }
                     Text("\(position) / \(count)")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.foreground.color)
                         .frame(minWidth: 44)
-                    pagerButton("chevron.right", label: "Next request", disabled: position >= count) { index = min(count - 1, index + 1) }
+                    pagerButton("chevron.right", label: GoatL10n.sourceText("Next request", locale: locale), disabled: position >= count) { index = min(count - 1, index + 1) }
                 }
             }
             .padding(.horizontal, 12)
@@ -266,6 +265,8 @@ struct ThreadPendingPagerBar: View {
 /// the provider's choices or RN's fallback for the kind of request, closed notice when settled elsewhere, and
 /// "Waiting for thread update…" while answering.
 struct ThreadPendingApprovalCard: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     let approval: ThreadInlineApprovalCard
     let isResponding: Bool
@@ -277,6 +278,7 @@ struct ThreadPendingApprovalCard: View {
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
         let options = approval.offeredOptions(fallback: presentation.fallbackOptions)
+        let generatedOptions = approval.options.isEmpty || (approval.singleCallOnly && !approval.options.contains { [.accept, .decline, .cancel].contains($0.decision) })
         let warning = options.compactMap(\.warning).first
         let disabled = isResponding || isClosed
         VStack(alignment: .leading, spacing: 12) {
@@ -284,18 +286,18 @@ struct ThreadPendingApprovalCard: View {
                 HStack(spacing: 6) {
                     Image(systemName: presentation.symbol)
                         .font(.system(size: 13, weight: .medium))
-                    Text(presentation.badge)
+                    Text(localizedBadge(presentation.badge))
                         .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(palette.warning.color)
                 .accessibilityAddTraits(.isHeader)
-                Text(presentation.title)
+                Text(localizedTitle(presentation))
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(palette.foreground.color)
             }
             if !approval.summary.isEmpty {
                 ThreadFeedScrollBox(maxHeight: 160) {
-                    Text(approval.summary)
+                    Text(LiveGoatCoreClientProjections.shownApprovalText(approval.summary, locale: locale))
                         .font(.system(size: 15))
                         .lineSpacing(3)
                         .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
@@ -303,8 +305,9 @@ struct ThreadPendingApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
             if !approval.canRespond {
-                Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                Text(GoatL10n.sourceText("The provider process for this request is no longer available. Interrupt or restart the run to continue.", locale: locale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -313,10 +316,10 @@ struct ThreadPendingApprovalCard: View {
             }
             if isClosed {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("This request is no longer open")
+                    Text(GoatL10n.sourceText("This request is no longer open", locale: locale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
-                    Text("Another device may have answered it, or the agent closed it. Nothing more to do here.")
+                    Text(GoatL10n.sourceText("Another device may have answered it, or the agent closed it. Nothing more to do here.", locale: locale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -324,11 +327,11 @@ struct ThreadPendingApprovalCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ThreadWrappingButtons {
                         ForEach(options, id: \.decision) { option in
-                            decision(option, disabled: disabled)
+                            decision(option, disabled: disabled, generated: generatedOptions)
                         }
                     }
                     if isResponding, !isUnconfirmed {
-                        Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                        Text(GoatL10n.sourceText("Waiting for thread update…", locale: locale)).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
             }
@@ -339,13 +342,50 @@ struct ThreadPendingApprovalCard: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
     }
 
-    private func decision(_ option: ThreadApprovalOption, disabled: Bool) -> some View {
+    private func localizedBadge(_ badge: String) -> String {
+        switch badge {
+        case "Sign-in required": GoatL10n.sourceText("Sign-in required", locale: locale)
+        case "Computer use paused": GoatL10n.sourceText("Computer use paused", locale: locale)
+        case "Computer use permission": GoatL10n.sourceText("Computer use permission", locale: locale)
+        case "Computer use approval": GoatL10n.sourceText("Computer use approval", locale: locale)
+        case "Approval needed": GoatL10n.sourceText("Approval needed", locale: locale)
+        default: badge
+        }
+    }
+
+    private func localizedTitle(_ presentation: ThreadApprovalPresentation.Resolved) -> String {
+        switch (presentation.badge, presentation.title) {
+        case ("Sign-in required", "Sign in"): GoatL10n.sourceText("Sign in", locale: locale)
+        case ("Computer use paused", "Resume computer use"): GoatL10n.sourceText("Resume computer use", locale: locale)
+        case ("Computer use permission", "Permission required"): GoatL10n.sourceText("Permission required", locale: locale)
+        case ("Computer use approval", "Computer use"): GoatL10n.sourceText("Computer use", locale: locale)
+        default: LiveGoatCoreClientProjections.shownApprovalText(presentation.title, locale: locale)
+        }
+    }
+
+    private func localizedOption(_ label: String) -> String {
+        switch label {
+        case "Allow once": GoatL10n.sourceText("Allow once", locale: locale)
+        case "Allow session": GoatL10n.sourceText("Allow session", locale: locale)
+        case "Decline": GoatL10n.sourceText("Decline", locale: locale)
+        case "Continue": GoatL10n.sourceText("Continue", locale: locale)
+        case "Cancel": GoatL10n.sourceText("Cancel", locale: locale)
+        case "Resume": GoatL10n.sourceText("Resume", locale: locale)
+        case "Keep paused": GoatL10n.sourceText("Keep paused", locale: locale)
+        case "Check again": GoatL10n.sourceText("Check again", locale: locale)
+        case "Not now": GoatL10n.sourceText("Not now", locale: locale)
+        case "Dismiss": GoatL10n.sourceText("Dismiss", locale: locale)
+        default: label
+        }
+    }
+
+    private func decision(_ option: ThreadApprovalOption, disabled: Bool, generated: Bool) -> some View {
         let primary = option.decision == .accept
         let colors = primary
             ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
         return Button { onRespond(option.decision.action) } label: {
-            Text(option.label)
+            Text(generated ? localizedOption(option.label) : option.label)
                 .font(.system(size: 15, weight: primary ? .semibold : .medium))
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)

@@ -21,19 +21,25 @@ mod cards_answer;
 mod cards_client;
 mod cards_feed;
 mod cards_remote;
+mod external_jobs;
 mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
+mod flow_marks;
+mod lanes;
 mod live_access;
 mod live_view_control;
 mod locate_thread;
 mod notification_dismiss;
+mod page_budget;
 pub mod peer;
 mod peer_open;
 pub mod pen_delivery;
 pub mod phone;
+mod phones_feed;
 mod preview;
 mod project_pages;
+mod project_pages_rollups;
 mod push;
 mod push_seal;
 pub mod remote_app;
@@ -46,17 +52,20 @@ mod remote_storage;
 mod remote_thread;
 mod remote_thread_promote;
 mod replay;
+mod replay_batch;
 mod replay_branch;
 mod replay_fold;
 mod replay_gap;
 mod storage_compact;
 mod storage_measure;
 mod streams;
+pub mod tcp_drain;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod thread_feed;
 mod thread_groups;
 mod warm_thread;
+mod writer;
 use self::cards_answer::*;
 use self::cards_client::*;
 use self::cards_feed::*;
@@ -68,13 +77,13 @@ use self::live_view_control::*;
 pub(crate) use self::live_view_control::{
     admit_peer_browser_control, close_live_view_tab_for_peer,
 };
+use self::phones_feed::*;
 use self::preview::*;
 use self::replay::*;
 pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;
-use goat2_host_ports::unshipped::Unshipped;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -92,7 +101,7 @@ use crate::{
 use axum::{
     Router,
     extract::{
-        DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -165,6 +174,12 @@ pub struct WsOptions {
     /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
     /// P15-6); goat2-host sets it. None: this router serves neither.
     pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
+    /// Bytes a phone connection may have written that the phone has not confirmed reading (SN-H2a,
+    /// flow_marks.rs); 0 turns the limit off. `GOAT2_PHONE_FLOW_LIMIT=0` does the same. This machine's own UI
+    /// is never limited.
+    pub phone_unanswered_max_bytes: u64,
+    /// How long a phone at that limit may stay silent before the limit is dropped for the connection.
+    pub phone_answer_wait: Duration,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -188,6 +203,14 @@ impl Default for WsOptions {
                     .as_deref(),
             ),
             orchestration: None,
+            phone_unanswered_max_bytes: if on_unless_disabled(
+                std::env::var("GOAT2_PHONE_FLOW_LIMIT").ok().as_deref(),
+            ) {
+                128 * 1024
+            } else {
+                0
+            },
+            phone_answer_wait: Duration::from_secs(30),
         }
     }
 }
@@ -225,6 +248,11 @@ struct App {
     locate_slots: Arc<tokio::sync::Semaphore>,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
+    /// Shared per-tick `Arc<FleetSnapshot>` cache across all `fleet` / `fleet_summary` subscribers.
+    fleet_cache: Arc<FleetCache>,
+    /// Set once the host's cold historical unread cache has been queued for background refresh,
+    /// avoiding O(N) full-store scans on every subsequent resumed `subscribe_cards`.
+    cold_unread_warmed: Arc<AtomicBool>,
     /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     /// Shared temporary web session registry for real-time Desktop UI alerts.
@@ -236,6 +264,8 @@ struct App {
     pause: Option<Arc<WriterPause>>,
     /// The board live view (capability board_ws/1); None when the host serves no boards.
     board: Option<Arc<board::BoardHub>>,
+    /// Holds the job store open for as long as the router serves.
+    _external_jobs: Option<Arc<goat2_host_ports::external_jobs::ExternalJobStore>>,
 }
 
 /// Tests: holds the socket writer of every connection of one router (frames stay queued) until
@@ -501,6 +531,12 @@ fn router_inner(
 ) -> Router {
     // screen.app({ host }) reaches other machines through this host's Pen 2 dialer.
     remote_app::install(&host);
+    // Opened with the router, so job threads on other machines are labeled from the first remote card.
+    let external_jobs = options.orchestration.as_deref().and_then(|ui| {
+        external_jobs::store(Some(ui))
+            .inspect_err(|error| tracing::warn!(reason = %error.message, "external jobs are off"))
+            .ok()
+    });
     Router::new()
         .route("/ws", get(upgrade))
         .route(
@@ -522,6 +558,8 @@ fn router_inner(
             host,
             options,
             inbox_wires: Arc::default(),
+            fleet_cache: Arc::default(),
+            cold_unread_warmed: Arc::default(),
             locate_cache: Arc::default(),
             locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
@@ -529,6 +567,7 @@ fn router_inner(
             account,
             provider_oauth_relay: Arc::default(),
             pause,
+            _external_jobs: external_jobs,
         })
 }
 
@@ -555,6 +594,7 @@ async fn get_diagnostics(
         log_category: query.log_category,
         rescan_strays: query.rescan_strays.unwrap_or(false),
         rescan_storage: query.rescan_storage.unwrap_or(false),
+        probe_wsl: query.rescan_strays.unwrap_or(false),
     };
     match app.host.diagnostics_snapshot(opts).await {
         Some(snapshot) => axum::Json(snapshot).into_response(),
@@ -602,12 +642,21 @@ async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
     }))
     .into_response()
 }
-fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
+fn phone_app(
+    host: Arc<dyn WsHost>,
+    options: WsOptions,
+    inbox_wires: Arc<InboxWires>,
+    fleet_cache: Arc<FleetCache>,
+    cold_unread_warmed: Arc<AtomicBool>,
+) -> App {
     App {
+        _external_jobs: None,
         board: host.board().map(board::BoardHub::new),
         host,
         options,
         inbox_wires,
+        fleet_cache,
+        cold_unread_warmed,
         locate_cache: Arc::default(),
         locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         ws_tickets: None,
@@ -621,6 +670,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
 async fn upgrade(
     State(app): State<App>,
     Query(auth): Query<Auth>,
+    peer: Option<axum::Extension<ConnectInfo<tcp_drain::UiPeer>>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -652,9 +702,64 @@ async fn upgrade(
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
+    let sender = if from_this_computer(&headers) {
+        crate::api::SealedSender::LocalWindow
+    } else {
+        crate::api::SealedSender::Browser
+    };
+    let probe = peer.and_then(|axum::Extension(ConnectInfo(peer))| peer.probe);
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| Box::pin(connection(socket, app, None)))
+        .on_upgrade(move |socket| Box::pin(connection(socket, probe, app, None, sender)))
+}
+
+/// Whether a request names this computer itself and no proxy passed it on. The peer address says nothing, because a
+/// proxy on this computer connects from loopback too. A tunnel that adds no header looks local.
+fn from_this_computer(headers: &HeaderMap) -> bool {
+    const PASSED_ON: [&str; 6] = [
+        "forwarded",
+        "via",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+    ];
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| crate::http_guard::parse_host_header(value).ok());
+    let here = host.is_some_and(|(name, _)| {
+        name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    here && !PASSED_ON.iter().any(|name| headers.contains_key(*name))
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_direct_request_to_loopback_is_from_this_computer() {
+    let headers = |pairs: &[(&'static str, &str)]| {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, value.parse().unwrap());
+        }
+        map
+    };
+    for host in ["127.0.0.1:3873", "localhost:5173", "[::1]:3873"] {
+        assert!(from_this_computer(&headers(&[("host", host)])), "{host}");
+        let passed_on = headers(&[("host", host), ("x-forwarded-for", "100.64.0.2")]);
+        assert!(!from_this_computer(&passed_on), "{host}");
+    }
+    for host in [
+        "mac.tail1234.ts.net",
+        "192.168.0.4:3873",
+        "localhost.evil.example",
+    ] {
+        assert!(!from_this_computer(&headers(&[("host", host)])), "{host}");
+    }
+    assert!(!from_this_computer(&headers(&[])));
 }
 /// One frame on a connection's outgoing queue, with the subscription that queued it.
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers

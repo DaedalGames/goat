@@ -43,8 +43,8 @@ public struct SettingsHubInput: Equatable, Sendable {
 public enum SettingsHubModel {
     /// Search the already scoped rows, preserving each destination's machine and project.
     static func filtered(_ sections: [SettingsHubSection], query: String) -> [SettingsHubSection] {
-        let terms = query.split(whereSeparator: { $0.isWhitespace })
-        guard !terms.isEmpty else { return sections }
+        let searches = [query, FormerKoreanWords.inCurrentWords(query)].compactMap { $0?.split(whereSeparator: \.isWhitespace) }
+        guard searches.contains(where: { !$0.isEmpty }) else { return sections }
         return sections.compactMap { section in
             let rows = section.rows.filter { row in
                 let aliases: String = switch row.request.name {
@@ -61,7 +61,7 @@ public enum SettingsHubModel {
                 default: ""
                 }
                 let label = [section.title, row.title, row.value, aliases].compactMap { $0 }.joined(separator: " ")
-                return terms.allSatisfy { label.localizedStandardContains(String($0)) }
+                return searches.contains { terms in terms.allSatisfy { label.localizedStandardContains(String($0)) } }
             }
             return rows.isEmpty ? nil : SettingsHubSection(id: section.id, title: section.title, rows: rows)
         }
@@ -69,7 +69,6 @@ public enum SettingsHubModel {
 
     public static func sections(_ input: SettingsHubInput, locale: Locale? = nil) -> [SettingsHubSection] {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let capabilities = input.capabilities
         // RN selectedTargets: connected environments inside the scope (settings-environment-filter.tsx:123-130).
         let scopedMachines = input.machines.filter { $0.isOnline && input.scope.includes($0.id) }
@@ -79,8 +78,8 @@ public enum SettingsHubModel {
         func localized(_ key: GoatL10nKey) -> String {
             GoatL10n.string(key, locale: effectiveLocale)
         }
-        func copy(en: String, ko: String) -> String {
-            isKorean ? ko : en
+        func copy(en: GoatL10nSourceText, ko: String) -> String {
+            GoatL10n.sourceText(en, ko: ko, locale: effectiveLocale)
         }
 
         // Connections (SettingsRouteScreen.tsx:139-147).
@@ -138,7 +137,7 @@ public enum SettingsHubModel {
             SettingsHubSection(id: "interface", title: localized(.settingsInterface), rows: interface),
             SettingsHubSection(id: "automations", title: copy(en: "Automations", ko: "자동화"), rows: automations),
             SettingsHubSection(id: "projects", title: copy(en: "Projects & threads", ko: "프로젝트 및 스레드"), rows: projects),
-            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT 2", ko: "GOAT 2 정보"))]),
+            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT2", ko: "GOAT2 정보"))]),
         ]
     }
 
@@ -146,14 +145,14 @@ public enum SettingsHubModel {
     static func pairedHostsValue(paired: Int, fleet: Int?, locale: Locale = GoatL10n.activeLocale) -> String {
         if paired == 0 { return GoatL10n.string(.commonNone, locale: locale) }
         if let fleet, fleet > paired {
-            return GoatL10n.isKoreanLocale(locale) ? "\(paired) · 플릿 \(fleet)대" : "\(paired) · \(fleet) in fleet"
+            return GoatL10n.sourceText("\(paired) · \(fleet) in fleet", locale: locale)
         }
         return "\(paired)"
     }
 
     /// SettingsRouteScreen.tsx:316-320: a supported locale shows its own name, anything else "System default".
     static func languageValue(_ language: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        nativeLanguageNames[language] ?? (GoatL10n.isKoreanLocale(locale) ? "시스템 기본값" : "System default")
+        nativeLanguageNames[language] ?? GoatL10n.sourceText("System default", locale: locale)
     }
 
     /// RN NATIVE_LANGUAGE_NAMES (packages/goat2-client/src/shared/locales.ts:4-14).

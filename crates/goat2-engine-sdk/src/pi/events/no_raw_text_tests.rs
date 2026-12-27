@@ -108,9 +108,10 @@ fn failed_subagent_parent_item_never_copies_pi_error_text() {
         assert_eq!(input, json!({"task":"fix it"}));
         assert_eq!(
             output,
-            Some(Value::String(
-                "Pi sign-in required: the provider rejected the credentials.".into()
-            ))
+            Some(Value::String(format!(
+                "{} sign-in required: the provider rejected the credentials.",
+                if driver == "omo" { "OmO" } else { "Pi" }
+            )))
         );
     }
 }
@@ -193,6 +194,13 @@ fn pi_model_errors_are_classified_with_fixed_text() {
                 .iter()
                 .any(|e| matches!(e, EngineEvent::AuthRequired { .. })),
             auth,
+            "{text}: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::AccountSignal { .. })),
+            auth || class == ProviderFailureClass::UsageLimit || reason.contains("billing"),
             "{text}: {events:?}"
         );
         assert!(!format!("{events:?}").contains("SECRET123"));

@@ -74,6 +74,12 @@ extension NewTaskDraftViewModel {
 
         let transportId = target.transportEnvironmentId
         let task = Task { @MainActor [weak self] in
+            // The file leaves the phone as soon as it is attached, so the question comes before that.
+            guard await self?.agreesToAIData(joins: true) == true else {
+                guard let self, !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else { return }
+                self.attachmentUploadStates[attachmentId] = .failed(AppStoreComplianceL10n.uploadNeedsConsent(GoatL10n.activeLocale))
+                return
+            }
             do {
                 let uploaded = try await client.uploadDraftAttachment(
                     transportEnvironmentId: transportId,
@@ -103,7 +109,7 @@ extension NewTaskDraftViewModel {
                 return
             } catch {
                 guard let self, !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else { return }
-                let message = Self.resolvedErrorMessage(error, fallback: "Upload failed. Tap to retry.")
+                let message = Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("Upload failed. Tap to retry."))
                 self.attachmentUploadStates[attachmentId] = .failed(message)
             }
         }
@@ -229,8 +235,8 @@ extension NewTaskDraftViewModel {
 
     private func fleetFailureAlert(machine: String, error: any Error) -> NewTaskDraftAlert {
         NewTaskDraftAlert(
-            title: "Could not start the thread on \(machine)",
-            message: Self.resolvedErrorMessage(error, fallback: "\(machine) did not answer. Try again.")
+            title: GoatL10n.sourceText("Could not start the thread on \(machine)"),
+            message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("\(machine) did not answer. Try again."))
         )
     }
 }

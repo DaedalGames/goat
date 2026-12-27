@@ -151,12 +151,17 @@ async fn dial_ops_and_features_need_an_opener() {
 }
 
 #[tokio::test]
-async fn an_unverified_dial_never_reaches_the_opener() {
+async fn a_dial_without_the_check_reaches_the_opener() {
     let mut n = node(&["wss://relay.example"], None, |_| {}).await;
     let mut c = Client::connect(&n.s).await;
     c.send(&n.dial_line("service.dial", "")).await;
-    assert_eq!(c.line().await, UNVERIFIED);
-    assert!(n.opens.try_recv().is_err());
+    let (req, _remote) = n.accept("wss://relay.example").await;
+    assert_eq!(req.target, Target::Service("echo".into()));
+    let ready: serde_json::Value = serde_json::from_slice(&c.line().await).unwrap();
+    assert_eq!(
+        (&ready["t"], &ready["impl"]),
+        (&json!("ready"), &json!("rust"))
+    );
 }
 
 #[tokio::test]
@@ -487,4 +492,73 @@ async fn a_revoke_inside_a_running_splice_poll_delivers_nothing() {
     .await
     .unwrap();
     assert_eq!(code, close_code::NOT_ADMITTED);
+}
+
+#[tokio::test]
+async fn only_mode_any_enables_offline_memory() {
+    struct RecordingOpener(mpsc::UnboundedSender<(bool, Pending)>);
+
+    impl SessionOpener for RecordingOpener {
+        fn open(&self, request: OpenRequest) -> OpenFuture {
+            self.open_with_offline(request, false)
+        }
+
+        fn open_with_offline(&self, request: OpenRequest, use_offline_memory: bool) -> OpenFuture {
+            let (tx, rx) = oneshot::channel();
+            let _ = self.0.send((use_offline_memory, (request, tx)));
+            Box::pin(async move {
+                rx.await.unwrap_or(Err(OpenFailure {
+                    code: 0,
+                    error: "test opener gone".into(),
+                }))
+            })
+        }
+    }
+
+    let s = scratch(&["wss://a.example", "wss://b.example"]);
+    let peer = s.add_peer(21, "node-b", Some(vec!["198.51.100.7:4433".into()]));
+    let (tx, mut opens) = mpsc::unbounded_channel();
+    let lane = ServicesLane::new(ServicesConfig {
+        opener: Some(Arc::new(RecordingOpener(tx))),
+        limits: ServiceLimits {
+            direct_loopback: false,
+            ..ServiceLimits::default()
+        },
+        ..ServicesConfig::default()
+    });
+    let _d = start(s.options(|_| {}), &[&lane, &NoLinks]).await;
+
+    for (op, extra, expected_offline) in [
+        ("service.dial", "", true),
+        (
+            "service.dial.primary",
+            ",\"relay\":\"wss://b.example\"",
+            false,
+        ),
+        ("service.dial.direct", "", false),
+    ] {
+        let mut c = Client::verified(&s).await;
+        c.send(
+            format!(
+                "{{\"op\":\"{op}\",\"name\":\"echo\",\"nodeId\":\"{}\",\"noisePub\":\"{}\"{extra}}}\n",
+                peer.node_id(),
+                peer.noise_pub_b64()
+            )
+            .as_bytes(),
+        )
+        .await;
+        let (use_offline, (_req, answer)) = tokio::time::timeout(WAIT, opens.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            use_offline, expected_offline,
+            "{op} offline memory flag mismatch"
+        );
+        let _ = answer.send(Err(OpenFailure {
+            code: close_code::OFFLINE,
+            error: "peer offline".into(),
+        }));
+        let _ = c.json().await;
+    }
 }

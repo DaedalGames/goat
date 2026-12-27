@@ -66,6 +66,9 @@ impl ClientFrame {
             | Self::PatchMcpServer {
                 client_request_id, ..
             }
+            | Self::PatchProviderAccounts {
+                client_request_id, ..
+            }
             | Self::RescanGlobalSkills {
                 client_request_id, ..
             }
@@ -91,6 +94,21 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::AnswerSecretRequest {
+                client_request_id, ..
+            }
+            | Self::OpenSecretIntake {
+                client_request_id, ..
+            }
+            | Self::AnswerSecretEnvelope {
+                client_request_id, ..
+            }
+            | Self::RemoteVault {
+                client_request_id, ..
+            }
+            | Self::MachineCheck {
+                client_request_id, ..
+            }
+            | Self::SecretProviders {
                 client_request_id, ..
             }
             | Self::ListSecrets {
@@ -237,6 +255,9 @@ impl ClientFrame {
             | Self::FleetRouting {
                 client_request_id, ..
             }
+            | Self::CloudAgent {
+                client_request_id, ..
+            }
             | Self::ListBots {
                 client_request_id, ..
             }
@@ -279,6 +300,9 @@ impl ClientFrame {
             | Self::SetThreadParent {
                 client_request_id, ..
             }
+            | Self::SetThreadProject {
+                client_request_id, ..
+            }
             | Self::RenameThread {
                 client_request_id, ..
             }
@@ -292,6 +316,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::HandoffWorktree {
+                client_request_id, ..
+            }
+            | Self::DeleteFinishedThreads {
+                client_request_id, ..
+            }
+            | Self::OffloadThread {
                 client_request_id, ..
             }
             | Self::EditQueued {
@@ -351,6 +381,12 @@ impl ClientFrame {
             | Self::MarkRead {
                 client_request_id, ..
             }
+            | Self::MarkGroupRead {
+                client_request_id, ..
+            }
+            | Self::MarkReadMany {
+                client_request_id, ..
+            }
             | Self::GetTurnItem {
                 client_request_id, ..
             }
@@ -391,6 +427,27 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArtifactSaveToWorkspace {
+                client_request_id, ..
+            }
+            | Self::ArtifactQuery {
+                client_request_id, ..
+            }
+            | Self::ArtifactFacets {
+                client_request_id, ..
+            }
+            | Self::ArtifactSetArchived {
+                client_request_id, ..
+            }
+            | Self::ArtifactSetPurpose {
+                client_request_id, ..
+            }
+            | Self::ArtifactMarkOpened {
+                client_request_id, ..
+            }
+            | Self::ArtifactShare {
+                client_request_id, ..
+            }
+            | Self::ArtifactPreviews {
                 client_request_id, ..
             }
             | Self::ArtifactRenderOpen {
@@ -759,6 +816,12 @@ impl ClientFrame {
             | Self::TestWebhookTask {
                 client_request_id, ..
             }
+            | Self::TestGateScript {
+                client_request_id, ..
+            }
+            | Self::PauseThreadAutomations {
+                client_request_id, ..
+            }
             | Self::ReplayWebhookDelivery {
                 client_request_id, ..
             }
@@ -843,7 +906,22 @@ impl ClientFrame {
             | Self::ImportGoat1Threads {
                 client_request_id, ..
             }
+            | Self::ListCodexThreads {
+                client_request_id, ..
+            }
+            | Self::ImportCodexThreads {
+                client_request_id, ..
+            }
             | Self::OrchestrationChange {
+                client_request_id, ..
+            }
+            | Self::ExternalJobMarkRead {
+                client_request_id, ..
+            }
+            | Self::ExternalJobStopRunning {
+                client_request_id, ..
+            }
+            | Self::ExternalJobArchive {
                 client_request_id, ..
             }
             | Self::CodexHooks {

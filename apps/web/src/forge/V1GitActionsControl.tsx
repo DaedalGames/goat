@@ -6,7 +6,9 @@ import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields
 import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
 import { useMachinePrTemplates } from "./useMachinePrTemplates";
-import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
+import { buildGitDialogSubmission, forgetSentGitDialogText, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
+import { gitDialogCopy } from "./gitDialogCopy";
+import { keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
 import { PublishRepositoryDialog } from "./deferredPublishRepositoryDialog";
@@ -48,7 +50,7 @@ import { Group, GroupSeparator } from "../components/ui/group";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { ScrollArea } from "../components/ui/scroll-area";
-import { Spinner } from "../components/ui/spinner";
+import { GitStatusLoadingRow } from "./GitStatusLoadingRow.tsx";
 import { Textarea } from "../components/ui/textarea";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -151,7 +153,7 @@ function LocalGitActionsControl({
   const client = useOptionalHostClient();
   const gitTextGeneration = useGitTextGeneration(client);
   const { port, enabled, version } = useForgePort(client);
-  const draftWorkspace = useNewThreadDraft().workspace;
+  const { workspace: draftWorkspace, generation: draftGeneration } = useNewThreadDraft();
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
   const openPublishLink = useOpenLink(toScopedThreadRef(draftId, activeThreadRef));
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
@@ -174,6 +176,8 @@ function LocalGitActionsControl({
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
   const currentScope = `${resolvedThreadId ?? ""}\u0000${gitCwd ?? ""}`;
+  // Every new-thread draft has the same id, so its generation tells one draft's text from the next one's.
+  const textScope = draftId ? `${draftId} ${draftGeneration}\u0000${gitCwd ?? ""}` : currentScope;
   const [statusEntry, setStatusEntry] = useState<{
     readonly scope: string;
     readonly status: GitStatusResult | null;
@@ -382,10 +386,7 @@ function LocalGitActionsControl({
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
     <span className="min-w-0 flex-1 break-words">{localizeHostError(statusError, undefined, remoteTimeoutContext)}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
-  if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
-    <Spinner aria-hidden className="size-3.5 shrink-0" />
-    <span>{t("forge.statusLoading")}</span>
-  </div>;
+  if (isPanel && !compact && gitStatus === null) return <GitStatusLoadingRow />;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   const activeActionProgress = actionProgress?.scope === currentScope ? actionProgress : null;
   const gitActionProgress = resolveGitActionProgressPresentation({
@@ -422,6 +423,18 @@ function LocalGitActionsControl({
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
   };
+  const openDialog = (dialog: GitDialogAction, commitAction: GitStackedAction = "commit") => {
+    const text = readGitDialogText(client, textScope);
+    setCommitMessage(text.message); setPrTitle(text.title);
+    setPrBody(text.body); setPrBodyEdited(text.body !== "");
+    setDialogCommitAction(commitAction);
+    setActiveDialog(dialog);
+  };
+  const typeMessage = (message: string) => { setCommitMessage(message); keepGitDialogText(client, textScope, { message }); };
+  const typeTitle = (title: string) => { setPrTitle(title); keepGitDialogText(client, textScope, { title }); };
+  const typeBody = (body: string) => { setPrBody(body); setPrBodyEdited(true); keepGitDialogText(client, textScope, { body }); };
+  const commitNeedsTitle = !gitTextGeneration && dialogCommitAction === "commit_push_pr";
+  const dialogCopy = gitDialogCopy(t, { dialog: visibleDialog, commitAction: dialogCommitAction, generation: gitTextGeneration, kind: shortLabel, gitStatus });
   async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     if (input.prTargetParent && !canUseFork) { toastManager.add({ type: "error", title: t("forge.actionFailed"), description: t("forge.forkParentUnavailable") }); return; }
@@ -479,6 +492,7 @@ function LocalGitActionsControl({
           },
         },
       );
+      forgetSentGitDialogText(client, textScope, input);
       const outcome = resolveGitActionOutcomeCopy(result, shortLabel);
       if (outcome.openPullRequest) onOpenPullRequest?.(outcome.openPullRequest);
       if (isPanel) {
@@ -496,7 +510,7 @@ function LocalGitActionsControl({
       toastManager.add({
         type: "error",
         title: t("forge.actionFailed"),
-        description: error instanceof Error ? error.message : t("forge.actionFailedDescription"),
+        description: error instanceof Error ? localizeHostError(error.message) : t("forge.actionFailedDescription"),
       });
     } }, () => {
       setActionProgress((prev) => (prev?.scope === actionScope ? null : prev));
@@ -514,24 +528,22 @@ function LocalGitActionsControl({
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
       const canChoosePr = (!isRemoteScope && port.supportsPrBaseSelection?.() === true) || canUseTemplates || remoteParent;
-      if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
+      if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) return openDialog("create_pr");
       if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
-        setDialogCommitAction(quickAction.action);
-        setActiveDialog("commit");
-        return;
+        return openDialog("commit", quickAction.action);
       }
       void executeGitAction({ action: quickAction.action });
     }
   }
   function handleMenuSelect(item: GitActionMenuItem) {
     if (item.disabled || draftWriteBlocked) return;
-    setDialogCommitAction("commit");
-    setActiveDialog(item.dialogAction);
+    openDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
     const submission = buildGitDialogSubmission({
       dialog: activeDialog, commitAction: dialogCommitAction, generation: gitTextGeneration,
-      message: commitMessage, title: prTitle, body: prBody, bodyEdited: prBodyEdited,
+      // A kept title is sent only when the dialog shows its field.
+      message: commitMessage, title: activeDialog === "create_pr" || commitNeedsTitle ? prTitle : "", body: prBody, bodyEdited: prBodyEdited,
       base: prBaseBranch, targetParent: prTargetParent, template: canUseTemplates ? prTemplate : null,
       draft: isDraftPr, featureBranch, filePaths: !allSelected ? selectedFiles.map((file) => file.path) : undefined,
     });
@@ -615,7 +627,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </PopoverTrigger>
@@ -643,7 +655,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </TooltipTrigger>
@@ -781,27 +793,19 @@ function LocalGitActionsControl({
           if (!open) resetDialogState();
         }}
       >
-        <DialogPopup>
+        <DialogPopup className="max-w-xl">
           <DialogHeader>
             <DialogTitle>
-              {visibleDialog === "push"
-                ? t("forge.pushCommits")
-                : visibleDialog === "create_pr"
-                  ? t("forge.createKind", { kind: shortLabel })
-                  : t("forge.commitChanges")}
+              {dialogCopy.title}
             </DialogTitle>
             <DialogDescription>
-              {visibleDialog === "push"
-                ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                : visibleDialog === "create_pr"
-                  ? t("forge.createDescription", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                  : t("forge.commitHelp")}
+              {dialogCopy.help}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-border/60">
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">{t("settings.developer.branch")}</span>
+                <span className="text-muted-foreground">{t("common.developerBranch")}</span>
                 <span className="flex items-center justify-between gap-2">
                   <span className="font-medium font-mono text-xs">
                     {gitStatus?.refName ?? t("forge.detachedHead")}
@@ -838,7 +842,7 @@ function LocalGitActionsControl({
                         size="xs"
                         onClick={() => setIsEditingFiles((prev) => !prev)}
                       >
-                        {isEditingFiles ? t("devImport.done") : t("settings.memory.file.edit")}
+                        {isEditingFiles ? t("devImport.done") : t("common.memoryFileEdit")}
                       </Button>
                     ) : null}
                   </div>
@@ -873,7 +877,7 @@ function LocalGitActionsControl({
                                   <CommitFileOpenButton path={file.path} rootPath={gitStatus?.workingTree.rootPath ?? null} threadId={resolvedThreadId} excluded={isExcluded} />
                                   <span className="shrink-0 tabular-nums">
                                     {isExcluded ? (
-                                      <span className="text-muted-foreground">{t("settings.memory.prompt.excluded")}</span>
+                                      <span className="text-muted-foreground">{t("common.memoryPromptExcluded")}</span>
                                     ) : (
                                       <>
                                         <span className="text-diff-addition">+{file.insertions}</span>
@@ -904,11 +908,11 @@ function LocalGitActionsControl({
             </div>
             {activeDialog === "commit" ? (
               <>
-                <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
+                <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={typeMessage} title={prTitle} onTitle={typeTitle} needsTitle={commitNeedsTitle} />
                 {dialogCommitAction === "commit_push_pr" && gitCwd && remoteParent && !remoteFork && canReadRepositoryParent && port.getRepositoryParent ? <ForkParentNotice cwd={gitCwd} threadId={resolvedThreadId} load={port.getRepositoryParent} /> : null}
                 {dialogCommitAction === "commit_push_pr" && client && gitCwd && ((!isRemoteScope && portSupportsPrBaseSelection) || remoteFork) ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} loadParent={canReadRepositoryParent && (isRemoteScope ? remoteParent : port.supportsRepositoryParent?.()) ? port.getRepositoryParent : undefined} targetParent={prTargetParent} onTargetParent={canUseFork ? setPrTargetParent : undefined} /> : null}
                 {dialogCommitAction === "commit_push_pr" && gitCwd && canUseTemplates && (!prTargetParent || canUseFork) && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} targetParent={prTargetParent} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
-                {dialogCommitAction === "commit_push_pr" && prTemplate ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
+                {dialogCommitAction === "commit_push_pr" && (prTemplate || prBodyEdited) ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => typeBody(event.target.value)} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
               </>
             ) : null}
             {activeDialog === "create_pr" ? (
@@ -918,11 +922,11 @@ function LocalGitActionsControl({
                 {gitCwd && canUseTemplates && (!prTargetParent || canUseFork) && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} targetParent={prTargetParent} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
-                  <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
+                  <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => typeTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">{t("settings.secrets.descriptionLabel")}</p>
-                  <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" />
+                  <p className="text-sm font-medium">{t("common.secretsDescriptionLabel")}</p>
+                  <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => typeBody(event.target.value)} placeholder={t("forge.summarizeChanges")} size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
@@ -935,7 +939,7 @@ function LocalGitActionsControl({
               </div>
             ) : null}
           </DialogPanel>
-          <DialogFooter variant="bare">
+          <DialogFooter variant="bare" className="sm:flex-wrap">
             <Button variant="outline" size="sm" onClick={resetDialogState}>
               {t("settings.archived.cancel")}
             </Button>
@@ -947,14 +951,14 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
-                  {t("forge.commitNewBranch")}
+                  {dialogCopy.newBranch}
                 </Button>
                 <Button
                   size="sm"
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  {t("settings.developer.commit")}
+                  {dialogCopy.submit}
                 </Button>
               </>
             ) : activeDialog === "push" ? (

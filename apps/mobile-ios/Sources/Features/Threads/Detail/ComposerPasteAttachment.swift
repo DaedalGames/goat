@@ -4,7 +4,8 @@ import Foundation
 enum ComposerPastePlan: Equatable { case inline, attach(String), tooLarge }
 
 /// What the text view does after asking: insert the text itself, or nothing because a file took it or it was refused.
-enum ComposerPasteHandling: Equatable { case insert, attached, refused }
+/// `replace` inserts other text instead, such as the paste without its keys.
+enum ComposerPasteHandling: Equatable { case insert, attached, refused, replace(String) }
 
 /// RN `classifyComposerPaste` and `nextPastedTextFileName` (`packages/goat2-client/src/composerPaste.ts`).
 enum ComposerPasteAttachment {
@@ -59,13 +60,24 @@ enum ComposerPasteAttachment {
 
     private static func isSingleURL(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.range(of: "^(?:https?|goat-thread)://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil
+        return trimmed.range(of: "^(?:https?|goat-thread|codex)://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 
 extension ThreadDetailViewModel {
     /// RN `onPasteText` (`ThreadComposer.tsx`): a long paste is staged as a text file and the draft stays as it is.
     func handlePastedText(_ text: String, selectionLength: Int) -> ComposerPasteHandling {
+        var text = text, hidesKey = false
+        if let handled = handlePastedSecret(text) {
+            guard case .replace(let clean) = handled else { return handled }
+            (text, hidesKey) = (clean, true)
+        }
+        // Review comments alone become chips. The editor would go on showing their tags, because its own text did not change.
+        let pasted = ComposerReviewComments.split(text)
+        if selectionLength == 0, !pasted.comments.isEmpty, pasted.text.allSatisfy(\.isWhitespace) {
+            draftText = ComposerReviewComments.join(draftText, pasted.comments.filter { !draftText.contains($0) })
+            return .attached
+        }
         let capabilities = attachmentCapabilities
         let plan = ComposerPasteAttachment.plan(text: text, draft: draftText, selectionLength: selectionLength) { bytes in
             capabilities.fileAttachments && capabilities.attachmentUploads
@@ -73,22 +85,19 @@ extension ThreadDetailViewModel {
                 && stagedAttachments.count < Self.maxAttachmentsPerMessage
                 && Int64(bytes) <= min(capabilities.maxUploadBytes.map(Int64.init) ?? Self.maxFileAttachmentBytes, Self.maxFileAttachmentBytes)
         }
-        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         switch plan {
         case .inline:
-            return .insert
+            return hidesKey ? .replace(text) : .insert
         case .tooLarge:
-            sendErrorMessage = isKorean
-                ? "붙여넣은 글이 이 메시지에 넣기에 너무 큽니다. 글이나 첨부 파일을 줄인 뒤 다시 붙여넣으세요."
-                : "Pasted text is too large for this message. Remove some text or an attachment, then paste again."
+            sendErrorMessage = GoatL10n.sourceText(
+                "Pasted text is too large for this message. Remove some text or an attachment, then paste again.")
             return .refused
         case .attach(let clean):
             do {
                 try attachPastedText(clean)
                 return .attached
             } catch {
-                sendErrorMessage = (isKorean ? "붙여넣은 글을 첨부할 수 없습니다: " : "Could not attach pasted text: ")
-                    + error.localizedDescription
+                sendErrorMessage = GoatL10n.sourceText("Could not attach pasted text: \(error.localizedDescription)")
                 return .refused
             }
         }

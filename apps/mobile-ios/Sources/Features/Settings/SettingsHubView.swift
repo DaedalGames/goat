@@ -25,8 +25,10 @@ public struct SettingsHubView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let sections = SettingsHubModel.filtered(model.sections(locale: effectiveLocale), query: searchQuery)
         List {
+            DemoModeSettingsSection()
             if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                SettingsChecklistSection(model: model)
+                // The demo's sample computers would count as paired and connected.
+                if DemoModeController.shared.phase != .active { SettingsChecklistSection(model: model) }
             } else if sections.isEmpty {
                 ContentUnavailableView.search(text: searchQuery)
             }
@@ -34,7 +36,7 @@ public struct SettingsHubView: View {
                 Section {
                     ForEach(section.rows) { row in
                         SettingsHubRowButton(row: row) { model.open(row.request) }
-                            .listRowBackground(palette.card.color)
+                            .listRowBackground(SettingsRowSurface())
                     }
                 } header: {
                     if let title = section.title {
@@ -108,16 +110,24 @@ public struct SettingsHubView: View {
     }
 
     private func searchSettingsLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "설정 검색" : "Search settings"
+        GoatL10n.sourceText("Search settings", locale: locale)
     }
 
     private func closeSearchLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "검색 닫기" : "Close search"
+        GoatL10n.sourceText("Close search", locale: locale)
     }
 
     private var title: some View {
         SettingsHubLeadingTitle()
     }
+}
+
+/// The surface of a Settings row. It reads the palette itself: a colour handed to `listRowBackground` stays the old one in rows
+/// that have nothing else to redraw when Light and Dark change.
+struct SettingsRowSurface: View {
+    @Environment(\.goatPalette) private var palette
+
+    var body: some View { palette.card.color }
 }
 
 struct SettingsHubLeadingTitle: View {
@@ -150,17 +160,23 @@ struct SettingsHubRowButton: View {
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 24)
                     .accessibilityHidden(true)
-                Text(row.title)
-                    .font(.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .layoutPriority(1)
-                Spacer(minLength: 8)
                 if let value = row.value {
-                    Text(value)
-                        .font(.body)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    // The list column of a portrait iPad has no room for both, and cut the value to a few letters.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            title.lineLimit(1)
+                            Spacer(minLength: 8)
+                            self.value(value).lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            title
+                            self.value(value).lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    title
+                    Spacer(minLength: 8)
                 }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
@@ -172,5 +188,18 @@ struct SettingsHubRowButton: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var title: some View {
+        Text(row.title)
+            .font(.body)
+            .foregroundStyle(palette.foreground.color)
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text)
+            .font(.body)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .truncationMode(.tail)
     }
 }

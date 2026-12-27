@@ -15,6 +15,10 @@ use crate::service::runtime_install::{
 };
 
 #[cfg(unix)]
+#[path = "fleet_updater_fence_tests.rs"]
+mod fence_tests;
+
+#[cfg(unix)]
 fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -952,6 +956,7 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     assert!(first.contains("still running"), "{first}");
     let second = live.apply_runtime_update(&local(), row).await.unwrap_err();
     assert!(second.contains("still running"), "{second}");
+    assert!(!live.close_installs(), "GOAT must not stop under it");
     std::fs::write(gate, "").unwrap();
     // Bounded: the installer ends within its own 30 s loop once the gate exists.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -967,6 +972,20 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
         "agy update\n",
         "the installer ran once and was not killed"
     );
+    // Its command ends a moment after its last write.
+    while !live.close_installs() {
+        // discipline-allow: test-wall-clock bounds the poll at the deadline above, no timing is asserted
+        assert!(std::time::Instant::now() < deadline, "still installing");
+        // discipline-allow: test-fixed-sleep bounded poll of in-process state, no child output read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let wait = Duration::from_secs(10);
+    let here = local();
+    let again = live
+        .run_update_script(&here, "agy", "true", wait, None)
+        .await;
+    let closed = again.err().unwrap();
+    assert!(closed.contains("stopping for its own update"), "{closed}");
 }
 
 /// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it
@@ -1823,6 +1842,28 @@ async fn a_failing_second_version_run_is_never_read_as_the_version() {
     assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
 }
 
+/// Stopping a local command (its timeout drops it the same way) ends what the program has started.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_local_command_leaves_nothing_running() {
+    let held = Arc::new(goat2_host_testkit::held_git::HeldGit::waiting());
+    let command = tokio::spawn({
+        let held = Arc::clone(&held);
+        async move {
+            let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new));
+            let dir = held.dir().to_str().unwrap().to_owned();
+            let mut args = vec!["-C", dir.as_str()];
+            args.extend(held.args());
+            live.run_local_command(std::ffi::OsStr::new("git"), &args, Duration::from_secs(60))
+                .await
+        }
+    });
+    let pid = held.started();
+    command.abort();
+    let _ = command.await;
+    assert!(held.ends(pid), "a process outlived the stopped command");
+}
+
 /// Decommission (OpenCodex cleanup): every runtime program GOAT starts on this machine, the probe's `sh` and a native
 /// program alike, leaves the host's runtime environment (identity, ports, tokens) behind.
 #[test]
@@ -1902,5 +1943,58 @@ exit 0
     assert!(
         !log.contains("--force") && !log.contains("--purge") && !log.contains("not-a-link"),
         "{log}"
+    );
+}
+
+/// Grok-only machines (both `agent` and `cursor-agent` linked to `~/.grok/bin/agent-host`) emit
+/// no spurious Cursor row in the fleet updater.
+#[cfg(unix)]
+#[tokio::test]
+async fn grok_only_machine_emits_no_cursor_update_row() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    let grok_host = m.home.join(".grok/bin/agent-host");
+    m.runtime(
+        &grok_host,
+        "grok-host",
+        "grok 2.0.21 [unified]",
+        OnUpdate::Nothing,
+    );
+    link(&grok_host, &local_bin.join("agent"));
+    link(&grok_host, &local_bin.join("cursor-agent"));
+    m.record(&[&local_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    assert!(
+        rows.iter().all(|r| r.runtime != "cursor"),
+        "Grok-only machine must not emit a cursor row: {rows:#?}"
+    );
+}
+
+/// A writable standalone OpenCodex binary under `usr/local/bin/ocx` updates through `ocx`'s pinned
+/// orchestrated update flow.
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_writable_usr_local_ocx_updates_through_pinned_ocx() {
+    let m = Machine::new();
+    let sys_bin = m.root.join("usr/local/bin");
+    let ocx_bin = sys_bin.join("ocx");
+    m.runtime(
+        &ocx_bin,
+        "sys-ocx",
+        "opencodex 2.100.12",
+        OnUpdate::Bump("2.100.14"),
+    );
+    m.role(&ocx_bin, Some("{}"));
+    m.record(&[&sys_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable && ocx.update_available, "{ocx:?}");
+    let done = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(done.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "sys-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
     );
 }

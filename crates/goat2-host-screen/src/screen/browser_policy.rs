@@ -11,6 +11,8 @@
 //! browser capability the same way); a person's own tabs and live view are not affected.
 
 use goat2_contracts::HostSettings;
+use goat2_contracts::blocked_browser_hosts::{MAX_PORT_ENTRIES, port_entry};
+use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction;
 use tokio::sync::watch;
 
 /// Name of the built-in skill whose toggle also turns agent browser use off.
@@ -26,6 +28,8 @@ pub struct BrowserPolicy {
     /// [HostSettings::blocked_browser_hosts] (Track 6A-2): normalized hosts no agent tab may reach, checked by the
     /// tab dispatcher and stamped by [super::headless_browser::FallbackTabPort] on every frame sent to a browser.
     pub blocked_hosts: Vec<String>,
+    /// [HostSettings::browser_capture_redaction]: where browsers hide secrets in captures.
+    pub capture_redaction: BrowserCaptureRedaction,
 }
 
 impl BrowserPolicy {
@@ -34,17 +38,26 @@ impl BrowserPolicy {
         agent_access: false,
         skill_disabled: true,
         blocked_hosts: Vec::new(),
+        capture_redaction: BrowserCaptureRedaction::All,
     };
 
-    /// Reads the policy from host settings.
+    /// Reads the policy from host settings. While a Vault fence is installed the host's own ports are blocked as well.
     pub fn from_settings(settings: &HostSettings) -> Self {
+        let ports = goat2_engine_api::vault_fence::denied_ports();
+        let own = ports.into_iter().take(MAX_PORT_ENTRIES).map(port_entry);
         Self {
             agent_access: settings.enable_agent_browser_access,
             skill_disabled: settings
                 .disabled_built_in_skills
                 .iter()
                 .any(|skill| skill == BROWSER_SKILL),
-            blocked_hosts: settings.blocked_browser_hosts.clone(),
+            blocked_hosts: settings
+                .blocked_browser_hosts
+                .iter()
+                .cloned()
+                .chain(own)
+                .collect(),
+            capture_redaction: settings.browser_capture_redaction,
         }
     }
 
@@ -102,6 +115,7 @@ impl BrowserPolicySource for AllowAllBrowserPolicy {
             agent_access: true,
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: BrowserCaptureRedaction::All,
         }
     }
 }
@@ -125,6 +139,37 @@ mod tests {
         });
         let now = policy.browser_policy();
         assert!(now.agent_access && now.skill_disabled && !now.allows_agents());
+
+        assert_eq!(
+            now.capture_redaction,
+            BrowserCaptureRedaction::SkipLocalhost
+        );
+        tx.send_modify(|s| s.browser_capture_redaction = BrowserCaptureRedaction::Off);
+        assert_eq!(
+            policy.browser_policy().capture_redaction,
+            BrowserCaptureRedaction::Off
+        );
+    }
+
+    /// The person's list stays as it is, and without a fence nothing is added.
+    #[test]
+    fn a_fence_blocks_the_hosts_own_port_for_agents() {
+        use goat2_contracts::blocked_browser_hosts::url_is_blocked;
+        use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+        let settings = HostSettings {
+            blocked_browser_hosts: vec!["bank.example".to_owned()],
+            ..Default::default()
+        };
+        let (_tx, rx) = watch::channel(settings);
+        let policy = SettingsBrowserPolicy::new(rx);
+        assert_eq!(policy.browser_policy().blocked_hosts, ["bank.example"]);
+        let fence = FixedFence::new(FenceDecision::Plain);
+        let port = fence.ports[0];
+        let _seen = fence_for_this_thread(fence.shared());
+        let hosts = policy.browser_policy().blocked_hosts;
+        assert_eq!(hosts, ["bank.example".to_owned(), format!(":{port}")]);
+        assert!(url_is_blocked(&format!("http://localhost:{port}/"), &hosts));
+        assert!(!url_is_blocked("http://localhost:3000/", &hosts));
     }
 
     #[test]

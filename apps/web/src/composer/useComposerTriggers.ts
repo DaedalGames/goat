@@ -11,6 +11,7 @@ import type {
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   createAppChipAttrs,
+  createBotChipAttrs,
   createCapabilityChipAttrs,
   createMentionChipAttrs,
   createModelChipAttrs,
@@ -32,6 +33,8 @@ import type {
   SkillSourceKind,
 } from "./composerCatalogTypes.ts";
 import { parseMentionQuery } from "./mentionSections.ts";
+import { isTriggerAtPromptStart } from "./composerSkillSlashSources.ts";
+import { isPinShortcut, togglePinnedSkill, type PinnedSkill } from "./pinnedSkills.ts";
 import { recordMentionPick } from "./mentionUsageStore.ts";
 import type {
   ComposerEditorHandle,
@@ -80,6 +83,8 @@ export interface UseComposerTriggersInput {
   readonly onForkThread?: (() => void) | undefined;
   readonly onClearSession?: (() => void) | undefined;
   readonly onOpenBoard?: (() => void) | undefined;
+  /** Bot chat: a bot picked at the start of the message becomes its recipient. Absent, every bot pick is a chip. */
+  readonly onAddressBot?: ((bot: { readonly botId: string; readonly name: string }) => void) | undefined;
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
   readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
@@ -113,6 +118,8 @@ export interface UseComposerTriggersResult {
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
   readonly onRetrySearch?: (() => void) | undefined;
+  /** The pinned skills this thread offers, for the composer footer. */
+  readonly pinnedSkills: ReadonlyArray<PinnedSkill>;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: ComposerTriggerItem) => void;
@@ -141,6 +148,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onForkThread,
     onClearSession,
     onOpenBoard,
+    onAddressBot,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -170,7 +178,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable } = useComposerTriggerSources({
+  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable, pinnedSkills } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     pullRequestCwd,
@@ -308,6 +316,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onForkThread,
     onClearSession,
     onOpenBoard,
+    onAddressBot,
     onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
@@ -337,6 +346,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       onForkThread,
       onClearSession,
       onOpenBoard,
+      onAddressBot,
       onInteractionModeChange,
       onOpenComputerUseSettings,
       onOpenStatusSheet,
@@ -440,6 +450,21 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           attrs: createTabChipAttrs(item.tabId, item.title, item.url),
         });
         break;
+      case "bot": {
+        recordMentionPick(item.id, latchQuery);
+        // At the start of a bot chat's message the bot is who it goes to; anywhere else it is only named.
+        const address = stateRef.current.onAddressBot;
+        if (address && isTriggerAtPromptStart(current)) {
+          editor?.clearTrigger(current);
+          address({ botId: item.botId, name: item.label });
+          break;
+        }
+        editor?.replaceTriggerWithChip(current, {
+          type: "composer-bot",
+          attrs: createBotChipAttrs({ botId: item.botId, threadId: item.threadId, name: item.label }),
+        });
+        break;
+      }
       case "thread":
         recordMentionPick(item.id, latchQuery);
         editor?.replaceTriggerWithChip(current, {
@@ -475,6 +500,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         } else if (item.command === "fork") {
           editor?.clearTrigger(current);
           stateRef.current.onForkThread?.();
+        } else if (item.command === "secret") {
+          editor?.clearTrigger(current);
+          editor?.openAddSecret?.();
         } else if (item.command === "board") {
           editor?.clearTrigger(current);
           stateRef.current.onOpenBoard?.();
@@ -569,6 +597,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         return true;
       }
     }
+    // Alt+P pins or unpins the highlighted skill. By key code: Option+P types a letter on macOS.
+    const highlighted = renderedIsLive ? s.items[s.highlightedIndex] : undefined;
+    if (isOpen && highlighted?.kind === "skill" && isPinShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) togglePinnedSkill(highlighted);
+      return true;
+    }
     const retryNavigable = s.hasRetryAction && !s.isLoading;
     const action = routeTriggerMenuKeyDown({
       open: isOpen,
@@ -628,6 +664,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     emptyMessage,
     errorText,
     onRetrySearch,
+    pinnedSkills,
     onTriggerEvent,
     onEditorKeyDown,
     selectItem,

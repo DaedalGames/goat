@@ -9,7 +9,13 @@ final class GoatBotComposerTriggerState {
     var addressedTarget: GoatBotComposerTarget?
     var addressedGeneration: Int = -1
     var unknownHandle: String?
+    /// Several bots have the refused name.
+    var isAmbiguousHandle = false
     var unknownHandleDraftText: String = ""
+    /// The bot a `/clear` or `/compact` was addressed to, and the text that asked for it.
+    var refusedCommand: (target: GoatBotComposerTarget, text: String)?
+    /// What the person chose for the last send. The key warning goes on with it.
+    var lastFollowUp: ComposerFollowUpBehavior?
 }
 
 @MainActor
@@ -47,11 +53,29 @@ extension GoatBotFullViewModel {
         return state.unknownHandle
     }
 
+    /// Whether the refused name is one that several bots have.
+    var isAmbiguousBotHandle: Bool { unknownBotHandle != nil && triggerState.isAmbiguousHandle }
+
+    /// The listed bot behind `addressedBotTarget`, for its face and current name.
+    var addressedBot: GoatBotFullBot? {
+        guard let target = addressedBotTarget else { return nil }
+        let raw = HostScopedThreadID.rawThreadID(from: target.botID)
+        return bots.first { $0.id == target.botID }
+            ?? bots.first { HostScopedThreadID.rawThreadID(from: $0.id) == raw && $0.machineID == bot?.machineID }
+    }
+
+    /// The bot a session command was refused for. It goes once the text changes.
+    public var refusedBotCommandTarget: GoatBotComposerTarget? {
+        guard let refused = triggerState.refusedCommand, refused.text == composerText else { return nil }
+        return refused.target
+    }
+
     public func clearAddressedBotTarget() {
         let state = triggerState
         state.addressedTarget = nil
         state.addressedGeneration = generation
         state.unknownHandle = nil
+        saveDraft()
     }
 
     /// RN `canOpenModel`: `/model` appears only when a bot model state exists and can be changed.
@@ -62,7 +86,8 @@ extension GoatBotFullViewModel {
 
     var composerTrigger: ComposerTrigger? {
         guard bot != nil, chatCanSend else { return nil }
-        guard let trigger = goatBotExtractTrigger(text: composerText, cursorUTF16: composerText.utf16.count),
+        let typed = composerTriggerText
+        guard let trigger = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count),
               trigger.kind != .pullRequest
         else { return nil }
         return dismissedTriggerKey == Self.key(trigger) ? nil : trigger
@@ -97,31 +122,44 @@ extension GoatBotFullViewModel {
                     isMain: entry.isMain,
                     purpose: nil,
                     face: entry.face,
-                    machineID: entry.machineID
+                    machineID: entry.machineID,
+                    sessionThreadID: entry.chats.first.map { ComposerRemoteThreadIDParser.parse($0.id).rawThreadID }
                 )
             }
             sources.bots = selectBotTriggerTargets(bots: mapped, currentBotID: bot?.id)
         } else if !sources.bots.isEmpty {
             sources.bots = selectBotTriggerTargets(bots: sources.bots, currentBotID: bot?.id)
         }
+        // The host writes to its own bots only, and two computers can each have a bot of one id.
+        if let own = bot?.machineID { sources.bots.removeAll { $0.machineID != nil && $0.machineID != own } }
         return botRelative(sources)
     }
 
-    /// RN canClear: the chat can send and a session reset can run.
-    var canClearSession: Bool { chatCanSend && !resetBusy }
+    /// RN canClear: the chat can send and a session reset can run. The demo has no session to reset.
+    var canClearSession: Bool { chatCanSend && !resetBusy && !isDemo }
 
     public func pickSuggestion(_ item: GoatBotSuggestion) {
         guard let trigger = composerTrigger else { return }
-        if item.kind == .bot, let pickedBotID = item.botID {
+        var insertion = item.insert ?? ""
+        if item.kind == .bot, !isAtMessageStart(trigger), let picked = item.bot, let session = picked.sessionThreadID {
+            // Inside a message the bot is only named. At its start, below, it is who the message goes to.
+            let rawID = HostScopedThreadID.rawThreadID(from: picked.botID)
+            ComposerThreadMentionRegistry.shared.register(
+                bot: CrossThreadBot(botID: rawID, name: picked.name, isMain: picked.isMain, face: picked.face, machineID: picked.machineID),
+                rawThreadID: session
+            )
+            insertion = goatBotThreadLink(id: session, title: picked.name)
+                + KoreanAddressParticle.typed(in: trigger.query, after: [picked.name, formatGoatBotAtHandle(name: picked.name, fallbackID: rawID)])
+        } else if item.kind == .bot, let pickedBotID = item.botID {
             let result = goatBotReplaceTriggerToken(
-                text: composerText,
+                text: shownComposerText,
                 start: trigger.rangeStart,
                 end: trigger.rangeEnd,
                 insertion: "",
                 appendSpace: false,
                 swallowTrailingSpace: true
             )
-            composerText = result.text
+            shownComposerText = result.text
             dismissedTriggerKey = nil
             let state = triggerState
             state.unknownHandle = nil
@@ -132,20 +170,22 @@ extension GoatBotFullViewModel {
             )
             state.addressedTarget = target
             state.addressedGeneration = generation
+            saveDraft()
             return
         }
         let result = goatBotReplaceTriggerToken(
-            text: composerText,
+            text: shownComposerText,
             start: trigger.rangeStart,
             end: trigger.rangeEnd,
-            insertion: item.insert ?? "",
+            insertion: insertion,
             appendSpace: item.insert != nil,
             swallowTrailingSpace: item.insert == nil ? true : nil
         )
-        composerText = result.text
+        shownComposerText = result.text
+        let typed = composerTriggerText
         // RN GoatBotComposer.tsx:219-237: the inserted @handle can still read as a trigger (a machine name, or a thread
         // title of up to three words); when it would still list rows it is dismissed, so the menu closes.
-        if let residual = goatBotExtractTrigger(text: result.text, cursorUTF16: result.text.utf16.count),
+        if let residual = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count),
            residual.kind != .pullRequest,
            !goatBotSuggestions(
                trigger: residual,
@@ -154,7 +194,7 @@ extension GoatBotFullViewModel {
                canOpenModel: canOfferModelSlashCommand
            ).isEmpty {
             dismissedTriggerKey = Self.key(residual)
-            dismissedTriggerMinLength = result.text.utf16.count
+            dismissedTriggerMinLength = typed.utf16.count
         } else {
             dismissedTriggerKey = nil
         }
@@ -165,21 +205,32 @@ extension GoatBotFullViewModel {
         }
     }
 
+    private func isAtMessageStart(_ trigger: ComposerTrigger) -> Bool {
+        (shownComposerText as NSString).substring(to: min(trigger.rangeStart, shownComposerText.utf16.count)).allSatisfy(\.isWhitespace)
+    }
+
     /// Send path used by `GoatBotComposerBar`: enforces `/clear`, `/model`, `"To <bot>"` chip targeting,
     /// and hand-typed leading `@handle` validation (refusing unknown handles instead of misrouting).
     public func sendWithComposerTriggers() { sendWithComposerTriggers(followUp: nil) }
 
+    func sendAfterKeyWarning() { sendWithComposerTriggers(followUp: triggerState.lastFollowUp) }
+
     func sendWithComposerTriggers(followUp: ComposerFollowUpBehavior?) {
+        if queuedEdit != nil {
+            Task { await submitQueuedEdit() }
+            return
+        }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = addressedBotTarget
         let state = triggerState
+        state.lastFollowUp = followUp
         if recipient == nil, interceptsClear(trimmed) {
             composerText = ""
             state.unknownHandle = nil
             Task { await resetSession() }
             return
         }
-        if recipient == nil, attachments.isEmpty, canOfferModelSlashCommand, trimmed.lowercased() == "/model" {
+        if recipient == nil, attachmentSlotsInUse == 0, canOfferModelSlashCommand, trimmed.lowercased() == "/model" {
             composerText = ""
             state.unknownHandle = nil
             presentModelPicker()
@@ -198,8 +249,9 @@ extension GoatBotFullViewModel {
             typed = .none
         }
         switch typed {
-        case .unknown(let handle):
+        case .unknown(let handle), .ambiguous(let handle):
             state.unknownHandle = handle
+            if case .ambiguous = typed { state.isAmbiguousHandle = true } else { state.isAmbiguousHandle = false }
             state.unknownHandleDraftText = composerText
             return
         case .bot(let typedTarget, let body):
@@ -218,10 +270,19 @@ extension GoatBotFullViewModel {
 
     /// The host writes a message to another bot into that bot's chat only, so its row leaves this one once it is sent.
     private func sendAddressed(_ text: String, to target: GoatBotComposerTarget) {
-        guard !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
+        guard !isGoatBotSessionCommand(text) else {
+            triggerState.refusedCommand = (target, composerText)
+            return
+        }
+        guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope),
+              allowsAIData(to: target, resume: { $0.sendAddressed(text, to: target) }) else { return }
+        guard attachmentsBeingPrepared == 0, !text.isEmpty || !attachments.isEmpty,
+              enqueueMessage(text, attachments: attachments, quote: composerQuote, to: target) else { return }
         composerText = ""
+        composerQuote = nil
         attachments = []
         clearAddressedBotTarget()
+        draftStore?.flush()
     }
 
     /// Retry sends to the bot the message was addressed to; the outbox remembers it.
@@ -249,7 +310,7 @@ extension GoatBotFullViewModel {
     public func dismissSuggestions() {
         guard let trigger = composerTrigger else { return }
         dismissedTriggerKey = Self.key(trigger)
-        dismissedTriggerMinLength = composerText.utf16.count
+        dismissedTriggerMinLength = composerTriggerText.utf16.count
     }
 
     /// RN syncDismissedTrigger (GoatBotComposer.tsx:184-192): a dismissal lasts while the same trigger is being typed
@@ -260,15 +321,16 @@ extension GoatBotFullViewModel {
             state.unknownHandle = nil
         }
         guard let dismissed = dismissedTriggerKey else { return }
-        let next = goatBotExtractTrigger(text: composerText, cursorUTF16: composerText.utf16.count)
-        if next.map(Self.key) != dismissed || composerText.utf16.count < dismissedTriggerMinLength {
+        let typed = composerTriggerText
+        let next = goatBotExtractTrigger(text: typed, cursorUTF16: typed.utf16.count)
+        if next.map(Self.key) != dismissed || typed.utf16.count < dismissedTriggerMinLength {
             dismissedTriggerKey = nil
         }
     }
 
     /// RN send intercept: exactly "/clear" with no attachments resets the session and sends nothing.
     func interceptsClear(_ text: String) -> Bool {
-        canClearSession && attachments.isEmpty && text.lowercased() == "/clear"
+        canClearSession && attachmentSlotsInUse == 0 && text.lowercased() == "/clear"
     }
 
     private static func key(_ trigger: ComposerTrigger) -> String { "\(trigger.kind.rawValue):\(trigger.rangeStart)" }

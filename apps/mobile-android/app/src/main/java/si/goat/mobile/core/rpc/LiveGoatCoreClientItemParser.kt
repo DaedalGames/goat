@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.threads.detail.ThreadScheduledInputs
+import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -25,10 +27,10 @@ import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
@@ -40,7 +42,7 @@ import si.goat.mobile.features.threads.responseCapability
 internal object LiveGoatCoreClientItemParser {
 
     /** Evaluates Bot Chat D3 clean-view suppression for a parsed [ThreadFeedItem] via Rust R-19C. */
-    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean): RustBotChatCleanViewDecision {
+    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean, senderBot: CrossThreadBot? = null): RustBotChatCleanViewDecision {
         val kind = when (item.kind) {
             ThreadMessageKind.USER -> RustBotChatItemKind.USER_MESSAGE
             ThreadMessageKind.ASSISTANT -> RustBotChatItemKind.ASSISTANT_MESSAGE
@@ -69,6 +71,8 @@ internal object LiveGoatCoreClientItemParser {
                 createdBy = createdBy,
                 senderThreadId = item.deliverySenderThreadId,
                 scheduledTaskId = scheduledTaskId,
+                senderBotId = senderBot?.botId,
+                senderBotName = senderBot?.name,
             ),
         )
     }
@@ -89,6 +93,8 @@ internal object LiveGoatCoreClientItemParser {
         val bodyType = item.optNonNullString("type").lowercase()
         val durationLabel = resolveDurationLabel(item, runId, tsMs, runStartMsById)
         val itemSeq = seq.takeIf { it > 0L }
+        // Without an id of its own the item only has a number, which other threads use as well.
+        if (item.optNonNullString("id").isNotBlank()) ThreadItemFactsStore.record(id, item)
         val parsed = when (bodyType) {
             "user_message" -> parseUserMessageItem(item, id, timestampLabel, runId, tsMs, inputHumanByInputId, readAtMsByInputId, runStartMsById)
             "assistant_message" -> {
@@ -122,7 +128,7 @@ internal object LiveGoatCoreClientItemParser {
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
                         toolName = "reasoning", commandOrPath = "",
-                        summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
+                        summary = LiveGoatCoreClientFeedParser.thoughtLine(text).ifEmpty { "Reasoning" },
                         outputPreview = text,
                         status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel, itemType = "reasoning",
@@ -214,7 +220,8 @@ internal object LiveGoatCoreClientItemParser {
                         selectedAnswer = null, questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId,
                         allowCustomAnswer = q0?.optBoolean("allowCustomAnswer", true) ?: true,
                         dismissible = item.optBoolean("dismissible", false),
-                        questions = item.questionDetails(), capability = item.responseCapability(),
+                        questions = item.questionDetails(), capability = item.responseCapability(), itemId = id,
+                        isItemOnly = id !in hostRequestIdByItemId, isSummaryOnly = q0?.optNonNullString("id").isNullOrBlank(),
                     ),
                     runId = runId, createdAtEpochMs = tsMs,
                 )
@@ -222,7 +229,7 @@ internal object LiveGoatCoreClientItemParser {
             else -> null
         }
         val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
-        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted)
+        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted, hostMessageId = if (parsed.isMessage) item.hostId("messageId", "id") else null)
     }
 
     private fun parseUserMessageItem(
@@ -236,7 +243,7 @@ internal object LiveGoatCoreClientItemParser {
         runStartMsById: Map<String, Long>,
     ): ThreadFeedItem? {
         val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
-        val text = item.optNonNullString("text")
+        val text = QuotedReplies.withoutPromptBlock(item.optNonNullString("text"))
         val files = item.messageAttachments()
         val attribution = ThreadRequestWireParser.resolveUserAttribution(item, msgId, text)
         val isStandingInstructionsLaunch = StandingInstructionsParser.split(text).block != null &&
@@ -276,6 +283,7 @@ internal object LiveGoatCoreClientItemParser {
                         ?: senderThr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                         ?: attribution.agentSenderLabel,
                     deliverySenderThreadId = rustClassified?.senderThreadId ?: senderThr.takeIf(String::isNotEmpty),
+                    recordedSenderThreadId = senderThr.takeIf(String::isNotEmpty),
                 )
             }
             text.isBlank() && files.isEmpty() -> null
@@ -284,9 +292,14 @@ internal object LiveGoatCoreClientItemParser {
                 body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                 readAtEpochMs = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById),
                 intent = parseWireInputIntent(item.optNonNullString("inputIntent")),
-            )
+            ).withQuote(QuotedReplies.of(item) ?: LoggedQuotes.of(msgId) ?: LoggedQuotes.of(id))
         }
     }
+
+    private val ThreadFeedItem.isMessage: Boolean get() = kind == ThreadMessageKind.USER || kind == ThreadMessageKind.ASSISTANT
+
+    /** The first of [keys] the line has. An id this phone makes up for a row is not one the computer knows. */
+    private fun JSONObject.hostId(vararg keys: String): String? = keys.firstNotNullOfOrNull { optNonNullString(it).trim().ifEmpty { null } }
 
     private fun parseTodoListItem(
         item: JSONObject,
@@ -321,7 +334,6 @@ internal object LiveGoatCoreClientItemParser {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
-            threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
         )
     }
 
@@ -460,7 +472,7 @@ internal object LiveGoatCoreClientItemParser {
                     ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
                     ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
                 )
-            if (!isDelivery) return null
+            if (!isDelivery) return if (ThreadScheduledInputs.isScheduled(obj)) scheduledPrompt(obj, id, timestampLabel, runId, tsMs, itemSeq, readAtMsByInputId) else null
         }
         val kind = when {
             nonHumanInput -> ThreadMessageKind.SYSTEM
@@ -524,7 +536,7 @@ internal object LiveGoatCoreClientItemParser {
                 askId = reqId, question = obj.optNonNullString("question").ifBlank { body },
                 options = LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("options")),
                 selectedAnswer = obj.optNonNullString("answer").ifBlank { null },
-                questionId = obj.optNonNullString("questionId").ifBlank { reqId },
+                questionId = obj.optNonNullString("questionId").ifBlank { reqId }, isSummaryOnly = obj.optNonNullString("questionId").isBlank(),
                 allowCustomAnswer = obj.optBoolean("allowCustomAnswer", true),
                 dismissible = obj.optBoolean("dismissible", false),
             )
@@ -540,7 +552,11 @@ internal object LiveGoatCoreClientItemParser {
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
-        )
+            recordedSenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
+        ).let { row ->
+            val named = if (row.isMessage) row.copy(hostMessageId = obj.hostId("inputId", "messageId", "id", "itemId")) else row
+            if (kind == ThreadMessageKind.USER) named.withQuote(QuotedReplies.of(obj)) else named
+        }
     }
 
     fun extractAskOptions(arr: JSONArray?): List<String> =
@@ -554,6 +570,20 @@ internal object LiveGoatCoreClientItemParser {
                 if (label.isNotEmpty()) add(label)
             }
         }
+
+    /** The computer logs what a schedule sends as its own input and names no task, only the firing. */
+    private fun scheduledPrompt(
+        obj: JSONObject, id: String, timestampLabel: String, runId: String?, tsMs: Long?, itemSeq: Long?, readAtMsByInputId: Map<String, Long>,
+    ): ThreadFeedItem? {
+        val text = obj.optNonNullString("text").trim()
+        val files = obj.messageAttachments()
+        if (text.isEmpty() && files.isEmpty()) return null
+        return ThreadFeedItem(
+            id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL, body = text, timestampLabel = timestampLabel,
+            attachments = files, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+            readAtEpochMs = resolveUserReadAtMs(obj, id, id, runId, readAtMsByInputId, emptyMap()),
+        )
+    }
 
     private fun resolveDurationLabel(item: JSONObject, runId: String?, tsMs: Long?, runStartMsById: Map<String, Long>): String {
         val explicitMs = item.optLong("durationMs", -1L)

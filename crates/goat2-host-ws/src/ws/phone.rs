@@ -39,8 +39,10 @@ use crate::assets::uploads::AttachmentUploads;
 use crate::phones::{PhoneConnectionGuard, Phones};
 use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
-use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
+use crate::ws::{FleetCache, InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
+#[path = "phone_android_bridge.rs"]
+mod android_bridge;
 #[path = "phone_denial.rs"]
 mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
@@ -54,16 +56,19 @@ mod live_view;
 #[path = "phone_live_voice.rs"]
 mod live_voice;
 #[path = "phone_policy.rs"]
-mod policy;
+pub(in crate::ws) mod policy;
 #[path = "phone_roster.rs"]
 pub(crate) mod roster;
 pub use roster::{ModelChange as HubBotModelChange, relay_hub_bot_model};
+#[path = "phone_sockets.rs"]
+mod sockets;
 #[path = "phone_voice.rs"]
 mod voice;
 use live_view::phone_hello_for_live_view;
 pub use live_view::*;
 use live_voice::*;
 pub use policy::*;
+pub(super) use sockets::{challenged, send_ping};
 use voice::*;
 
 /// The WebSocket path paired mobile clients open on the Pen `goat2` service
@@ -389,6 +394,9 @@ struct PhoneApp {
     gate: PhoneGate,
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
+    fleet_cache: Arc<FleetCache>,
+    cold_unread_warmed: Arc<std::sync::atomic::AtomicBool>,
+    sockets: Arc<sockets::PhoneSockets>,
     services: PhoneServices,
     /// Read once when the router is built; the hello and the per-frame gate use this same value.
     mobile_live_view: MobileLiveView,
@@ -478,10 +486,13 @@ pub fn phone_router_with_services_and_mode(
         crate::assets::upload_router(u).route_layer(axum::middleware::from_fn(forbid_temporary_web))
     });
     // Artifacts are read-only (GET/HEAD only) for TemporaryWeb sessions.
-    let artifacts_router = services
-        .artifacts
-        .clone()
-        .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
+    let artifacts_router = services.artifacts.clone().map(|r| {
+        r.route_layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_operate_for_artifact_ai,
+        ))
+        .route_layer(axum::middleware::from_fn(temporary_web_read_only_http))
+    });
     let host_data_dir = services
         .account_data_dir
         .clone()
@@ -493,6 +504,7 @@ pub fn phone_router_with_services_and_mode(
     });
     let connectors_phone_routes = host_data_dir.clone().map(|dir| {
         crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
+            .merge(crate::google_disconnect_http::phone_router(host.clone()))
             .route_layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
                 require_owner_phone_account_access,
@@ -516,6 +528,7 @@ pub fn phone_router_with_services_and_mode(
     let media_gen_read_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
         (Some(assets), Some(data_dir)) => Some(
             crate::media_gen_http::phone_read_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::theme_studio_http::phone_read_router(host.clone()))
                 .merge(crate::bot_avatar_http::phone_read_router(
                     host.clone(),
                     data_dir,
@@ -544,13 +557,17 @@ pub fn phone_router_with_services_and_mode(
     };
     let device_preview_routes =
         device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
+    let android_bridge_routes = android_bridge::router(auth.clone(), services.devices.clone());
     let app = PhoneApp {
         host,
         phones,
         temp_web,
         gate,
+        sockets: sockets::PhoneSockets::new(options.phone_answer_wait),
         options,
         inbox_wires: Arc::default(),
+        fleet_cache: Arc::default(),
+        cold_unread_warmed: Arc::default(),
         services,
         mobile_live_view,
     };
@@ -640,7 +657,8 @@ pub fn phone_router_with_services_and_mode(
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
         .merge(speech_routes)
-        .merge(device_preview_routes);
+        .merge(device_preview_routes)
+        .merge(android_bridge_routes);
     if let Some(media_gen_read) = media_gen_read_routes {
         router = router.merge(media_gen_read);
     }
@@ -729,6 +747,35 @@ async fn temporary_web_read_only_http(
                 "error": "temporary_web_read_only",
                 "message": "Temporary web sessions are restricted to read-only GET/HEAD requests."
             }),
+        );
+    }
+    next.run(req).await
+}
+
+/// `window.goat.ai` spends the owner's model budget, and its consent and pause are the owner's too:
+/// a device that may only read gets no more than the state.
+async fn require_operate_for_artifact_ai(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use goat2_host_assets::artifact_render::ai::AI_READ_OPS;
+    let acts = req
+        .uri()
+        .path()
+        .strip_prefix(goat2_contracts::ARTIFACT_AI_ROUTE)
+        .is_some_and(|op| !AI_READ_OPS.contains(&op.trim_start_matches('/')));
+    let refused = acts
+        && !req
+            .extensions()
+            .get::<ConnectInfo<PhoneAddr>>()
+            .is_some_and(|ConnectInfo(PhoneAddr(client))| {
+                has_phone_scope(&auth.phones, client, "orchestration:operate")
+            });
+    if refused {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "code": "forbidden" }),
         );
     }
     next.run(req).await
@@ -939,6 +986,8 @@ pub(super) struct PhoneSession {
     gate: watch::Receiver<bool>,
     mobile_live_view: MobileLiveView,
     seal_target: Option<SealTarget>,
+    /// This socket's part in the check that a newer socket of the phone starts (phone_sockets.rs).
+    challenge: Option<sockets::Challenge>,
     _guard: Option<PhoneConnectionGuard>,
     _temp_guard: Option<TemporaryWebSessionGuard>,
 }
@@ -961,6 +1010,11 @@ fn still_active(
 }
 
 impl PhoneSession {
+    /// For the connection, once.
+    pub(super) fn take_challenge(&mut self) -> Option<sockets::Challenge> {
+        self.challenge.take()
+    }
+
     /// Whether this remote session may hold a keep-awake activity lease. Ephemeral read-only
     /// temporary web guest sessions are excluded so they never pin the host awake.
     pub(super) fn allows_keep_awake_lease(&self) -> bool {
@@ -1035,7 +1089,27 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
+                if matches!(
+                    frame,
+                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                ) && c.account_verified
+                {
+                    return false;
+                }
                 if !self.mobile_live_view.admits(frame) {
+                    return false;
+                }
+                // A web session of the same account has the owner's scopes, but it is no device that the person
+                // paired with this host, so it cannot take the Vault fence away from agents.
+                if c.account_verified
+                    && matches!(
+                        frame,
+                        ClientFrame::UpdateSettings {
+                            vault_fence_enabled: Some(_),
+                            ..
+                        }
+                    )
+                {
                     return false;
                 }
                 phone_frame_allowed_for_grant(frame, trust_level, &scopes)
@@ -1083,6 +1157,29 @@ impl PhoneSession {
     /// session end can never execute.
     pub(super) fn is_still_active(&self) -> bool {
         still_active(&self.gate, &self.phones, &self.temp_web, &self.client)
+    }
+
+    /// This session as the sender of a sealed secret frame. A temporary web session has no device key.
+    pub(super) fn sealed_sender(&self) -> crate::api::SealedSender {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) => crate::api::SealedSender::Phone {
+                id: c.id.clone(),
+                noise_pub: c.noise_pub.clone(),
+            },
+            PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
+        }
+    }
+
+    /// This session as the sender of a plain secret answer. None for a browser: it is in no list, so nobody can remove it.
+    pub(super) fn plain_sender(
+        &self,
+    ) -> Option<goat2_host_mesh::secret_intake::plain::PlainSender> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => Some(
+                goat2_host_mesh::secret_intake::plain::PlainSender::Phone(c.id.clone()),
+            ),
+            _ => None,
+        }
     }
 
     /// The same check as [Self::is_still_active], readable by the command while it runs.
@@ -1277,6 +1374,7 @@ async fn phone_connection(
             account_id: target.account_id.clone(),
             environment_id: environment_id.clone(),
         }),
+        challenge: None,
         _guard: guard,
         _temp_guard: temp_guard,
     };
@@ -1358,12 +1456,36 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
-    Box::pin(connection(
+    let sender = session.sealed_sender();
+    // This socket works, so older ones of the same phone have to show that they still do.
+    let noise_pub = match client.as_ref() {
+        PhoneDeliveryClient::Client(c) => &c.noise_pub,
+        PhoneDeliveryClient::TemporaryWeb(t) => &t.noise_pub,
+    };
+    let listed = app.sockets.opened(client.log_id(), noise_pub);
+    session.challenge = Some(listed.challenge());
+    let host = app.host.clone();
+    let connection = Box::pin(connection(
         socket,
-        phone_app(app.host, app.options, app.inbox_wires),
+        None,
+        phone_app(
+            app.host,
+            app.options,
+            app.inbox_wires,
+            app.fleet_cache,
+            app.cold_unread_warmed,
+        ),
         Some(session),
-    ))
-    .await;
+        sender,
+    ));
+    let stalled = move |since| Duration::from_millis(host.stalled_ms_since(since));
+    tokio::select! {
+        biased; // what has arrived is read before the time is up
+        () = connection => {}
+        () = listed.abandoned(stalled) => {
+            tracing::info!(phone = %client.log_id(), "an older phone stream was silent after a newer one opened: closing it");
+        }
+    }
 }
 
 #[cfg(test)]

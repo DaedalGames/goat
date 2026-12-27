@@ -357,7 +357,9 @@ private fun MessageAttachmentImageTile(
     }
     val decoded = decodedTiles[attachment.attachmentId] ?: cachedOnMount
 
-    LaunchedEffect(attachment.attachmentId, scope?.environmentId, scope?.threadId, cacheKey, decodeTarget, retryRevision) {
+    val reloads = rememberConnectionReloads(scope, cacheKey, isLoaded = decoded != null && decoded !is DecodedMedia.Failed)
+
+    LaunchedEffect(attachment.attachmentId, scope?.environmentId, scope?.threadId, cacheKey, decodeTarget, retryRevision, reloads.count) {
         if (scope == null || cacheKey == null) {
             loading = false
             return@LaunchedEffect
@@ -372,14 +374,14 @@ private fun MessageAttachmentImageTile(
         }
         loading = true
         val directHost = scope.host as? DirectDiskRichMediaHost
-        val loaded = loadAndDecodeCachedMedia(
+        val loaded = reloads.track { loadAndDecodeCachedMedia(
             cacheKey = cacheKey,
             fallbackName = attachment.name,
             fallbackMimeType = attachment.mimeType.ifBlank { "image/png" },
             dispatcher = decodeDispatcher,
             bypassCache = retryRevision > 0,
             target = decodeTarget,
-            directDiskFetch = directHost?.let { host ->
+            directDiskFetch = directHost?.takeIf { attachment.localUri == null }?.let { host ->
                 { sink ->
                     host.fetchThreadAttachmentToFile(
                         scope.environmentId,
@@ -389,14 +391,8 @@ private fun MessageAttachmentImageTile(
                     )
                 }
             },
-            load = {
-                scope.host.loadThreadAttachment(
-                    scope.environmentId,
-                    scope.threadId,
-                    attachment.attachmentId,
-                )
-            },
-        )
+            load = { scope.loadAttachment(context, attachment) },
+        ) }
         decodedTiles[attachment.attachmentId] = loaded
         loading = false
     }

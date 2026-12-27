@@ -3,6 +3,10 @@ import type { ConnectorApprovalPreview, ConnectorsSnapshot } from "@goat2/contra
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../host/client.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import { OfflineTransport } from "../../host/transport.ts";
 import { V1I18n } from "../../i18n.tsx";
 import { SETTINGS_CONNECTORS_PATH, SETTINGS_SKILLS_MCP_PATH, resolveSettingsRoute } from "../SettingsMode.tsx";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
@@ -32,6 +36,9 @@ const MOCK_SNAPSHOT: ConnectorsSnapshot = {
   machineId: "local",
   isLocal: true,
   botConnectorScopesSupported: true,
+  needsReauthOrDisconnectPurge: [],
+  googleDisconnectPurgeSupported: false,
+  googleDataPendingPurge: [],
   connectors: [
     {
       id: "gmail",
@@ -287,12 +294,25 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(addBtn?.disabled).toBe(true);
   });
 
-  it("surfaces built-in GitHub with brand SVG chip and jumps straight to Source Control", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(MOCK_SNAPSHOT), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
+  it("never lists GitHub as an app to connect, even when an older host still sends it", async () => {
+    const builtin = (id: string, displayName: string): ConnectorsSnapshot["catalog"][number] => ({
+      id,
+      displayName,
+      category: "first_party_channel",
+      tier: "tier1_mcp",
+      availability: "ready",
+      authMode: "first_party_channel",
+      requiresAppRegistration: false,
+      description: displayName + " is built in.",
+      transport: "builtin",
+      oauthSupported: false,
+      byoClientIdSupported: false,
+      requiresDraftToSendApproval: false,
+      macosOnly: false,
+      channelPlatform: id,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ ...MOCK_SNAPSHOT, catalog: [builtin("github", "GitHub"), builtin("slack", "Slack")] }),
     );
     const opened: string[] = [];
     const el = mount(
@@ -307,16 +327,87 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ghRow = el.querySelector("[data-connector-channel=\"github\"]");
-    expect(ghRow).not.toBeNull();
-    expect(ghRow?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
-    const openBtn = el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"github\"]");
-    expect(openBtn).not.toBeNull();
-    expect(openBtn?.textContent).toContain("Open Source Control");
+    const listed = [...el.querySelectorAll("[data-connector-channel]")].map((row) => row.getAttribute("data-connector-channel"));
+    expect(listed).toEqual(["slack", "discord", "telegram"]);
+    act(() => el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"slack\"]")?.click());
+    expect(opened).toEqual(["slack"]);
+
+    act(() => el.querySelector<HTMLButtonElement>("[data-connectors-add-btn]")?.click());
+    const search = document.querySelector<HTMLInputElement>("[data-connector-catalog-dialog] input");
+    expect(search).not.toBeNull();
+    const found = (query: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, query);
+        search?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return [...document.querySelectorAll("[data-catalog-entry]")].map((entry) => entry.getAttribute("data-catalog-entry"));
+    };
+    expect(found("slack")).toEqual(["slack"]);
+    expect(found("github")).toEqual([]);
+  });
+
+  it("keeps an app's instructions in work while the page is away", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(MOCK_SNAPSHOT));
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const show = async () => {
+      cleanup?.();
+      const el = mount(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} /></HostProvider>);
+      await act(async () => { for (let turn = 0; turn < 4; turn += 1) await Promise.resolve(); });
+      return el;
+    };
+    const field = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>("#conn-inst-gmail");
+    let el = await show();
+    act(() => [...el.querySelectorAll("button")].find((button) => button.textContent === "Manage")!.click());
+    expect(field(el)?.value).toBe("Keep replies brief.");
     act(() => {
-      openBtn?.click();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(el), "Keep replies brief and in Korean.");
+      field(el)!.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(opened).toEqual(["github"]);
+    el = await show();
+    expect(field(el)?.value).toBe("Keep replies brief and in Korean.");
+    client.close();
+  });
+
+  it("keeps an MCP server a person named github, with its brand chip", async () => {
+    const own = { ...MOCK_SNAPSHOT.connectors[0], id: "github", displayName: "My GitHub server", origin: "chat_drafted", catalogPresetId: "github" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ ...MOCK_SNAPSHOT, connectors: [own] }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const card = el.querySelector("[data-connector-card=\"github\"]");
+    expect(card?.textContent).toContain("My GitHub server");
+    expect(card?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
+  });
+
+  it("marks a connector it cannot reach with the warning dot, unlike one that is stopped", async () => {
+    const [base] = MOCK_SNAPSHOT.connectors;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        ...MOCK_SNAPSHOT,
+        connectors: [
+          { ...base, id: "away", displayName: "Away", health: "unreachable" },
+          { ...base, id: "off", displayName: "Off", enabled: false, onboardingState: "disabled", health: "stopped" },
+        ],
+      }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const tones = (id: string) =>
+      Object.fromEntries(
+        [...el.querySelectorAll(`[data-connector-card="${id}"] [data-status-pill]`)].map((pill) => [
+          pill.textContent,
+          pill.getAttribute("data-status-pill"),
+        ]),
+      );
+    expect(tones("away")).toMatchObject({ Unreachable: "warn" });
+    expect(tones("off")).toMatchObject({ Stopped: "muted" });
   });
 
   it("mounts sidecar slot status for a sidecar-tier connector", async () => {

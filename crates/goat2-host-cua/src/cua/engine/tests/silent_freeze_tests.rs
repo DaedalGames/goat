@@ -37,6 +37,13 @@ impl FreezeRig {
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"pid":42,"window_id":7,"display_only":True,"screenshot_width":1,"screenshot_height":1,"window_bounds":{{"x":0,"y":0,"width":500,"height":400}}}},
                 [{{"type":"text","text":"ok"}},{{"type":"image","mimeType":"image/png","data":base64.b64encode(png).decode()}}])}})
             handled = True
+        elif name == "get_window_state" and os.path.exists(thawed + "-gone"):
+            send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"window_not_found"}})}})
+            handled = True
+        elif name == "get_window_state" and os.path.exists(thawed + "-slow"):
+            # The host gave up by then, so nobody reads an answer.
+            time.sleep(3)  # discipline-allow: test-fixed-sleep a read slower than the picture may take
+            handled = True
         elif name == "get_window_state":
             # Like the pinned driver, each read retires the tokens of the one before.
             reads = globals().get("reads", 0) + 1
@@ -45,6 +52,8 @@ impl FreezeRig {
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
                 "screenshot_width":1,"screenshot_height":1,
+                # Off macOS a pixel click needs the driver's proof of where this capture's window was.
+                "window_basis":{{"snapshot_id":f"basis-{{reads}}","capture_width":1,"capture_height":1,"pid":42,"window_id":7}},
                 "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
                 "elements_complete":True,"snapshot_id":"snap-1",
                 "elements":[
@@ -53,7 +62,7 @@ impl FreezeRig {
                 ]
             }}, [{{"type":"image","mimeType":"image/png","data":base64.b64encode(picture).decode()}}] if args.get("include_screenshot") else None)}})
             handled = True
-        elif name == "click" and args.get("element_token") != "t1-%d" % globals()["reads"]:
+        elif name == "click" and args.get("element_token") not in (None, "t1-%d" % globals()["reads"]):
             send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"stale_element_token","effect":"refused"}})}})
             handled = True
         elif name == "click":

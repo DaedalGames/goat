@@ -70,7 +70,9 @@ struct NewTaskDraftComposer: View {
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel ?? config.providerInstanceID
+            providerLabel: model?.providerLabel ?? config.providerInstanceID,
+            model: model,
+            models: viewModel.availableModels
         )
     }
 
@@ -92,6 +94,7 @@ struct NewTaskDraftComposer: View {
                             onRetry: { viewModel.retry(attachmentId: $0) },
                             onRemove: { viewModel.removeAttachment(id: $0) }
                         )
+                        .composerAttachmentPreview(viewModel.attachmentPreview)
                     }
 
                     ComposerCapsuleLayout(
@@ -100,7 +103,7 @@ struct NewTaskDraftComposer: View {
                     ) {
                         leadingAttachmentSlot
                         draftTextEditor
-                        modelRailButton(iconOnly: !isExpanded)
+                        modelRailButton(isExpanded: isExpanded)
                         trailingControlsSlot
                     }
                 }
@@ -141,6 +144,11 @@ struct NewTaskDraftComposer: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(SecretTextWarning(
+            scope: viewModel.secretScope, text: { viewModel.text },
+            onHide: { viewModel.text = ComposerSecretScanner.replacingSecrets(in: viewModel.text) { $0.suggestedName } },
+            onSend: { Task { await viewModel.send() } }
+        ))
         .modifier(
             NewTaskDraftAttachmentPickers(
                 viewModel: viewModel,
@@ -179,7 +187,7 @@ struct NewTaskDraftComposer: View {
                     viewModel.composerText = next
                 }
             ),
-            placeholder: "Ask anything",
+            placeholder: GoatL10n.sourceText("Ask anything"),
             textColor: UIColor(palette.foreground.color),
             placeholderColor: UIColor(palette.iconMuted.color),
             tintColor: UIColor(palette.focus.color),
@@ -212,7 +220,7 @@ struct NewTaskDraftComposer: View {
         TextField(
             "",
             text: $viewModel.composerText,
-            prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
+            prompt: Text(GoatL10n.sourceText("Ask anything")).foregroundStyle(palette.iconMuted.color),
             axis: .vertical
         )
         .textFieldStyle(.plain)
@@ -229,21 +237,21 @@ struct NewTaskDraftComposer: View {
             measuredEditorHeight = newHeight
             updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
         }
-        .accessibilityLabel("Ask anything")
+        .accessibilityLabel(GoatL10n.sourceText("Ask anything"))
         #endif
     }
 
-    private func modelRailButton(iconOnly: Bool) -> some View {
+    private func modelRailButton(isExpanded: Bool) -> some View {
         Button {
             onNavigate(.newTaskThreadSettings)
         } label: {
-            ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
+            ComposerRailPhraseView(phrase: railPhrase, isExpanded: isExpanded)
         }
         .buttonStyle(.plain)
         .disabled(viewModel.isInteractionLocked)
         .opacity(viewModel.isInteractionLocked ? 0.5 : 1)
         .accessibilityLabel(railPhrase.accessibilityLabel)
-        .accessibilityHint("Opens model, effort and runtime settings")
+        .accessibilityHint(GoatL10n.sourceText("Opens model, effort and runtime settings"))
     }
 
     private var trailingControlsSlot: some View {
@@ -275,11 +283,11 @@ struct NewTaskDraftComposer: View {
         return VoiceDraftEndpoint(
             read: {
                 let cursor = store.isShown(owner) ? composerCursor : (viewModel.composerText as NSString).length
-                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.composerText, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+                return NewTaskDictationCaret.snapshot(owner: owner, text: viewModel.composerText, cursorUTF16: cursor)
             },
             commit: { text, cursor in
                 guard store.isShown(owner) else { return viewModel.composerText = text }
-                commitTranscript(text, cursor)
+                commitTranscript(text, NewTaskDictationCaret.utf16Offset(in: text, afterCharacters: cursor))
             }
         )
     }
@@ -296,7 +304,7 @@ struct NewTaskDraftComposer: View {
         let recording = voice
         // The recording belongs to this draft from now on. Another draft shown here starts with a fresh one.
         if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
-        let label = GoatL10n.isKoreanLocale() ? "새 작업" : "New task"
+        let label = GoatL10n.sourceText("New task")
         Task { await dictationStore.start(recording, ownerKey: dictationOwnerKey, label: label, hostID: voiceRootHostID) }
     }
 
@@ -332,7 +340,7 @@ struct NewTaskDraftComposer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
-        .accessibilityLabel("Stop and send")
+        .accessibilityLabel(GoatL10n.sourceText("Stop and send"))
     }
 
     private var sendButton: some View {
@@ -367,6 +375,8 @@ struct NewTaskDraftComposer: View {
 
     func openAttachment(id: String) {
         guard !viewModel.isInteractionLocked else { return }
+        // Photos and videos open the full-screen viewer; other files keep their attachment screen (ZIP, paste inline).
+        if viewModel.previewDraftMedia(id: id) { return }
         onNavigate(.newTaskAttachment(attachmentId: id))
     }
 
@@ -389,7 +399,8 @@ struct NewTaskDraftComposer: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
-        case .mediaStudio, .persistence:
+        // A key needs a thread whose agent can ask for it, so a new task does not offer one.
+        case .secret, .mediaStudio, .persistence:
             break
         }
     }
@@ -411,8 +422,8 @@ extension NewTaskDraftViewModel {
     /// Attaches pasted images with the thread composer's limits (`ComposerClipboardPastePolicy`) and this draft's count.
     func attachPastedImages(_ payloads: [ComposerPastedImagePayload]) {
         guard !payloads.isEmpty, !isInteractionLocked else { return }
-        func refuse(_ message: String) { alert = NewTaskDraftAlert(title: "Could not attach image", message: message) }
-        guard supportsAttachmentImport else { return refuse("Connect a machine to attach images.") }
+        func refuse(_ message: String) { alert = NewTaskDraftAlert(title: GoatL10n.sourceText("Could not attach image"), message: message) }
+        guard supportsAttachmentImport else { return refuse(GoatL10n.sourceText("Connect a machine to attach images.")) }
         let limit = ComposerClipboardPastePolicy.maxImageBytes
         let fitting = payloads.filter { !$0.wasOversized && !$0.data.isEmpty && $0.data.count <= limit }
         let oversized = payloads.filter { $0.wasOversized || $0.data.count > limit }.count
@@ -421,8 +432,8 @@ extension NewTaskDraftViewModel {
             refuse(ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversized))
         } else if fitting.count > slots {
             refuse(slots == 0
-                ? "Remove attachments until there are fewer than \(maxAttachments)."
-                : "Only the first \(slots) pasted images were attached.")
+                ? GoatL10n.sourceText("Remove attachments until there are fewer than \(maxAttachments).")
+                : GoatL10n.sourceText("Only the first \(slots) pasted images were attached."))
         }
         let accepted = Array(fitting.prefix(slots))
         guard !accepted.isEmpty else { return }
@@ -436,7 +447,7 @@ extension NewTaskDraftViewModel {
             guard let self, self.flow.store.record(draftId) != nil else { return }
             switch written {
             case .success(let items): self.attachments += items.prefix(max(0, self.maxAttachments - self.attachments.count))
-            case .failure(let error): self.alert = NewTaskDraftAlert(title: "Could not attach image", message: error.localizedDescription)
+            case .failure(let error): self.alert = NewTaskDraftAlert(title: GoatL10n.sourceText("Could not attach image"), message: error.localizedDescription)
             }
         }
     }
@@ -485,7 +496,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                     viewModel.importPickedFileURLs(urls)
                 case .failure(let error):
                     viewModel.alert = NewTaskDraftAlert(
-                        title: "Could not attach file",
+                        title: GoatL10n.sourceText("Could not attach file"),
                         message: error.localizedDescription
                     )
                 }
@@ -496,10 +507,10 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 presenting: cameraRefusal
             ) { refusal in
                 if refusal.offersSettings {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Open Settings") { ComposerAttachmentPickers.openSettings() }
+                    Button(GoatL10n.sourceText("Cancel"), role: .cancel) {}
+                    Button(GoatL10n.sourceText("Open Settings")) { ComposerAttachmentPickers.openSettings() }
                 } else {
-                    Button("OK", role: .cancel) {}
+                    Button(GoatL10n.sourceText("OK"), role: .cancel) {}
                 }
             } message: { refusal in
                 Text(refusal.message)
@@ -553,7 +564,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 }
             } catch {
                 viewModel.alert = NewTaskDraftAlert(
-                    title: "Could not attach file",
+                    title: GoatL10n.sourceText("Could not attach file"),
                     message: error.localizedDescription
                 )
             }
@@ -578,7 +589,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 viewModel.importPickedData(data, fileExtension: ext)
             } catch {
                 viewModel.alert = NewTaskDraftAlert(
-                    title: "Could not attach file",
+                    title: GoatL10n.sourceText("Could not attach file"),
                     message: error.localizedDescription
                 )
             }
