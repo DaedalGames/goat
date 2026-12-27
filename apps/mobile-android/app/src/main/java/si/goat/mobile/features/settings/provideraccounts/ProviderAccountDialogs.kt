@@ -69,7 +69,9 @@ private fun ProviderAccountEditorDialog(editor: ProviderAccountEditor, controlle
                     keyboardActions = KeyboardActions(onDone = { if (canSave) controller.save() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(localizedSettingsText("Name is optional. The account name appears after sign-in."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                if (adding) {
+                    Text(localizedSettingsText("Name is optional. The account name appears after sign-in."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                }
                 if (offersColor) {
                     Text(stringResource(R.string.bot_profile_color), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     FlowRow(modifier = Modifier.selectableGroup()) {

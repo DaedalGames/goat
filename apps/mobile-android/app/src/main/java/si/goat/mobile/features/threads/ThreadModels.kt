@@ -185,9 +185,6 @@ data class ComposerModelOption(
     val providerAccentColor: String? = null,
     /** The plan or workspace the computer reports for the account, with addresses masked. */
     val providerAccountLabel: String? = null,
-    /** The typed and host-supplied account names are separate from the resolved provider label. */
-    val providerWireDisplayName: String? = null,
-    val providerAutomaticName: String? = null,
     val providerMaskedEmail: String? = null,
     /** True when another enabled account has the same driver, so the account has to be named. */
     val providerHasSiblings: Boolean = false,

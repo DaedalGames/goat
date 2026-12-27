@@ -86,7 +86,6 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val seeds = accountSeeds(environmentId.takeIf { root.isNull("machine") } ?: synchronized(lock) { accountSeedsByEnv[targetEnv]?.pickEnvironmentId }, providersArr)
         val looks = accountLooks(seeds)
         val usageLabels = HashMap<String, String>()
-        val providerLabels = HashMap<String, String>()
         root.optJSONArray("usage").forEachObj { usageLabels[it.optNonNullString("providerInstanceId").trim()] = it.optNonNullString("accountLabel") }
 
         providersArr.forEachObj { provider ->
@@ -94,8 +93,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val instanceId = provider.optNonNullString("instanceId").trim()
             val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
             // A person can call an account by its address. This name is only shown, so the address in it is masked too.
-            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName"), provider.optNonNullString("accountName"))
-            providerLabels[instanceId] = providerLabel
+            val accountName = provider.optNonNullString("accountName").trim().ifEmpty { null }
+            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName"), accountName)
             val auth = (provider.optJSONObject("probe") ?: provider).optJSONObject("auth")
             val accountLabel = maskProviderLabel(auth?.optNonNullString("label")) ?: maskProviderLabel(provider.optJSONObject("usage")?.optNonNullString("accountLabel"))
                 ?: maskProviderLabel(usageLabels[instanceId])
@@ -121,8 +120,6 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                         subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
                         providerDriver = driver, providerAccountLabel = accountLabel,
-                        providerWireDisplayName = maskProviderLabel(provider.optNonNullString("displayName")),
-                        providerAutomaticName = maskProviderLabel(provider.optNonNullString("accountName")),
                         providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,
                     ))
                 }
@@ -134,7 +131,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val instId = usageObj.optNonNullString("providerInstanceId").trim()
             val kind = UsageProviderKind.fromId(instId) ?: UsageProviderKind.fromId(instId.substringBefore(':').substringBefore('-')) ?: return@forEachObj
             configuredProviders.add(kind)
-            if (limitGroups.none { it.id == "$targetEnv:$instId" }) limitGroups.add(parseLimitGroup(targetEnv, kind, providerLabels[instId] ?: kind.label, instId, usageObj, nowMs))
+            if (limitGroups.none { it.id == "$targetEnv:$instId" }) limitGroups.add(parseLimitGroup(targetEnv, kind, kind.label, instId, usageObj, nowMs))
         }
         synchronized(lock) {
             // The colours are read under the lock, so one picked while the frame was parsed is not lost.
@@ -451,7 +448,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val account = UsageLimitAccount(
             key = usageObj.optNonNullString("accountKey").trim().ifEmpty { "$environmentId:$instId" },
             accountId = instId.ifEmpty { providerKind.id }, environmentId = environmentId, provider = providerKind,
-            displayName = providerLabel, email = accountLabel, status = accountStatus, note = statusDetail,
+            displayName = accountLabel ?: providerLabel, email = accountLabel, status = accountStatus, note = statusDetail,
             sourceLabel = providerLabel, observedAtEpochMs = checkedAtMs, aggregated = true, windows = windows,
             resetCredits = parseResetCredits(usageObj.optJSONObject("resetCredits")),
         )

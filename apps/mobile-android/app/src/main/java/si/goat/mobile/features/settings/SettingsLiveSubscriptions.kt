@@ -28,7 +28,6 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.threads.maskProviderLabel
 import si.goat.mobile.features.usage.UsageLimitAccount
 import si.goat.mobile.features.usage.UsageLimitAccountStatus
 import si.goat.mobile.features.usage.UsageLimitGroup
@@ -240,11 +239,10 @@ object SettingsLiveSubscriptionDecoder {
         val instanceId = provider.optNonNull("instanceId") ?: return null
         if (usage.optNonNull("providerInstanceId") != instanceId) return null
         val kind = UsageProviderKind.fromId(provider.optNonNull("driver")) ?: return null
-        val name = maskProviderLabel(provider.optNonNull("displayName")) ?: maskProviderLabel(provider.optNonNull("accountName"))
-        val title = name ?: kind.label
+        val title = provider.optNonNull("displayName") ?: kind.label
         val windows = usage.optJSONArray("windows").objects().mapNotNull(::parseLimitWindow)
         // Without an account label the group carries the windows, so the card names the provider only once.
-        val accountLabel = maskProviderLabel(usage.optNonNull("accountLabel"))
+        val accountLabel = usage.optNonNull("accountLabel")
         val groupId = "fleet:$nodeId:$instanceId"
         return UsageLimitGroup(
             id = groupId,
@@ -258,7 +256,7 @@ object SettingsLiveSubscriptionDecoder {
                     accountId = instanceId,
                     environmentId = nodeId,
                     provider = kind,
-                    displayName = name ?: accountLabel,
+                    displayName = accountLabel,
                     email = accountLabel,
                     status = if (windows.isEmpty()) UsageLimitAccountStatus.UNKNOWN else UsageLimitAccountStatus.READY,
                     observedAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(usage.optNonNull("checkedAt")) ?: 0L,

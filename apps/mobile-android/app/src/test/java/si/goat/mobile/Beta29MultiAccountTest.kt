@@ -119,16 +119,12 @@ class Beta29MultiAccountTest {
     }
 
     @Test
-    fun automaticAndTypedNamesStaySeparateInTheCatalog() {
+    fun theCatalogShowsTheTypedNameElseTheAutomaticOne() {
         val automatic = provider("codex-2", "codex").put("accountName", "jun@example.com")
         val option = catalog(provider("codex", "codex"), automatic).of("codex-2")
         assertEquals("j•••@example.com", option.provider)
-        assertEquals("j•••@example.com", option.providerAutomaticName)
-        assertNull(option.providerWireDisplayName)
         val typed = catalog(automatic.put("displayName", "Work")).single()
         assertEquals("Work", typed.provider)
-        assertEquals("Work", typed.providerWireDisplayName)
-        assertEquals("j•••@example.com", typed.providerAutomaticName)
     }
 
     @Test
@@ -165,7 +161,8 @@ class Beta29MultiAccountTest {
     @Test
     fun namesAndColoursFollowTheDesktopRules() {
         assertEquals("Codex", providerInstanceDisplayName("codex", "codex", null))
-        assertEquals("Codex", providerInstanceDisplayName("codex", "codex-2", "Codex"))
+        assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", "Codex"))
+        assertEquals("Max", providerInstanceDisplayName("codex", "codex-2", "Codex", "Max"))
         assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", " Work "))
         assertEquals("Claude", providerInstanceDisplayName("claudeAgent", "claudeAgent", null))
         assertEquals("j•••@example.com", providerInstanceDisplayName("codex", "codex-2", null, "jun@example.com"))
