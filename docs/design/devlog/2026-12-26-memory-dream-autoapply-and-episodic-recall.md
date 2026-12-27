@@ -26,6 +26,11 @@ The merge with #7522 had no text conflict and still broke: `parse_episodic_comme
 Korean page test of #7522 panicked in `recall/enrich.rs`. The other slices this change adds use offsets from `find` or
 index vectors.
 
+#7495 (`a7728cfef2`) added `browserCaptureRedaction` to the host settings without the shared fixtures, so two tests in
+`crates/goat2-contracts/tests/roundtrip.rs` failed here. `goat2` has the same field and fixtures, so they should fail there
+too (inferred, not run). The fast pull request checks do not run that target.
+This branch adds the default to the six fixtures and regenerates `packages/contracts-rs/test/fixtures.gen.ts`.
+
 ## Decisions
 
 1. **Scope limits all apply.** A matching project no longer ends the check, so `scope:thread` holds inside a project.
@@ -44,13 +49,12 @@ index vectors.
 Linux, on `5649d6d452` unless noted:
 
 - `cargo test -p goat2-memory -p goat2-host-memory`: 640 passed, 0 failed, 1 ignored.
-- `cargo test -p goat2-contracts --lib`: 298 passed (`bea383cec4`, same contracts sources). The integration targets were
-  still running when this entry was committed. Their result is in the lane report.
+- `cargo test -p goat2-contracts`: 1100 passed, 0 failed in 167 test binaries (with the fixture fix above).
 - `cargo test -p goat2-host-core --lib -- memory_withdraw_tests memory dream`: 28 passed.
 - `cargo clippy --all-targets -- -D warnings` on `goat2-contracts`, `goat2-memory`, `goat2-host-memory` and `goat2-host-core`: clean.
 - `cargo fmt --all -- --check`, `scripts/check-discipline.ts`, `git diff --check`: clean. `pnpm check:ratchets`: 0 FAIL.
-- `pnpm -r typecheck`: pass. `@goat2/client`: 4381 passed. Web memory and settings tests: 242 passed (both on `433e5d8e56`,
-  no TypeScript changed after it).
+- `pnpm -r typecheck`: pass. `@goat2/client`: 4381 passed. Web memory and settings tests: 242 passed.
+  After the fixture fix: typecheck of contracts-rs, client and web, the client suite again, and 247 web tests pass.
 - Failed before the fix, pass after: the Korean episodic date, the same-project thread scope, and in
   `dream/drain_race_tests.rs` the lost Home, busy slot, late expiry, approval at commit and session count tests. The approval
   command test in `memory_withdraw_tests.rs` fails with the fence removed.
