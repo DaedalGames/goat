@@ -152,6 +152,8 @@ pub struct ProjectServers {
     /// One lock per server, by the key of its folder and command. Everything that starts or ends it holds it.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     watched: Mutex<HashMap<String, Watched>>,
+    /// While set, programs that no row counts as running are looked for, until it worked after this time.
+    sweep_until: Mutex<Option<tokio::time::Instant>>,
     /// A server started: the looks begin.
     wake: Arc<tokio::sync::Notify>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -212,6 +214,8 @@ impl ProjectServers {
             admission: tokio::sync::Mutex::default(),
             locks: Mutex::default(),
             watched: Mutex::default(),
+            // The host before this one may have ended in the middle of a stop or a start.
+            sweep_until: Mutex::new(Some(tokio::time::Instant::now())),
             wake: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             task: Mutex::default(),

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 /// Ports reported for one terminal, lowest first.
@@ -23,7 +23,7 @@ struct Process {
     session: Option<u32>,
     /// Resident memory in bytes, where the list of processes has it.
     rss: u64,
-    /// Its start time, where the list of processes has it.
+    #[cfg(target_os = "linux")]
     start: Option<u64>,
 }
 
@@ -257,7 +257,7 @@ mod system {
                 for (index, part) in bytes.chunks_exact_mut(4).enumerate() {
                     part.copy_from_slice(&word(index * 8)?.to_ne_bytes());
                 }
-                Some(Ipv6Addr::from(bytes).into())
+                Some(std::net::Ipv6Addr::from(bytes).into())
             }
             _ => None,
         }
@@ -477,6 +477,7 @@ fn parse_ps(text: &str) -> Vec<Process> {
             pid: fields.next()?.parse().ok()?,
             parent: fields.next()?.parse().ok()?,
             session: None,
+            #[cfg(target_os = "linux")]
             start: None,
             rss: fields
                 .next()
@@ -536,6 +537,7 @@ mod tests {
             parent,
             session,
             rss: 0,
+            #[cfg(target_os = "linux")]
             start: None,
         };
         let table = [

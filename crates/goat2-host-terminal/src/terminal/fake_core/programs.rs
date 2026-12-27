@@ -1,6 +1,8 @@
 //! Real programs for [super::FakeCore], for tests of what happens to processes. Like herdr-core it ends the group of a
 //! program and nothing that left it.
 
+#![cfg(unix)]
+
 use std::fs::File;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;

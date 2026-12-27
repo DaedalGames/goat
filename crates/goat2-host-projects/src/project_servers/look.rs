@@ -23,7 +23,6 @@ impl ProjectServers {
         let mut interval = GatedInterval::new(self.tuning.look, self.wake.clone());
         let task = tokio::spawn(async move {
             let mut sampled = tokio::time::Instant::now();
-            let mut is_first = true;
             loop {
                 let Some(servers) = weak.upgrade() else {
                     return;
@@ -32,13 +31,12 @@ impl ProjectServers {
                 if samples {
                     sampled = tokio::time::Instant::now();
                 }
-                let looked = servers.look(samples, std::mem::take(&mut is_first)).await;
-                if let Err(error) = looked {
+                if let Err(error) = servers.look(samples).await {
                     tracing::warn!(%error, "project servers could not be looked at");
                 }
                 // The wait must not keep the service alive.
                 drop(servers);
-                let any_active = || weak.upgrade().is_some_and(|servers| servers.any_active());
+                let has_work = || weak.upgrade().is_some_and(|servers| servers.has_work());
                 let project_change = async {
                     let is_open = match &mut projects {
                         Some(projects) => projects.changed().await.is_ok(),
@@ -49,7 +47,7 @@ impl ProjectServers {
                     }
                 };
                 tokio::select! {
-                    () = interval.tick(any_active) => {}
+                    () = interval.tick(has_work) => {}
                     Ok(()) = finished.changed() => {}
                     () = project_change => {}
                 }
@@ -60,7 +58,10 @@ impl ProjectServers {
         }
     }
 
-    fn any_active(&self) -> bool {
+    pub(super) fn has_work(&self) -> bool {
+        if locked(&self.sweep_until).is_some() {
+            return true;
+        }
         (self.store.list(None)).is_ok_and(|rows| rows.iter().any(ProjectServerRow::is_active))
     }
 
@@ -93,7 +94,10 @@ impl ProjectServers {
         });
     }
 
-    async fn look(self: &Arc<Self>, sample_memory: bool, is_first: bool) -> Result<()> {
+    async fn look(self: &Arc<Self>, sample_memory: bool) -> Result<()> {
+        if let Err(error) = self.sweep().await {
+            tracing::warn!(%error, "forgotten project servers could not be ended yet");
+        }
         let rows = self.store.list(None)?;
         if rows.is_empty() {
             return Ok(());
@@ -109,9 +113,6 @@ impl ProjectServers {
                 tracing::warn!(%error, "a server of a deleted project could not be ended");
             }
         }
-        if is_first {
-            self.end_forgotten(&rows).await?;
-        }
         let active: Vec<_> = rows
             .into_iter()
             .filter(ProjectServerRow::is_active)
@@ -122,19 +123,30 @@ impl ProjectServers {
         self.look_at(&active, true, sample_memory).await
     }
 
-    /// A host that ended in the middle of a stop or a failed start may have left a program that no row counts as running.
-    async fn end_forgotten(&self, rows: &[ProjectServerRow]) -> Result<()> {
-        let terminals = self.terminals.server_terminals().await?.unwrap_or_default();
-        for terminal in terminals {
-            let row = rows.iter().find(|row| row.server_id == terminal.server_id);
-            let _server = match row {
-                Some(row) => Some(self.lock(&row.dedup_key).await),
-                None => None,
-            };
-            let now = self.store.get(&terminal.server_id)?;
-            if !now.is_some_and(|row| row.is_active()) {
-                self.end_leftovers(&terminal.server_id).await?;
+    /// Ends programs that no row counts as running: of a host that ended in the middle of a stop or a start, and of a start
+    /// that was given up before herdr-core was done with it.
+    pub(super) async fn sweep(&self) -> Result<()> {
+        let Some(until) = *locked(&self.sweep_until) else {
+            return Ok(());
+        };
+        // Without the file there was never a server.
+        if self.store.exists() {
+            let terminals = self.terminals.server_terminals().await?;
+            for terminal in terminals.unwrap_or_default() {
+                let row = self.store.get(&terminal.server_id)?;
+                let _server = match &row {
+                    Some(row) => Some(self.lock(&row.dedup_key).await),
+                    None => None,
+                };
+                let row = self.store.get(&terminal.server_id)?;
+                if !row.is_some_and(|row| row.is_active()) {
+                    self.end_leftovers(&terminal.server_id).await?;
+                }
             }
+        }
+        let mut pending = locked(&self.sweep_until);
+        if *pending == Some(until) && until <= tokio::time::Instant::now() {
+            *pending = None;
         }
         Ok(())
     }

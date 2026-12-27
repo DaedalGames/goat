@@ -192,9 +192,9 @@ impl FakeCore {
         self.state.lock().unwrap().status_result = Some(result);
     }
 
-    /// From now on `terminal.list` answers with `result`.
-    pub fn list_result(&self, result: Value) {
-        self.state.lock().unwrap().list_result = Some(result);
+    /// From now on `terminal.list` answers with `result`, or with the terminals again.
+    pub fn list_result(&self, result: Option<Value>) {
+        self.state.lock().unwrap().list_result = result;
     }
 
     /// Ends every open connection, as a core that stops or restarts does.

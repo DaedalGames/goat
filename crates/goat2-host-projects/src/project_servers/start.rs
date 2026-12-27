@@ -130,24 +130,24 @@ impl ProjectServers {
                 argv: vec!["/bin/sh".into(), "-c".into(), row.command.clone()],
                 env: environment(row.assigned_port),
             };
-            Ok(self.terminals.server_open(launch).await?)
-        };
-        let terminal = match opened.await {
-            Ok(terminal) => terminal,
-            Err(error) => {
-                self.give_up(&row.server_id, is_new).await;
-                return Err(error);
-            }
+            let terminal = self.terminals.server_open(launch).await?;
+            self.change(&row.server_id, |row| row.terminal = Some(terminal.address))
         };
         locked(&self.watched).remove(&row.server_id);
-        self.change(&row.server_id, |row| row.terminal = Some(terminal.address))?;
+        if let Err(error) = opened.await {
+            self.give_up(&row.server_id, is_new).await;
+            return Err(error);
+        }
         self.look_at_first(row.server_id);
         Ok(())
     }
 
     /// A start that failed. The program may run all the same, when only the answer was lost, so it is ended first. If that
-    /// is not possible now, the row still counts as running, and the looks try again.
+    /// is not possible now, the row still counts as running, and the looks try again. They also end one that comes late.
     async fn give_up(&self, server_id: &str, is_new: bool) {
+        let until = tokio::time::Instant::now() + self.tuning.first_looks_for;
+        *locked(&self.sweep_until) = Some(until);
+        self.wake.notify_one();
         let cleared = async {
             self.end_leftovers(server_id).await?;
             if is_new {

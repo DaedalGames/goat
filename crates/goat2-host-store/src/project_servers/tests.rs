@@ -34,6 +34,26 @@ fn a_store_without_servers_makes_no_file() {
     assert!(!dir.path().join(PROJECT_SERVERS_FILE).exists());
 }
 
+/// As on macOS, where /var is a link.
+#[cfg(unix)]
+#[test]
+fn the_data_folder_can_be_behind_a_link_but_the_file_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = ProjectServerStore::new(&link);
+    store.insert(&row("srv_1", "prj_1", 19_001)).unwrap();
+    assert_eq!(store.list(None).unwrap().len(), 1);
+
+    let other = tempfile::tempdir().unwrap();
+    let file = other.path().join(PROJECT_SERVERS_FILE);
+    std::os::unix::fs::symlink(real.join(PROJECT_SERVERS_FILE), file).unwrap();
+    ProjectServerStore::new(other.path())
+        .list(None)
+        .unwrap_err();
+}
+
 #[test]
 fn rows_survive_a_new_store_with_everything_they_hold() {
     let dir = tempfile::tempdir().unwrap();

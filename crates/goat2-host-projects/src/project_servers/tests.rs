@@ -434,19 +434,25 @@ async fn starts_at_the_same_time_make_one_server() {
 
 #[tokio::test]
 async fn a_start_goes_on_when_its_caller_goes_away() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
+    // The regular looks come too late to help.
+    fixture.tuning.look = Duration::from_secs(600);
     let servers = fixture.host();
     let request = fixture.request("prj_1", "everywhere");
-    let start = tokio::spawn({
-        let servers = servers.clone();
-        async move { servers.start(request).await }
-    });
+    let cwd = request.workspace.canonicalize().unwrap();
+    let busy = servers
+        .lock(&policy::dedup_key(&cwd, &request.command))
+        .await;
+    {
+        let mut start = std::pin::pin!(servers.start(request));
+        assert!(is_waiting(&mut start).await);
+    }
+    drop(busy);
     let id = until("the row", || {
         let rows = servers.store.list(None).unwrap();
         rows.first().map(|row| row.server_id.clone())
     })
     .await;
-    start.abort();
     let row = status(&servers, &id, Status::Crashed).await;
     assert_eq!(row.exit_reason.as_deref(), Some("loopback_violation"));
     assert_eq!(fixture.core.run_envs().len(), 1);
@@ -479,28 +485,70 @@ async fn a_start_whose_answer_was_lost_leaves_no_program() {
     assert_eq!(server.server.status, Status::Running);
 }
 
-/// A host ended in the middle of a stop: the row says stopped, and the program goes on.
+/// A host ended in the middle of a stop or a failed start. The row says stopped or is gone, and the program goes on.
 #[tokio::test]
 async fn a_new_host_ends_a_program_that_no_row_counts_as_running() {
     let fixture = Fixture::new().await;
+    for has_row in [true, false] {
+        let servers = fixture.host();
+        let request = fixture.request("prj_1", "loopback");
+        let server = servers.start(request).await.unwrap().server;
+        let id = server.server.server_id;
+        drop(servers);
+        let store = ProjectServerStore::new(fixture.dir.path());
+        if has_row {
+            store
+                .update(&id, |row| row.status = Status::Stopped)
+                .unwrap();
+        } else {
+            store.remove(&id).unwrap();
+        }
+        // The first try fails.
+        fixture.core.list_result(Some(serde_json::json!({})));
+        let servers = fixture.host();
+        servers.sweep().await.unwrap_err();
+        assert!(port_answers(server.port));
+        fixture.core.list_result(None);
+        until("the program ends", || {
+            (fixture.core.records().is_empty() && !port_answers(server.port)).then_some(())
+        })
+        .await;
+        until("the looks rest again", || {
+            (!servers.has_work()).then_some(())
+        })
+        .await;
+        assert_eq!(servers.list(None).unwrap().len(), usize::from(has_row));
+    }
+}
+
+/// herdr-core did not answer in time and starts the program after its row is gone.
+#[tokio::test]
+async fn a_program_that_comes_after_its_start_failed_is_ended() {
+    let mut fixture = Fixture::new().await;
+    fixture.tuning.first_looks_for = Duration::from_secs(2);
     let servers = fixture.host();
     let request = fixture.request("prj_1", "loopback");
-    let id = (servers.start(request).await.unwrap().server.server).server_id;
-    let row = servers
-        .store
-        .update(&id, |row| row.status = Status::Stopped)
-        .unwrap()
-        .unwrap();
-    drop(servers);
-    let servers = fixture.host();
-    until("the program ends", || {
-        (fixture.core.records().is_empty() && !port_answers(row.assigned_port)).then_some(())
+    fixture.core.lose_runs(true);
+    servers.start(request.clone()).await.unwrap_err();
+    fixture.core.lose_runs(false);
+    assert!(servers.list(None).unwrap().is_empty());
+    let late = goat2_host_terminal::service::ServerLaunch {
+        server_id: "srv_late",
+        project_id: "prj_1",
+        creator_thread: None,
+        cwd: request.workspace.to_str().unwrap(),
+        argv: vec!["/bin/sleep".into(), "600".into()],
+        env: Default::default(),
+    };
+    servers.terminals.server_open(late).await.unwrap();
+    until("the late program ends", || {
+        fixture.core.records().is_empty().then_some(())
     })
     .await;
-    assert_eq!(
-        servers.list(None).unwrap()[0].server.status,
-        Status::Stopped
-    );
+    until("the looks rest again", || {
+        (!servers.has_work()).then_some(())
+    })
+    .await;
 }
 
 /// A person decides to keep a server while somebody else is about to end it, or already does.

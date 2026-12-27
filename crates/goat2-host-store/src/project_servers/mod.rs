@@ -186,6 +186,11 @@ impl ProjectServerStore {
         slot.as_mut().map(run).transpose()
     }
 
+    /// There was a server at some time.
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
     /// Oldest first.
     pub fn list(
         &self,
@@ -307,6 +312,11 @@ fn write(connection: &Connection, row: &ProjectServerRow) -> Result<(), ProjectS
 }
 
 fn open(path: &Path) -> Result<Connection, ProjectServerStoreError> {
+    // The file itself must be no link, but a folder above it can be one, as /var on macOS. SQLite refuses both.
+    let path = &match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => folder.canonicalize()?.join(name),
+        _ => path.to_owned(),
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
