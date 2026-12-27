@@ -25,7 +25,7 @@ const COMMANDS: Readonly<Record<string, string>> = {
 export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEntries("2026-12-22T00:00:00.000Z"), { keepsAccounts = false, late = false }: { readonly keepsAccounts?: boolean; readonly late?: boolean } = {}) {
   const fake = new FakeProviders(initial, [], { stepMs: 1 });
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
-  const list = () => fake.entries.map((e) => ({ ...e }));
+  const list = () => fake.list();
   const emit = () => { for (const l of listeners) l(list()); };
   fake.onList(emit);
   /** Commands that fail, by method; "hold" leaves them unanswered. */

@@ -3,9 +3,10 @@
 // acpRegistry}.ts at goat 916b5ccc1b2); this file only narrows the unions for the provider code.
 export type {
   AcpRegistryPrepareResult, AcpRegistrySearchAgent, AcpRegistrySearchResult, ProviderAuthState, ProviderCodeMode, ProviderInstallState,
-  ProviderProbeResult, ServerProviderEntry, ServerProviderModel,
+  ProviderProbeResult, ServerProviderModel,
 } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandValue, HostFrame } from "@goat2/contracts-rs";
+export type ServerProviderEntry = import("@goat2/contracts-rs").ServerProviderEntry & { readonly accountName?: string };
 
 type ProviderCommandType =
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"

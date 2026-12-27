@@ -87,6 +87,12 @@
   white-space: nowrap;
 }
 
+@media (max-width: 480px) {
+  [data-account-head] { flex-wrap: wrap; }
+  [data-account-name] { flex: 1 1 45%; text-align: start; }
+  [data-account-spacer] { flex-basis: 100%; height: 0; }
+}
+
 [data-account-icon] {
   align-items: center;
   color: var(--fg-muted);

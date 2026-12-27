@@ -123,6 +123,15 @@ describe("account cards", () => {
     expect(document.activeElement).toBe(buttonNamed(card("codex-2"), "Rename Team"));
     expect(host.sent("goat2.setProviderInstance")).toHaveLength(1);
   });
+
+  it("clears a name through the older full-instance write", async () => {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex-2"), "Rename Work"));
+    await type(card("codex-2").querySelector("input"), "");
+    await act(async () => { card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(host.sent("goat2.setProviderInstance").at(-1)).toEqual({ instanceId: "codex-2", driver: "codex", enabled: true });
+    expect(card("codex-2").textContent).toContain("y•••@example.com");
+  });
 });
 
 describe("signing one account out", () => {
@@ -177,6 +186,16 @@ describe("adding an account", () => {
     await click(buttonNamed(dialog(), "Done"));
     expect(exists()).toBe(true);
     expect(spies.onSelect).toHaveBeenCalledWith("codex-3");
+  });
+
+  it("adds an unnamed account and shows its automatic name after sign-in", async () => {
+    await start("");
+    expect(host.sent("goat2.setProviderInstance")).toEqual([{ instanceId: "codex-3", driver: "codex", enabled: true }]);
+    expect(host.sent("providerAuth.start")).toEqual([{ instanceId: "codex-3" }]);
+    await finish("alice@example.com");
+    expect(dialog().textContent).toContain("a•••@example.com is ready");
+    await click(buttonNamed(dialog(), "Done"));
+    expect(card("codex-3").textContent).toContain("a•••@example.com");
   });
 
   it("can be closed while the host has not answered yet, and removes the account when it does", async () => {

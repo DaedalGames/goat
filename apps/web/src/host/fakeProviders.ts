@@ -172,7 +172,22 @@ export class FakeProviders {
     cb(this.list());
     return () => { this.listeners.delete(cb); };
   }
-  private list() { return this.entries.map((e) => ({ ...e })); }
+  list() {
+    const nameOf = (e: ServerProviderEntry) => {
+      const auth = e.probe.auth;
+      if (e.driver === "acpRegistry" || auth.status !== "authenticated" || this.entries.filter((x) => x.driver === e.driver).length < 2) return undefined;
+      const email = auth.email;
+      const at = email?.indexOf("@") ?? -1;
+      return email && at > 0 ? `${email[0]}•••${email.slice(at)}` : auth.label;
+    };
+    return this.entries.map((e) => {
+      const { accountName: _name, ...rest } = e;
+      const name = nameOf(e);
+      if (!name) return rest;
+      const duplicate = this.entries.some((other) => other.instanceId !== e.instanceId && other.driver === e.driver && nameOf(other) === name);
+      return { ...rest, accountName: duplicate ? `${name} · ${e.instanceId}` : name };
+    });
+  }
   private changed() { const l = this.list(); for (const cb of this.listeners) cb(l); }
   private entry(instanceId: string) { return this.entries.find((e) => e.instanceId === instanceId); }
   private replace(next: ServerProviderEntry) {

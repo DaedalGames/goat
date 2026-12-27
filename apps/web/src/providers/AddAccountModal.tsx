@@ -1,4 +1,4 @@
-// Add another account of a provider, in three steps: name it and choose how to sign in, sign in, then the result. The
+// Add another account of a provider, in three steps: optionally name it and choose how to sign in, sign in, then the result. The
 // host needs an instance before a sign-in can start, so one exists while the dialog is open; it is kept only once the
 // sign-in finished with an account that is not here yet. Every other way out deletes it again.
 import "../i18n/groups/providers.ts";
@@ -82,7 +82,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     const release = holdAccountId(node, id);
     const request = { id, name: trimmed };
     setAsked(request);
-    const failure = await call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, displayName: trimmed })
+    const failure = await call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, ...(trimmed ? { displayName: trimmed } : {}) })
       .then(() => null, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
     const denied = failure instanceof ProviderRefusedError;
     // Left while it ran: what the request made goes, and only that. The id stays held until then.
@@ -123,7 +123,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     <Dialog open disablePointerDismissal onOpenChange={(open) => { if (!open) void leave(); }}>
       <DialogPopup initialFocus={nameInput} className="max-w-md" data-add-account={step} showCloseButton={false}>
         {step === "name" ? (
-          <form {...imeForm} className="contents" onSubmit={(event) => { event.preventDefault(); if (trimmed && !taken && act.busy === null) void create(); }}>
+          <form {...imeForm} className="contents" onSubmit={(event) => { event.preventDefault(); if (!taken && act.busy === null) void create(); }}>
             <DialogHeader>
               <DialogTitle>{t("providers.addAccount.title", { provider })}</DialogTitle>
               <DialogDescription>{t("providers.addAccount.onMachine", { machine })}</DialogDescription>
@@ -134,6 +134,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
                 <Input ref={nameInput} value={name} maxLength={60} autoComplete="off" placeholder={t("providers.addAccount.namePlaceholder")}
                   aria-invalid={taken || undefined} onChange={(event) => setName(event.currentTarget.value)} />
               </label>
+              <p>{t("providers.addAccount.nameHint")}</p>
               {taken ? <ErrorLine error={t("providers.addAccount.nameTaken")} /> : null}
               {API_KEY_DRIVERS.has(source.driver) ? (
                 <fieldset data-add-account-methods="">
@@ -150,14 +151,14 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
             </DialogPanel>
             <DialogFooter>
               <DialogButton type="button" variant="outline" onClick={() => void leave()}>{t("providers.action.cancel")}</DialogButton>
-              <DialogAction type="submit" disabled={!trimmed || taken || act.busy !== null}>{t("providers.addAccount.continue")}</DialogAction>
+              <DialogAction type="submit" disabled={taken || act.busy !== null}>{t("providers.addAccount.continue")}</DialogAction>
             </DialogFooter>
           </form>
         ) : (
           <>
             <DialogHeader>
               <DialogTitle>
-                {step === "duplicate" ? t(certain ? "providers.addAccount.duplicateTitle" : "providers.addAccount.similarTitle") : t(step === "ready" ? "providers.addAccount.readyTitle" : "providers.addAccount.signInTitle", { account: trimmed })}
+                {step === "duplicate" ? t(certain ? "providers.addAccount.duplicateTitle" : "providers.addAccount.similarTitle") : t(step === "ready" ? "providers.addAccount.readyTitle" : "providers.addAccount.signInTitle", { account: trimmed || created?.accountName || provider })}
               </DialogTitle>
               <DialogDescription>
                 {step === "duplicate" ? t(certain ? "providers.addAccount.duplicateBody" : "providers.addAccount.similarBody", { account: originalName })

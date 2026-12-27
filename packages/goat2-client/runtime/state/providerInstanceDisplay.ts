@@ -14,12 +14,12 @@ function humanizeSlug(slug: string): string {
 }
 
 export function resolveProviderInstanceDisplayName(
-  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "codexRoute">,
+  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "accountName" | "codexRoute">,
 ): string {
-  const trimmedSnapshotName = snapshot.displayName?.trim();
+  const trimmedSnapshotName = snapshot.displayName?.trim() || (snapshot.driver === "acpRegistry" ? undefined : snapshot.accountName?.trim());
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   const label =
-    trimmedSnapshotName && trimmedSnapshotName !== kindLabel
+    trimmedSnapshotName
       ? trimmedSnapshotName
       : snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)
         ? humanizeSlug(snapshot.instanceId) || trimmedSnapshotName || kindLabel

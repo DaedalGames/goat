@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { collectProviderUsageLimits, collectLimitAccounts } from "./usageLimits.ts";
+import { limitBoard } from "./usageLimitsBoard.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -104,6 +105,19 @@ describe("proxy labels", () => {
     auth: { status: "authenticated", email: "same@example.com" },
   });
   const sources = [{ ...source, accounts: [] }];
+  it("shows the automatic name without putting it into displayName", () => {
+    const automatic = provider({ accountName: "a•••@example.com", usageLimits: limits });
+    const input = new Map([[EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [automatic] } }]]);
+    const [account] = collectLimitAccounts(input);
+    expect(account).toMatchObject({ displayName: null, accountName: "a•••@example.com" });
+    expect(limitBoard(input, now).sections[0]?.groups[0]?.rows[0]?.name).toBe("a•••@example.com");
+    const named = { ...automatic, displayName: "Work" };
+    const namedInput = new Map([[EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [named] } }]]);
+    expect(limitBoard(namedInput, now).sections[0]?.groups[0]?.rows[0]?.name).toBe("Work");
+    const report = collectProviderUsageLimits(automatic.instanceId, [automatic], [], now);
+    expect(report?.accounts[0]).toMatchObject({ label: "a•••@example.com [codex]" });
+    expect(report?.accounts[0]).not.toHaveProperty("displayName");
+  });
   it("labels hub rows by account id without .json", () => {
     const hub = [
       {

@@ -228,7 +228,7 @@ function readingRow(account: LimitAccount, now: number): Pending {
     row: {
       key: account.key,
       driver: account.driver,
-      name: account.poolName ?? account.displayName,
+      name: account.typedDisplayName ?? account.accountName ?? account.poolName ?? account.displayName,
       email: account.email,
       plan: account.plan,
       account,
@@ -332,7 +332,7 @@ function withoutReadings(presentations: LimitPresentations, now: number) {
         {
           key,
           driver: provider.driver,
-          name: provider.displayName?.trim() || null,
+          name: provider.displayName?.trim() || provider.accountName?.trim() || null,
           email: provider.auth.email,
           plan: provider.auth.label,
         },
@@ -352,7 +352,7 @@ function withoutReadings(presentations: LimitPresentations, now: number) {
           const entry = unreadable.get(provider.driver) ?? { messages: new Set(), via: [] };
           entry.messages.add(limitsNotice(limits) ?? "The OpenCodex pool could not be read.");
           entry.via.push(
-            `${provider.displayName?.trim() || (DRIVER_NAME[provider.driver] ?? "An instance")} on ${label}`,
+            `${provider.displayName?.trim() || provider.accountName?.trim() || (DRIVER_NAME[provider.driver] ?? "An instance")} on ${label}`,
           );
           unreadable.set(provider.driver, entry);
         }

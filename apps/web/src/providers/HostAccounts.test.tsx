@@ -88,6 +88,18 @@ describe("account edits", () => {
     expect(card("codex-2").textContent).toContain("Office");
   });
 
+  it("clears a typed name and shows the automatic name without putting it in the field", async () => {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex-2"), "Rename Work"));
+    const input = card("codex-2").querySelector<HTMLInputElement>("input")!;
+    expect(input.value).toBe("Work");
+    expect(input.placeholder).toContain("y•••@example.com");
+    await type(input, "");
+    await act(async () => { card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(edits()).toEqual([{ kind: "set_display_name", instanceId: "codex-2", displayName: "" }]);
+    expect(card("codex-2").textContent).toContain("y•••@example.com");
+  });
+
   it("moves accounts among themselves, and into the first place by changing the default", async () => {
     await addThird();
     host.render(<Page id="codex" />);
