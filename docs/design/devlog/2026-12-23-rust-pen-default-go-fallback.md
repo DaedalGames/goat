@@ -159,6 +159,7 @@ Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 - [ ] Two releases on the Rust default without use of the opt-out or a fallback, and the owner's sign-off.
 - [ ] Release and dev relays run `goat2-pen-relay` for two releases (`relay serve` is ported, the live relay is unchanged).
 - [x] Port `relay check` (`crates/goat2-pen-cli/src/verbs/relay/check.rs`). Part 1.
+- [ ] Port `ls --watch --until-revoked` (`crates/goat2-pen-cli/src/verbs/ls.rs:40` exits 2). Found in Part 1.
 - [x] Start the daemon from `join` and `login` in `goat2-pen-rust`. Part 1.
 - [x] Remove the `GOAT_PEN_IMPL=rust` condition for installing a service (`os_service/mod.rs` `up_guard`). Part 1.
 - [ ] Ship Rust as `goat2-pen`, or keep `goat2-pen` as a link to it, so installed commands and scripts keep working.

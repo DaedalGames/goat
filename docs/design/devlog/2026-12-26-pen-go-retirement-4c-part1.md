@@ -3,7 +3,7 @@
 ## Goal
 
 Close the parts of the [Phase 4c checklist](./2026-12-23-rust-pen-default-go-fallback.md) that must land before `pen/` can be deleted, and that
-do not need the Go test helpers replaced: `goat2-pen-rust` does everything Go's command line does, and no Rust source embeds a file from
+do not need the Go test helpers replaced: the gaps it lists in the command line of `goat2-pen-rust`, and every Rust source that embeds a file from
 `pen/internal/` or `pen/install/`. `pen/` and the `Pen (Go)` jobs stay until Part 3.
 
 Class C4: it changes when a machine's OS service is installed or replaced, and what the host may end on Windows. Base `origin/goat2` at
@@ -48,9 +48,29 @@ Class C4: it changes when a machine's OS service is installed or replaced, and w
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Linux x86_64, rustc 1.95.0, Go 1.26.11. Code head `48a6462ea5`. The commit that adds this section changes only this file and the checklist.
+
+- `cargo test -p goat2-pen-cli -p goat2-pen-node -p goat2-pen-proto -p goat2-host-mesh`: 1334 passed, 0 failed, 5 ignored.
+- `cargo clippy --all-targets -- -D warnings` for those four crates, for Linux and for `x86_64-pc-windows-msvc`. The Windows run checks types and
+  lints only, with a stub in place of the C compiler.
+- `cargo test -p goat2-host --test seam_contracts`: 3 passed. `cargo check --all-targets` of the four crates also passed with `pen/internal` and
+  `pen/install` moved away.
+- `cargo fmt`, `check-discipline` (0 findings), `check-ratchets`, `check-layers`, `ci-select-rust-crates.test.py`, `git diff --check` and the two new Go tests.
+- By hand: 19 `relay check` command lines on Go and Rust against a Go and a Rust relay. Output and exit codes matched, apart from the words of
+  network errors.
+
+Before the change, the three `join` tests in `background_start.rs` failed and `relay check` exited 2. The Windows part has no such run.
+
+Independent review by `gpt-6.1-terra` (xhigh), two rounds. Round 1 found two P1 and two P2, round 2 one P2 and no P0 or P1. All are fixed. The fix
+for the last P2 (`48a6462ea5`) was not reviewed again.
+
+NOT RUN: anything on Windows or macOS, so ending a real Go daemon on Windows and its new Windows tests are unproven.
+NOT RUN: a real launchd, systemd or Task Scheduler. Service starts are tested with a fake system.
+NOT RUN: the other `goat2-host` tests and the workspace suite.
 
 ## Open
 
+- `goat2-pen-rust ls --watch --until-revoked` still exits 2 (`crates/goat2-pen-cli/src/verbs/ls.rs:40`). Go has it (`pen/internal/cli/ls.go:216`). It was not on the
+  checklist and is now, because it must be ported before `pen/` goes.
 - Part 2 replaces the Go login service, relay and phone helpers the Rust tests run. Part 3 deletes `pen/`, its CI jobs and the `setup-go` steps. The
   comment beside `setup-go` in `.github/workflows/ci.yml` still names `seam_contracts`, which no longer needs Go.
