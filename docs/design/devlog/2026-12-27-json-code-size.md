@@ -188,11 +188,29 @@ At 63a93524486 (S2 on origin/goat2 fb11b89e2e2), macOS arm64, dev build, 4 test 
 - Test suites of the same six crates: 4,091 passed, 3 failed, 9 ignored.
   - roundtrip.rs normalize_reader_inputs and canonical_and_derived_round_trip_and_validate fail on fb11b89e2e2 without S2 too. The settings
     now hold browserCaptureRedaction (#7495) and two fixtures do not.
-  - force_stop_answers_when_the_engine_never_stops (host-mcp-dispatch) failed once in the full run. It then passed 3 of 3 alone, and the
-    whole suite of that crate passed on a second run (845 passed). It passes without S2 too.
+  - force_stop_answers_when_the_engine_never_stops (host-mcp-dispatch) failed once in the full run, see below.
 - NOT RUN: Linux and Windows builds, memory, a run of the built goat2-host, the other crates' suites.
 
-## Next
+## Possible timing flake
 
-S2 is ready for review once v0.1.0 has shipped. S3 and S4 were estimated on the .4 profile. Those copies are mostly gone now, so measure
-again before doing them for size.
+mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops in goat2-host-mcp-dispatch, all runs on 2026-12-27 with 4 test
+threads:
+
+| Run | Code | Result |
+|---|---|---|
+| Suites of six crates | S2 | Failed: status "pending", expected "stopped" (thread_groups_tests.rs:193) |
+| Alone, 3 runs | S2 | 3 passed |
+| Alone, 3 runs | fb11b89e2e2 without S2 | 3 passed |
+| Whole suite of the crate | S2 | Passed, 845 of 845 |
+
+The test runs on paused time. The cause was not looked for, and the whole suite was not run without S2, so "flake" is a reading of these runs
+and not a proof.
+
+## Decision and next steps
+
+- S2 is parked until v0.1.0 has shipped. The branch is a backup without a pull request.
+- S3 and S4 are dropped as size work. S2 saves about 3% in both LTO modes, most of the copies S3 and S4 aimed at are gone since #7532, and fat LTO
+  may take part of what is left.
+- After the release: merge goat2, run the tests again and confirm that the two roundtrip.rs tests pass (reported fixed by #7519, in #7547).
+  Then measure one S2 pair with fat LTO if that ships.
+- S2 gets a pull request only if it still saves a worthwhile amount on Windows or with fat LTO.
