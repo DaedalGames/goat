@@ -350,7 +350,7 @@ impl Store {
         slot.health = Health::Ready;
     }
 
-    fn each_segment_line(
+    pub(super) fn each_segment_line(
         &self,
         id: &ThreadId,
         segment: &segment::Segment,

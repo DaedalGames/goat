@@ -1,6 +1,7 @@
 //! The store's side of the group rollups: first cards, group pages, group reads and read marks
 //! ([crate::rollups]). Nothing here walks the stored cards.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use goat2_contracts::{GroupPageFilter, GroupReadResult, GroupRollupSummary};
@@ -150,10 +151,7 @@ impl Store {
             (rollups.is_bot(id.as_str()), read)
         };
         let mut before = head + 1;
-        let mut pages = 0;
-        // Quiet bot runs are no news and can fill any number of pages: a bot is looked through down to what was read.
-        while pages < SCAN_PAGES || (bot && before > read + 1) {
-            pages += 1;
+        for _ in 0..SCAN_PAGES {
             let Ok(page) = self.read_page(id, before, SCAN_PAGE) else {
                 return 0;
             };
@@ -165,7 +163,52 @@ impl Store {
                 _ => return 0,
             }
         }
+        if bot && before > read + 1 {
+            return self.newest_bot_news(id, read).unwrap_or(0);
+        }
         0
+    }
+
+    /// Quiet bot runs are no news and can fill any number of pages, so a bot's log is looked through down to what was
+    /// read. Newest part first, and each part is read once and off the thread's lock: a page out of a sealed segment
+    /// decompresses all of it up to that page.
+    fn newest_bot_news(&self, id: &ThreadId, read: u64) -> Result<u64> {
+        let slot = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let (file, start, end, segments) = {
+            let mut slot = lock(&slot);
+            self.ensure_ready(&mut slot)?;
+            let file = self.open_log_read(&slot.log_path())?;
+            let (hot_first, start, _) = self.hot_lines_in(&file, id, None)?;
+            (
+                file,
+                start,
+                slot.len,
+                self.segments_for_read(&slot, hot_first)?,
+            )
+        };
+        let news = Cell::new(0);
+        let note = |raw: &[u8]| -> Result<()> {
+            let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail,
+            })?;
+            if let Parsed::Event(line) = parsed
+                && is_news_for(&line, true)
+            {
+                news.set(line.seq);
+            }
+            Ok(())
+        };
+        log::scan_forward(&file, start, end, |_, raw| note(raw).map(|()| true))?;
+        for segment in segments.iter().rev() {
+            if news.get() > 0 || segment.last <= read {
+                break;
+            }
+            self.each_segment_line(id, segment, note)?;
+        }
+        Ok(news.get())
     }
 }
 
@@ -393,17 +436,40 @@ impl Rollups<'_> {
         let settled = pending.len();
         let mut unread = Vec::new();
         for (id, head) in pending {
-            let news = self.0.newest_news(&ThreadId::new(&*id), head);
-            // an unreadable history counts as looked at, as the served `unread` always took it
-            let mut shared = lock(&self.0.shared);
-            shared.cards.rollups.note_scan(&id, news, head);
-            if shared.cards.rollups.unread(&id) == Some(true) {
-                unread.push(ThreadId::new(&*id));
+            let id = ThreadId::new(&*id);
+            if self.settle(&id, head) {
+                unread.push(id);
             }
         }
         if settled > 0 {
             self.0.persist_rollups();
         }
         Resolved { settled, unread }
+    }
+
+    /// [Rollups::resolve_unread] for one thread. Blocking file reads.
+    pub fn resolve_thread(&self, id: &ThreadId) {
+        let head = {
+            let shared = lock(&self.0.shared);
+            let through = shared.cards.rollups.read_state(id.as_str());
+            shared
+                .cards
+                .get(id)
+                .map(|card| card.applied_seq)
+                .filter(|head| through.is_some_and(|state| state.through < *head))
+        };
+        if let Some(head) = head {
+            self.settle(id, head);
+            self.0.persist_rollups();
+        }
+    }
+
+    /// Keep the newest news line of a history up to `head`, and answer whether the thread is unread.
+    fn settle(&self, id: &ThreadId, head: u64) -> bool {
+        let news = self.0.newest_news(id, head);
+        // an unreadable history counts as looked at, as the served `unread` always took it
+        let mut shared = lock(&self.0.shared);
+        shared.cards.rollups.note_scan(id.as_str(), news, head);
+        shared.cards.rollups.unread(id.as_str()) == Some(true)
     }
 }

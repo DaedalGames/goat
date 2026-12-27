@@ -101,6 +101,9 @@ fn start_snapshot_worker(host: &Host) {
             };
             let h2 = h.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
+                if let Some(rollups) = h2.store().rollups() {
+                    rollups.resolve_thread(&id);
+                }
                 h2.note_read_refreshed(std::slice::from_ref(&id));
                 h2.publish_refreshed(&id);
             })
@@ -235,6 +238,9 @@ mod tests {
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);
+        // Serving the card looks at four pages only, and does not take that for an answer.
+        assert!(!host.serve_card(host.store().card(&id).unwrap()).unread);
+        assert!(host.serve_snapshot_card(host.store().card(&id).unwrap()).1);
         let mut rx = host.watch_cards();
         host.refresh_snapshot_cards(vec![id.clone()]);
         let refreshed = tokio::time::timeout(std::time::Duration::from_secs(10), async {

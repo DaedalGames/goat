@@ -293,29 +293,27 @@ pub fn forget_with(data_dir: &Path, attention: &Mutex<Attention>, thread: &Threa
     }
 }
 
-/// The newest news seq of a thread, from the end of its log. `read`: how far the person read it.
-fn scan_news(store: &dyn ThreadStore, card: &ThreadCard, read: u64) -> u64 {
+/// The newest news seq of a thread, from the end of its log. None: a bot's quiet runs fill every page looked at here,
+/// and only the store's own scan ([goat2_host_store::Rollups::resolve_thread]) goes further.
+fn scan_news(store: &dyn ThreadStore, card: &ThreadCard) -> Option<u64> {
     let thread = &card.id;
     let bot = card.kind == goat2_contracts::ThreadKind::Bot;
     let Some(mut before) = store.last_seq(thread).map(|s| s + 1) else {
-        return 0;
+        return Some(0);
     };
-    let mut pages = 0;
-    // Quiet bot runs are no news and can fill any number of pages: a bot is looked through down to what was read.
-    while pages < SCAN_PAGES || (bot && before > read + 1) {
-        pages += 1;
+    for _ in 0..SCAN_PAGES {
         let Ok((lines, older)) = store.read_page(thread, before, SCAN_PAGE) else {
-            return 0;
+            return Some(0);
         };
         if let Some(line) = lines.iter().rev().find(|l| is_news_for(l, bot)) {
-            return line.seq;
+            return Some(line.seq);
         }
         match lines.first() {
             Some(first) if older => before = first.seq,
-            _ => return 0,
+            _ => return Some(0),
         }
     }
-    0
+    (!bot || store.rollups().is_none()).then_some(0)
 }
 
 /// Hook (every appended batch): keep the news seq current and clear wakes superseded by human
@@ -418,13 +416,20 @@ pub fn serve_with(
             a.scanning.insert(card.id.clone());
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
-            let scanned = scan_news(store, &card, read);
+            let scanned = scan_news(store, &card);
             let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
                 return card;
             }
+            let Some(scanned) = scanned else {
+                // Not cached: the snapshot worker has the store look further, then serves the card again.
+                a.pending.insert(card.id.clone());
+                a.pending_notify.notify_one();
+                card.unread = false;
+                return card;
+            };
             let entry = a.news.entry(card.id.clone()).or_insert(0);
             *entry = (*entry).max(scanned);
             *entry
