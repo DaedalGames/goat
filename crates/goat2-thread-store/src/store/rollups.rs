@@ -176,9 +176,18 @@ impl Store {
         let slot = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        #[cfg(windows)]
+        let snapshots;
+        #[cfg(windows)]
+        let _snapshot;
         let (file, start, end, segments) = {
             let mut slot = lock(&slot);
             self.ensure_ready(&mut slot)?;
+            #[cfg(windows)]
+            {
+                snapshots = slot.log_snapshots.clone();
+                _snapshot = snapshots.read().unwrap_or_else(|p| p.into_inner());
+            }
             let file = self.open_log_read(&slot.log_path())?;
             let (hot_first, start, _) = self.hot_lines_in(&file, id, None)?;
             (
