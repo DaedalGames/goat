@@ -75,49 +75,75 @@ ws/peer/mux.rs (pong). Every other site can call one shared function.
 | S2 | S1 and the shared functions outside goat2-host-ws (the diff in this branch) | 32.19 MB |
 | S3 | S2 and goat2-host-ws on the same functions | 48.13 MB |
 | S4 | S3 and one text decoder for stored receipts and the state file | 51.43 MB |
-| S5 | S4 with CommandValue read through the HostFrame decoder | 59.07 MB |
+| S5 | S4 with CommandValue read through the HostFrame decoder (dropped, see below) | 59.07 MB |
 | W1 | One text and one Value writer per frame type | 6.11 MB |
 | E1 | A type-erased decoder inside Deserialize of the three types | not measured |
 
 S1 to S5 add up step by step. W1 is separate. Work that stops async bodies from being compiled per crate removes part of the same code,
 so its saving and S1 must not be added.
 
+S1 to S5 above are simulated on the .4 profile (opt-level 3 for most crates). The prototype below uses the profile of #7532.
+
 ## Prototype
 
-Nine small crates call the decoders and writers in the same pattern as the host, with the release profile, the same Cargo.lock, Rust 1.95 and
-thin LTO.
+Nine small crates call the decoders and writers in the host's pattern: 6 HostFrame trees, 4 CommandValue decoders from Value, 2 from
+stored text, 2 for ClientFrame. Same Cargo.lock, thin LTO, Rust 1.95, macOS arm64. Each variant links its own copy of the contracts
+crate that holds only its own code. All measured.
 
-| Variant | Machine code | Stripped file |
+| Variant | Machine code | Stripped file | tar.gz | HostFrame / CommandValue / ClientFrame copies |
+|---|---:|---:|---:|---|
+| Base | 77,937,348 | 109,620,864 | 33,967,724 | 6 / 12 / 2 |
+| S1 | 52,641,508 | 75,078,144 | 23,252,202 | 2 / 8 / 2 |
+| S2 | 24,012,100 | 35,151,008 | 10,795,443 | 1 / 3 / 1 |
+
+A small binary does not give the saving in goat2-host.
+
+In S2 the call sites that stand for goat2-host-ws are unchanged, and their copies are gone too. Inferred reason: at opt-level "s" rustc
+lets a crate reuse generic code that a crate it depends on has already compiled, and the shared functions put the decoders into
+goat2-contracts. At opt-level 3 that sharing is off.
+
+## Equivalence
+
+tests/wire_decode_equivalence.rs compares each shared function with the direct call, on all host_frame and client_frame fixtures,
+valid and invalid, with one field at a time replaced, removed or added.
+
+- Full sweep on 2026-12-27, 598 s in a dev build: 875,460 comparisons for the 7 shared decoders, same value or same error text each time.
+- The ping, pong and mesh_hello probes: 1,741 texts and 35 named cases, same outcome as decoding the whole frame.
+- The default run takes every 7th mutation. GOAT2_WIRE_DECODE_FULL=1 runs all of them. Run that before a release.
+
+## Why S5 is dropped
+
+S5 read a CommandValue through the HostFrame decoder to save its second copy. The test found input that is refused today and that S5
+accepts: a stopAgents target with "kind": 0. The buffer behind a serde tag also takes a number as a variant index, and a decoder that reads a
+Value does not. S5 would widen what the wire accepts, so it does not ship.
+
+## Decode time
+
+Medians of two runs on this Mac, macOS arm64, load about 5.
+
+| Input | Today | S2 |
 |---|---:|---:|
-| No frame calls | 370,624 B | 573,824 B |
-| Baseline, as the host calls them today | 87,426,144 B | 112,877,856 B |
+| Ping, 47 B | 132 ns | 85 to 88 ns |
+| Peer answer of 10.6 KB, checked for a ping | 15.4 to 15.8 us | 15.6 to 16.0 us |
+| card_changed, 512 B | 1.43 to 1.47 us | 1.39 to 1.43 us |
+| command_result, 10.6 KB | 38.7 to 45.3 us | 34.7 to 39.0 us |
+| CommandValue from Value, 10.6 KB, with the clone of the input | 34.7 to 37.7 us | 34.6 to 35.2 us |
 
-The baseline has 12 CommandValue decoders and 6 HostFrame trees, as the shipped host does (measured). A small binary does not give the
-saving in goat2-host.
+Only the ping differs beyond the noise. Memory was not measured.
 
-## Semantic risks
+## Risks that stay
 
-All from source, none tested yet.
-
-- S1 to S4 call the same derives. Unknown and duplicate fields, missing or null, number ranges, deny_unknown_fields and error text stay.
-- The probes keep the whole-text parse, the buffer and the recursion limit. A text that is a broken frame of another type is "not a ping" in
-  both forms.
-- S5 is different: a missing-field or type error can carry other text, and the buffer accepts an empty map as a unit value where Value does
-  not. Every call site drops that text today. Stored text would become a Value first, so a duplicate key would no longer be refused.
-- E1 needs a new dependency (erased-serde) and edits in subscribe.rs, and serde_json error positions may change.
+- The shared functions call the same derives, so fields, null, number ranges, deny_unknown_fields and error text stay.
+- The probes keep the whole-text parse, the buffer and the recursion limit.
 - Frame size limits are checked before decoding and do not change.
+- A new crate that decodes one of these types directly can bring a copy back, above all where opt-level is 3 (goat2-host-cli).
 
 ## Verification
 
-- NOT RUN: every candidate build of the prototype (probe, shared functions, S5, W1, E1, opt-level "s" on the contracts).
-- NOT RUN: cargo check, clippy and tests of the worktree diff. It has never been compiled.
-- NOT RUN: tests/wire_decode_equivalence.rs (named ping and mesh_hello cases, all host_frame and client_frame fixtures, valid and invalid, with field mutations, duplicate
-  keys, depth 100 to 200 and number edges).
-- NOT RUN: decode time and memory. NOT RUN: Linux and Windows. NOT RUN: a full goat2-host build, out of scope here.
+- PASS: cargo clippy --all-targets -D warnings for goat2-contracts, host-peer, host-mesh, host-ports, host-core and host-mcp-dispatch.
+- PASS: the equivalence test, short form and full sweep.
+- NOT RUN: Linux and Windows builds, memory.
 
-## State and next steps
+## Next
 
-Checkpoint commit, never compiled. S2 is the pilot and is not for v0.1.0. S3 waits for the lanes that now edit goat2-host-ws.
-
-Order once builds are allowed: compile and clippy for the changed crates, the equivalence test, the S1 and S2 prototype builds, decode
-timing, then S5 as a measurement only.
+S2 is the pilot and is not for v0.1.0. S3 waits for the lanes that edit goat2-host-ws.

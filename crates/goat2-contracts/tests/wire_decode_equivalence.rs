@@ -1,10 +1,13 @@
 //! wire_decode must accept, refuse and read exactly what the derives do: every fixture and a set of mutations go
 //! through both paths.
+//!
+//! Run every mutation before a release, about 10 minutes in a dev build:
+//! GOAT2_WIRE_DECODE_FULL=1 cargo test -p goat2-contracts --test wire_decode_equivalence
 
 use std::path::Path;
 
 use goat2_contracts::wire_decode as wire;
-use goat2_contracts::{ClientFrame, CommandValue, HostFrame};
+use goat2_contracts::{ClientFrame, CommandError, CommandValue, HostFrame};
 use serde_json::{Value, json};
 
 fn fixtures(root: &str) -> Vec<Value> {
@@ -151,6 +154,31 @@ fn odd_texts() -> Vec<String> {
     out
 }
 
+/// Valid hellos in each field order, with other versions, names and unknown fields.
+fn hello_texts() -> Vec<String> {
+    let kind = r#""type":"mesh_hello""#;
+    let mut out = vec![];
+    for hello in [
+        r#""hello":{"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"0"}"#,
+        r#""hello":{"hostVersion":"1.2.3","capabilities":["a","b","a"],"minProtocolVersion":1,"protocolVersion":4294967295}"#,
+        r#""hello":{"protocolVersion":2,"minProtocolVersion":1,"capabilities":["a"],"hostVersion":"1","new":{"x":[null]}}"#,
+    ] {
+        for machine in [
+            r#""machine":{"nodeId":"n1","name":"m"}"#,
+            r#""machine":{"name":"\ud55c\uae00","nodeId":"A.b-c_9","new":1}"#,
+        ] {
+            for parts in [
+                [kind, hello, machine],
+                [machine, kind, hello],
+                [hello, machine, kind],
+            ] {
+                out.push(format!("{{{}}}", parts.join(",")));
+            }
+        }
+    }
+    out
+}
+
 fn probe_texts(roots: &[&str]) -> Vec<String> {
     let mut out = odd_texts();
     for root in roots {
@@ -158,6 +186,8 @@ fn probe_texts(roots: &[&str]) -> Vec<String> {
             out.push(value.to_string());
         }
     }
+    out.extend(probe_cases().into_iter().map(|(_, text, _)| text));
+    out.extend(hello_texts());
     let hello = json!({"type":"mesh_hello","hello":{"protocolVersion":3,"minProtocolVersion":1,"capabilities":["a"],"hostVersion":"1"},"machine":{"nodeId":"n1","name":"m"}});
     let ping = json!({"type":"ping","at":"2026-12-27T00:00:00Z"});
     let pong = json!({"type":"pong","at":"2026-12-27T00:00:00Z"});
@@ -401,66 +431,131 @@ fn command_values() -> Vec<Value> {
         .collect()
 }
 
-/// Same answer through the frame decoder: the same value, or refused by both.
-fn same_command_value(value: &Value, texts_differ: &mut u32) -> bool {
-    let direct = serde_json::from_value::<CommandValue>(value.clone());
-    let via = wire::command_value_via_frame(value.clone());
-    match (&direct, &via) {
-        (Ok(a), Ok(b)) => assert_eq!(a, b, "{value}"),
-        (Err(a), Err(b)) => *texts_differ += (a.to_string() != b.to_string()) as u32,
-        _ => panic!("direct {direct:?}\nvia {via:?}\nfor {value}"),
-    }
-    direct.is_ok()
-}
-
-#[test]
-fn command_value_via_frame_reads_what_the_direct_decoder_reads() {
-    let (mut n, mut ok, mut texts) = (0u32, 0u32, 0u32);
-    for value in command_values() {
-        for v in std::iter::once(value.clone()).chain(mutations(&value)) {
-            n += 1;
-            ok += same_command_value(&v, &mut texts) as u32;
-        }
-    }
-    for v in edge_values() {
-        n += 1;
-        ok += same_command_value(&v, &mut texts) as u32;
-    }
-    println!(
-        "{n} values, {ok} accepted by both, {} refused by both, {texts} with another error text",
-        n - ok
+/// The same answer from both: the same value, or a refusal with the same text.
+fn same<T: PartialEq + std::fmt::Debug>(
+    shared: serde_json::Result<T>,
+    direct: serde_json::Result<T>,
+    input: &str,
+) -> bool {
+    let ok = direct.is_ok();
+    assert_eq!(
+        shared.map_err(|e| e.to_string()),
+        direct.map_err(|e| e.to_string()),
+        "{input}"
     );
+    ok
 }
 
-/// Every CommandValue field with every fixture of every contract root as its value.
+/// Each shared decoder against the call it replaces, on every frame fixture, valid and invalid, and every mutation of it.
 #[test]
-fn command_value_via_frame_agrees_on_every_field_and_fixture() {
-    let schema: Value =
-        serde_json::from_str(&serde_json::to_string(&schemars::schema_for!(CommandValue)).unwrap())
-            .unwrap();
-    let fields: Vec<String> = schema["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    let values = fixtures("");
-    let (mut n, mut ok, mut texts) = (0u32, 0u32, 0u32);
-    let mut reached = std::collections::BTreeSet::new();
-    for field in &fields {
-        for value in values.iter().chain(&edge_values()) {
-            for v in [json!({ field: value }), json!({ field: [value] })] {
-                n += 1;
-                if same_command_value(&v, &mut texts) {
-                    ok += 1;
-                    reached.insert(field.clone());
-                }
-            }
+fn shared_decoders_answer_as_the_direct_calls() {
+    type Reply = Result<CommandValue, CommandError>;
+    let mut counts = std::collections::BTreeMap::<&str, (u32, u32)>::new();
+    let mut count = |name, ok: bool| {
+        let c = counts.entry(name).or_default();
+        *if ok { &mut c.0 } else { &mut c.1 } += 1;
+    };
+    // One mutation in seven, which takes the edge values in turn across the fields.
+    let step = if std::env::var("GOAT2_WIRE_DECODE_FULL").as_deref() == Ok("1") {
+        1
+    } else {
+        7
+    };
+    let with_mutations = |values: Vec<Value>| -> Vec<Value> {
+        let all = values.iter().flat_map(mutations).step_by(step);
+        values.iter().cloned().chain(all).collect()
+    };
+    let frames = |valid: &str| {
+        let mut all = fixtures(valid);
+        all.extend(fixtures(&format!("invalid/{valid}")));
+        with_mutations(all)
+    };
+    for v in frames("host_frame").into_iter().chain(edge_values()) {
+        let text = v.to_string();
+        let direct = serde_json::from_str::<HostFrame>(&text);
+        count(
+            "host_frame_from_str",
+            same(wire::host_frame_from_str(&text), direct, &text),
+        );
+        let direct = serde_json::from_value::<HostFrame>(v.clone());
+        count(
+            "host_frame_from_value",
+            same(wire::host_frame_from_value(v), direct, &text),
+        );
+    }
+    for v in frames("client_frame").into_iter().chain(edge_values()) {
+        let text = v.to_string();
+        let direct = serde_json::from_str::<ClientFrame>(&text);
+        count(
+            "client_frame_from_str",
+            same(wire::client_frame_from_str(&text), direct, &text),
+        );
+        let direct = serde_json::from_value::<ClientFrame>(v.clone());
+        count(
+            "client_frame_from_value",
+            same(wire::client_frame_from_value(v), direct, &text),
+        );
+    }
+    for text in odd_texts() {
+        let direct = serde_json::from_str::<HostFrame>(&text);
+        count(
+            "host_frame_from_str",
+            same(wire::host_frame_from_str(&text), direct, &text),
+        );
+        let direct = serde_json::from_str::<ClientFrame>(&text);
+        count(
+            "client_frame_from_str",
+            same(wire::client_frame_from_str(&text), direct, &text),
+        );
+        let direct = serde_json::from_str::<Reply>(&text);
+        count(
+            "command_reply_from_str",
+            same(wire::command_reply_from_str(&text), direct, &text),
+        );
+    }
+    let error =
+        json!({"Err": {"code": "internal", "reason": "r", "message": "m", "retryable": false}});
+    let values = with_mutations(command_values());
+    for v in values.into_iter().chain(edge_values()) {
+        let text = v.to_string();
+        let direct = serde_json::from_value::<CommandValue>(v.clone());
+        count(
+            "command_value_from_value",
+            same(wire::command_value_from_value(v.clone()), direct, &text),
+        );
+        for reply in [json!({ "Ok": v }), json!({ "Err": v }), v] {
+            let text = reply.to_string();
+            let direct = serde_json::from_str::<Reply>(&text);
+            count(
+                "command_reply_from_str",
+                same(wire::command_reply_from_str(&text), direct, &text),
+            );
+            let direct = serde_json::from_value::<Reply>(reply.clone());
+            count(
+                "command_reply_from_value",
+                same(wire::command_reply_from_value(reply), direct, &text),
+            );
         }
     }
-    println!(
-        "{} fields, {} with an accepted value, {n} values, {ok} accepted by both, {texts} with another error text",
-        fields.len(),
-        reached.len()
+    for reply in with_mutations(vec![error]) {
+        let text = reply.to_string();
+        let direct = serde_json::from_str::<Reply>(&text);
+        count(
+            "command_reply_from_str",
+            same(wire::command_reply_from_str(&text), direct, &text),
+        );
+        let direct = serde_json::from_value::<Reply>(reply.clone());
+        count(
+            "command_reply_from_value",
+            same(wire::command_reply_from_value(reply), direct, &text),
+        );
+    }
+    println!("accepted and refused by both: {counts:?}");
+    assert_eq!(counts.len(), 7);
+    assert!(
+        counts
+            .values()
+            .all(|(ok, refused)| *ok > 10 && *refused > 10),
+        "{counts:?}"
     );
 }
