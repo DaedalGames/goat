@@ -828,21 +828,21 @@ async fn an_offline_mesh_is_retried_until_the_login_is_ended() {
     );
 }
 
-/// A start that is not allowed ends the login before the join asks a member for anything.
+/// A start that is not allowed ends the login before the sign-in, and before anything of the node is written: a node that
+/// left its mesh stays left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_join_whose_daemon_may_not_start_dials_no_member() {
-    let svc = LoginTest::start();
-    register_other(&svc, 5, "mesh-on").await;
-    let dialer = Arc::new(Offline::default());
-    let mut s = setup(Arc::clone(&dialer) as Arc<dyn AccountDialer>);
+async fn a_login_whose_daemon_may_not_start_changes_nothing() {
+    let mut s = setup(Arc::new(Offline::default()));
     s.may_start = Box::new(|_, no_service| {
         assert!(no_service);
         Err("another service runs this node".into())
     });
     let (_d, home) = scratch();
+    home.write_atomic(LEFT_MARKER, b"", 0o600).unwrap();
+    // nothing listens there: a sign-in would fail with another text
     let args = [
         "--login-url",
-        &svc.url,
+        "http://127.0.0.1:1",
         "--name",
         "node-t",
         "--yes",
@@ -850,9 +850,11 @@ async fn a_join_whose_daemon_may_not_start_dials_no_member() {
     ];
     let r = login(&s, &home, &args, "").await;
     assert_eq!(
-        (r.code, r.err.as_str()),
-        (1, "pen: another service runs this node\n")
+        (r.code, r.out.as_str(), r.err.as_str()),
+        (1, "", "pen: another service runs this node\n")
     );
-    assert_eq!(dialer.dials.load(Ordering::SeqCst), 0);
-    assert!(!home.path("mesh.json").exists());
+    assert!(home.has(LEFT_MARKER).unwrap());
+    for name in ["identity.json", "config.json", "mesh.json"] {
+        assert!(!home.path(name).exists(), "{name} was written");
+    }
 }

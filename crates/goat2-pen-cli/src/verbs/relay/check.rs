@@ -228,6 +228,18 @@ async fn health(at: &HealthUrl, net: &NetEnv) -> Result<Health, String> {
     Ok(Health { version, not_after })
 }
 
+/// Whether `body` holds a whole JSON value, or can never become one.
+fn whole_value(body: &[u8]) -> bool {
+    match serde_json::Deserializer::from_slice(body)
+        .into_iter::<serde::de::IgnoredAny>()
+        .next()
+    {
+        None => false,
+        Some(Ok(_)) => true,
+        Some(Err(e)) => !e.is_eof(),
+    }
+}
+
 /// The version of a `/healthz` body that says `"ok":true`; what follows its JSON value is ignored, as by Go's decoder.
 fn healthy(body: &[u8]) -> Option<String> {
     let mut values = serde_json::Deserializer::from_slice(body).into_iter::<serde_json::Value>();
@@ -240,7 +252,8 @@ fn healthy(body: &[u8]) -> Option<String> {
     (v.get("ok")? == &serde_json::Value::Bool(true)).then_some(version)
 }
 
-/// One `GET /healthz` on `stream`: the status and at most [HEALTH_CAP] bytes of the body.
+/// One `GET /healthz` on `stream`: the status and, of a 200, its body up to the end of its first JSON value, at most
+/// [HEALTH_CAP] bytes. A relay that keeps the body open does not hold the check, as with Go's decoder.
 async fn get<S>(stream: S, authority: &str) -> Result<(u16, Vec<u8>), String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -259,7 +272,9 @@ where
         .map_err(|e| e.to_string())?;
     let (status, mut body) = (answer.status().as_u16(), answer.into_body());
     let mut got = Vec::new();
-    while got.len() < HEALTH_CAP
+    while status == 200
+        && got.len() < HEALTH_CAP
+        && !whole_value(&got)
         && let Some(frame) = body.frame().await
     {
         // a body that breaks off is judged by what came, as Go's decoder does

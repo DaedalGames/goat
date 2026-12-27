@@ -83,8 +83,6 @@ impl LoginRun<'_> {
         if !confirm(self.out, self.input, self.yes, &q) {
             return Err("nothing changed".into());
         }
-        // before a member admits this machine: a daemon that may not start would leave it joined and not running
-        (self.setup.may_start)(&self.home, self.start.no_service)?;
         let s = self.join_loop(&offer).await?;
         let me = self.id.sign_pub_b64();
         let s = Mutex::new(s);

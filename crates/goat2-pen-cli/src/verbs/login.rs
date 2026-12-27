@@ -9,7 +9,7 @@
 //! Where Go starts the daemon (`startDaemon`, which runs `goat2-pen up`), the verb runs the same start (`up::start`): a
 //! running Rust daemon gets the name and relays, else the node starts in the background, under the OS service unless
 //! `--no-service` says otherwise. A start that fails ends the login (`goat2-pen up failed`); what it wrote before that
-//! stays, as in Go. A join of the account's mesh asks first whether that start is allowed (Go finds out after it).
+//! stays, as in Go. Whether that start is allowed is asked first of all (Go finds out after the sign-in and the join).
 //!
 //! Owner: lane P2-G (account). Ports: `pen/internal/cli/login.go:1-545,628-631` (`RunLogin`, `loginRun`, every
 //! helper).
@@ -296,6 +296,12 @@ pub(super) async fn run_with(
             Err(e) => return fail(err, &e),
         }
     }
+    // Before anything is written or a member admits this machine: a daemon that may not start would leave a node that is
+    // joined and not running.
+    let no_service = f.get_bool("no-service");
+    if let Err(e) = (setup.may_start)(&home, no_service) {
+        return fail(err, &e);
+    }
     // As goat2-pen join: the left marker goes in the same state-lock hold that makes the identity.
     let id = match home.ensure_identity_clearing(LEFT_MARKER) {
         Ok((id, _)) => Arc::new(id),
@@ -307,7 +313,7 @@ pub(super) async fn run_with(
     };
     let mut l = LoginRun {
         setup,
-        start: (setup.settings)(&home, f.get_bool("no-service")),
+        start: (setup.settings)(&home, no_service),
         home,
         id,
         name: cfg.name.clone(),

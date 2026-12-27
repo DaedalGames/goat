@@ -168,7 +168,7 @@ Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
       (Go's copy goes with `pen/`).
 - [x] Drop the template comparison with `pen/install/` in `os_service/tests.rs:23`. Part 1.
 - [x] Replace the `pathrace.go` source check and the issuer isolation test in `crates/goat2-host/tests/seam_contracts.rs`. Part 1 (the second
-      is now `crates/goat2-pen-relay/tests/entitlement_room.rs`).
+      is now `crates/goat2-pen-cli/tests/relay_entitlement_room.rs`).
 - [ ] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
 - [ ] Freeze `pen/protocol/`, `pen/conformance-vectors/*.json` and their state fixtures. They stay.
 - [ ] Move the `Pen (Go)` check out of the release gates first (`goat2-release.yml:314,319`, `scripts/goat2-release.ts:22`,

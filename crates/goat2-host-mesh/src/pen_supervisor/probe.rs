@@ -66,9 +66,9 @@ impl HealthProbe for ControlSocketProbe {
     }
 
     /// Ends the process with the pid the node's status reported, without a down marker. Unix sends SIGTERM, on which
-    /// goat2-pen up --foreground ends cleanly. Windows has no such signal for a process without a console, so it is
-    /// terminated, as Task Scheduler's /End does to a daemon its task runs; Pen's files are written to survive that. Only a
-    /// process that runs this channel's Go program is, checked on the handle that ends it: Windows reuses pids soon.
+    /// goat2-pen up --foreground ends cleanly. Windows has no such signal for a process without a console, so
+    /// [end_go_daemon] terminates it, as Task Scheduler's /End does to a daemon its task runs; Pen's files are written to
+    /// survive that.
     fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let pid = pid
@@ -86,17 +86,8 @@ impl HealthProbe for ControlSocketProbe {
             }
             #[cfg(windows)]
             {
-                use goat2_engine_api::windows_process::{is_alive, terminate_if};
-                let channel = self.node.channel;
-                if terminate_if(pid, |p| pen_node::is_go_program(channel, &p.image))
-                    || !is_alive(pid)
-                {
-                    return Ok(());
-                }
-                Err(format!(
-                    "process {pid} is not {}.exe, or this user may not end it",
-                    pen_node::go_program(channel)
-                ))
+                let answer = pen_node::probe_node(&self.node, PenImpl::Go, self.timeout);
+                end_go_daemon(self.node.channel, pid, answer).await
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -104,6 +95,36 @@ impl HealthProbe for ControlSocketProbe {
                 Err("stopping an external node is not supported here".into())
             }
         })
+    }
+}
+
+/// Terminates process `pid` once it is proven to be the Go daemon of this node. Windows reuses pids soon, so the process is
+/// identified (its program and creation time) before the node is asked again over its socket (`answer`): a node that still
+/// names `pid` then is that very process, and only a process with the same identity is ended, on the handle it is checked on.
+#[cfg(windows)]
+async fn end_go_daemon(
+    channel: PenChannel,
+    pid: u32,
+    answer: impl Future<Output = NodeAnswer>,
+) -> Result<(), String> {
+    use goat2_engine_api::windows_process::{identity, terminate_if};
+    let daemon = identity(pid).filter(|p| pen_node::is_go_program(channel, &p.image));
+    match answer.await {
+        // it ended by itself
+        NodeAnswer::Absent(_) => return Ok(()),
+        NodeAnswer::Go(status) if status.pid == Some(pid) => {}
+        _ => return Err(format!("the node no longer names process {pid}")),
+    }
+    let daemon = daemon.ok_or_else(|| {
+        format!(
+            "process {pid} is not {}.exe, or this user may not look at it",
+            pen_node::go_program(channel)
+        )
+    })?;
+    if terminate_if(pid, |p| *p == daemon) {
+        Ok(())
+    } else {
+        Err(format!("process {pid} could not be ended"))
     }
 }
 

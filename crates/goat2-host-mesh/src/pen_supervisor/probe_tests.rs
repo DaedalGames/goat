@@ -61,26 +61,62 @@ fn probe(home: &Path) -> ControlSocketProbe {
     ControlSocketProbe::new(node, Duration::from_millis(200))
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unmanaged_go_daemon_is_ended_without_a_down_marker() {
     let dir = tempfile::tempdir().unwrap();
-    let mut daemon = Program::start(dir.path(), "goat2-pen.exe");
+    let mut daemon = Program::start(dir.path(), "goat2-pen");
     let stopped = probe(dir.path()).stop_external(Some(daemon.0.id())).await;
     assert_eq!(stopped, Ok(()));
     assert!(daemon.ends());
     assert!(!dir.path().join("down").exists());
 }
 
-/// Windows ends a process at once and reuses pids soon, so only a process that runs this channel's Go program is ended.
+/// What the node answers when it is asked again: it runs as `pid`.
+#[cfg(windows)]
+fn runs_as(pid: u32) -> NodeAnswer {
+    NodeAnswer::Go(ExternalPenStatus {
+        pid: Some(pid),
+        ..ExternalPenStatus::default()
+    })
+}
+
 #[cfg(windows)]
 #[tokio::test]
-async fn a_pid_that_runs_another_program_is_left_alone() {
+async fn windows_ends_the_go_daemon_its_node_still_names() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["other.exe", "goat2-dev-pen.exe", "goat2-pen-rust.exe"] {
+    let mut daemon = Program::start(dir.path(), "goat2-pen.exe");
+    let pid = daemon.0.id();
+    let stopped = end_go_daemon(PenChannel::Release, pid, async { runs_as(pid) }).await;
+    assert_eq!(stopped, Ok(()));
+    assert!(daemon.ends());
+}
+
+/// A Go program of another node (its pid reused by one, or never this node's) and any other program are left alone.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_leaves_every_other_process_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, answer) in [
+        ("goat2-pen.exe", Some(NodeAnswer::Absent("gone".into()))),
+        ("goat2-pen.exe", Some(runs_as(4))),
+        ("goat2-pen.exe", Some(NodeAnswer::Unverified("late".into()))),
+        (
+            "goat2-pen.exe",
+            Some(NodeAnswer::Rust(ExternalPenStatus::default())),
+        ),
+        ("other.exe", None),
+        ("goat2-dev-pen.exe", None),
+        ("goat2-pen-rust.exe", None),
+    ] {
         let mut other = Program::start(dir.path(), name);
-        let refused = probe(dir.path()).stop_external(Some(other.0.id())).await;
-        assert!(refused.unwrap_err().contains("goat2-pen.exe"), "{name}");
+        let pid = other.0.id();
+        let gone = matches!(answer, Some(NodeAnswer::Absent(_)));
+        let answer = answer.unwrap_or_else(|| runs_as(pid));
+        let ended = end_go_daemon(PenChannel::Release, pid, async { answer }).await;
+        assert_eq!(ended.is_ok(), gone, "{name}: {ended:?}");
         assert!(other.0.try_wait().unwrap().is_none(), "{name} was ended");
+        drop(other);
     }
 }
 

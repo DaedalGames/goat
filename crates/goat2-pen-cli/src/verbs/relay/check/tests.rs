@@ -158,9 +158,12 @@ fn fixed(net: &Net, answer: &'static str) -> String {
         let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", ln.local_addr().unwrap());
         tokio::spawn(async move {
+            let mut open = Vec::new();
             while let Ok((mut s, _)) = ln.accept().await {
                 read_head(&mut s).await;
                 s.write_all(answer.as_bytes()).await.unwrap();
+                // every socket stays open, so nothing here ends an answer but the answer itself
+                open.push(s);
             }
         });
         url
@@ -376,4 +379,25 @@ fn the_default_timeout_is_thirty_seconds() {
         super::super::goflag::parse_duration("30s"),
         Some(Duration::from_secs(30).as_nanos() as i64)
     );
+}
+
+/// The answer is judged once it is whole, though the relay keeps the connection and the body open.
+#[test]
+fn a_health_answer_that_never_ends_does_not_hold_the_check() {
+    let net = Net::new();
+    let dir = scratch();
+    for (answer, want) in [
+        (
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n{\"ok\":false\r\n1\r\n}\r\n",
+            "200",
+        ),
+        ("HTTP/1.1 503 Busy\r\nContent-Length: 99\r\n\r\nno", "503"),
+    ] {
+        let url = fixed(&net, answer);
+        let r = check(dir.path(), &["--timeout", "60s", &url]);
+        assert_eq!(
+            r.err,
+            format!("FAIL: healthz: {url}/healthz answered HTTP {want} without {{\"ok\":true}}\n")
+        );
+    }
 }

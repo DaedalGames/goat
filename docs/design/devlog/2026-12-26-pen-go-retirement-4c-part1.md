@@ -32,7 +32,7 @@ Class C4: it changes when a machine's OS service is installed or replaced, and w
 - **Terminating on Windows.** Go's `stop` request would end the daemon more gently, but it writes the `down` marker, and a host that stops between the
   request and removing the marker would leave the node down for good. Task Scheduler's `/End`, which the host already uses, ends a daemon in the
   same way.
-- **The room isolation test moved to `crates/goat2-pen-relay/tests/entitlement_room.rs`.** It has nothing of the host in it, and a dependency of
+- **The room isolation test moved to `crates/goat2-pen-cli/tests/relay_entitlement_room.rs`.** It has nothing of the host in it, and a dependency of
   `goat2-host` on the relay crate would make every relay change build and test the host crates, which
   `scripts/ci-select-rust-crates.test.py` guards against.
 - **Two copies until Part 3.** Two Go tests (`rustcopy_test.go`, `dashboard_rustcopy_test.go`) fail when Go's copy and Rust's differ. They go with `pen/`.

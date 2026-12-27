@@ -572,21 +572,17 @@ fn login_and_logout_against_go() {
         "login.json stays, nothing written"
     );
     let rust = run(rust_pen(), g_home.path(), &url, &login_args(&url), None);
-    let ro = mask(&rust.out, g_home.path(), &url);
-    eprintln!("=== Rust login against Go's daemon\n{ro}\n{}", rust.err);
-    assert_eq!(rust.code, Some(1));
-    assert_eq!(
-        ro.lines().nth(4),
-        Some("this machine is already a member of mesh <MESH>")
-    );
-    let el: Vec<&str> = rust.err.lines().collect();
+    eprintln!("=== Rust login against Go's daemon\n{rust:?}");
+    assert_eq!((rust.code, rust.out.as_str()), (Some(1), ""));
     assert!(
-        el[0].starts_with("pen: the daemon at ")
-            && el[0].ends_with("goat2-pen-rust drives only a Rust daemon"),
+        rust.err.starts_with("pen: the daemon at ")
+            && rust
+                .err
+                .ends_with("goat2-pen-rust drives only a Rust daemon\n"),
         "{}",
         rust.err
     );
-    assert_eq!(el[1..], ["pen: goat2-pen up failed"]);
+    assert_eq!(files(g_home.path()), before, "refused before the sign-in");
     let ls = run(go_pen(), g_home.path(), &url, &["account"], None);
     assert_eq!(ls.code, Some(0), "Go's daemon still answers: {ls:?}");
     assert!(
