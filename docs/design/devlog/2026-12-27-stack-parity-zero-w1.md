@@ -21,6 +21,8 @@ Base `2b747c0bf5349c6d4c205d57186ee3ea63345319`, 2026-12-27. Read from code afte
   a turn, and subagents of a completed turn that still work. #7513's status filter in the host is gone.
 - A subagent whose end was reported without an item is stored as reported, with its last workflow, when the grace or the
   session ends. #7515 stored nothing for one started inside its turn, because clients had dropped the row by then.
+- A lost session ends every subagent row it started, also of the turn that still ran. A subagent that finishes under
+  another item id than it started with ends the first row too, and what that row had started.
 - Ids a client sees are the ones it can send back: `taskId` and `parentTaskId` of a live row, and `taskId` of a
   continuation's trigger, are the `subagentId` of the item. `workflow.taskId` is Claude's own task id.
 - An agent that was stopped, was never needed, or lost its process has the new wire state `stopped`. It counts in `total`
@@ -66,7 +68,15 @@ Base `2b747c0bf5349c6d4c205d57186ee3ea63345319`, 2026-12-27. Read from code afte
 ## Verification Proofs
 The pull request lists commands and results for its head commit.
 
+Independent review of the built code (gpt-6.1-terra, xhigh, two rounds): three blockers, all in the tracker and all fixed
+with a test in `crates/goat2-host-core/src/core/live_work_tests.rs`. The fix of the last one, the children of a replaced
+row, was not reviewed again.
+
 ## Open Gaps
+- The path of an agent's transcript is looked up when something else about the agent changes. One that appears after an
+  agent's last change is not shown.
+- `agents::antigravity_sign_in::tests::code_login_rejects_huge_no_newline_stdout_boundedly` takes 2.2 s of its 3 s limit,
+  on the base commit too, and fails on a loaded Mac.
 - Claude's own notes on `get_task_output` say it refuses agents and workflows. Until a CLI answers, a finished workflow
   without a closing summary shows no output from this path. Its agents and steps come from `read_subagent_detail`.
 - No client draws `thread_live_work` yet (Wave 2). The web store still drops a finished run's item rows
