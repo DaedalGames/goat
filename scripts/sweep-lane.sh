@@ -146,6 +146,9 @@ origin_is_goat() {
 [ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] || origin_is_goat ||
   refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2, and its origin is not the goat repository"
 
+# nested_repo <folder>: the first sign of a git repository or worktree inside. A bare one has HEAD and no .git.
+nested_repo() { find "$1" \( -name .git -o -name HEAD \) -print -quit; }
+
 if [ -n "$build_output" ]; then
   # build_dir_problem <rel>: why this folder must stay; prints nothing when it may go.
   build_dir_problem() {
@@ -158,7 +161,7 @@ if [ -n "$build_output" ]; then
     listed="$(git -C "$path" ls-files --cached --others --exclude-standard -- "$1")" || { echo "git cannot list $1"; return; }
     if [ -n "$listed" ]; then echo "$1 holds tracked or not ignored files"; return; fi
     # The outer git lists nothing inside a nested repository, so edits in one would go unseen.
-    nested="$(find "$at" -name .git -print -quit)" || { echo "cannot read $1"; return; }
+    nested="$(nested_repo "$at")" || { echo "cannot read $1"; return; }
     if [ -n "$nested" ]; then echo "a git repository or worktree inside $1 (${nested#"$path"/})"; fi
   }
   # busy_problem: why the worktree may be in use; prints nothing when no process has its cwd or an open file inside.
@@ -166,7 +169,7 @@ if [ -n "$build_output" ]; then
   busy_problem() {
     local open_files
     open_files="$(lsof -nP -Fn 2>/dev/null || true)"
-    # A complete list has this script in it.
+    # A list without this script in it is broken. lsof also exits 1 on harmless warnings, so its status says nothing.
     grep -qx "p$$" <<<"$open_files" || { echo "cannot tell whether a process uses it (lsof does not list this script)"; return; }
     if P="$path" awk 'BEGIN { p = "n" ENVIRON["P"] } $0 == p || index($0, p "/") == 1 { hit = 1 } END { exit !hit }' <<<"$open_files"; then
       echo "in use: a process has its cwd or an open file inside (lsof)"
@@ -215,7 +218,7 @@ state=""
 for s in .codexclaw devlog; do
   if grep -qxF "?? $s/" <<<"$dirty"; then state="$state $s"; fi
   [ -d "$path/$s" ] || continue
-  nested="$(find "$path/$s" -name .git -print -quit)" || refuse "cannot read $s/"
+  nested="$(nested_repo "$path/$s")" || refuse "cannot read $s/"
   [ -z "$nested" ] || refuse "a git repository or worktree inside $s/ (${nested#"$path"/})"
 done
 dirty="$(grep -vxF -e '?? .codexclaw/' -e '?? devlog/' <<<"$dirty" || true)"

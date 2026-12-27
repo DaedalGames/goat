@@ -42,11 +42,12 @@ An independent review of the merge found four gaps in this change. The sweep fix
 `scripts/test-sweep-lane.sh` that failed before them.
 
 - `--build-output` refuses a build folder that contains a git repository, such as a dependency checkout with edits.
+  A bare repository counts too, there and in the root loop state folders.
 - It trusts the `lsof` list only when this script is in it.
 - It repeats the folder and process checks before each of the three folders, so a process that starts during a removal
   keeps the rest.
 - `scripts/device-real-e2e.sh` shuts a simulator down only when its own `simctl boot` succeeded. Before, a failed
-  device list counted as "not booted".
+  device list counted as "not booted". Any boot error other than an already booted simulator stops the run.
 
 ## Open Gaps
 - `lsof` without root does not show another user's processes. The two idle hours are the only guard against those.

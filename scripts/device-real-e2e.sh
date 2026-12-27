@@ -40,8 +40,11 @@ if [[ -z "$UDID" ]]; then
   exit 1
 fi
 # simctl boot succeeds only for the run that boots the simulator, so one that someone else booted is left running.
-if xcrun simctl boot "$UDID" 2>/dev/null; then
+if boot_error="$(xcrun simctl boot "$UDID" 2>&1)"; then
   trap 'xcrun simctl shutdown "$UDID" || true' EXIT
+elif [[ "$boot_error" != *"current state: Boot"* ]]; then   # Booted or Booting
+  echo "device-real-e2e: cannot boot '$SIM_NAME': $boot_error" >&2
+  exit 1
 fi
 echo "device-real-e2e: using '$SIM_NAME'"
 xcrun simctl bootstatus "$UDID" -b

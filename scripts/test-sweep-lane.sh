@@ -285,6 +285,8 @@ refused "files git does not ignore in a build folder" "tracked or not ignored" "
 G="$MANAGED/goat2_nestedrepo-a00000000000000b"; built "$G" goat2_nestedrepo
 git init -q "$G/$IOS/checkouts/dep"; echo w >"$G/$IOS/checkouts/dep/work.txt"; age "$G"
 refused "a git repository inside a build folder" "git repository or worktree inside" "$G"
+rm -rf "${G:?}/$IOS/checkouts"; git init -q --bare "$G/$IOS/repositories/dep"; age "$G"
+refused "a bare git repository inside a build folder" "git repository or worktree inside" "$G"
 
 # A process that arrives while the first folder is being removed keeps the folders after it.
 V="$MANAGED/goat2_late-a00000000000000c"; built "$V" goat2_late
@@ -351,6 +353,8 @@ dirty "$Z" "a staged file in devlog/" devlog/plan.md
 Z="$MANAGED/goat2_state5-b000000000000005"; lane "$Z" goat2_state5; state "$Z"
 git -C "$MAIN" worktree add -q -b goat2_nested "$Z/.codexclaw/nested" goat2; echo w >"$Z/.codexclaw/nested/work.txt"
 dirty "$Z" "a git worktree nested in .codexclaw/" .codexclaw/nested/work.txt
+Z="$MANAGED/goat2_state6-b000000000000006"; lane "$Z" goat2_state6; state "$Z"; git init -q --bare "$Z/devlog/bare"
+dirty "$Z" "a bare git repository nested in devlog/" devlog/bare/HEAD
 
 # Many origin branches (coordinator 2026-12-04: a dry run over 549 origin branches did not finish in 20 minutes on a
 # loaded lane VM, as the check ran git twice per branch). The check reads origin once and walks history once,
