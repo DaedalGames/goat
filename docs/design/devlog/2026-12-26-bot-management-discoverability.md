@@ -18,10 +18,10 @@ an active chat to the main bot after successful deletion.
 - `apps/web/src/settings/bot/DeleteBotDialog.tsx:16-51` and
   `apps/web/src/settings/bot/LifecycleCard.tsx:30-79` are the existing
   confirmation and archive-then-delete implementation.
-- The sidebar entry must not statically import the lazy `bot` catalog. The
-  management controller now loads that catalog at the action boundary before
-  opening the existing dialog or issuing lifecycle commands, which keeps the
-  production entry-isolation build green.
+- The sidebar entry must not name a `settings.bot` string or import a dialog that
+  does: the entry runs before the lazy `bot` catalog registers.
+  `apps/web/src/bot-home/botLifecycleDialogs.ts` holds both dialogs and those
+  strings, and the controller loads it on the first Archive or Delete.
 - `crates/goat2-contracts/src/subscribe/client_frame_providers_bots.rs:455-587`
   documents archive stopping work and delete requiring an archived member bot.
 - Independent Plan Audit initially found four P1 gaps. A bounded replacement
@@ -93,6 +93,17 @@ an active chat to the main bot after successful deletion.
 - Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races, followed by remote Undo timing, resolver-null, delete cleanup and scoped navigation fixes. The final C-Gate review is PASS on `a8c16e01c1`, with 0 P0/P1 blockers.
 - The parent source head received the fresh final C-Gate PASS, and the docs-only final tip was independently confirmed with no production changes.
 - PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is uploaded and linked from the PR body.
+
+### Merge with goat2, 2026-12-27
+
+- Merged `origin/goat2` `0ce2afeb5d` as `34b299fdb6`. `BotSidebar.test.tsx` keeps goat2's sidebar-scoped App
+  connections count (#7471) and this branch's menu tests.
+- The full web unit suite on that merge had 1 failure in 13091 tests: `src/i18n/catalogGroups.test.ts`. The branch had
+  it before the merge; the focused runs above never included that file. Fixed as described in the audit section.
+- Fixed with it: Escape did nothing in the archive question, Archive stayed enabled after the host went away, and a
+  header pin that failed said nothing. The first two have tests in `BotSettings.test.tsx` that failed before the fix.
+- `node apps/web/scripts/check-entry-bundle.mjs` -> passed, 0 lazy English keys in the entry.
+- The checks on the final head are in the PR.
 
 ## Open Gaps
 
