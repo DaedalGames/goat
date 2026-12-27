@@ -633,10 +633,14 @@ mod tests {
         .unwrap()
     }
 
-    /// Launch pages with the cursor project_pages::window_cross_launch makes.
+    /// Launch pages with the cursor project_pages::window_cross_launch makes, and one page of a filtered
+    /// thread list, whose cursor holds the typed title text (project_pages_list::list).
     fn card_page_frame(pages: usize) -> String {
         use base64::Engine as _;
-        let pages: Vec<ProjectCardPage> = (0..pages)
+        let encode = |cursor: serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(cursor.to_string())
+        };
+        let mut pages: Vec<ProjectCardPage> = (0..pages)
             .map(|n| {
                 let parent = format!("thr_{}", hex_id("parent", n));
                 let key = json!([
@@ -647,11 +651,11 @@ mod tests {
                     ],
                     null
                 ]);
-                let cursor = json!(["launch_x", "Updated", null, parent, key]).to_string();
+                let cursor = json!(["launch_x", "Updated", null, parent, key]);
                 ProjectCardPage {
                     project_id: None,
                     node_id: None,
-                    before: Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(cursor)),
+                    before: Some(encode(cursor)),
                     total_count: (n % 80 + 11) as u32,
                     remaining: (n % 80 + 1) as u32,
                     parent_thread_id: Some(parent),
@@ -663,6 +667,20 @@ mod tests {
                 }
             })
             .collect();
+        let last = json!([
+            [
+                1_798_000_000_000_u64,
+                0,
+                format!("thr_{}", hex_id("last", 0))
+            ],
+            null
+        ]);
+        let cursor = json!(["list", "Updated", null, true, "All", "release notes", last]);
+        pages.push(ProjectCardPage {
+            parent_thread_id: None,
+            before: Some(encode(cursor)),
+            ..pages[0].clone()
+        });
         serde_json::to_string(&HostFrame::CardPage {
             sub_id: "cards-1".into(),
             pages,
