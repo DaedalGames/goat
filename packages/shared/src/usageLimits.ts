@@ -144,8 +144,6 @@ export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly displayName: string | null;
-  readonly typedDisplayName?: string | undefined;
-  readonly accountName?: string | undefined;
   readonly email: string | undefined;
   readonly plan: string | undefined;
   readonly accentColor: string | undefined;
@@ -250,8 +248,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           ? ([previous, next].find((account) => account.environments.length === 0 && account.email)
               ?.displayName ?? null)
           : displayName,
-      ...((previous.accountName ?? next.accountName) ? { accountName: previous.accountName ?? next.accountName } : {}),
-      ...((previous.typedDisplayName ?? next.typedDisplayName) ? { typedDisplayName: previous.typedDisplayName ?? next.typedDisplayName } : {}),
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
@@ -277,8 +273,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           key: `${environmentId}:${provider.instanceId}:login`,
           driver: provider.driver,
           displayName: provider.displayName?.trim() || null,
-          ...(provider.displayName ? { typedDisplayName: provider.displayName } : {}),
-          ...(provider.accountName ? { accountName: provider.accountName } : {}),
           email: provider.auth.email,
           plan: provider.auth.label,
           accentColor: provider.accentColor,
@@ -299,8 +293,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         key: `${environmentId}:${provider.instanceId}`,
         driver: provider.driver,
         displayName: provider.displayName?.trim() || null,
-        ...(provider.displayName ? { typedDisplayName: provider.displayName } : {}),
-        ...(provider.accountName ? { accountName: provider.accountName } : {}),
         email: provider.auth.email,
         plan: provider.auth.label,
         accentColor: provider.accentColor,
@@ -497,7 +489,7 @@ export function collectLimitPools(
 }
 
 function accountSortName(account: LimitAccount): string {
-  return (account.displayName ?? account.accountName ?? account.email ?? account.key).toLowerCase();
+  return (account.displayName ?? account.email ?? account.key).toLowerCase();
 }
 
 // Codex ids name slots, so pool by kind; other drivers' ids identify distinct allowances.

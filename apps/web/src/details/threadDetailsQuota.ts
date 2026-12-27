@@ -2,8 +2,7 @@
 // to that thread's exact (machine, providerInstanceId) account — never falling back to a primary/default
 // instance or to the local host when viewing a remote Pen 2 peer thread.
 import { ProviderInstanceId, type ServerProviderUsageWindow, type UsageLimitSourceSnapshots } from "@goat2/contracts";
-import type { ThreadCard } from "@goat2/contracts-rs";
-import type { ServerProviderEntry } from "../providers/wire.ts";
+import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { FleetUsageFeed } from "@goat2/client";
 import { shownQuotaWindows, summaryQuotaWindows } from "@goat2/client/antigravity-quota";
 import { mapUsageWindowsToV1, providerUsageToV1Limits } from "@goat2/usage-model";

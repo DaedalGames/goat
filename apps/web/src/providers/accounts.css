@@ -257,6 +257,12 @@
   gap: 6px;
 }
 
+[data-add-account-hint] {
+  color: var(--fg-muted);
+  font-size: 12px;
+  margin-top: 6px;
+}
+
 [data-add-account-methods] {
   border: 0;
   display: flex;

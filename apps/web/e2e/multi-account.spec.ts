@@ -211,9 +211,6 @@ for (const scheme of ["light", "dark"] as const) for (const width of [1440, 390]
     await picker.screenshot({ path: `${SHOTS}/picker-dropdown-${scheme}-${width}.png` });
     await picker.locator('[data-account-menu-row="codex-3"] [data-choice-row]').click();
     await expect(chip).toHaveAccessibleName(/a•••@example.com/);
-    await expect(chip.locator("[data-model-chip-label]")).toContainText("a•••@example.com");
-    if (width === 390) await expect(chip.locator("[data-compact-account-name]")).toBeVisible();
-    await chip.screenshot({ path: `${SHOTS}/chip-${scheme}-${width}.png` });
   });
 }
 

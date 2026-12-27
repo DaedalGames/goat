@@ -20,8 +20,8 @@ import {
   type ModelDockCause,
   type ModelSelection,
   type PolicyModelUnavailable,
+  type ServerProviderEntry,
 } from "@goat2/contracts-rs";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 import { useClient, useHostSelector, useMachineOpenState } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { OutboxEntry } from "../host/outbox.ts";

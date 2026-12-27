@@ -151,14 +151,12 @@ describe("the number beside an Antigravity account", () => {
 describe("composer chip account number", () => {
   const chip = (selection: Selection) => host.render(<ModelChip selection={selection} onChange={vi.fn()} label="Thread" variant="composer" />);
 
-  it("keeps the plain mark on the default account, numbers another, and names both", () => {
+  it("keeps the plain mark on the default account and numbers another one, naming it for screen readers", () => {
     chip(PERSONAL);
     expect($("[data-model-chip-logo] [data-provider-account-index]")).toBeNull();
-    expect($("[data-model-chip-trigger]")?.getAttribute("aria-label")).toBe("Thread model: gpt-6.1-sol · Personal");
-    expect($("[data-model-chip-label]")?.textContent).toContain("Personal");
+    expect($("[data-model-chip-trigger]")?.getAttribute("aria-label")).toBe("Thread model: gpt-6.1-sol");
     chip(WORK);
     expect($("[data-model-chip-logo] [data-provider-account-index]")?.getAttribute("data-provider-account-index")).toBe("2");
     expect(buttonNamed(document, "Thread model: gpt-6.1-sol · Work")).toBeDefined();
-    expect($("[data-model-chip-label]")?.textContent).toContain("Work");
   });
 });

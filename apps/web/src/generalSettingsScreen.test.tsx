@@ -559,7 +559,7 @@ describe("GeneralSettingsScreen component integration", () => {
 
     // 1. Open Settings > General text generation model picker (unified ModelChip)
     const settingsTrigger = settingsHost.querySelector<HTMLButtonElement>(
-      `button[aria-label="Text generation model: ${DEFAULT_HOST_SETTINGS.textGenerationModelSelection.model} · Personal"]`,
+      `button[aria-label="Text generation model: ${DEFAULT_HOST_SETTINGS.textGenerationModelSelection.model}"]`,
     );
     expect(settingsTrigger).not.toBeNull();
     expect(settingsTrigger?.disabled).toBe(false);
@@ -604,7 +604,7 @@ describe("GeneralSettingsScreen component integration", () => {
 
     // 4. Open composer ModelChip and verify the exact same starred model is synced in both its provider tab and Favorites tab
     const composerTrigger = composerHost.querySelector<HTMLButtonElement>(
-      `button[aria-label="Composer model: ${codex.probe.models[0]!.slug} · Personal"]`,
+      `button[aria-label="Composer model: ${codex.probe.models[0]!.slug}"]`,
     );
     expect(composerTrigger).not.toBeNull();
     await act(async () => {

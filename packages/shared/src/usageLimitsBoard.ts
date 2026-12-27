@@ -228,7 +228,7 @@ function readingRow(account: LimitAccount, now: number): Pending {
     row: {
       key: account.key,
       driver: account.driver,
-      name: account.typedDisplayName ?? account.accountName ?? account.poolName ?? account.displayName,
+      name: account.poolName ?? account.displayName,
       email: account.email,
       plan: account.plan,
       account,
@@ -332,7 +332,7 @@ function withoutReadings(presentations: LimitPresentations, now: number) {
         {
           key,
           driver: provider.driver,
-          name: provider.displayName?.trim() || provider.accountName?.trim() || null,
+          name: provider.displayName?.trim() || null,
           email: provider.auth.email,
           plan: provider.auth.label,
         },

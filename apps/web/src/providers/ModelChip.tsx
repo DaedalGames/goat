@@ -307,11 +307,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     : "var(--goat2-surface, #FFFFFF)";
   const logoSize = composer ? 13 : 16;
   const chipNeed = needsYou(entry);
-  // The default keeps the plain mark; when accounts are distinguishable their names join the label.
+  // The default account keeps the plain mark; another one carries its number, and its name joins the hint and the label.
   const owner = machine === undefined ? contextMachine : machine;
   const accountView = useDefaultAccounts({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner });
   const accountIndex = accountIndexOf(entries, selection.instanceId, accountView);
-  const otherAccount = accountIndex !== undefined && entry ? titleParts(entry).account ?? (accountIndex > 1 ? t("providers.detail.accountN", { count: accountIndex }) : null) : null;
+  const otherAccount = accountIndex !== undefined && accountIndex > 1 && entry ? titleParts(entry).account ?? t("providers.detail.accountN", { count: accountIndex }) : null;
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
@@ -329,7 +329,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
   const effortText = translateTrait(effort ?? "", t);
-  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(composer && otherAccount ? [otherAccount] : []), ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
   // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.
@@ -357,8 +357,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
-            {composer && otherAccount ? <span data-compact-account-name="" className="hidden ps-1" style={nameStyle}>{otherAccount}</span> : null}
+            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
             {!composer && tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ color: INK, display: "flex", flexShrink: 0 }}><SpeedGlyph level={tierChoice.level} size={12} /></span></HintTooltip> : null}
           </span>
         </button>

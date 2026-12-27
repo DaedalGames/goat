@@ -29,8 +29,7 @@ import {
   V1ThreadComposer,
   type V1ComposerEditorHandle,
 } from '../surfaces.ts'
-import type { MachineRef, RuntimeModeKnown, SubagentActivity } from '@goat2/contracts-rs'
-import type { ServerProviderEntry } from '../providers/wire.ts'
+import type { MachineRef, RuntimeModeKnown, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
 function ListRosterIcon() {
   return (

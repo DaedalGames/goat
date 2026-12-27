@@ -11,7 +11,7 @@
   "providers.addAccount.methodApiKey": "API key",
   "providers.addAccount.methodBrowser": "In the browser",
   "providers.addAccount.name": "Account name (optional)",
-  "providers.addAccount.nameHint": "Filled in after sign-in.",
+  "providers.addAccount.nameHint": "The account's name appears after sign-in.",
   "providers.addAccount.namePlaceholder": "Work",
   "providers.addAccount.nameTaken": "Another account already has this name.",
   "providers.addAccount.onMachine": "Machine: {machine}",

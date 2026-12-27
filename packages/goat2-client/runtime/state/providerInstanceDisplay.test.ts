@@ -18,7 +18,8 @@ it("uses the typed name, then the automatic name, then the slot", () => {
   const entry = { instanceId: ProviderInstanceId.make("codex-2"), driver: codex };
   expect(resolveProviderInstanceDisplayName(entry)).toBe("Codex 2");
   expect(resolveProviderInstanceDisplayName({ ...entry, accountName: "a•••@example.com" })).toBe("a•••@example.com");
-  expect(resolveProviderInstanceDisplayName({ ...entry, displayName: "Codex", accountName: "a•••@example.com" })).toBe("Codex");
+  expect(resolveProviderInstanceDisplayName({ ...entry, displayName: "Work", accountName: "a•••@example.com" })).toBe("Work");
+  expect(resolveProviderInstanceDisplayName({ ...entry, displayName: "Codex" })).toBe("Codex 2");
 });
 
 describe("providerInstanceInitials", () => {

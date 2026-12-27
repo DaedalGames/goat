@@ -132,9 +132,9 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
               <label data-add-account-field="">
                 <span>{t("providers.addAccount.name")}</span>
                 <Input ref={nameInput} value={name} maxLength={60} autoComplete="off" placeholder={t("providers.addAccount.namePlaceholder")}
-                  aria-invalid={taken || undefined} onChange={(event) => setName(event.currentTarget.value)} />
+                  aria-describedby="goat2-add-account-hint" aria-invalid={taken || undefined} onChange={(event) => setName(event.currentTarget.value)} />
               </label>
-              <p>{t("providers.addAccount.nameHint")}</p>
+              <p id="goat2-add-account-hint" data-add-account-hint="">{t("providers.addAccount.nameHint")}</p>
               {taken ? <ErrorLine error={t("providers.addAccount.nameTaken")} /> : null}
               {API_KEY_DRIVERS.has(source.driver) ? (
                 <fieldset data-add-account-methods="">

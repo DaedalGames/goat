@@ -172,6 +172,7 @@ export class FakeProviders {
     cb(this.list());
     return () => { this.listeners.delete(cb); };
   }
+  /** As the host does: a signed-in account of a provider with several is called what its sign-in says it is. */
   list() {
     const nameOf = (e: ServerProviderEntry) => {
       const auth = e.probe.auth;
@@ -185,7 +186,7 @@ export class FakeProviders {
       const name = nameOf(e);
       if (!name) return rest;
       const duplicate = this.entries.some((other) => other.instanceId !== e.instanceId && other.driver === e.driver && nameOf(other) === name);
-      return { ...rest, accountName: duplicate ? `${name} · ${e.instanceId}` : name };
+      return { ...rest, accountName: duplicate ? `${name} (${e.instanceId})` : name };
     });
   }
   private changed() { const l = this.list(); for (const cb of this.listeners) cb(l); }
