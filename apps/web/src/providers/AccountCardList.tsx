@@ -83,7 +83,9 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
   const account = parts.account ?? t("providers.detail.accountN", { count: position });
   const auth = e.probe.auth;
   const signedIn = auth.status === "authenticated";
-  const who = signedIn ? [auth.email ? maskEmail(auth.email) : null, auth.label].filter((item) => item && item !== account && !account.startsWith(`${item} · `)).join(" · ") : "";
+  const maskedEmail = auth.email ? maskEmail(auth.email) : null;
+  const namedByAddress = Boolean((maskedEmail && account.includes(maskedEmail)) || (e.accountName && account === e.accountName && e.accountName.includes("@")));
+  const who = signedIn ? [maskedEmail, auth.label].filter((item) => item && !account.includes(item)).join(" · ") : "";
   const paused = isPaused(e, view);
   const status = accountStatus(t, e, view, now);
   const isDefault = position === 1 && e.enabled;
@@ -140,7 +142,7 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
         <Button disabled={busy} onClick={() => actions.onPause(e.instanceId, !paused)} label={t(paused ? "providers.account.resumeAria" : "providers.account.pauseAria", { account })}>
           {t(paused ? "providers.account.resume" : "providers.account.pause")}
         </Button>
-        {signedIn && auth.canLogout ? <Button disabled={busy} onClick={() => actions.onSignOut(e.instanceId)}>{t("providers.account.signOutOnly", { account })}</Button> : null}
+        {signedIn && auth.canLogout ? <Button disabled={busy} label={t("providers.account.signOutOnly", { account })} onClick={() => actions.onSignOut(e.instanceId)}>{namedByAddress ? t("providers.auth.signOut") : t("providers.account.signOutOnly", { account })}</Button> : null}
       </div>
     </li>
   );

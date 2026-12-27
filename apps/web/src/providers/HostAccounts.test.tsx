@@ -39,6 +39,27 @@ const dialog = () => { const x = $('[role="dialog"]'); if (!x) throw new Error("
 const addThird = () => act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Third" }); });
 
 describe("account edits", () => {
+  it("shows a masked address only once when the automatic name includes a slot suffix", () => {
+    const list = host.fake.list.bind(host.fake);
+    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
+      if (entry.instanceId !== "codex-2") return entry;
+      const { displayName: _name, ...rest } = entry;
+      return { ...rest, accountName: "y•••@example.com (codex-2)" };
+    }));
+    host.render(<Page id="codex" />);
+    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
+  });
+  it("does not repeat the automatic address when the probe has no email", () => {
+    const list = host.fake.list.bind(host.fake);
+    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
+      if (entry.instanceId !== "codex-2") return entry;
+      const { displayName: _name, ...rest } = entry;
+      const { email: _email, ...auth } = entry.probe.auth;
+      return { ...rest, accountName: "y•••@example.com", probe: { ...entry.probe, auth } };
+    }));
+    host.render(<Page id="codex" />);
+    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
+  });
   it("sends the default alone and shows it at once", async () => {
     host.gate("patch_provider_accounts", new Promise(() => {}));
     host.render(<Page id="codex" />);
