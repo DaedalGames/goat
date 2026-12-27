@@ -198,6 +198,7 @@ mod tests {
                 })],
             )
             .unwrap();
+        // With `thread_marks` seeded by the store, cold snapshots resolve unread without scanning.
         host.inner
             .bot
             .state()
@@ -205,6 +206,29 @@ mod tests {
             .lock()
             .unwrap()
             .clear_news_cache(&id);
+        let (seeded, seeded_unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
+        assert!(!seeded_unknown);
+        assert!(seeded.unread);
+        host.store().flush().unwrap();
+        host.shutdown().await;
+        drop(host);
+
+        // Simulate a legacy index predating `thread_marks` (`through == 0 < applied_seq`).
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE thread_marks; DROP TABLE group_rollups;")
+            .unwrap();
+        drop(db);
+
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 2, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);
@@ -227,15 +251,35 @@ mod tests {
                 .0
                 .unread
         );
+        host.shutdown().await;
+    }
 
-        // A cached visible answer remains unread even after more than four pages of quiet runs.
-        let silent = LogEvent::UserNotified(goat2_contracts::UserNotified {
-            stall: None,
-            run_id: None,
-            kind: goat2_contracts::NotifyKind::Result,
-            text: "`HEARTBEAT_OK`".into(),
-            source: None,
-        });
+    #[tokio::test]
+    async fn silent_bot_runs_keep_the_last_answer_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let id = host.bots_snapshot()[0].session_thread_id.clone();
+        let result = |text: &str| {
+            LogEvent::UserNotified(goat2_contracts::UserNotified {
+                stall: None,
+                run_id: None,
+                kind: goat2_contracts::NotifyKind::Result,
+                text: text.into(),
+                source: None,
+            })
+        };
+        let silent = result("`HEARTBEAT_OK`");
+        host.append(&id, vec![result("ready")]).unwrap();
+        // More quiet runs than the four pages a history scan reads.
         host.append(&id, vec![silent.clone(); 260]).unwrap();
         host.inner
             .bot
@@ -244,10 +288,15 @@ mod tests {
             .lock()
             .unwrap()
             .clear_news_cache(&id);
-        assert!(host.serve_card(host.store().card(&id).unwrap()).unread);
-        let mark = host.store().card(&id).unwrap().applied_seq;
+        let card = || host.store().card(&id).unwrap();
+        let (snapshot, unknown) = host.serve_snapshot_card(card());
+        assert!(!unknown);
+        assert!(snapshot.unread);
+        assert!(host.serve_card(card()).unread);
+        let mark = card().applied_seq;
         host.store().rollups().unwrap().note_read(&id, mark);
         host.append(&id, vec![silent]).unwrap();
-        assert!(!host.serve_card(host.store().card(&id).unwrap()).unread);
+        assert!(!host.serve_card(card()).unread);
+        host.shutdown().await;
     }
 }

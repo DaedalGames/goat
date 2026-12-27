@@ -41,13 +41,21 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     public let machineLabel: String
     /// The machine the artifact lives on (RN `environmentId`); nil when the host did not say.
     public let machineID: String?
+    /// html, markdown and so on; nil when nobody said.
+    public let kind: String?
+    /// The mesh id of the computer a link names, when it may be another one than the bot's.
+    public let host: String?
 
-    public init(artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil) {
+    public init(
+        artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil, kind: String? = nil, host: String? = nil
+    ) {
         self.artifactID = artifactID
         self.title = title
         self.version = version
         self.machineLabel = machineLabel
         self.machineID = machineID
+        self.kind = kind
+        self.host = host
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
@@ -488,8 +496,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     var newestSeq: UInt64?
     /// Lines are missing between this window and what was read before it, and they are on their way.
     var isGapClosing = false
-    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
-    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
+    /// Grows with every newest page read (`GoatBotReadOrder`). Nil for older pages and saved messages.
+    var readOrder: UInt64?
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
