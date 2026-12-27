@@ -629,6 +629,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -710,6 +714,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
                 && artifact_storage_limit_gib.is_none()
+                && project_server_idle_minutes.is_none()
+                && project_server_max_per_project.is_none()
+                && project_server_max_global.is_none()
+                && project_server_memory_cap_mib.is_none()
                 && hub_standby_replication.is_none()
                 && hub_standby_machines.is_none()
                 && lan_connections.is_none()
@@ -804,6 +812,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PatchMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
+        // - Servers of projects listen on this machine only, and keeping one running is decided at it
+        | ClientFrame::ProjectServerList { .. }
+        | ClientFrame::ProjectServerLogs { .. }
+        | ClientFrame::ProjectServerAction { .. }
+        | ClientFrame::ProjectServerSetKeepRunning { .. }
+        | ClientFrame::ProjectServerStopAll { .. }
         | ClientFrame::ListSecrets { .. }
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }

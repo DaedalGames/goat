@@ -51,6 +51,7 @@ use record::Owner;
 pub use record::{TerminalActivity, TerminalForeground, TerminalInfo};
 use resize::queue_resize_frame;
 mod screen;
+mod server_ops;
 mod sessions;
 mod suspend;
 
@@ -60,6 +61,10 @@ pub use close::path_within;
 pub use guarded::{CheckedPaste, CheckedWrite, MAX_ENTER_DELAY, PendingEnter, StaleInput};
 use hc_process::{ADOPTION_RECHECK, HOLDER_RESTART_WINDOW};
 pub use screen::{ScreenRead, ScreenRevision, StableScreen};
+pub use server_ops::{
+    LABEL_CREATOR_THREAD, LABEL_PROJECT, LABEL_SERVER_ID, Programs, ROLE_PROJECT_SERVER,
+    SERVER_ID_ENV, SeenProcess, ServerEnd, ServerLaunch, ServerTerminal,
+};
 use suspend::{SuspendPolicy, SuspendState};
 
 pub const LABEL_THREAD: &str = "goat2.thread";
@@ -895,6 +900,9 @@ mod guarded_tests;
 
 #[cfg(all(test, unix))]
 mod mirror_tests;
+
+#[cfg(all(test, unix))]
+mod server_ops_tests;
 
 #[cfg(all(test, unix))]
 mod real_hc_mirror_tests;

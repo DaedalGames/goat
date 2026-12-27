@@ -4,9 +4,10 @@
 //! descendants. A program that left both (a daemon) is not counted. Linux reads /proc, macOS asks ps and lsof for
 //! ids and ports only, never for arguments. On other systems the ports are not known.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 /// Ports reported for one terminal, lowest first.
@@ -20,6 +21,28 @@ struct Process {
     parent: u32,
     /// The session's first process, where the system says.
     session: Option<u32>,
+    /// Resident memory in bytes, where the list of processes has it.
+    rss: u64,
+}
+
+/// A terminal to look at.
+pub(super) struct Root {
+    /// Its first process.
+    pub(super) pid: u32,
+    /// The value of [MARKER] that its programs inherited. On Linux it also finds one that left the terminal.
+    pub(super) marker: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+const MARKER: &str = super::service::SERVER_ID_ENV;
+
+/// What the programs of a terminal are and do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Programs {
+    pub pids: Vec<u32>,
+    pub rss_bytes: u64,
+    /// The TCP addresses they listen on. None when they are not known.
+    pub listeners: Option<Vec<SocketAddr>>,
 }
 
 /// The processes of the terminal whose first process is root.
@@ -48,77 +71,166 @@ fn programs(table: &[Process], root: u32) -> HashSet<u32> {
 
 /// The listening ports of each terminal, by its first process. A terminal whose ports are not known is missing.
 pub(super) async fn listening(roots: Vec<u32>) -> HashMap<u32, Vec<u16>> {
+    let roots = roots.into_iter().map(|pid| Root { pid, marker: None });
+    let found = listening_with_addr(roots.collect()).await;
+    let ports = |programs: Programs| {
+        let mut ports: Vec<u16> = programs.listeners?.iter().map(SocketAddr::port).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports.truncate(MAX_PORTS);
+        Some(ports)
+    };
+    (found.into_iter())
+        .filter_map(|(root, programs)| Some((root, ports(programs)?)))
+        .collect()
+}
+
+/// The programs of each terminal and the addresses they listen on, by its first process.
+pub(super) async fn listening_with_addr(roots: Vec<Root>) -> HashMap<u32, Programs> {
     if roots.is_empty() {
         return HashMap::new();
     }
     let found = tokio::time::timeout(LIMIT, system::listening(roots)).await;
-    let mut found = found.ok().flatten().unwrap_or_default();
-    for ports in found.values_mut() {
-        ports.sort_unstable();
-        ports.dedup();
-        ports.truncate(MAX_PORTS);
+    found.ok().flatten().unwrap_or_default()
+}
+
+/// The processes that inherited this [MARKER]. Only Linux lets this user ask.
+pub(super) fn marked(marker: &str) -> HashSet<u32> {
+    #[cfg(target_os = "linux")]
+    return system::markers().remove(marker).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = marker;
+        HashSet::new()
     }
-    found
+}
+
+/// It ended and only waits for its parent.
+pub(super) fn has_ended(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    return system::process(pid).is_none();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod system {
     use super::*;
 
-    pub(super) async fn listening(roots: Vec<u32>) -> Option<HashMap<u32, Vec<u16>>> {
+    pub(super) async fn listening(roots: Vec<Root>) -> Option<HashMap<u32, Programs>> {
         tokio::task::spawn_blocking(move || read(&roots))
             .await
             .ok()?
     }
 
-    fn read(roots: &[u32]) -> Option<HashMap<u32, Vec<u16>>> {
+    fn read(roots: &[Root]) -> Option<HashMap<u32, Programs>> {
+        // The processes first: whatever one of them opens until the sockets are read is seen.
+        let table = processes()?;
         let mut sockets = listeners(&std::fs::read_to_string("/proc/net/tcp").ok()?);
         // Without IPv6 there is no such file.
         if let Ok(v6) = std::fs::read_to_string("/proc/net/tcp6") {
             sockets.extend(listeners(&v6));
         }
-        let table = processes()?;
-        let known = roots.iter().filter_map(|root| {
-            let mut ports = Vec::new();
-            for pid in programs(&table, *root) {
-                ports.extend(
-                    sockets_of(pid)?
-                        .iter()
-                        .filter_map(|inode| sockets.get(inode)),
-                );
-            }
-            Some((*root, ports))
+        let any_marker = roots.iter().any(|root| root.marker.is_some());
+        let markers = any_marker.then(markers).unwrap_or_default();
+        let known = roots.iter().map(|root| {
+            let mut pids = programs(&table, root.pid);
+            let marked = root.marker.as_ref().and_then(|marker| markers.get(marker));
+            pids.extend(marked.into_iter().flatten());
+            let listeners = pids.iter().try_fold(Vec::new(), |mut found, pid| {
+                let open = sockets_of(*pid)?;
+                found.extend(open.iter().filter_map(|inode| sockets.get(inode)).copied());
+                Some(found)
+            });
+            let rss = |process: &&Process| pids.contains(&process.pid);
+            let programs = Programs {
+                rss_bytes: table.iter().filter(rss).map(|process| process.rss).sum(),
+                pids: pids.iter().copied().collect(),
+                listeners,
+            };
+            (root.pid, programs)
         });
         Some(known.collect())
     }
 
-    /// Socket inode to port for each listening socket of a /proc/net/tcp table.
-    pub(super) fn listeners(table: &str) -> HashMap<u64, u16> {
+    /// The processes by the [MARKER] in their environment. Nothing else of an environment is kept.
+    pub(super) fn markers() -> HashMap<String, HashSet<u32>> {
+        let mut found: HashMap<String, HashSet<u32>> = HashMap::new();
+        for pid in pids().unwrap_or_default() {
+            let Ok(environment) = std::fs::read(format!("/proc/{pid}/environ")) else {
+                continue;
+            };
+            let marker = environment
+                .split(|byte| *byte == 0)
+                .find_map(|one| one.strip_prefix(MARKER.as_bytes())?.strip_prefix(b"="));
+            if let Some(marker) = marker.and_then(|marker| std::str::from_utf8(marker).ok()) {
+                found.entry(marker.to_owned()).or_default().insert(pid);
+            }
+        }
+        found
+    }
+
+    /// Socket inode to address for each listening socket of a /proc/net/tcp table.
+    pub(super) fn listeners(table: &str) -> HashMap<u64, SocketAddr> {
         table
             .lines()
             .skip(1)
             .filter_map(|line| {
                 let columns: Vec<&str> = line.split_whitespace().collect();
-                let (_, port) = columns.get(1)?.rsplit_once(':')?;
+                let (ip, port) = columns.get(1)?.rsplit_once(':')?;
                 // 0A is TCP_LISTEN.
-                (*columns.get(3)? == "0A").then_some((
-                    columns.get(9)?.parse().ok()?,
-                    u16::from_str_radix(port, 16).ok()?,
-                ))
+                if *columns.get(3)? != "0A" {
+                    return None;
+                }
+                let port = u16::from_str_radix(port, 16).ok()?;
+                let inode = columns.get(9)?.parse().ok()?;
+                Some((inode, SocketAddr::new(address(ip)?, port)))
             })
             .collect()
     }
 
+    /// The kernel prints an address as numbers of 32 bits in the byte order of the machine.
+    pub(super) fn address(hex: &str) -> Option<IpAddr> {
+        let word = |at: usize| u32::from_str_radix(hex.get(at..at + 8)?, 16).ok();
+        match hex.len() {
+            8 => Some(Ipv4Addr::from(word(0)?.to_ne_bytes()).into()),
+            32 => {
+                let mut bytes = [0; 16];
+                for (index, part) in bytes.chunks_exact_mut(4).enumerate() {
+                    part.copy_from_slice(&word(index * 8)?.to_ne_bytes());
+                }
+                Some(Ipv6Addr::from(bytes).into())
+            }
+            _ => None,
+        }
+    }
+
+    fn pids() -> Option<Vec<u32>> {
+        let entries = std::fs::read_dir("/proc").ok()?.flatten();
+        Some(
+            entries
+                .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+                .collect(),
+        )
+    }
+
     fn processes() -> Option<Vec<Process>> {
-        let entries = std::fs::read_dir("/proc").ok()?;
-        let process = |entry: std::fs::DirEntry| {
-            let pid = entry.file_name().to_str()?.parse().ok()?;
-            stat(
-                pid,
-                &std::fs::read_to_string(entry.path().join("stat")).ok()?,
-            )
-        };
-        Some(entries.flatten().filter_map(process).collect())
+        Some(pids()?.into_iter().filter_map(process).collect())
+    }
+
+    pub(super) fn process(pid: u32) -> Option<Process> {
+        stat(
+            pid,
+            &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+        )
+    }
+
+    fn page_size() -> u64 {
+        // SAFETY: reads a constant of the system.
+        u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
     }
 
     /// "pid (name) state parent group session ...": the name can hold spaces and brackets.
@@ -132,6 +244,12 @@ mod system {
             pid,
             parent: fields.next()?.parse().ok()?,
             session: fields.nth(1)?.parse().ok(),
+            // Field 24 of the line in pages, 18 after the session (field 6).
+            rss: fields
+                .nth(17)
+                .and_then(|pages| pages.parse::<u64>().ok())
+                .unwrap_or(0)
+                * page_size(),
         })
     }
 
@@ -170,15 +288,19 @@ mod system {
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    pub(super) async fn listening(roots: Vec<u32>) -> Option<HashMap<u32, Vec<u16>>> {
-        let table = parse_ps(&run(Command::new("/bin/ps"), &["-axo", "pid=,ppid="]).await?);
+    pub(super) async fn listening(roots: Vec<Root>) -> Option<HashMap<u32, Programs>> {
+        let table = parse_ps(&run(Command::new("/bin/ps"), &["-axo", "pid=,ppid=,rss="]).await?);
         let trees: Vec<(u32, HashSet<u32>)> = roots
             .iter()
-            .map(|root| (*root, programs(&table, *root)))
+            .map(|root| (root.pid, programs(&table, root.pid)))
             .collect();
         let all: HashSet<u32> = trees.iter().flat_map(|(_, pids)| pids).copied().collect();
         if all.is_empty() {
-            return Some(roots.into_iter().map(|root| (root, Vec::new())).collect());
+            let nothing = || Programs {
+                listeners: Some(Vec::new()),
+                ..Programs::default()
+            };
+            return Some(roots.iter().map(|root| (root.pid, nothing())).collect());
         }
         let pids = all.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let args = [
@@ -196,11 +318,13 @@ mod system {
         // lsof leaves out programs of other users, which a terminal of this user starts only through sudo.
         let ports = parse_lsof(&run(Command::new("/usr/sbin/lsof"), &args).await?);
         let of = |pids: HashSet<u32>| {
-            pids.iter()
-                .filter_map(|pid| ports.get(pid))
-                .flatten()
-                .copied()
-                .collect()
+            let open = pids.iter().filter_map(|pid| ports.get(pid)).flatten();
+            let own = table.iter().filter(|process| pids.contains(&process.pid));
+            Programs {
+                listeners: Some(open.copied().collect()),
+                rss_bytes: own.map(|process| process.rss).sum(),
+                pids: pids.into_iter().collect(),
+            }
         };
         Some(
             trees
@@ -215,12 +339,12 @@ mod system {
 mod system {
     use super::*;
 
-    pub(super) async fn listening(_: Vec<u32>) -> Option<HashMap<u32, Vec<u16>>> {
+    pub(super) async fn listening(_: Vec<Root>) -> Option<HashMap<u32, Programs>> {
         None
     }
 }
 
-/// Lines of "pid parent".
+/// Lines of "pid parent", and the memory in KiB behind them when it was asked for.
 #[cfg(any(test, target_os = "macos"))]
 fn parse_ps(text: &str) -> Vec<Process> {
     let process = |line: &str| {
@@ -229,6 +353,11 @@ fn parse_ps(text: &str) -> Vec<Process> {
             pid: fields.next()?.parse().ok()?,
             parent: fields.next()?.parse().ok()?,
             session: None,
+            rss: fields
+                .next()
+                .and_then(|kib| kib.parse::<u64>().ok())
+                .unwrap_or(0)
+                * 1024,
         })
     };
     text.lines().filter_map(process).collect()
@@ -236,21 +365,33 @@ fn parse_ps(text: &str) -> Vec<Process> {
 
 /// lsof -F pn: a line "p<pid>", then "n<address>:<port>" for each of its sockets.
 #[cfg(any(test, target_os = "macos"))]
-fn parse_lsof(text: &str) -> HashMap<u32, Vec<u16>> {
-    let mut found: HashMap<u32, Vec<u16>> = HashMap::new();
+fn parse_lsof(text: &str) -> HashMap<u32, Vec<SocketAddr>> {
+    let mut found: HashMap<u32, Vec<SocketAddr>> = HashMap::new();
     let mut pid = None;
     for line in text.lines() {
         if let Some(id) = line.strip_prefix('p') {
             pid = id.parse().ok();
         } else if let (Some(name), Some(pid)) = (line.strip_prefix('n'), pid)
-            && let Some(port) = name
-                .rsplit_once(':')
-                .and_then(|(_, port)| port.parse().ok())
+            && let Some(address) = lsof_address(name)
         {
-            found.entry(pid).or_default().push(port);
+            found.entry(pid).or_default().push(address);
         }
     }
     found
+}
+
+/// "*" stands for every address. One that cannot be read counts as that too.
+#[cfg(any(test, target_os = "macos"))]
+fn lsof_address(name: &str) -> Option<SocketAddr> {
+    let (host, port) = name.rsplit_once(':')?;
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>();
+    Some(SocketAddr::new(
+        ip.unwrap_or(Ipv4Addr::UNSPECIFIED.into()),
+        port.parse().ok()?,
+    ))
 }
 
 #[cfg(test)]
@@ -269,6 +410,7 @@ mod tests {
             pid,
             parent,
             session,
+            rss: 0,
         };
         let table = [
             process(10, 1, Some(10)),
@@ -289,15 +431,24 @@ mod tests {
     #[test]
     fn lsof_lines_belong_to_the_process_above_them() {
         let found = parse_lsof("p10\nf3\nn*:3000\nf4\nn[::1]:3001\np11\nf9\nn127.0.0.1:8080\n");
-        assert_eq!(found[&10], [3000, 3001]);
-        assert_eq!(found[&11], [8080]);
+        let addresses = |all: &[&str]| -> Vec<SocketAddr> {
+            all.iter().map(|one| one.parse().unwrap()).collect()
+        };
+        assert_eq!(found[&10], addresses(&["0.0.0.0:3000", "[::1]:3001"]));
+        assert_eq!(found[&11], addresses(&["127.0.0.1:8080"]));
+        assert_eq!(parse_ps("10 1 2048\n")[0].rss, 2048 * 1024);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn proc_tables_are_read_by_column() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 555 1 0 100 0 0 10 0\n   1: 0100007F:0BB9 0100007F:0BB8 01 00000000:00000000 00:00000000 00000000  1000        0 556 1 0 100 0 0 10 0\n";
-        assert_eq!(system::listeners(table), HashMap::from([(555, 3000)]));
+        let address = "127.0.0.1:3000".parse().unwrap();
+        assert_eq!(system::listeners(table), HashMap::from([(555, address)]));
+        let ip = |hex| system::address(hex).unwrap().to_string();
+        assert_eq!(ip("00000000"), "0.0.0.0");
+        assert_eq!(ip("00000000000000000000000001000000"), "::1");
+        assert_eq!(ip("0000000000000000FFFF00000100007F"), "::ffff:127.0.0.1");
         let process = system::stat(42, "42 (a) b (c) S 7 42 40 34816 42 4194304").unwrap();
         assert_eq!((process.parent, process.session), (7, Some(40)));
         assert!(system::stat(42, "42 (sh) Z 7 42 40 0 -1 4194304").is_none());

@@ -14,6 +14,10 @@ use tokio::sync::mpsc;
 
 use super::frame;
 
+// The path also holds for a test that takes this file in by path.
+#[path = "fake_core/programs.rs"]
+mod programs;
+
 #[derive(Default)]
 struct FakeState {
     terminals: Vec<Value>,
@@ -73,6 +77,8 @@ struct FakeState {
     )>,
     /// What `terminal.read` answers.
     read_result: Option<Value>,
+    /// Set when `terminal.run` starts real programs: the folder for their output.
+    programs: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -547,6 +553,12 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     r["cwd"] = params["cwd"].clone();
                     r["cols"] = params["size"]["cols"].clone();
                     r["rows"] = params["size"]["rows"].clone();
+                    if let Some(dir) = st.programs.clone() {
+                        match programs::start(&state, &dir, &address, params) {
+                            Ok(pid) => r["pid"] = json!(pid),
+                            Err(error) => r["reason"] = json!(error.to_string()),
+                        }
+                    }
                     st.terminals.push(r.clone());
                     json!({"jsonrpc": "2.0", "id": id, "result": r})
                 }
@@ -584,7 +596,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                         params["terminal"].as_str().unwrap_or_default(),
                         params["lines"]
                     ));
-                    let result = st.read_result.clone().unwrap_or_else(
+                    let real = (st.programs.as_ref()).map(|dir| {
+                        programs::output(dir, params["terminal"].as_str().unwrap_or_default())
+                    });
+                    let result = st.read_result.clone().or(real).unwrap_or_else(
                         || json!({"text": "screen", "complete": true, "how": "screen"}),
                     );
                     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -646,6 +661,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                 }
                                 _ => {
                                     st.log.push(format!("kill {a}"));
+                                    if st.programs.is_some() {
+                                        programs::kill(&st.terminals[i]);
+                                    }
                                     st.terminals[i]["state"] = json!("finished");
                                     let close = serde_json::to_vec(&json!({"reason": "killed", "exit_code": null, "signal": null})).unwrap();
                                     for (sa, so, ch) in &st.streams {

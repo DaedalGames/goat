@@ -3958,6 +3958,43 @@ export const client_frame__proactive_action = {
   "type": "proactive_action"
 } satisfies ClientFrame;
 
+export const client_frame__project_server_action = {
+  "action": "restart",
+  "clientRequestId": "c1",
+  "reqId": "r1",
+  "serverId": "srv_1",
+  "type": "project_server_action"
+} satisfies ClientFrame;
+
+export const client_frame__project_server_list = {
+  "clientRequestId": "c1",
+  "projectId": "prj_1",
+  "reqId": "r1",
+  "type": "project_server_list"
+} satisfies ClientFrame;
+
+export const client_frame__project_server_logs = {
+  "clientRequestId": "c1",
+  "reqId": "r1",
+  "serverId": "srv_1",
+  "type": "project_server_logs"
+} satisfies ClientFrame;
+
+export const client_frame__project_server_set_keep_running = {
+  "clientRequestId": "c1",
+  "keepRunning": true,
+  "reqId": "r1",
+  "serverId": "srv_1",
+  "type": "project_server_set_keep_running"
+} satisfies ClientFrame;
+
+export const client_frame__project_server_stop_all = {
+  "clientRequestId": "c1",
+  "projectId": "prj_1",
+  "reqId": "r1",
+  "type": "project_server_stop_all"
+} satisfies ClientFrame;
+
 export const client_frame__promote_to_steer = {
   "clientRequestId": "example",
   "inputId": "example",
