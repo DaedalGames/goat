@@ -49,6 +49,7 @@ internal class LiveGoatCoreClientCardsStore(
         if (cardsPublishDebounceMs == LiveGoatCoreClientFrames.DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS) HIDDEN_LIST_INTERVAL_MS else cardsPublishDebounceMs,
     /** The newest line this phone received of a thread. */
     private val newestLine: (scopedId: String) -> Long = { 0L },
+    private val waitingReads: WaitingReadOverlay = WaitingReadOverlay(latestSeqByThread) { emptyMap() },
 ) {
     private val cardsLock = Any()
     private val cardsPublishLock = Any()
@@ -685,10 +686,10 @@ internal class LiveGoatCoreClientCardsStore(
         for ((transportEnv, envCards) in cardsByEnv) {
             val card = envCards[scopedId] ?: continue
             val found = card to metadataByEnv[transportEnv]?.get(scopedId)
-            if (card.environmentId == transportEnv) return found
+            if (card.environmentId == transportEnv) return waitingReads.over(found)
             if (best == null || card.updatedEpochMs > best.first.updatedEpochMs) best = found
         }
-        return best
+        return best?.let(waitingReads::over)
     }
 
     private fun withMetadata(
@@ -718,7 +719,8 @@ internal class LiveGoatCoreClientCardsStore(
                 catchupGuard.onPublishStarted(snapshotGen)
                 if (doCards || doMeta) {
                     val (deduped, meta) = LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata(cardsByEnv, metadataByEnv, doMeta)
-                    if (doCards) rawCards = deduped; allMeta = meta
+                    if (doCards) rawCards = waitingReads.overCards(deduped)
+                    allMeta = meta?.let(waitingReads::overMetadata)
                 }
                 if (doPagination) nextPage = cardPagesByEnv.values.firstNotNullOfOrNull { l -> l.firstOrNull { it.remaining > 0 && !it.before.isNullOrBlank() } }
             }

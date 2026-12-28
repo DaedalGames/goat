@@ -1,7 +1,6 @@
 // Local UI state (docs/structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
 import { useSyncExternalStore } from "react";
-import { capReadPositions, MAX_READ_POSITIONS } from "../threads/readState.ts";
 import {
   moveGoat2RailDestination,
   resetGoat2RailPrefs,
@@ -150,10 +149,6 @@ export class UiStore {
         saved = JSON.parse(localStorage.getItem(key) ?? "{}");
       } catch {
         saved = {};
-      }
-      if (saved.hostReadState === true && saved.readPositions) {
-        const capped = capReadPositions(saved.readPositions, MAX_READ_POSITIONS);
-        if (capped && capped !== saved.readPositions) saved = { ...saved, readPositions: capped };
       }
       if (saved.mode === "fleet") {
         const legacyTab = saved.fleetTab;

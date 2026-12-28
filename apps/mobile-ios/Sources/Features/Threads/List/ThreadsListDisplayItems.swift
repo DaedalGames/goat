@@ -62,7 +62,7 @@ enum ThreadsListDisplayItems {
             .sorted { ($0.rank, -$0.at, $0.offset) < ($1.rank, -$1.at, $1.offset) }
         var placed: [ThreadsListDisplayItem] = [], rest = entries[...]
         for job in ordered {
-            while case .row(let row)? = rest.first, (row.priorityRank, -row.promptedAtMs) <= (job.rank, -job.at) {
+            while case .row(let row)? = rest.first, (row.priorityRank ?? 2, -row.promptedAtMs) <= (job.rank, -job.at) {
                 placed.append(rest.removeFirst())
                 // The line of its group stays under the row.
                 while case .launchGroup? = rest.first { placed.append(rest.removeFirst()) }
@@ -181,12 +181,6 @@ enum ThreadsListDisplayItems {
 }
 
 private extension ThreadListRowModel {
-    /// 0 needs the person, 1 works, 2 has news or is held in Priority.
-    var priorityRank: Int {
-        let own = ThreadListPartition.priorityRank(thread, lifecycle: lifecycle, settled: lifecycle.settled, heldSettled: nil)
-        return liftedPriorityRank(own, lift: lift) ?? 2
-    }
-
     /// What orders the threads of one rank.
     var promptedAtMs: Int64 { Int64(((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
 }
