@@ -23,10 +23,10 @@ Shrink `crates/goat2-engine-acp/src/agents/antigravity_recovery.rs` below the 1,
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/acp-dedup-recovery-and-teardown` | ACP dedup lane | `goat2-engine-acp` recovery split, MCP/UUID/`non_empty` dedup, teardown & idle unification | Pending final review & push (2026-12-29) |
+| `feat/acp-dedup-recovery-and-teardown` | ACP dedup lane | `goat2-engine-acp` recovery split, MCP/UUID/`non_empty` dedup, teardown & idle unification | `85f6b83914` (code commit, reviewed & approved) + devlog update (2026-12-29) |
 
 ## Verification Proofs
-Observed on working tree prior to commit (will be updated with commit SHA after Opus 5.6 review):
+Observed on commit `85f6b83914`:
 - `scripts/disk-preflight.sh`: PASS (0 warnings, kache 2.4.0 ok).
 - `cargo fmt --all -- --check`: PASS.
 - `cargo clippy --locked --all-targets -p goat2-engine-acp -- -D warnings`: PASS (0 warnings).
@@ -34,11 +34,14 @@ Observed on working tree prior to commit (will be updated with commit SHA after 
 - `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l`: `0`.
 - `pnpm check:ratchets`: PASS (`rust-file-lines-over-1000` dropped from 118 ceiling to 115; ratchets baseline untouched per file-disjointness scope).
 - `python3 scripts/check-layers.py --manifests`: PASS (80 crates, 0 without a layer, 0 layer violations).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (`discipline: 0 finding(s)`).
 - Line count check: `antigravity_recovery.rs` = 696 lines; every modified production `.rs` file <= 1,000 lines.
-- Replacement check (`git grep`): 0 remaining references to `is_mcp_tool`, `UUID_ONLY`, `days_in_month`, duplicate `collect_json_strings`, duplicate `is_hyphenated_uuid`, or `grok_model::non_empty`.
+- Replacement check (`git grep`): 0 remaining consumers of all replaced/deleted in-scope symbols (`antigravity_protocol/background::is_mcp_tool`, `antigravity_recovery::collect_json_strings`, `antigravity_recovery::days_in_month`, `antigravity_subagent::is_hyphenated_uuid`, `grok_tools::UUID_ONLY`, `grok_tools::is_uuid`, `grok_model::non_empty`).
+- Independent Pre-PR Review (Round 1, Codex `anthropic/claude-opus-5-6` `high`, source-only review on `85f6b83914`): **`APPROVED (0 P0/P1)`**, 0 P2, 3 P3 (devlog accuracy & out-of-scope follow-ups documented below).
 - `NOT RUN:` `cargo test --workspace` (scoped crate test run per worktree rules; Fast CI runs workspace checks on PR).
 
-## Open Gaps
-- Pending `node scripts/check-discipline.ts origin/goat2 HEAD` on committed HEAD.
-- Pending independent Cross-Model Pre-PR Review via Codex `anthropic/claude-opus-5-6` (`high`).
-- Pending branch push and PR creation against `goat2` (Stage 1 wait for `ci:train`; do not merge).
+## Open Gaps / Out-of-Scope Follow-Ups
+Out-of-scope duplicates noted during replacement audit and Opus 5.6 review (intentionally untouched for strict file disjointness with sibling ACP lanes; candidates for a small follow-up once this batch lands):
+- `crates/goat2-engine-acp/src/agents/antigravity_transcript.rs:97` (`fn is_uuid`, also used by `antigravity_transcript/swarm.rs:4` and `antigravity_transcript/child_discovery.rs:24`) can delegate to `super::is_hyphenated_uuid`.
+- `crates/goat2-engine-acp/src/agents/grok_media.rs:55-60` and `crates/goat2-engine-acp/src/computer_use.rs:114` can use `ToolState::is_mcp_tool_call()`, and `crates/goat2-engine-acp/src/mcp_tool.rs:373,474` repeat the raw meta check.
+- `crates/goat2-engine-acp/src/probe_grok.rs:74` has an identical `non_empty` helper.
