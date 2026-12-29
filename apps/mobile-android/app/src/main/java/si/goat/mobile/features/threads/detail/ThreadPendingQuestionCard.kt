@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
@@ -227,6 +230,7 @@ private fun QuestionBlock(
         if (question.allowCustomAnswer) {
             val content: @Composable () -> Unit = {
                 CustomAnswerField(
+                    questionId = question.id,
                     value = drafts.customAnswer(question.id),
                     enabled = !disabled,
                     onValueChange = { onChangeCustomAnswer(question.id, it) },
@@ -239,10 +243,13 @@ private fun QuestionBlock(
 
 /** RN `CustomAnswerInput.tsx:30-40`: "Or type a custom answer", multi-line (A4 look row 23). */
 @Composable
-private fun CustomAnswerField(value: String, enabled: Boolean, onValueChange: (String) -> Unit) {
+private fun CustomAnswerField(questionId: String, value: String, enabled: Boolean, onValueChange: (String) -> Unit) {
+    val sync = remember(questionId) { ComposerTextFieldSynchronizer(value) }
+    val reconciled = sync.previewExternal(value)
+    SideEffect { sync.commitExternal(value) }
     GoatTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = reconciled,
+        onValueChange = { next -> sync.onLocalChange(next)?.let(onValueChange) },
         placeholder = stringResource(R.string.b23t_input_custom),
         enabled = enabled,
         singleLine = false,
