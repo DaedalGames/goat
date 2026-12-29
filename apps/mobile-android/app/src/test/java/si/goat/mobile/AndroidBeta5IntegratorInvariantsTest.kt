@@ -33,8 +33,6 @@ import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.voice.AndroidPcmVoiceCaptureBackend
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
@@ -64,26 +62,6 @@ class AndroidBeta5IntegratorInvariantsTest {
         inboxItems = emptyList(),
         librarySections = emptyList(),
         hosts = hosts,
-    )
-
-    private fun testThread(
-        id: String,
-        title: String,
-        updatedEpochMs: Long,
-        needsAttention: Boolean = false,
-        isRunning: Boolean = false,
-        threadStatus: ThreadListStatus? = null,
-    ): ThreadSummary = ThreadSummary(
-        id = id,
-        environmentId = "env-a",
-        title = title,
-        projectName = "goat",
-        environmentName = "Mac Studio",
-        updatedRelativeLabel = "now",
-        updatedEpochMs = updatedEpochMs,
-        needsAttention = needsAttention,
-        isRunning = isRunning,
-        threadStatus = threadStatus,
     )
 
     // ---- CEO Build 6 Invariant 1: Priority sort order ----
