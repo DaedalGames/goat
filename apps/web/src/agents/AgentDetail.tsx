@@ -16,6 +16,7 @@ import { useProviderLock } from '../providers/lock.ts'
 import { useMachineProviders } from '../providers/machineProviders.ts'
 import { deriveHostRunStop, usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
 import { ComposerPrimaryActionButton } from '../composer/ComposerPrimaryActionButton.tsx'
+import { composerDraftKeyForThread, setComposerDraftText, useComposerDraft } from '../composer/composerDraftStore.ts'
 import { useComposerLiveAction } from '../voice/useComposerLiveAction.ts'
 import { interactionModeAvailable } from '../threads/planMode.ts'
 import { AgentTranscript } from './AgentTranscript'
@@ -115,9 +116,10 @@ interface AgentDetailDockedComposerProps {
   readonly agent: AgentEntry;
   readonly name: string;
   readonly childThreadTarget: string;
+  readonly draftStoreKey: string | null;
   readonly reason: string | null;
   readonly draft: string;
-  readonly setDraft: (next: string) => void;
+  readonly setDraft: (next: string | ((current: string) => string)) => void;
   readonly sending: boolean;
   readonly sendError: string | null;
   readonly editorRef: RefObject<V1ComposerEditorHandle | null>;
@@ -135,6 +137,7 @@ function AgentDetailDockedComposer({
   agent,
   name,
   childThreadTarget,
+  draftStoreKey,
   reason,
   draft,
   setDraft,
@@ -337,6 +340,7 @@ function AgentDetailDockedComposer({
     requestItems: childThread.requestItems,
     hasOlder: childThread.hasOlder,
     draft,
+    ...(draftStoreKey ? { messageDraftKey: draftStoreKey } : {}),
     setDraft,
     botName: name,
     onOpenComputerUseSettings: openComputerUseSettings,
@@ -511,6 +515,7 @@ function AgentDetailDockedComposer({
       input={
         <V1ComposerEditor
           ref={editorRef}
+          draftIdentity={draftStoreKey ? `agent:${draftStoreKey}:draft` : undefined}
           value={draft}
           placeholder={dock.placeholder ?? reason ?? tr('agents.detail.messagePlaceholder', { name })}
           ariaLabel={tr('agents.detail.messageAria', { name })}
@@ -539,19 +544,27 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const hostClient = useOptionalHostClient()
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | AgentDetailData>({ kind: 'loading' })
   const [scrollToEndDock, setScrollToEndDock] = useState<HTMLDivElement | null>(null)
-  const [draft, setDraft] = useState('')
+  const childThreadTarget = agent.viewThreadId ?? agent.childThreadId
+  const draftStoreKey = agent.origin === 'app_owned' && childThreadTarget ? composerDraftKeyForThread(childThreadTarget) : null
+  const persistedDraft = useComposerDraft(draftStoreKey)
+  const [ephemeralDraft, setEphemeralDraft] = useState('')
+  const draft = draftStoreKey !== null ? persistedDraft.text : ephemeralDraft
+  const setDraft = (update: string | ((current: string) => string)) => {
+    if (draftStoreKey !== null) persistedDraft.setText(update)
+    else setEphemeralDraft(update)
+  }
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const editorRef = useRef<V1ComposerEditorHandle | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const loadedTargetRef = useRef<{ target: string; available: boolean }>({ target: '', available: false })
-  const childThreadTarget = agent.viewThreadId ?? agent.childThreadId
+  const detailRunId = agent.origin === 'app_owned' ? null : agent.runId
   useEffect(() => {
     if (!visible) return
     // A workflow's agent has no item. Its snapshot facts stay up while a transcript is asked for.
     const member = agent.workflowKey !== undefined
-    const target = JSON.stringify([agent.key, agent.runId, agent.origin, agent.itemId, childThreadTarget, attempt])
+    const target = JSON.stringify([agent.key, detailRunId, agent.origin, agent.itemId, childThreadTarget, attempt])
     if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId && !(member && agent.subagentId)) || (agent.origin === 'app_owned' && !childThreadTarget)) {
       loadedTargetRef.current = { target, available: false }
       setState({ kind: 'unavailable', reason: agent.origin === 'provider_native' ? tr('agents.detail.unavailableNative') : tr('agents.detail.unavailableDefault') })
@@ -579,7 +592,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       },
     )
     return () => controller.abort()
-  }, [agent.key, agent.runId, agent.origin, agent.itemId, childThreadTarget, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, agent.origin === 'provider_native' ? agent.lifecycle : null, visible, loadDetail, attempt])
+  }, [agent.key, detailRunId, agent.origin, agent.itemId, childThreadTarget, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, agent.origin === 'provider_native' ? agent.lifecycle : null, visible, loadDetail, attempt])
   const name = agentName(agent)
   const reason = agent.origin === 'provider_native'
     ? (agent.lifecycle === 'done' ? tr('agents.detail.subagentFinished') : tr('agents.detail.cannotMessageYet'))
@@ -590,9 +603,11 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     sendingRef.current = true
     setSending(true)
     setSendError(null)
+    const sentDraftKey = draftStoreKey
     try {
       await sendMessage(childThreadTarget, text)
-      setDraft(current => current.trim() === text ? '' : current)
+      if (sentDraftKey !== null) setComposerDraftText(sentDraftKey, current => current.trim() === text ? '' : current)
+      else setEphemeralDraft(current => current.trim() === text ? '' : current)
       if (editorRef.current && editorRef.current.getValue().trim() === text) {
         editorRef.current.setValue('')
       }
@@ -763,6 +778,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
           agent={agent}
           name={name}
           childThreadTarget={childThreadTarget}
+          draftStoreKey={draftStoreKey}
           reason={reason}
           draft={draft}
           setDraft={setDraft}
@@ -783,6 +799,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
           input={
             <V1ComposerEditor
               ref={editorRef}
+              draftIdentity={draftStoreKey ? `agent:${draftStoreKey}:draft` : undefined}
               value={draft}
               placeholder={reason ?? tr('agents.detail.messagePlaceholder', { name })}
               ariaLabel={tr('agents.detail.messageAria', { name })}

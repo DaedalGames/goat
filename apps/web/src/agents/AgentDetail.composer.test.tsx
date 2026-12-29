@@ -13,9 +13,11 @@ import { ProvidersProvider } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { clearComposerStopStateForTests } from "../threads/usePersistentComposerStop.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, getComposerDraft } from "../composer/composerDraftStore.ts";
+import { AgentsSurface } from "./AgentsSurface.tsx";
 import { AgentDetail, type AgentDetailData, type LoadAgentDetail } from "./AgentDetail.tsx";
 import { nativeLines } from "./AgentTranscript.tsx";
-import type { AgentEntry } from "./model.ts";
+import type { AgentEntry, AgentProjection } from "./model.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +51,7 @@ let activeClient: HostClient | null = null;
 
 afterEach(() => {
   clearComposerStopStateForTests();
+  __resetComposerDraftStoreForTests({ clearStorage: true });
   if (root) {
     act(() => root?.unmount());
     root = null;
@@ -301,6 +304,152 @@ describe("AgentDetail interactive composer (ModelChip + unified Stop/Send)", () 
         threadId: childId,
       }),
     );
+  });
+
+  it("keeps app_owned AgentDetail mounted across runId turn completion and persists drafts in composerDraftStore (P0 #3)", async () => {
+    const world = withRunningSubagents(demoWorld());
+    const childId = AGENTS_SCENE_RUNNING_CHILD;
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    const sendMessage = vi.fn(async () => {});
+    const loadDetail = vi.fn<LoadAgentDetail>(async () => ({
+      kind: "available",
+      activity: null,
+      finalResponse: "First turn done.",
+    }));
+    const baseAgent: AgentEntry = {
+      key: `thread:${childId}`,
+      origin: "app_owned",
+      parentThreadId: "t-coordinator",
+      childThreadId: childId,
+      viewThreadId: childId,
+      itemId: null,
+      runId: "run-a2",
+      driver: "codex",
+      subagentId: null,
+      title: "Audit Worker",
+      task: "Audit panel",
+      providerInstanceId: "codex",
+      model: "gpt-6.1-sol",
+      effort: null,
+      lifecycle: "running",
+      needsYou: false,
+      createdAt: Date.parse("2026-12-01T10:00:00Z"),
+      updatedAt: Date.parse("2026-12-01T10:05:00Z"),
+      summary: null,
+      canOpen: true,
+      canStop: true,
+      canOpenDetail: true,
+    };
+    const makeProjection = (entry: AgentEntry): AgentProjection => ({
+      entries: [entry],
+      counts: { total: 1, running: entry.lifecycle === "running" ? 1 : 0, needsYou: 0, failed: 0, done: entry.lifecycle === "done" ? 1 : 0 },
+      loading: false,
+      stale: false,
+      complete: true,
+      nativeAgentsTruncated: false,
+      nativeAgentsDropped: 0,
+      sourceRevision: 1,
+    });
+    const providerPort = makeProviderPort();
+    const providers = demoProviderEntries("2026-12-01T10:00:00Z");
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderSurface = (entry: AgentEntry) => (
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={providerPort}>
+          <AgentsSurface
+            projection={makeProjection(entry)}
+            providers={providers}
+            visible
+            selectedAgentKey={entry.key}
+            loadDetail={loadDetail}
+            onOpenThread={() => {}}
+            sendMessage={sendMessage}
+          />
+        </ProvidersProvider>
+      </HostProvider>
+    );
+
+    const origGetClientRects = Range.prototype.getClientRects;
+    const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+    const origTextGetClientRects = (Text.prototype as unknown as { getClientRects?: unknown }).getClientRects;
+    const origTextGetBoundingClientRect = (Text.prototype as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+    const zeroRect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    Range.prototype.getClientRects = (() => []) as unknown as typeof Range.prototype.getClientRects;
+    Range.prototype.getBoundingClientRect = () => zeroRect;
+    (Text.prototype as unknown as { getClientRects?: () => DOMRect[] }).getClientRects = () => [];
+    (Text.prototype as unknown as { getBoundingClientRect?: () => DOMRect }).getBoundingClientRect = () => zeroRect;
+
+    try {
+      await act(async () => {
+        root?.render(renderSurface(baseAgent));
+      });
+      await vi.waitFor(() => {
+        expect(container?.querySelector('[role="textbox"]')).not.toBeNull();
+      });
+
+      const sectionBefore = container.querySelector('[data-agent-detail-status]')?.closest('section') ?? null;
+      const textboxBefore = container.querySelector<HTMLElement>('[role="textbox"]')!;
+      expect(sectionBefore).not.toBeNull();
+      textboxBefore.focus();
+
+      // Paste text into the child agent composer to populate draft while the turn is running
+      const paste = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(paste, "clipboardData", {
+        value: { getData: (t: string) => (t === "text/plain" ? "Keep typing this follow-up" : ""), files: [], items: [], types: ["text/plain"] },
+      });
+      await act(async () => {
+        textboxBefore.dispatchEvent(paste);
+      });
+      expect(textboxBefore.textContent).toContain("Keep typing this follow-up");
+
+      // Child turn finishes -> runId transitions "run-a2" -> null, lifecycle "running" -> "done"
+      const completedAgent: AgentEntry = { ...baseAgent, runId: null, lifecycle: "done", canStop: false };
+      await act(async () => {
+        root?.render(renderSurface(completedAgent));
+      });
+
+      // AgentDetail and its composer MUST remain mounted with the exact same DOM nodes, focus, and draft
+      expect(container.querySelector('[data-agent-detail-status]')?.closest('section')).toBe(sectionBefore);
+      expect(container.querySelector('[role="textbox"]')).toBe(textboxBefore);
+      expect(document.activeElement).toBe(textboxBefore);
+      expect(textboxBefore.textContent).toContain("Keep typing this follow-up");
+      expect(loadDetail).toHaveBeenCalledTimes(1);
+
+      // Draft MUST be persisted in composerDraftStore and survive a full unmount/remount
+      expect(getComposerDraft(composerDraftKeyForThread(childId)).text).toBe("Keep typing this follow-up");
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(renderSurface(completedAgent));
+      });
+      await vi.waitFor(() => {
+        expect(container?.querySelector('[role="textbox"]')?.textContent).toContain("Keep typing this follow-up");
+      });
+
+      // Submitting clears the persisted draft
+      const textboxAfterRemount = container.querySelector<HTMLElement>('[role="textbox"]')!;
+      await act(async () => {
+        textboxAfterRemount.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      expect(sendMessage).toHaveBeenCalledWith(childId, "Keep typing this follow-up");
+      expect(getComposerDraft(composerDraftKeyForThread(childId)).text).toBe("");
+    } finally {
+      Range.prototype.getClientRects = origGetClientRects;
+      Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      if (origTextGetClientRects === undefined) delete (Text.prototype as unknown as { getClientRects?: unknown }).getClientRects;
+      else (Text.prototype as unknown as { getClientRects?: unknown }).getClientRects = origTextGetClientRects;
+      if (origTextGetBoundingClientRect === undefined) delete (Text.prototype as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+      else (Text.prototype as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect = origTextGetBoundingClientRect;
+    }
   });
 });
 

@@ -3,6 +3,9 @@ import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useDocumentListener } from "../../hooks/useGlobalListener.ts";
+import { consumeEscape, escapeOwnedAbove } from "../../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../../surfaces.ts";
 import { NewThreadHero, NewThreadToolbar, sideChat, useNewThreadTarget } from "../../surfaces.threadColumn.ts";
@@ -26,6 +29,7 @@ import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityC
 import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
+import { notifyDirectPathPassthrough, splitDroppedComposerFiles } from "../../composer/folderDrop.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import { moveNewThreadSecrets } from "../../composer/composerSecretStore.ts";
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
@@ -148,15 +152,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const [composerAreaNode, setComposerAreaNode] = useState<HTMLDivElement | null>(null);
   const composerAreaRefProp = useLatestRef(composerAreaRef);
   const [attachComposerArea] = useState(() => (element: HTMLDivElement | null) => {
     setComposerAreaNode(element);
     composerAreaRefProp.current?.(element);
   });
-  const [editing, setEditing] = useState<string | null>(null), splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
-  // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
-  const [editingDraft, setEditingDraft] = useState("");
+  const [editing, setEditing] = useState<string | null>(null), [editingDraft, setEditingDraft] = useState(""), [editingMeta, setEditingMeta] = useState<{ readonly blocks: string; readonly original: string; readonly threadKey: string | null }>({ blocks: "", original: "", threadKey: null }), [recoveredEdit, setRecoveredEdit] = useState<{ readonly threadKey: string | null; readonly text: string } | null>(null);
+  const splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
+  const clearEditing = () => { setEditing(null); setEditingDraft(""); setEditingMeta({ blocks: "", original: "", threadKey: null }); };
   const timelinePrompts = ((): string[] => {
     if (!view) return [];
     const out: string[] = [];
@@ -205,8 +210,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // column like the status banners, until dismissed.
   const handoffFeedback = useWorktreeHandoffFeedback((state) => state.feedback);
   const dismissHandoffFeedback = useWorktreeHandoffFeedback((state) => state.dismiss);
-  // P3-D: the line comment blocks of the queued message being edited (put back after its text on save).
-  const [editingBlocks, setEditingBlocks] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   // Lane C C5-3: the host stopped writing this thread after a failed log write. Its card may be stale; the thread shows
   // stopped, with no live run, queue or starting rows, until GOAT restarts.
@@ -326,11 +329,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const copyOutboxToComposer = useStableCallback((rawText: string, quote?: QuotedMessage) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText); composer.setQuotedMessage(quote ?? null);
-    if (editing !== null) {
-      setEditing(null);
-      setEditingBlocks("");
-      setEditingDraft("");
-    }
+    if (editing !== null) clearEditing();
     dock.onInput(collapsed);
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
@@ -498,10 +497,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         threadId: card.id,
         ...threadMachine,
         inputId: editing,
-        text: lineComments.join(text, editingBlocks),
+        text: lineComments.join(text, editingMeta.blocks),
       });
       if (r.ok) void noteSentSecrets(draftKey, text).catch(() => undefined);
-      if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
+      if (r.ok && mounted.current) clearEditing();
       else if (isQueueRevisionMismatch(r.error) && mounted.current) {
         setError(webT("composer.queued.revisionConflict", undefined, locale));
       }
@@ -594,6 +593,20 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     key => { replaceNextPlace(); onStarted(key); },
   );
   const queued = handoff.queued;
+  // Auto-exit queued-message edit mode if the item dequeues or the thread switches, preserving unsaved edits for recovery.
+  if (editing !== null && (editingMeta.threadKey !== viewId || !card || !queued.some((q) => q.inputId === editing))) {
+    const unsaved = editingMeta.threadKey === viewId && editingDraft.trim().length > 0 && editingDraft !== editingMeta.original ? editingDraft : null;
+    clearEditing();
+    if (unsaved !== null) { setError(null); setRecoveredEdit({ threadKey: viewId, text: unsaved }); }
+  }
+  useDocumentListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (isImeComposingEvent(event) || escapeOwnedAbove(event.target)) return;
+    const targetPane = event.target instanceof Element ? event.target.closest("[data-thread-main]") : null;
+    if (targetPane !== null && paneRef.current !== null && targetPane !== paneRef.current) return;
+    consumeEscape(event); clearEditing(); setError(null);
+    requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+  }, { enabled: editing !== null && !hidden });
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
   // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
   const startForTerminal = async (): Promise<string | null> => {
@@ -646,25 +659,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         queueRevision={card.queueRevision}
         run={queueRun}
         editingInputId={editing}
-        onCancelEdit={() => {
-          setEditing(null);
-          setEditingBlocks("");
-          setEditingDraft("");
-        }}
+        onCancelEdit={() => { clearEditing(); setError(null); }}
         expanded={queueOpen}
         onExpandedChange={setQueueOpen}
         remoteLockedReason={remoteQueueReason}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
         edit={(q) => {
-          if (remoteQueueReason !== null) {
-            setError(remoteQueueReason);
-            return;
-          }
-          const reviewParts = lineComments.split(q.text);
-          const annParts = previewAnnotations.split(reviewParts.text);
-          setEditing(q.inputId);
-          setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"));
-          setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text));
+          if (remoteQueueReason !== null) { setError(remoteQueueReason); return; }
+          const reviewParts = lineComments.split(q.text), annParts = previewAnnotations.split(reviewParts.text);
+          const text = collapseV1CapabilityContextForDraft(annParts.text);
+          setError(null); setRecoveredEdit(null); setEditing(q.inputId); setEditingDraft(text);
+          setEditingMeta({ blocks: [annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"), original: text, threadKey: viewId });
+          requestAnimationFrame(() => inputRef.current?.focusAtEnd());
         }}
       />
     ) : null;
@@ -793,35 +799,30 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, threadId: card?.id ?? null, machine: usageMachine, running });
   // Build the shortcut scope inside the ref callback. Reading draftKey in the inline bind call
   // prevents React Compiler from caching the drop handler and live action across streamed deltas.
-  const bindPersistencePane = (pane: HTMLDivElement | null) => persistenceActions.bind(
-    JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]),
-    persistence.choice,
-  )(pane);
+  const bindPersistencePane = (pane: HTMLDivElement | null) => {
+    paneRef.current = pane;
+    return persistenceActions.bind(JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]), persistence.choice)(pane);
+  };
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
+  const handlePasteFiles = (files: ReadonlyArray<File>) => {
+    const { workspaceChips, passthroughChips, uploadFiles } = splitDroppedComposerFiles({ files, workspaceCwd: providerCwd, remote: threadOnRemote, mode: "drop" });
+    const allChips = [...workspaceChips, ...passthroughChips];
+    if (allChips.length > 0 && inputRef.current) {
+      inputRef.current.focusAtEnd(); inputRef.current.insertChips(allChips);
+      if (passthroughChips.length > 0) notifyDirectPathPassthrough(passthroughChips.length);
+    }
+    const filesToUpload = inputRef.current ? uploadFiles : [...files];
+    if (filesToUpload.length === 0) return;
+    if (uploads.available) uploads.add(filesToUpload); else notifyFileAttachmentsUnavailable();
+  };
   const liveAction = useComposerLiveAction({
-    scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new",
-    mode: "thread_live",
-    threadId: draftThreadId ?? sideChatOf?.id ?? undefined,
-    contextLabel: card?.title ?? undefined,
+    scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new", mode: "thread_live", threadId: draftThreadId ?? sideChatOf?.id ?? undefined, contextLabel: card?.title ?? undefined,
     disabled: dock.inputDisabled || editing !== null || fenced || Boolean(openingThread) || dock.active !== null,
     // A live voice session runs on this machine, so a cloud start offers its Send only.
-    hasAnyDraftOrAttachment: hasAnyDraftOrAttachment || cloudStart,
-    showStop,
+    hasAnyDraftOrAttachment: hasAnyDraftOrAttachment || cloudStart, showStop,
   });
   const primaryActionButton = (
-    <ComposerPrimaryActionButton
-      mode={liveAction.mode}
-      canSend={canSend}
-      sendAriaLabel={sendLabels.ariaLabel}
-      sendTitle={sendLabels.title}
-      onSend={submitFromComposer}
-      stop={effectiveStopButton}
-      liveMode={liveAction.liveMode}
-      liveAriaLabel={liveAction.liveAriaLabel}
-      liveTitle={liveAction.liveTitle}
-      onLivePrepare={liveAction.onLivePrepare}
-      onLiveAction={liveAction.onLiveAction}
-    />
+    <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={submitFromComposer} stop={effectiveStopButton} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />
   );
   // The timeline's older-history control, cached on what it shows: built inline in the timeline's props it was new on every
   // streamed delta and re-rendered the history control and every row reading it.
@@ -907,9 +908,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
         {dock.error && <div role="alert" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
-        {(error || editing) && <div data-volatile-composer-edit={editing !== null ? "" : undefined} role={error ? "alert" : undefined} data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
-        </div>}
+        {error && <div role="alert" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(error, locale)}</div>}
+        {editing !== null && <div data-volatile-composer-edit="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { clearEditing(); setError(null); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></div>}
+        {recoveredEdit !== null && recoveredEdit.threadKey === viewId && <div role="status" data-queued-edit-recovery="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{webT("composer.queued.revisionConflict", undefined, locale)} · <button type="button" data-queued-edit-restore="" onClick={() => { const cur = draft.trimEnd(); dock.onInput(cur ? `${cur}\n${recoveredEdit.text}` : recoveredEdit.text); setRecoveredEdit(null); requestAnimationFrame(() => inputRef.current?.focusAtEnd()); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("sidebar.deleted.restore", undefined, locale)}</button> · <button type="button" onClick={() => setRecoveredEdit(null)} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button></div>}
         <V1ThreadComposer
           variant="thread"
           onShortcutStop={running && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
@@ -976,7 +977,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: handlePasteFiles, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
           picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><CloudModelSlot newThread={isNewThread} label={webT("thread.newThreadLabel", undefined, locale)} openRequestNonce={modelPickerNonce}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /><ContextUsageRing key={viewId ?? "new"} provider={openingThread ? null : engineProvider} machine={card ? card.machine : newTarget.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></CloudModelSlot></div>}

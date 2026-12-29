@@ -143,7 +143,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
       </div>
       {active && (
         <AgentDetail
-          key={JSON.stringify([active.key, active.runId])}
+          key={active.origin === 'app_owned' ? active.key : JSON.stringify([active.key, active.runId])}
           agent={active}
           provider={activeProvider}
           agentCount={steps.length}

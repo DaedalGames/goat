@@ -153,6 +153,16 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
+function isRestorableFocusTarget(el: Element | null): el is HTMLElement {
+  return (
+    el instanceof HTMLElement &&
+    el !== document.body &&
+    el !== document.documentElement &&
+    el.isConnected &&
+    !el.hasAttribute("disabled")
+  );
+}
+
 export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here", deferRequest = null }: {
   /** A switch asked for outside the picker while a turn runs (the rate-limit bar): it waits here for the next turn, once per
    * object. */
@@ -198,8 +208,52 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const listed = entriesOverride === undefined ? localEntries : entriesOverride;
   const entries = listed ?? [];
   const [open, setOpen] = useState(false);
+  const [openReason, setOpenReason] = useState<"click" | "keyboard" | null>(null);
+  const openNonce = openRequestNonce ?? 0;
   const [effortOpen, setEffortOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const pickerFocusRef = useRef<HTMLDivElement | null>(null);
+  const pickerObserverRef = useRef<MutationObserver | null>(null);
+  const focusedKeyboardNonceRef = useRef(0);
   const effortRef = useRef<HTMLButtonElement>(null);
+  const attachModelPicker = (node: HTMLDivElement | null) => {
+    pickerFocusRef.current = node;
+    if (!node) {
+      pickerObserverRef.current?.disconnect();
+      pickerObserverRef.current = null;
+      return;
+    }
+    if (openReason !== "keyboard" || focusedKeyboardNonceRef.current === openNonce) return;
+    focusedKeyboardNonceRef.current = openNonce;
+    const active = document.activeElement;
+    if (isRestorableFocusTarget(active) && !node.contains(active) && !ref.current?.contains(active)) {
+      previousFocusRef.current = active;
+    }
+    const focusRow = () => {
+      if (!node.isConnected) return false;
+      const target =
+        node.querySelector<HTMLElement>('button[data-model-row][aria-pressed="true"]:not(:disabled)') ??
+        node.querySelector<HTMLElement>('button[data-model-row]:not(:disabled)') ??
+        node.querySelector<HTMLElement>('[data-model-rail] button:not(:disabled)');
+      if (!target) return false;
+      target.focus({ preventScroll: true });
+      return true;
+    };
+    pickerObserverRef.current?.disconnect();
+    pickerObserverRef.current = null;
+    if (!focusRow()) {
+      node.focus({ preventScroll: true });
+      const observer = new MutationObserver(() => {
+        if (document.activeElement === node && focusRow()) {
+          observer.disconnect();
+          if (pickerObserverRef.current === observer) pickerObserverRef.current = null;
+        }
+      });
+      pickerObserverRef.current = observer;
+      observer.observe(node, { childList: true, subtree: true });
+    }
+  };
   const [focusEffortControl] = useState(() => (button: HTMLElement | null) => {
     if (button) queueMicrotask(() => {
       if (button.isConnected && document.activeElement === effortRef.current) button.focus();
@@ -262,11 +316,14 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     setDeferredSelection(null);
   };
   // Each new openRequestNonce (the modelPicker.toggle shortcut) opens the picker once, unless the chip is off then.
-  const openNonce = openRequestNonce ?? 0;
   const [seenOpenNonce, setSeenOpenNonce] = useState(openNonce);
   if (openNonce !== seenOpenNonce) {
     setSeenOpenNonce(openNonce);
-    if (openNonce > 0 && !off) setOpen(true);
+    if (openNonce > 0 && !off) {
+      setEffortOpen(false);
+      setOpen(true);
+      setOpenReason("keyboard");
+    }
   }
   // Escape closed the effort popup while a change was applied and the button was disabled: it gets the focus back once it
   // is enabled again, unless the person went elsewhere.
@@ -277,16 +334,31 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     if (document.activeElement === document.body && !off) button.focus();
   };
   const popupOpen = open || effortOpen;
-  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } }, { enabled: popupOpen });
+  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { previousFocusRef.current = null; setOpenReason(null); setOpen(false); setEffortOpen(false); } }, { enabled: popupOpen });
   useDocumentListener("keydown", (e) => {
     if (isImeComposingEvent(e)) return;
     // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
-    if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+    if (e.key === "Escape") {
+      consumeEscape(e);
+      if (effortOpen) {
+        setEffortOpen(false);
+        if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true;
+        else effortRef.current?.focus();
+      } else {
+        setOpen(false);
+        setOpenReason(null);
+        const prev = previousFocusRef.current;
+        previousFocusRef.current = null;
+        const target = isRestorableFocusTarget(prev) ? prev : triggerRef.current;
+        if (isRestorableFocusTarget(target)) target.focus();
+      }
+      return;
+    }
     if (effortOpen) return;
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
+    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body/container) enter the pickable model list.
     const activeEl = document.activeElement;
-    if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
+    if (activeEl !== document.body && !ref.current?.contains(activeEl) && activeEl !== pickerFocusRef.current) return;
     const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
     if (buttons.length === 0) return;
     e.preventDefault();
@@ -362,8 +434,20 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
-          onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
+        <button ref={triggerRef} type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+          onClick={() => {
+            setEffortOpen(false);
+            if (open) {
+              previousFocusRef.current = null;
+              setOpenReason(null);
+              setOpen(false);
+            } else {
+              const active = document.activeElement;
+              previousFocusRef.current = isRestorableFocusTarget(active) ? active : triggerRef.current;
+              setOpenReason("click");
+              setOpen(true);
+            }
+          }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
             {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
             {!composer && tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ color: INK, display: "flex", flexShrink: 0 }}><SpeedGlyph level={tierChoice.level} size={12} /></span></HintTooltip> : null}
@@ -462,22 +546,24 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {error ? <HintTooltip label={localizeHostError(error)}><span role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HostErrorText message={error} /></span></HintTooltip> : null}
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
-          <ModelPicker
-            persistence={deferredSelection ? undefined : persistenceChoice}
-            accountScope={accountScope}
-            entries={entries}
-            loaded={listed !== null}
-            remote={entriesOverride !== undefined}
-            machine={owner}
-            onOpenProviders={onOpenProviders}
-            selection={deferredSelection ?? selection}
-            activeSelection={selection}
-            width={420}
-            onPick={handlePick}
-            onClose={() => setOpen(false)}
-            locked={locked}
-            switchingStopsTurn={switchingStopsTurn}
-          />
+          <div ref={attachModelPicker} tabIndex={-1} style={{ outline: "none" }}>
+            <ModelPicker
+              persistence={deferredSelection ? undefined : persistenceChoice}
+              accountScope={accountScope}
+              entries={entries}
+              loaded={listed !== null}
+              remote={entriesOverride !== undefined}
+              machine={owner}
+              onOpenProviders={onOpenProviders}
+              selection={deferredSelection ?? selection}
+              activeSelection={selection}
+              width={420}
+              onPick={handlePick}
+              onClose={() => { previousFocusRef.current = null; setOpenReason(null); setOpen(false); }}
+              locked={locked}
+              switchingStopsTurn={switchingStopsTurn}
+            />
+          </div>
         </AnchoredPopup>
       ) : null}
     </div>

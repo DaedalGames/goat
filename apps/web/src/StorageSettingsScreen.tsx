@@ -268,8 +268,8 @@ function CleanupConfirmDialog({
 export interface StorageSettingsScreenProps {
   /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
   readonly diskUsageSection?: ReactNode;
-  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection), receiving the leading Worktree location row. */
-  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
+  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection), receiving the leading Worktree location row and whether the page is scoped to a remote machine. */
+  readonly renderWorktreeSection?: (leadingRow: ReactNode, isRemoteScope: boolean) => ReactNode;
   /** Mounted inside id="storage-cleanup" (P5-U2's exported WorktreeCleanupPreviewPanel). */
   readonly previewPanel?: ReactNode;
 }
@@ -455,13 +455,26 @@ export function StorageSettingsScreen({
 
         {/* GOAT 1 StorageSettings.tsx:565-750 — Worktrees (Worktree location as Row 1 inside P5-U2's WorktreeSettingsSection, followed by the live worktree inventory table when the host serves it). */}
         {renderWorktreeSection !== undefined ? (
-          renderWorktreeSection(worktreeLocationRow)
+          renderWorktreeSection(worktreeLocationRow, isRemoteScope)
         ) : (
           <>
             <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
             {!isRemoteScope ? <V1WorktreeTableSection /> : null}
           </>
         )}
+        {isRemoteScope ? (
+          <SettingsSection
+            id="storage-worktrees-remote"
+            title={t("settings.storage.folders.category.worktrees")}
+            hideTitle
+          >
+            <SettingsRow
+              title={environmentLabel}
+              description={t("settings.storage.worktrees.remoteOnly", { environment: environmentLabel })}
+              data-worktrees-remote-only=""
+            />
+          </SettingsSection>
+        ) : null}
         {/* P5-10: the pinned rules a host of this build adds to agents in managed worktrees; a remote machine runs its own build. */}
         <WorktreeAgentRulesPreview remote={isRemoteScope} />
 

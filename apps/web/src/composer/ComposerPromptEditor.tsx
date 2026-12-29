@@ -16,6 +16,7 @@ import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { cn, isMacPlatform } from "../lib/utils";
@@ -228,6 +229,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const syncingExternalRef = useRef(false);
     const lastDraftIdentityRef = useRef(draftIdentity);
     const deferredImeUpdateRef = useRef(false);
+    const allowComposingSyncRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
 
     // useEditor below recreates the editor when these inputs change (its deps), never on the array's identity.
@@ -289,6 +291,48 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       return content;
     });
 
+    const flushDeferredIme = (view: EditorView) => {
+      if (!deferredImeUpdateRef.current || syncingExternalRef.current) return;
+      deferredImeUpdateRef.current = false;
+      const cb = callbacksRef.current;
+      const extracted = extractComposerDocCached(view.state.doc, cb.richText);
+      cb.onTriggerEvent?.({
+        type: "edit",
+        trigger: detectTriggerInEditorState(view.state),
+      });
+      if (extracted.serialized !== lastSerializedRef.current) {
+        lastSerializedRef.current = extracted.serialized;
+        cb.onChange(extracted.serialized);
+      }
+      cb.onDraftChipsChange?.(extracted.draftChips);
+      if (!areContextRecordsEqual(extracted.contextRecords, lastContextRecordsRef.current)) {
+        lastContextRecordsRef.current = extracted.contextRecords;
+        cb.onContextRecordsChange?.(extracted.contextRecords);
+      }
+    };
+
+    const trySubmitEnter = (view: EditorView, event: KeyboardEvent, allowComposingSync = false): boolean => {
+      const cb = callbacksRef.current;
+      const currentPrompt = serializeComposerDoc(view.state.doc, cb.richText);
+      const enterEvent = event.key === "Enter" ? event : { key: "Enter", shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, repeat: event.repeat, isComposing: event.isComposing, keyCode: event.keyCode };
+      const submission = resolveComposerEnterSubmission({
+        event: enterEvent, sendShortcut: cb.sendShortcut, prompt: currentPrompt, macPlatform: cb.macPlatform,
+        inMultilineBlock: isSelectionInMultilineBlock(view.state), isRunning: cb.isRunning,
+      });
+      if (!submission) return false;
+      event.preventDefault();
+      deferredImeUpdateRef.current = false;
+      if (allowComposingSync) allowComposingSyncRef.current = true;
+      if (currentPrompt !== lastSerializedRef.current) { lastSerializedRef.current = currentPrompt; cb.onChange(currentPrompt); }
+      const liveRecords = extractContextRecordsFromTipTapDoc(view.state.doc);
+      if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
+        lastContextRecordsRef.current = liveRecords;
+        cb.onContextRecordsChange?.(liveRecords);
+      }
+      cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
+      return true;
+    };
+
     const editor = useEditor(
       {
         extensions,
@@ -318,10 +362,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           handleKeyDown(view, event) {
             const cb = callbacksRef.current;
             const now = Date.now();
-            // Never intercept keys during active IME composition (CJK / dead keys).
-            // Match GOAT v1 (ComposerPromptEditorTiptap.tsx:1157-1160): stop propagation and return
-            // true on composing Enter so StarterKit's Enter keymap never splits paragraphs while
-            // confirming an IME candidate, without swallowing post-compositionend Enter.
+            // Never intercept plain keys during active IME composition (CJK / dead keys).
+            // Composing Mod+Enter and Mod+S are handled in handleDOMEvents.keydown above ProseMirror's composing bailout.
             if (event.isComposing || event.keyCode === 229 || view.composing) {
               if (event.key === "Enter") {
                 event.stopPropagation();
@@ -371,7 +413,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             if (isPromptStashShortcut(event, cb.macPlatform)) {
               event.preventDefault();
               event.stopPropagation();
-              if (!cb.disabled) cb.onStash?.();
+              if (!cb.disabled) {
+                flushDeferredIme(view);
+                cb.onStash?.();
+              }
               return true;
             }
 
@@ -402,7 +447,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 event.preventDefault();
                 return true;
               }
-              // 500 ms Enter-pick submit guard: blocks accidental send right after accepting a menu item with Enter
+              // Enter-pick submit guard: blocks accidental send right after accepting a menu item with Enter
               // while still allowing explicit Shift+Enter newlines.
               if (
                 !event.shiftKey &&
@@ -411,29 +456,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 event.preventDefault();
                 return true;
               }
-              const currentPrompt = serializeComposerDoc(view.state.doc, cb.richText);
-              const submission = resolveComposerEnterSubmission({
-                event,
-                sendShortcut: cb.sendShortcut,
-                prompt: currentPrompt,
-                macPlatform: cb.macPlatform,
-                inMultilineBlock: isSelectionInMultilineBlock(view.state),
-                isRunning: cb.isRunning,
-              });
-              if (submission) {
-                event.preventDefault();
-                if (currentPrompt !== lastSerializedRef.current) {
-                  lastSerializedRef.current = currentPrompt;
-                  cb.onChange(currentPrompt);
-                }
-                const liveRecords = extractContextRecordsFromTipTapDoc(view.state.doc);
-                if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
-                  lastContextRecordsRef.current = liveRecords;
-                  cb.onContextRecordsChange?.(liveRecords);
-                }
-                cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
-                return true;
-              }
+              if (trySubmitEnter(view, event)) return true;
               // Explicit Shift+Enter inserts a hardBreak cleanly (or newline inside code block).
               if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 return false;
@@ -456,41 +479,42 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           },
           handleDOMEvents: {
             keydown(view, event) {
-              if (event.key !== "Escape" || event.defaultPrevented) return false;
-              if (event.isComposing || event.keyCode === 229 || view.composing) {
-                event.stopPropagation();
-                return true;
-              }
+              if (event.defaultPrevented) return false;
               const cb = callbacksRef.current;
+              const isComposing = event.isComposing || event.keyCode === 229 || view.composing;
+              const isPlatformMod = cb.macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+              if (deferredImeUpdateRef.current && isPlatformMod) flushDeferredIme(view);
+              if (isComposing) {
+                if (event.key === "Escape") { event.stopPropagation(); return true; }
+                if (isPromptStashShortcut(event, cb.macPlatform)) {
+                  event.preventDefault(); event.stopPropagation();
+                  if (!cb.disabled) { flushDeferredIme(view); allowComposingSyncRef.current = true; cb.onStash?.(); }
+                  return true;
+                }
+                const isEnterKey = event.key === "Enter" || ((event.key === "Process" || event.keyCode === 229) && (event.code === "Enter" || event.code === "NumpadEnter"));
+                if (isEnterKey && isPlatformMod && !event.altKey) {
+                  if (cb.disabled) { event.preventDefault(); return true; }
+                  if (trySubmitEnter(view, event, true)) return true;
+                  event.stopPropagation(); return true;
+                }
+                return false;
+              }
+              if (event.key !== "Escape") return false;
               if (cb.suggestion !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
-                event.preventDefault();
-                event.stopPropagation();
-                cb.suggestion.onDismiss();
-                return true;
+                event.preventDefault(); event.stopPropagation(); cb.suggestion.onDismiss(); return true;
               }
               if (!cb.disabled && cb.onEditorKeyDown?.(event)) return true;
               // ProseMirror otherwise calls preventDefault on bare Escape, even when it takes no action.
               // Skip its key handler so the unclaimed key can reach the window's Escape stack.
               return !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
             },
+            blur(view) {
+              flushDeferredIme(view);
+              return false;
+            },
             compositionend(view) {
-              if (!deferredImeUpdateRef.current || syncingExternalRef.current) return false;
-              deferredImeUpdateRef.current = false;
-              const cb = callbacksRef.current;
-              const extracted = extractComposerDocCached(view.state.doc, cb.richText);
-              cb.onTriggerEvent?.({
-                type: "edit",
-                trigger: detectTriggerInEditorState(view.state),
-              });
-              if (extracted.serialized !== lastSerializedRef.current) {
-                lastSerializedRef.current = extracted.serialized;
-                cb.onChange(extracted.serialized);
-              }
-              cb.onDraftChipsChange?.(extracted.draftChips);
-              if (!areContextRecordsEqual(extracted.contextRecords, lastContextRecordsRef.current)) {
-                lastContextRecordsRef.current = extracted.contextRecords;
-                cb.onContextRecordsChange?.(extracted.contextRecords);
-              }
+              allowComposingSyncRef.current = false;
+              flushDeferredIme(view);
               return false;
             },
           },
@@ -584,8 +608,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       const prevIdentity = lastDraftIdentityRef.current;
       const identityChanged = prevIdentity !== draftIdentity;
       lastDraftIdentityRef.current = draftIdentity;
-      if (identityChanged && prevIdentity && !prevIdentity.endsWith(":draft")) {
-        keepSecretsOfEdit(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
+      if (identityChanged) {
+        deferredImeUpdateRef.current = false;
+        if (prevIdentity && !prevIdentity.endsWith(":draft")) {
+          keepSecretsOfEdit(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
+        }
       }
       const prevConfig = lastSyncedConfigRef.current;
       const configChanged =
@@ -594,8 +621,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         prevConfig.hasChipExtensions !== hasChipExtensions;
       lastSyncedConfigRef.current = { editor, richText, hasChipExtensions };
 
-      // Never wipe active IME composition on unrelated prop updates unless switching drafts.
-      if (editor.view.composing && !identityChanged) return;
+      const allowComposingSync = allowComposingSyncRef.current;
+      allowComposingSyncRef.current = false;
+      // Never wipe active IME composition on unrelated prop updates unless switching drafts
+      // or applying a stash/submit clear triggered during composition.
+      if (editor.view.composing && !identityChanged && !allowComposingSync) return;
 
       const savedRecords =
         contextRecords && contextRecords.length > 0
