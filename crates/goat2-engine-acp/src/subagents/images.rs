@@ -22,12 +22,20 @@ pub(super) struct ChildImages {
 }
 
 impl ChildImages {
+    #[cfg(test)]
+    pub(super) fn seen_count(&self) -> usize {
+        self.seen.len()
+    }
+
     pub(super) fn add(&mut self, mut images: Vec<Value>) {
+        if self.rows >= MAX_IMAGE_ROWS {
+            return;
+        }
         images.retain(|image| {
             let data = image["data"].as_str().unwrap_or_default();
             self.seen.insert(Sha256::digest(data).into())
         });
-        if !images.is_empty() && self.rows < MAX_IMAGE_ROWS {
+        if !images.is_empty() {
             self.rows += 1;
             self.waiting.push(images);
         }
@@ -89,9 +97,12 @@ impl SubagentTracker {
         if size > 0 {
             let held: usize = self.pending_child.values().flatten().map(image_bytes).sum();
             if held + size > MAX_PENDING_IMAGE_BYTES {
-                match update.get_mut("content") {
-                    Some(Value::Array(blocks)) => blocks.retain(|block| !is_image(block)),
-                    _ => return,
+                let Some(Value::Array(blocks)) = update.get_mut("content") else {
+                    return;
+                };
+                blocks.retain(|block| !is_image(block));
+                if blocks.is_empty() {
+                    return;
                 }
             }
         }

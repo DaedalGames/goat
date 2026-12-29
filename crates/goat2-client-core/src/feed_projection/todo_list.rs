@@ -101,10 +101,15 @@ pub fn project_latest_todo_list(
         });
     }
     candidates.sort_by_key(|list| (list.seq, list.order_index));
-    let latest_run = candidates
-        .iter()
-        .filter(|list| latest_run_id.is_some() && list.run_id == latest_run_id);
-    let chosen = current_list(latest_run).or_else(|| current_list(candidates.iter()))?;
+    let of_latest_run =
+        |list: &&CandidateTodo<'_>| latest_run_id.is_some() && list.run_id == latest_run_id;
+    // A run that had a list and ended it does not bring back one of an earlier run.
+    let has_own = (candidates.iter().filter(of_latest_run)).any(|list| !list.steps.is_empty());
+    let chosen = if has_own {
+        current_list(candidates.iter().filter(of_latest_run))?
+    } else {
+        current_list(candidates.iter())?
+    };
     let belongs_to_current_run = match (chosen.run_id, latest_run_id) {
         (Some(c), Some(l)) => c == l,
         _ => true,

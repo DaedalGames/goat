@@ -334,7 +334,7 @@ impl SubagentTracker {
         } else {
             String::new()
         };
-        let (mut has_text, mut has_images) = (false, false);
+        let mut has_text = false;
         for part in parts {
             match part {
                 ReplyPart::Text(part) => {
@@ -352,14 +352,11 @@ impl SubagentTracker {
                     text.push_str("\n\n");
                     has_text = true;
                 }
-                ReplyPart::Images(images) => {
-                    subagent.images.add(images);
-                    has_images = true;
-                }
+                ReplyPart::Images(images) => subagent.images.add(images),
             }
         }
-        // A message of only images says nothing about the child's report.
-        if !has_text && (continues || has_images) {
+        // A message without text, of images shown or not, says nothing about the child's report.
+        if !has_text {
             *message = before;
             return None;
         }

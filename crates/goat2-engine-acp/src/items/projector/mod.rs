@@ -120,6 +120,8 @@ pub struct TurnProjector {
     boundary_pending: bool,
     /// The echo guard holds back the end of the open reply.
     text_withheld: bool,
+    /// [Self::set_turn_timers].
+    turn_timers: HashSet<String>,
     hooks: Option<Hooks>,
     launch_env: Vec<(String, String)>,
     /// v1 `toolCallIdsByBackgroundTaskId`.
@@ -178,6 +180,7 @@ impl TurnProjector {
             step_ended: false,
             boundary_pending: false,
             text_withheld: false,
+            turn_timers: HashSet::new(),
             hooks: None,
             launch_env: Vec::new(),
             background_tasks: Vec::new(),

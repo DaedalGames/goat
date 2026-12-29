@@ -6,7 +6,7 @@ use goat2_contracts::{AssistantMessagePhase, TurnItemBody, TurnItemStatus};
 use goat2_engine_api::EngineEvent;
 use serde_json::{Value, json};
 
-use super::{TurnProjector, content_text};
+use super::TurnProjector;
 use crate::items::reply_parts::{REPLY_IMAGE_TOOL, ReplyPart, reply_parts};
 use crate::items::segments::chunk_message_id;
 
@@ -35,12 +35,7 @@ impl TurnProjector {
                     if std::mem::take(&mut held_reply_ends) || in_code {
                         self.close_assistant(out);
                     }
-                    self.close_reply_above_image(
-                        &link,
-                        message_id.as_deref(),
-                        &HashSet::new(),
-                        out,
-                    );
+                    self.close_reply_above_image(&link, message_id.as_deref(), out);
                     let follows_text =
                         (self.assistant.as_ref()).is_some_and(|segment| segment.ordinal.is_some());
                     let gap = if follows_text { "\n\n" } else { "" };
@@ -48,7 +43,7 @@ impl TurnProjector {
                 }
             };
             self.close_reasoning(out);
-            self.close_reply_above_image(&text, message_id.as_deref(), &HashSet::new(), out);
+            self.close_reply_above_image(&text, message_id.as_deref(), out);
             let (item_id, delta, release) =
                 self.append_segment(false, &text, message_id.clone(), out);
             if let Some(delta) = delta {
@@ -65,28 +60,20 @@ impl TurnProjector {
         }
     }
 
-    /// [Self::close_reply_above_image] for a caller that knows the turn-holding timers.
-    pub(crate) fn before_reply(
-        &mut self,
-        update: &Value,
-        ignored_tools: &HashSet<String>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        if let Some(text) = content_text(update.get("content")) {
-            let message_id = chunk_message_id(update);
-            self.close_reply_above_image(&text, message_id.as_deref(), ignored_tools, out);
+    /// The tools that only hold the turn open: a reply is finished while they run.
+    pub(crate) fn set_turn_timers(&mut self, timers: &HashSet<String>) {
+        if self.turn_timers != *timers {
+            self.turn_timers.clone_from(timers);
         }
     }
 
     /// Before `text` joins the reply: end a reply an image came after, so that the text goes below the
     /// image. A finished one is part of the answer and folding keeps it, unless work came in between. A
     /// reply that a tool or the echo guard holds takes this text first: it may end in the middle of a word.
-    /// `ignored_tools` are the turn-holding timers.
     fn close_reply_above_image(
         &mut self,
         text: &str,
         message_id: Option<&str>,
-        ignored_tools: &HashSet<String>,
         out: &mut Vec<EngineEvent>,
     ) {
         let Some(segment) = self.assistant.as_ref().filter(|segment| {
@@ -98,7 +85,7 @@ impl TurnProjector {
             return;
         }
         let same_message = segment.message_id.as_deref() == message_id;
-        let answers = !segment.work_intervened && self.open_reply_finished(ignored_tools);
+        let answers = !segment.work_intervened && self.open_reply_finished(&self.turn_timers);
         // The same message goes on, so what a prompt boundary left open still ends with its step.
         let boundary_pending = self.boundary_pending && same_message;
         self.close_assistant_with_phase(answers.then_some(AssistantMessagePhase::FinalAnswer), out);

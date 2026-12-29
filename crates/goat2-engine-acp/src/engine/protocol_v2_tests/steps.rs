@@ -834,11 +834,22 @@ async fn a_turn_holding_timer_does_not_hide_the_text_above_an_image() {
         .expect("turn")
         .schedule_tool_calls
         .insert("t-wake".into());
+    let chart = ("Here is the chart:".to_owned(), FINAL);
     session_update(&shared, text_chunk("Here is the chart:"));
     session_update(&shared, image_chunk());
     session_update(&shared, text_chunk("Waiting."));
+    assert_eq!(assistant_messages(&drain(&mut rx)), vec![chart.clone()]);
+    // The same in one message, and with an image that is a link below it.
+    session_update(
+        &shared,
+        json!({"sessionUpdate": "agent_message", "content": [
+            {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+            {"type": "text", "text": "Here is the chart:"},
+            {"type": "image", "mimeType": "image/png", "data": "BBBB"},
+            {"type": "image", "mimeType": "image/png", "uri": "https://img.example.com/b.png"}]}),
+    );
     assert_eq!(
         assistant_messages(&drain(&mut rx)),
-        vec![("Here is the chart:".to_owned(), FINAL)]
+        vec![("Waiting.".to_owned(), FINAL), chart]
     );
 }

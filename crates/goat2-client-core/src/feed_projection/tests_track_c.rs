@@ -382,6 +382,8 @@ fn todo_list_item_preserves_steps_and_snapshot_projection_persists_across_reload
 #[test]
 fn an_emptied_todo_list_is_no_longer_the_current_one() {
     let line = |seq: u64, run: &str, plan: &str, steps: &[&str]| {
+        // Live lines have no number yet.
+        let seq = (seq < 100).then_some(seq);
         let steps: Vec<_> = steps
             .iter()
             .map(|text| json!({ "id": text, "text": text, "status": "pending" }))
@@ -423,6 +425,12 @@ fn an_emptied_todo_list_is_no_longer_the_current_one() {
     );
     // It does not bring back a list of an earlier run.
     let earlier = line(0, "run-1", "old", &["Old"]);
+    assert_eq!(current(&[earlier.clone(), b, no_b], true), None);
+    let live = [
+        line(100, "run-2", "b", &["B"]),
+        line(100, "run-2", "b", &[]),
+    ];
+    let [b, no_b] = live;
     assert_eq!(current(&[earlier.clone(), b, no_b], true), None);
     assert_eq!(current(&[earlier], true).as_deref(), Some("Old"));
 }

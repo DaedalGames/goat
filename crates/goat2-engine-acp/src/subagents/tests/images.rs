@@ -88,6 +88,10 @@ fn an_image_of_a_subagent_is_a_row_of_the_turn() {
         let last =
             json!({"sessionUpdate": "agent_message", "messageId": "m2", "content": [png("CCCC")]});
         tracker.child_update(&flavor, true, "child-s", &last, &mut turn, &mut out);
+        // Nor does one whose image cannot be shown.
+        let unusable = json!({"sessionUpdate": "agent_message", "messageId": "m3", "content": [
+            {"type": "image", "mimeType": "image/png", "uri": "file:///Users/sam/shot.png"}]});
+        tracker.child_update(&flavor, true, "child-s", &unusable, &mut turn, &mut out);
         let end = flavor.extract_subagent_session_event(&ended()).unwrap();
         tracker.session_event(&flavor, end, &mut turn, &mut out);
         assert_eq!(image_rows(&out).len(), 3);
@@ -212,6 +216,11 @@ fn images_of_unclaimed_children_are_bounded_together() {
             {"type": "text", "text": format!("from {index}")}, png(&big)]});
         tracker.child_update(&flavor, true, child, &whole, &mut turn, &mut out);
     }
+    // A message that has nothing left without its image is not kept at all.
+    let alone =
+        json!({"sessionUpdate": "agent_message", "messageId": "m2", "content": [png(&big)]});
+    tracker.child_update(&flavor, true, "child-s", &alone, &mut turn, &mut out);
+    assert_eq!(tracker.pending_child["child-s"].len(), 1);
     tracker.root_tool(&flavor, true, &launch(), &mut turn, &mut out);
     let bound = flavor
         .extract_subagent_session_event(&delegation())
@@ -224,4 +233,28 @@ fn images_of_unclaimed_children_are_bounded_together() {
         result_of(&subagent_items(&out)[0].1).as_deref(),
         Some("from 2")
     );
+}
+
+/// Images past the last row are neither shown nor remembered.
+#[test]
+fn the_image_rows_of_one_subagent_are_bounded() {
+    let flavor = flavor("claude-acp");
+    let mut tracker = tracker();
+    let mut projector = projector();
+    let mut out = Vec::new();
+    let mut turn = Some(TurnRef {
+        turn_id: "turn-1",
+        projector: &mut projector,
+    });
+    tracker.root_tool(&flavor, true, &launch(), &mut turn, &mut out);
+    let bound = flavor
+        .extract_subagent_session_event(&delegation())
+        .unwrap();
+    tracker.session_event(&flavor, bound, &mut turn, &mut out);
+    for index in 0..40 {
+        let image = message("m1", png(&format!("AA{index:02}")));
+        tracker.child_update(&flavor, true, "child-s", &image, &mut turn, &mut out);
+    }
+    assert_eq!(image_rows(&out).len(), 32);
+    assert_eq!(tracker.subagents[0].images.seen_count(), 32);
 }
