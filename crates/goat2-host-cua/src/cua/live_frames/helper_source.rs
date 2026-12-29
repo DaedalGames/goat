@@ -99,21 +99,39 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
             None => available,
         };
         if !oversized {
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
+            let trimmed_chunk = if newline_pos.is_some() && chunk.last() == Some(&b'\r') {
+                &chunk[..chunk.len() - 1]
+            } else {
+                chunk
+            };
+            // Allow one extra byte when `\r` sits at the boundary before a `\n` in the next read.
+            let limit = if newline_pos.is_some() {
+                max_bytes
+            } else {
+                max_bytes.saturating_add(1)
+            };
+            if buf.len().saturating_add(trimmed_chunk.len()) > limit {
                 oversized = true;
                 buf.clear();
             } else {
-                buf.extend_from_slice(chunk);
+                buf.extend_from_slice(trimmed_chunk);
             }
         }
+        let chunk_empty = chunk.is_empty();
         let consume = match newline_pos {
             Some(idx) => idx + 1,
             None => available.len(),
         };
         reader.consume(consume);
         if newline_pos.is_some() {
-            if !oversized && buf.last() == Some(&b'\r') {
-                buf.pop();
+            if !oversized {
+                if buf.last() == Some(&b'\r') && chunk_empty {
+                    buf.pop();
+                }
+                if buf.len() > max_bytes {
+                    oversized = true;
+                    buf.clear();
+                }
             }
             return Ok(Some(!oversized));
         }

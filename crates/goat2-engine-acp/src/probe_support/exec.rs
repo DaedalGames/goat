@@ -229,7 +229,7 @@ async fn cached_probe_version_candidate(
     };
     let mut non_cached_outcome: Option<Result<Option<CommandResult>, CliError>> = None;
     let cached = VERSIONS
-        .probe(resolve, (candidate, env_get(env, "PATH")), (), async {
+        .probe(resolve, (candidate, env, cwd), (), async {
             let result =
                 spawn_and_collect(candidate, &["--version".into()], env, cwd, remaining).await;
             match result {

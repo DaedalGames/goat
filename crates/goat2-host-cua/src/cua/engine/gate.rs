@@ -212,8 +212,15 @@ impl CuaAppEngine {
             let overlay_bridge = self.overlay_bridge.clone();
             let live_control_state = self.live_control_state.clone();
             let keep_running_state = self.live_control_state.clone();
+            // Brief startup grace ensures `take_control_as` (which arms the monitor right before
+            // inserting the lease) can never race the first 25 ms poll tick before the lease lands.
+            let started_at = std::time::Instant::now();
             inner.monitor = crate::cua::human_input::InputMonitor::start_while(
-                move || ORDINARY_INPUT_PAUSES || keep_running_state.has_any_lease(),
+                move || {
+                    ORDINARY_INPUT_PAUSES
+                        || keep_running_state.has_any_lease()
+                        || started_at.elapsed() < Duration::from_secs(2)
+                },
                 move |at, kinds| {
                     // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
                     // takeover lease is held, while ALWAYS enforcing local human priority during takeover.

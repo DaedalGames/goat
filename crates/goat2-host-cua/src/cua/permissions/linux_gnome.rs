@@ -76,7 +76,7 @@ pub fn parse_gnome_shell_major(output: &str) -> Option<u32> {
 pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Option<u32> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    use std::sync::OnceLock;
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     let get = |name: &str| {
@@ -94,38 +94,48 @@ pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Optio
     if !pure_wayland_gnome {
         return None;
     }
-    static CACHED_MAJOR: OnceLock<Option<u32>> = OnceLock::new();
-    *CACHED_MAJOR.get_or_init(|| {
-        let program = goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?;
-        let mut cmd = Command::new(program);
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        cmd.arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return None;
-                    }
-                    let mut buf = Vec::new();
-                    if let Some(stdout) = child.stdout.take() {
-                        let _ = stdout.take(1024).read_to_end(&mut buf);
-                    }
-                    return parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
+    static CACHED_MAJOR: Mutex<Option<u32>> = Mutex::new(None);
+    if let Some(major) = *CACHED_MAJOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Some(major);
+    }
+    let program = goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?;
+    let mut cmd = Command::new(program);
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let probed = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    break None;
                 }
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(15));
+                let mut buf = Vec::new();
+                if let Some(stdout) = child.stdout.take() {
+                    let _ = stdout.take(1024).read_to_end(&mut buf);
                 }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
+                break parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
             }
         }
-    })
+    };
+    if let Some(major) = probed {
+        *CACHED_MAJOR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(major);
+    }
+    probed
 }

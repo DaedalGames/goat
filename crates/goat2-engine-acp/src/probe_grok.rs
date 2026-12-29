@@ -694,13 +694,12 @@ pub async fn check_grok_provider_status(
     // SHA-256 hash binaries on disk, or boot a 9-20s `grok agent stdio` ACP session only to
     // discard `drift_note` and return `Unauthenticated`.
     if auth.status == ServerProviderAuthStatus::Unauthenticated {
+        let live_catalog = !cli_models.models.is_empty();
         let models = if cli_models.models.is_empty() {
             fallback
         } else {
             grok_models_from_settings(&config.custom_models, cli_models.models)
         };
-        let live_catalog =
-            !models.is_empty() && models.iter().any(|m| !m.is_custom && m.slug != "grok-4");
         return snapshot.build(
             true,
             Some(ServerProviderCli::Present),
@@ -774,21 +773,6 @@ pub async fn check_grok_provider_status(
     } else {
         None
     };
-    if auth.status == ServerProviderAuthStatus::Unauthenticated {
-        return snapshot.build(
-            true,
-            Some(ServerProviderCli::Present),
-            version,
-            ServerProviderState::Error,
-            auth,
-            Some(
-                "Grok CLI is installed but not logged in. Add an xAI API key, or run `grok login`."
-                    .into(),
-            ),
-            Some(models),
-            live_catalog,
-        );
-    }
     let final_message = match (incomplete.map(str::to_owned), drift_note) {
         (Some(inc), Some(drift)) => Some(format!("{inc} {drift}")),
         (Some(inc), None) => Some(inc),

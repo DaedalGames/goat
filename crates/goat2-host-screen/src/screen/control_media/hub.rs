@@ -101,7 +101,7 @@ struct HubInner {
     revoked_sessions: HashSet<String>,
     revoked_order: std::collections::VecDeque<String>,
     takeover_generation: u64,
-    active_capture_count: AtomicU32,
+    active_capture_count: Arc<AtomicU32>,
     total_captures: AtomicU64,
 }
 
@@ -136,7 +136,7 @@ impl ControlMediaStreamHub {
                 revoked_sessions: HashSet::new(),
                 revoked_order: std::collections::VecDeque::new(),
                 takeover_generation: 0,
-                active_capture_count: AtomicU32::new(0),
+                active_capture_count: Arc::new(AtomicU32::new(0)),
                 total_captures: AtomicU64::new(0),
             })),
             source: None,
@@ -153,7 +153,7 @@ impl ControlMediaStreamHub {
                 revoked_sessions: HashSet::new(),
                 revoked_order: std::collections::VecDeque::new(),
                 takeover_generation: 0,
-                active_capture_count: AtomicU32::new(0),
+                active_capture_count: Arc::new(AtomicU32::new(0)),
                 total_captures: AtomicU64::new(0),
             })),
             source: Some(source),
@@ -420,7 +420,7 @@ impl ControlMediaStreamHub {
             let (wake, stop, capture_guard) = {
                 let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
                 inner.active_capture_count.fetch_add(1, Ordering::AcqRel);
-                let guard = ActiveCaptureGuard(Arc::clone(&self.inner));
+                let guard = ActiveCaptureGuard(Arc::clone(&inner.active_capture_count));
                 match inner.streams.get(&loop_key) {
                     Some(entry) => (Arc::clone(&entry.wake), Arc::clone(&entry.stop), guard),
                     None => {
@@ -503,14 +503,10 @@ fn record_revoked_id(inner: &mut HubInner, session_id: &str) {
     }
 }
 
-struct ActiveCaptureGuard(Arc<Mutex<HubInner>>);
+struct ActiveCaptureGuard(Arc<AtomicU32>);
 impl Drop for ActiveCaptureGuard {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .active_capture_count
-            .fetch_sub(1, Ordering::AcqRel);
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

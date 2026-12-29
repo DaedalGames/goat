@@ -18,10 +18,11 @@ const CLOCK_STEP: Duration = Duration::from_millis(100);
 const WAIT: Duration = Duration::from_secs(2);
 
 /// Codex opens its log database before its first answer, and SQLite gives the files beside a database its
-/// mode. This is for any other log it starts later: starts at 5s and backs off up to 60s while quiet,
-/// skipping `read_dir`/file-open sweeps completely whenever directory metadata is unchanged.
+/// mode. This is for any other log it starts later: starts at 5s and backs off up to 15s while quiet,
+/// skipping `read_dir`/file-open sweeps whenever directory metadata is unchanged and past the coarse-tick window.
 const WATCH_INITIAL: Duration = Duration::from_secs(5);
-const WATCH_MAX: Duration = Duration::from_secs(60);
+const WATCH_MAX: Duration = Duration::from_secs(15);
+const COARSE_TICK_MARGIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DirStamp {
@@ -105,7 +106,16 @@ impl NewLogFiles {
 
     async fn close_if_dirs_changed(
         &self,
+        last_stamps: std::collections::HashMap<PathBuf, Option<DirStamp>>,
+    ) -> (bool, std::collections::HashMap<PathBuf, Option<DirStamp>>) {
+        self.close_if_dirs_changed_at(last_stamps, SystemTime::now())
+            .await
+    }
+
+    async fn close_if_dirs_changed_at(
+        &self,
         mut last_stamps: std::collections::HashMap<PathBuf, Option<DirStamp>>,
+        now: SystemTime,
     ) -> (bool, std::collections::HashMap<PathBuf, Option<DirStamp>>) {
         if cfg!(not(unix)) || self.state_dirs.is_empty() {
             return (false, last_stamps);
@@ -118,9 +128,15 @@ impl NewLogFiles {
             tokio::task::spawn_blocking(move || {
                 let _alone = alone;
                 let mut any_changed = false;
+                let is_fresh = |stamp: Option<DirStamp>| {
+                    stamp
+                        .and_then(|s| s.modified)
+                        .and_then(|m| now.duration_since(m).ok())
+                        .is_some_and(|age| age < COARSE_TICK_MARGIN)
+                };
                 for dir in &dirs {
                     let root_stamp = dir_stamp(dir);
-                    if last_stamps.get(dir) != Some(&root_stamp) {
+                    if last_stamps.get(dir) != Some(&root_stamp) || is_fresh(root_stamp) {
                         last_stamps.insert(dir.clone(), root_stamp);
                         if root_stamp.is_some() {
                             close_in(dir, since, is_log_database);
@@ -129,7 +145,7 @@ impl NewLogFiles {
                     }
                     let log_dir = dir.join("log");
                     let log_stamp = dir_stamp(&log_dir);
-                    if last_stamps.get(&log_dir) != Some(&log_stamp) {
+                    if last_stamps.get(&log_dir) != Some(&log_stamp) || is_fresh(log_stamp) {
                         last_stamps.insert(log_dir.clone(), log_stamp);
                         if log_stamp.is_some() {
                             close_in(&log_dir, since, |name| name.ends_with(".log"));
@@ -254,8 +270,18 @@ mod tests {
             0o600
         );
 
-        let (changed2, _stamps2) = logs.close_if_dirs_changed(stamps).await;
-        assert!(!changed2, "unchanged directory must skip rescan");
+        let (changed2, _stamps2) = logs
+            .close_if_dirs_changed_at(
+                stamps,
+                std::time::SystemTime::now()
+                    + super::COARSE_TICK_MARGIN
+                    + std::time::Duration::from_secs(1),
+            )
+            .await;
+        assert!(
+            !changed2,
+            "unchanged directory past coarse-tick window must skip rescan"
+        );
     }
 
     #[test]

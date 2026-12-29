@@ -402,7 +402,7 @@ impl BoundedHistory {
         // Release oversized capacity when `max_lines` or a large single chunk trimmed the buffer
         // well below its allocated capacity.
         const SHRINK_MIN_CAP: usize = 256 * 1024;
-        if data.capacity() > self.max_bytes.max(SHRINK_MIN_CAP)
+        if data.capacity() > self.max_bytes.saturating_mul(2).max(SHRINK_MIN_CAP)
             || (data.capacity() >= SHRINK_MIN_CAP
                 && data.len().saturating_mul(4) <= data.capacity())
         {

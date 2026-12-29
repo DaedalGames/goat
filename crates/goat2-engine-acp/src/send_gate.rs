@@ -106,14 +106,15 @@ impl GatedRequests {
         if inner.unwritten.insert(id.clone()) {
             inner.unwritten_order.push_back(id.clone());
             while inner.unwritten.len() > MAX_UNWRITTEN_IDS {
-                let Some(oldest) = inner.unwritten_order.pop_front() else {
+                let Some(pos) = inner
+                    .unwritten_order
+                    .iter()
+                    .position(|cand| !inner.registered.contains_key(cand))
+                else {
                     break;
                 };
-                if !inner.registered.contains_key(&oldest) {
+                if let Some(oldest) = inner.unwritten_order.remove(pos) {
                     inner.unwritten.remove(&oldest);
-                } else {
-                    inner.unwritten_order.push_back(oldest);
-                    break;
                 }
             }
         }
@@ -132,7 +133,9 @@ impl GatedRequests {
     pub(crate) fn forget(&self, id: &str) {
         let mut inner = self.lock();
         inner.registered.remove(id);
-        inner.unwritten.remove(id);
+        if inner.unwritten.remove(id) {
+            inner.unwritten_order.retain(|x| x != id);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -160,6 +163,7 @@ impl GatedRequests {
             if let Some(id) = message.pointer("/params/requestId").map(Value::to_string)
                 && inner.unwritten.remove(&id)
             {
+                inner.unwritten_order.retain(|x| x != &id);
                 inner.registered.remove(&id);
                 return Line::Drop;
             }
@@ -176,7 +180,10 @@ impl GatedRequests {
 
     /// The writer begins writing gated request `id`: from now on the agent may read it.
     fn writing(&self, id: &str) {
-        self.lock().unwritten.remove(id);
+        let mut inner = self.lock();
+        if inner.unwritten.remove(id) {
+            inner.unwritten_order.retain(|x| x != id);
+        }
     }
 }
 
@@ -586,17 +593,31 @@ mod tests {
     fn unwritten_ids_are_bounded_and_plain_frames_bypass_json_parse_when_none_registered() {
         let gated = GatedRequests::default();
         let allow = Arc::new(Semaphore::new(0));
+        // Happy path: writing clears both `unwritten` and `unwritten_order`.
+        let _written = gated.register("\"ok\"".into(), gate(&allow, false));
+        gated.lock().registered.remove("\"ok\"");
+        gated.writing("\"ok\"");
+        assert!(gated.lock().unwritten.is_empty());
+        assert!(gated.lock().unwritten_order.is_empty());
+
+        // Keep one registered entry at the front to ensure eviction skips registered IDs.
+        let _front_registered = gated.register("\"pinned\"".into(), gate(&allow, false));
         for i in 0..(MAX_UNWRITTEN_IDS + 64) {
             let id = format!("\"req-{i}\"");
             let _rx = gated.register(id.clone(), gate(&allow, true));
             // Simulate request being dequeued from `registered` without being written.
             gated.lock().registered.remove(&id);
         }
-        assert!(
-            gated.lock().unwritten.len() <= MAX_UNWRITTEN_IDS,
-            "unwritten set must stay bounded"
-        );
-        // Non-cancel line stays on fast Plain path even if not valid JSON when `registered` is empty.
+        {
+            let inner = gated.lock();
+            assert!(
+                inner.unwritten.len() <= MAX_UNWRITTEN_IDS,
+                "unwritten set must stay bounded even with a pinned front entry"
+            );
+            assert_eq!(inner.unwritten_order.len(), inner.unwritten.len());
+        }
+        // Remove the pinned entry so `registered` is empty; non-cancel lines stay on fast path.
+        gated.lock().registered.remove("\"pinned\"");
         assert!(matches!(
             gated.classify("not-even-json-payload"),
             Line::Plain
