@@ -340,10 +340,6 @@
       "types": "./src/shared/botFaceMotion.ts",
       "import": "./src/shared/botFaceMotion.ts"
     },
-    "./motion": {
-      "types": "./src/motion/index.ts",
-      "import": "./src/motion/index.ts"
-    },
     "./work-log": {
       "types": "./src/work-log/index.ts",
       "import": "./src/work-log/index.ts"
