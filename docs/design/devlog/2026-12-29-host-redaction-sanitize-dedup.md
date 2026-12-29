@@ -66,12 +66,19 @@
 - **Round 2** (`codex` `anthropic/claude-opus-5-6`, `high`, commit `23bcaf77`): `0 P0, 1 P1 (P1-2)` — Round 1 P1-1, P2-2, P3-1 (for `util.rs`), P3-4 confirmed fixed; normalizing before redaction introduced P1-2 (leaking line-2 headers, truncated/complete PEM keys, newline/tab/BEL-prefixed tokens, and multi-line exact `ApprovalValues` secrets).
   - **P1-2 fixed (`util.rs`, `events.rs`, `code_run/port.rs`):** Changed `sanitize_single_line_with` (`impl Fn(&str) -> String`) and `events.rs::sanitize_short_field` to **redact -> `normalize_single_line` -> redact** (then trim + cap), preserving both line/control-bounded secrets AND catching control-split secrets while collapsing tabs/newlines to spaces in `events.rs` too. Added end-to-end regression tests covering all 10 cases (including multi-line `ApprovalValues` in `code_run/port.rs` and all 9 cases in `events.rs`).
 
-## Verification Log (Post-Round-2 Fix)
+- **Delta Check (P1-2)** (`codex` `anthropic/claude-opus-5-6`, `high`, commit `857e7db4`): **Approved — P1-2 resolved, 0 P0/P1 findings remain.**
+  - Confirmed `sanitize_single_line_with` and `sanitize_short_field` redact on both sides of `normalize_single_line`, all 10 Round 2 table cases are covered by regression tests, P3-1 is resolved for `events.rs`, and scope/layers stay clean.
+  - Non-blocking follow-ups recorded: P2-3 (`packages/secret-redaction/rules.json` for `ghs_<digits>_<JWT>` and ANSI-preceded tokens), P3-2 (`ci_log.rs` `spawn_blocking`), P3-3 (`client_tokens.rs` key collision outside write scope), and pre-existing partial-tail redaction when a control character splits a token after >=20 chars.
 
-- 348 targeted unit tests across all 9 affected crates: `0` failed (`channels` 93, `forge` 21, `kit` 33, `mcp` 42, `mcp-dispatch` 28, `ports` 30, `projects` 71, `secrets` 12, `worktree` 18).
+## Verification Log (Final)
+
+- 348 targeted unit tests across all 9 affected crates (on `857e7db4`): `0` failed (`channels` 93, `forge` 21, `kit` 33, `mcp` 42, `mcp-dispatch` 28, `ports` 30, `projects` 71, `secrets` 12, `worktree` 18).
 - `cargo clippy --locked --all-targets` on all 9 affected crates `-- -D warnings`: pass (0 warnings).
 - `cargo fmt --all -- --check`: pass.
+- `pnpm check:ratchets` (on `857e7db4`): pass (0 failures).
 - `python3 scripts/check-layers.py --manifests`: pass (`80 crates, 0 without a layer, 0 layer violations`).
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: pass (`0 finding(s)`).
 - `.dSYM` count in `target/debug/deps`: `0`.
-- Delta sign-off on P1-2 + final `pnpm check:ratchets`: pending.
+- `git diff --stat origin/goat2 -- crates/goat2-host-core/src`: `0` lines.
+- Replacement check (`rg`): `0` remaining duplicate `sanitize_single_line`, `redact_json_values`, `redact_value_in_place`, or `redact_token` definitions.
+- `NOT RUN:` full workspace `cargo test --workspace` (targeted all 9 affected crates' modules + clippy `--all-targets`).
