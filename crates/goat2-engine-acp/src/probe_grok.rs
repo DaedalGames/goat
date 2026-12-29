@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
-    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel,
-    ServerProviderState,
+    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole,
+    ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli,
+    ServerProviderModel, ServerProviderState,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -146,21 +146,47 @@ pub fn grok_reasoning_options(meta: Option<&Value>) -> (Vec<ProviderOptionChoice
     (options, current.or(selected_default))
 }
 
+fn positive_safe_token_limit(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|n| (1..=goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER).contains(n))
+}
+
+fn grok_context_window_tokens(meta: Option<&Value>) -> Option<u64> {
+    let meta = meta.filter(|m| m.is_object())?;
+    ["totalContextTokens", "contextWindowTokens"]
+        .into_iter()
+        .find_map(|key| meta.get(key).and_then(positive_safe_token_limit))
+}
+
 /// v1 `buildGrokModelCapabilities` (status.ts:208-228).
 pub fn grok_model_capabilities(meta: Option<&Value>) -> ModelCapabilities {
     let (options, current) = grok_reasoning_options(meta);
-    if options.is_empty() {
-        return empty_capabilities();
-    }
-    create_model_capabilities(vec![ProviderOptionDescriptor::Select {
-        id: "reasoningEffort".into(),
-        label: "Reasoning".into(),
-        description: None,
-        options,
-        current_value: current,
-        prompt_injected_values: None,
-        role: None,
-    }])
+    let has_options = !options.is_empty();
+    let mut caps = if has_options {
+        create_model_capabilities(vec![ProviderOptionDescriptor::Select {
+            id: "reasoningEffort".into(),
+            label: "Reasoning".into(),
+            description: None,
+            options,
+            current_value: current,
+            prompt_injected_values: None,
+            role: Some(ProviderOptionRole::Reasoning),
+        }])
+    } else {
+        empty_capabilities()
+    };
+    caps.context_window_tokens = grok_context_window_tokens(meta);
+    let explicit_reasoning = meta
+        .filter(|m| m.is_object())
+        .and_then(|m| m.get("supportsReasoningEffort"))
+        .and_then(Value::as_bool);
+    caps.supports_reasoning = match explicit_reasoning {
+        Some(true) => Some(true),
+        Some(false) => None,
+        None => has_options.then_some(true),
+    };
+    caps
 }
 
 /// v1 `buildGrokModelsFromSessionModelState` (status.ts:230-254).

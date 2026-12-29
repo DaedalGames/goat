@@ -345,3 +345,364 @@ fn aside_grouped_models_sources_efforts_and_speeds_parse_cleanly() {
         other => panic!("expected select, got {other:?}"),
     }
 }
+
+#[test]
+fn aside_2_26_and_acp_registry_surface_context_reasoning_and_fast_mode() {
+    let options = vec![
+        json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "aside/fast-reasoner",
+            "options": [
+                {
+                    "group": "aside",
+                    "name": "Aside",
+                    "options": [
+                        {
+                            "value": "aside/fast-reasoner",
+                            "name": "Fast Reasoner",
+                            "_meta": {
+                                "contextWindowTokens": 400_000,
+                                "reasoningEfforts": ["low", "medium", "high"],
+                                "speeds": ["standard", "fast", "ultrafast"]
+                            }
+                        },
+                        {
+                            "value": "aside/standard-reasoner",
+                            "name": "Standard Reasoner",
+                            "_meta": {
+                                "totalContextTokens": 1_048_576,
+                                "reasoningEfforts": ["low", "high"],
+                                "speeds": ["standard"]
+                            }
+                        },
+                        {
+                            "value": "aside/opt-out",
+                            "name": "Opt Out",
+                            "_meta": {
+                                "totalContextTokens": 500_000,
+                                "supportsReasoningEffort": false,
+                                "supportsFastMode": false,
+                                "speeds": ["standard", "fast"]
+                            }
+                        },
+                        {
+                            "value": "aside/explicit-flags",
+                            "name": "Explicit Flags",
+                            "_meta": {
+                                "contextWindowTokens": 0,
+                                "totalContextTokens": 872_000,
+                                "supportsReasoning": true,
+                                "supportsFastMode": true
+                            }
+                        }
+                    ]
+                }
+            ]
+        }),
+        select(
+            "thought_level",
+            "thought_level",
+            &["low", "medium", "high"],
+            "medium",
+        ),
+        select(
+            "serviceTier",
+            "other",
+            &["standard", "fast", "ultrafast"],
+            "standard",
+        ),
+    ];
+    let live = normalize_live_configuration(&options, None, None, true);
+    let models = models_from_discovery(Some(&live), &[], &[]);
+    let caps_of = |slug: &str| {
+        models
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap_or_else(|| panic!("missing {slug}"))
+            .capabilities
+            .as_ref()
+            .expect("capabilities")
+    };
+
+    assert_eq!(
+        caps_of("aside/fast-reasoner").context_window_tokens,
+        Some(400_000)
+    );
+    assert_eq!(
+        caps_of("aside/fast-reasoner").supports_reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        caps_of("aside/fast-reasoner").supports_fast_mode,
+        Some(true)
+    );
+
+    assert_eq!(
+        caps_of("aside/standard-reasoner").context_window_tokens,
+        Some(1_048_576)
+    );
+    assert_eq!(
+        caps_of("aside/standard-reasoner").supports_reasoning,
+        Some(true)
+    );
+    assert_eq!(caps_of("aside/standard-reasoner").supports_fast_mode, None);
+
+    assert_eq!(
+        caps_of("aside/opt-out").context_window_tokens,
+        Some(500_000)
+    );
+    assert_eq!(caps_of("aside/opt-out").supports_reasoning, None);
+    assert_eq!(caps_of("aside/opt-out").supports_fast_mode, None);
+
+    assert_eq!(
+        caps_of("aside/explicit-flags").context_window_tokens,
+        Some(872_000)
+    );
+    assert_eq!(
+        caps_of("aside/explicit-flags").supports_reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        caps_of("aside/explicit-flags").supports_fast_mode,
+        Some(true)
+    );
+
+    // ACP Registry session_models (`availableModels`) with priority speed tier & learned options.
+    let registry_options = vec![
+        select("reasoningEffort", "thought_level", &["low", "high"], "high"),
+        select(
+            "serviceTier",
+            "other",
+            &["standard", "priority"],
+            "standard",
+        ),
+    ];
+    let state = json!({
+        "currentModelId": "reg/primary",
+        "availableModels": [
+            {
+                "modelId": "reg/primary",
+                "name": "Primary",
+                "_meta": {"totalContextTokens": 1_000_000}
+            },
+            {
+                "modelId": "reg/secondary",
+                "name": "Secondary",
+                "_meta": {"totalContextTokens": 872_000, "supportsReasoningEffort": true}
+            },
+            {
+                "modelId": "reg/learned",
+                "name": "Learned"
+            }
+        ]
+    });
+    let reg_live = normalize_live_configuration(&registry_options, None, Some(&state), true);
+    let reg_models = models_from_discovery(Some(&reg_live), &[], &[]);
+    assert_eq!(
+        reg_models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(1_000_000)
+    );
+    assert_eq!(
+        reg_models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .supports_reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        reg_models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .supports_fast_mode,
+        Some(true)
+    );
+    assert_eq!(
+        reg_models[1]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(872_000)
+    );
+    assert_eq!(
+        reg_models[1]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .supports_reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        reg_models[2]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .supports_reasoning,
+        None
+    );
+
+    let learned = BTreeMap::from([(
+        "reg/learned".to_owned(),
+        vec![
+            ProviderOptionDescriptor::Select {
+                id: "thought_level".into(),
+                label: "Thinking".into(),
+                description: None,
+                options: vec![ProviderOptionChoice {
+                    id: "high".into(),
+                    label: "High".into(),
+                    description: None,
+                    is_default: None,
+                }],
+                current_value: Some("high".into()),
+                prompt_injected_values: None,
+                role: Some(ProviderOptionRole::Reasoning),
+            },
+            ProviderOptionDescriptor::Select {
+                id: "serviceTier".into(),
+                label: "Speed".into(),
+                description: None,
+                options: vec![
+                    ProviderOptionChoice {
+                        id: "standard".into(),
+                        label: "Standard".into(),
+                        description: None,
+                        is_default: None,
+                    },
+                    ProviderOptionChoice {
+                        id: "priority".into(),
+                        label: "Priority".into(),
+                        description: None,
+                        is_default: None,
+                    },
+                ],
+                current_value: Some("standard".into()),
+                prompt_injected_values: None,
+                role: None,
+            },
+        ],
+    )]);
+    let enriched = with_learned_model_options(&reg_models, &learned);
+    let learned_caps = enriched[2].capabilities.as_ref().unwrap();
+    assert_eq!(learned_caps.supports_reasoning, Some(true));
+    assert_eq!(learned_caps.supports_fast_mode, Some(true));
+}
+
+#[test]
+fn probe_models_context_window_rejects_malformed_and_out_of_bounds_values() {
+    let max_safe = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
+    let invalid_values = [
+        json!(0),
+        json!(-1),
+        json!(-128_000),
+        json!(128_000.5),
+        json!(128_000.0),
+        json!(max_safe + 1),
+        json!(u64::MAX),
+        json!("128000"),
+        json!(true),
+        json!(null),
+    ];
+
+    // Validate session_models path (`model_state`).
+    let mut session_available = vec![
+        json!({"modelId": "min-ok", "name": "Min", "_meta": {"totalContextTokens": 1}}),
+        json!({"modelId": "max-ok", "name": "Max", "_meta": {"contextWindowTokens": max_safe}}),
+    ];
+    for (idx, invalid) in invalid_values.iter().enumerate() {
+        session_available.push(json!({
+            "modelId": format!("bad-{idx}"),
+            "name": "Bad",
+            "_meta": {"contextWindowTokens": invalid, "totalContextTokens": invalid}
+        }));
+    }
+    let state = json!({"currentModelId": "min-ok", "availableModels": session_available});
+    let live = normalize_live_configuration(&[], None, Some(&state), true);
+    let models = models_from_discovery(Some(&live), &[], &[]);
+    assert_eq!(
+        models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(1)
+    );
+    assert_eq!(
+        models[1]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(max_safe)
+    );
+    for (idx, invalid) in invalid_values.iter().enumerate() {
+        assert_eq!(
+            models[idx + 2]
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .context_window_tokens,
+            None,
+            "session_models accepted invalid context window {invalid}"
+        );
+    }
+
+    // Validate model select option path (`config_options`).
+    let mut select_choices = vec![
+        json!({"value": "sel-min", "name": "Min", "_meta": {"totalContextTokens": 1}}),
+        json!({"value": "sel-max", "name": "Max", "_meta": {"totalContextTokens": max_safe}}),
+    ];
+    for (idx, invalid) in invalid_values.iter().enumerate() {
+        select_choices.push(json!({
+            "value": format!("sel-bad-{idx}"),
+            "name": "Bad",
+            "_meta": {"contextWindowTokens": invalid, "totalContextTokens": invalid}
+        }));
+    }
+    let select_opt = vec![json!({
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "sel-min",
+        "options": select_choices
+    })];
+    let sel_live = normalize_live_configuration(&select_opt, None, None, true);
+    let sel_models = models_from_discovery(Some(&sel_live), &[], &[]);
+    assert_eq!(
+        sel_models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(1)
+    );
+    assert_eq!(
+        sel_models[1]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(max_safe)
+    );
+    for (idx, invalid) in invalid_values.iter().enumerate() {
+        assert_eq!(
+            sel_models[idx + 2]
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .context_window_tokens,
+            None,
+            "model select accepted invalid context window {invalid}"
+        );
+    }
+}

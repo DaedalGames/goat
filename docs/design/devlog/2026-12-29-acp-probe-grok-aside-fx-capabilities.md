@@ -1,0 +1,47 @@
+# ACP Probe Context & Capability Metadata (Grok, Aside, ACP Registry, fx)
+
+## Goal
+Close the remaining live provider probe metadata drift in `crates/goat2-engine-acp` across Grok, Aside, ACP Registry, and fx so every discovered model accurately surfaces its live `context_window_tokens`, `supports_reasoning`, `supports_fast_mode`, and `ProviderOptionRole::Reasoning` descriptor metadata.
+
+## Baseline & Audit Evidence
+- Baseline commit: `52ab93e2ca1a681db721e3935e989062940937d4` (2026-12-29, `origin/goat2` post-Train #2 / `#7780`).
+- Reported live probe evidence (2026-12-29):
+  - Grok (`grok 2.0.31` `agent stdio` `initialize._meta.modelState.availableModels[]`): every model exposes `_meta.totalContextTokens` (e.g. `872_000` GPT-6.x, `1_000_000` Claude 5.x, `1_048_576` Gemini 4 / Kimi K3, `500_000` Grok 4.7), `_meta.supportsReasoningEffort`, and `reasoningEfforts[]`.
+  - Aside (`aside 2.26`) & ACP Registry: models expose `_meta.contextWindowTokens` / `_meta.totalContextTokens`, reasoning options (`thought_level` / `reasoningEffort` / `_meta.supportsReasoning` / `_meta.supportsReasoningEffort`), and speed-tier options (`serviceTier` / `_meta.speeds` / `_meta.supportsFastMode`).
+  - fx: exposes its `effort` select option without `ProviderOptionRole::Reasoning` and without setting `supports_reasoning`.
+- Code audit findings at `52ab93e2ca1`:
+  - `crates/goat2-engine-acp/src/probe_grok.rs:150-165` (`grok_model_capabilities`): ignored `_meta.totalContextTokens`/`_meta.contextWindowTokens`, left `supports_reasoning: None`, left `role: None` on the `reasoningEffort` descriptor, and returned `empty_capabilities()` early when `reasoningEfforts` was empty (dropping context/flag metadata).
+  - `crates/goat2-engine-acp/src/probe_models.rs:449-475,550-635,683-702,780-810`: only read `_meta.contextWindowTokens` without `totalContextTokens` and without `1..=MAX_SAFE_WIRE_INTEGER` bounds; never populated `caps.supports_reasoning` or `caps.supports_fast_mode` in `models_from_discovery`, `apply_live_configuration`, or `with_learned_model_options`.
+  - `crates/goat2-engine-acp/src/probe_fx.rs:37-71`: set `role: None` on `fx_effort_option_descriptor()` and left `supports_reasoning: None` in `fx_models()`.
+
+## Decisions
+- **Safe positive wire-integer bounds (`1..=goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER`):** Adopted across both `probe_grok.rs` and `probe_models.rs` (matching `goat2-engine-codex` and `antigravity_account_models.rs`) so `0`, negative, fractional, non-integer, and `> 9_007_199_254_740_991` values are rejected cleanly and cannot break wire serialization.
+- **No struct-breaking fields on `ProbeModel`:** `probe_discovery.rs` (outside this lane's write scope) constructs `ProbeModel` by exhaustive literal. Per-model `_meta` capability hints (`ProbeModelCapabilityHints`) are stored in `LiveConfiguration::model_capability_hints` (with `Default`), preserving full compile compatibility across untouched sibling modules while carrying explicit `supportsReasoning`/`supportsReasoningEffort`/`supportsFastMode` hints through `normalize_live_configuration`, `models_from_discovery`, and `apply_live_configuration`.
+- **Standard-only speed tier precision:** `supports_fast_mode` is set to `Some(true)` only when explicit `_meta.supportsFastMode: true` or a genuine fast/priority tier (`fast`, `ultrafast`, `priority` on `serviceTier`; `fast`, `ultrafast` on `additionalSpeedTiers`; or `fastMode`/`fast_mode` boolean) is advertised — standard-only `speeds: ["standard"]` never falsely advertises fast mode, and explicit `_meta.supportsFastMode: false` / `_meta.supportsReasoning*: false` opt-outs remain `None`.
+- **File size discipline:** Kept every modified production `.rs` file <= 1,000 lines (`probe_grok.rs`: 911L, `probe_models.rs`: 992L, `probe_fx.rs`: 457L).
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `fix/acp-probe-context-and-capabilities` | ACP probe capabilities lane | `probe_grok.rs`, `probe_models.rs`, `probe_fx.rs` (+ tests + devlog) | pending commit (2026-12-29) |
+
+## Verification Proofs
+- **Red-first regression proof (observed before fix):**
+  - `cargo test --locked -p goat2-engine-acp --lib -- live_grok_2_0_31 grok_context_window_tokens_rejects aside_2_26_and_acp_registry_surface probe_models_context_window_rejects effort_descriptor_sets_reasoning_role` -> **5 failed, 0 passed** (exit 1).
+- **Green verification (observed after fix, pre-commit):**
+  - Targeted 5 regression tests -> **5 passed, 0 failed** (exit 0).
+  - `cargo test --locked -p goat2-engine-acp --lib -- probe::grok probe::models probe::fx probe::aside probe::registry` -> **31 passed, 0 failed** (exit 0).
+  - `cargo test --locked -p goat2-engine-acp --lib` -> **815 passed, 1 failed** (the 1 failure is the pre-existing untouched `probe::antigravity::tests::resolution_prefers_custom_then_runtime_then_agy` picking up locally installed `agy` binary on Windows; `probe_antigravity*` is outside write scope).
+  - `cargo clippy --locked --all-targets -p goat2-engine-acp -- -D warnings` -> **0 warnings** (exit 0).
+  - `rustfmt --edition 2024 --check` on all 5 touched `.rs` files -> **exit 0**.
+  - `NODE_OPTIONS=--experimental-strip-types pnpm check:ratchets` -> **exit 0** (all ratchets pass).
+  - `py scripts/check-layers.py --manifests` -> **80 crates, 0 without a layer, 0 layer violations** (exit 0).
+  - `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD` -> **0 finding(s)** (exit 0; will re-run after commit).
+  - `.dSYM` count in `target/debug/deps`: **0**.
+  - Diff lines in `crates/goat2-host-core/src`: **0**.
+  - `cargo test --locked -p goat2-engine-acp --test "*" --no-fail-fast` -> **359 passed, 0 failed** (exit 0).
+  - Cross-model Opus 5.6 (`high`) independent review: **in progress**.
+- `NOT RUN:` `scripts/disk-preflight.sh` (POSIX/macOS kache check; verified free disk directly on Windows at ~337 GB free, well above the 40 GB floor).
+
+## Open Gaps
+- Finish integration test run, commit changes, re-run `check-discipline.ts` on committed `HEAD`, complete independent cross-model Opus 5.6 (`high`) review, push branch, and open Stage 1 PR against `goat2` (no direct merge).

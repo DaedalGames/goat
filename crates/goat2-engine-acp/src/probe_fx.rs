@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult, ServerProviderAuth,
-    ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
+    ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole, ProviderProbeResult,
+    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
 };
 use serde_json::Value;
 
@@ -58,7 +58,7 @@ pub fn fx_effort_option_descriptor() -> ProviderOptionDescriptor {
             .collect(),
         current_value: None,
         prompt_injected_values: None,
-        role: None,
+        role: Some(ProviderOptionRole::Reasoning),
     }
 }
 
@@ -68,7 +68,8 @@ pub fn fx_models(
     default_model: Option<&str>,
     listed: &[String],
 ) -> Vec<ServerProviderModel> {
-    let capabilities = create_model_capabilities(vec![fx_effort_option_descriptor()]);
+    let mut capabilities = create_model_capabilities(vec![fx_effort_option_descriptor()]);
+    capabilities.supports_reasoning = Some(true);
     let mut default = built_in_model(
         FX_DEFAULT_MODEL_SLUG,
         match default_model {
@@ -411,5 +412,46 @@ mod tests {
         assert_eq!(models[0].name, "Default (fx-1)");
         assert_eq!(fx_default_model_id(&models), Some("fx-1"));
         assert_eq!(models[1].slug, "fx-2");
+    }
+
+    #[test]
+    fn effort_descriptor_sets_reasoning_role_and_models_advertise_supports_reasoning() {
+        use goat2_contracts::ProviderOptionRole;
+
+        match fx_effort_option_descriptor() {
+            ProviderOptionDescriptor::Select {
+                id, role, options, ..
+            } => {
+                assert_eq!(id, "effort");
+                assert_eq!(role, Some(ProviderOptionRole::Reasoning));
+                assert!(!options.is_empty());
+            }
+            other => panic!("expected select descriptor, got {other:?}"),
+        }
+
+        let models = fx_models(
+            &[CustomModel::Slug("custom-fx".into())],
+            Some("fx-1"),
+            &["fx-2".into()],
+        );
+        assert_eq!(models.len(), 3);
+        for model in &models {
+            let caps = model.capabilities.as_ref().expect("capabilities");
+            assert_eq!(
+                caps.supports_reasoning,
+                Some(true),
+                "expected supports_reasoning on {}",
+                model.slug
+            );
+            let descriptors = caps.option_descriptors.as_ref().expect("descriptors");
+            assert!(descriptors.iter().any(|d| matches!(
+                d,
+                ProviderOptionDescriptor::Select {
+                    id,
+                    role: Some(ProviderOptionRole::Reasoning),
+                    ..
+                } if id == "effort"
+            )));
+        }
     }
 }

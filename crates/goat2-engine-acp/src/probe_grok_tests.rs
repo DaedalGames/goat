@@ -287,3 +287,196 @@ fn an_xai_signed_in_legacy_slot_is_authenticated_with_its_email() {
     assert!(super::xai_legacy_slot_auth(GrokAuthSlot::Unified, Some(&unified)).is_none());
     assert!(super::xai_legacy_slot_auth(GrokAuthSlot::LegacySub, None).is_none());
 }
+
+#[test]
+fn live_grok_2_0_31_models_parse_context_tokens_and_reasoning_role() {
+    use goat2_contracts::ProviderOptionRole;
+
+    let efforts = json!([
+        {"id": "low", "value": "low", "label": "Low", "default": false},
+        {"id": "high", "value": "high", "label": "High", "default": true}
+    ]);
+    let state = json!({
+        "currentModelId": "grok-4.7",
+        "availableModels": [
+            {
+                "modelId": "gpt-6.2",
+                "name": "GPT-6.2",
+                "_meta": {
+                    "totalContextTokens": 872_000,
+                    "supportsReasoningEffort": true,
+                    "reasoningEffort": "high",
+                    "reasoningEfforts": efforts
+                }
+            },
+            {
+                "modelId": "claude-5.6-opus",
+                "name": "Claude 5.6 Opus",
+                "_meta": {
+                    "totalContextTokens": 1_000_000,
+                    "supportsReasoningEffort": true,
+                    "reasoningEfforts": efforts
+                }
+            },
+            {
+                "modelId": "gemini-4-pro",
+                "name": "Gemini 4 Pro",
+                "_meta": {
+                    "totalContextTokens": 1_048_576,
+                    "supportsReasoningEffort": true,
+                    "reasoningEfforts": efforts
+                }
+            },
+            {
+                "modelId": "grok-4.7",
+                "name": "Grok 4.7",
+                "_meta": {
+                    "totalContextTokens": 500_000,
+                    "supportsReasoningEffort": true,
+                    "reasoningEffort": "high",
+                    "reasoningEfforts": efforts
+                }
+            },
+            {
+                "modelId": "grok-fallback-ctx",
+                "name": "Grok Fallback Ctx",
+                "_meta": {
+                    "contextWindowTokens": 256_000,
+                    "reasoningEfforts": [{"value": "medium", "label": "Medium"}]
+                }
+            },
+            {
+                "modelId": "grok-explicit-flag-only",
+                "name": "Grok Explicit Flag Only",
+                "_meta": {
+                    "totalContextTokens": 0,
+                    "contextWindowTokens": 320_000,
+                    "supportsReasoningEffort": true
+                }
+            },
+            {
+                "modelId": "grok-no-reasoning",
+                "name": "Grok No Reasoning",
+                "_meta": {
+                    "totalContextTokens": 500_000,
+                    "supportsReasoningEffort": false,
+                    "reasoningEfforts": efforts
+                }
+            }
+        ]
+    });
+    let models = grok_models_from_model_state(Some(&state));
+    let by_slug = |slug: &str| {
+        models
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap_or_else(|| panic!("missing {slug}"))
+            .capabilities
+            .as_ref()
+            .expect("capabilities")
+    };
+
+    assert_eq!(by_slug("gpt-6.2").context_window_tokens, Some(872_000));
+    assert_eq!(by_slug("gpt-6.2").supports_reasoning, Some(true));
+    assert_eq!(
+        by_slug("claude-5.6-opus").context_window_tokens,
+        Some(1_000_000)
+    );
+    assert_eq!(
+        by_slug("gemini-4-pro").context_window_tokens,
+        Some(1_048_576)
+    );
+    assert_eq!(by_slug("grok-4.7").context_window_tokens, Some(500_000));
+    assert_eq!(by_slug("grok-4.7").supports_reasoning, Some(true));
+    match &by_slug("grok-4.7").option_descriptors.as_ref().unwrap()[0] {
+        ProviderOptionDescriptor::Select { id, role, .. } => {
+            assert_eq!(id, "reasoningEffort");
+            assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+        }
+        other => panic!("expected select descriptor, got {other:?}"),
+    }
+
+    assert_eq!(
+        by_slug("grok-fallback-ctx").context_window_tokens,
+        Some(256_000)
+    );
+    assert_eq!(by_slug("grok-fallback-ctx").supports_reasoning, Some(true));
+    match &by_slug("grok-fallback-ctx")
+        .option_descriptors
+        .as_ref()
+        .unwrap()[0]
+    {
+        ProviderOptionDescriptor::Select { role, .. } => {
+            assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+        }
+        other => panic!("expected select descriptor, got {other:?}"),
+    }
+
+    assert_eq!(
+        by_slug("grok-explicit-flag-only").context_window_tokens,
+        Some(320_000)
+    );
+    assert_eq!(
+        by_slug("grok-explicit-flag-only").supports_reasoning,
+        Some(true)
+    );
+    assert!(
+        by_slug("grok-explicit-flag-only")
+            .option_descriptors
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        by_slug("grok-no-reasoning").context_window_tokens,
+        Some(500_000)
+    );
+    assert_eq!(by_slug("grok-no-reasoning").supports_reasoning, None);
+    assert!(
+        by_slug("grok-no-reasoning")
+            .option_descriptors
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn grok_context_window_tokens_rejects_malformed_and_out_of_bounds_values() {
+    let max_safe = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
+    assert_eq!(
+        grok_model_capabilities(Some(&json!({"totalContextTokens": 1}))).context_window_tokens,
+        Some(1)
+    );
+    assert_eq!(
+        grok_model_capabilities(Some(&json!({"totalContextTokens": max_safe})))
+            .context_window_tokens,
+        Some(max_safe)
+    );
+    for invalid in [
+        json!(0),
+        json!(-1),
+        json!(-500_000),
+        json!(500_000.5),
+        json!(500_000.0),
+        json!(max_safe + 1),
+        json!(u64::MAX),
+        json!("500000"),
+        json!(true),
+        json!(null),
+        json!([]),
+        json!({}),
+    ] {
+        let caps = grok_model_capabilities(Some(&json!({"totalContextTokens": invalid})));
+        assert_eq!(
+            caps.context_window_tokens, None,
+            "expected None for totalContextTokens={invalid}"
+        );
+        let fallback_caps = grok_model_capabilities(Some(&json!({"contextWindowTokens": invalid})));
+        assert_eq!(
+            fallback_caps.context_window_tokens, None,
+            "expected None for contextWindowTokens={invalid}"
+        );
+    }
+}
