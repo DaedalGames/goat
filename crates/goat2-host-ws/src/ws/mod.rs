@@ -466,7 +466,15 @@ pub fn router_with_tickets(
     host: Arc<dyn WsHost>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
 ) -> Router {
-    router_inner(host, WsOptions::default(), Some(tickets), None, None, None, None)
+    router_inner(
+        host,
+        WsOptions::default(),
+        Some(tickets),
+        None,
+        None,
+        None,
+        None,
+    )
 }
 pub fn router_with_tickets_and_data_dir(
     host: Arc<dyn WsHost>,
