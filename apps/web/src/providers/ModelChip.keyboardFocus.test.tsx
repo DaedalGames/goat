@@ -85,8 +85,12 @@ describe("ModelChip keyboard open focus & Escape restoration (P1 #7)", () => {
 
     // Keyboard open (Cmd+Shift+M / /model increments openRequestNonce)
     act(() => { bumpNonce(); });
+    const popup = document.querySelector<HTMLElement>("[data-model-chip-popup]");
     const panel = document.querySelector<HTMLElement>("[data-model-panel]");
+    expect(popup).not.toBeNull();
     expect(panel).not.toBeNull();
+    // [data-model-panel] MUST stay a direct child of [data-goat2-popup] so popupPolish.css max-height constraints apply
+    expect(panel!.parentElement).toBe(popup);
 
     // Focus MUST leave the composer and land directly on the selected model row (never search or Favorites rail)
     expect(document.activeElement).not.toBe(composer);

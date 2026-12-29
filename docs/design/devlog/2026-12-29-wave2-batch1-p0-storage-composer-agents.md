@@ -47,3 +47,19 @@ All proofs run fresh on `ce33b5fc87` (observed now):
 
 ## Open Gaps
 - **P3 (fix-forward)**: Align `settings.storage.worktrees.remoteOnly` in `apps/web/src/i18n/translations/ko/settings.storage.json` from `합니다체` to `해요체` to match neighboring Korean storage strings.
+
+## Follow-up: Train #8 Stage 2 `PR Web browser` Regression Fixes (2026-12-29)
+Train #8 Stage 2 caught 4 browser test regressions in PR #7869 (`75b8d5654509`), traced to 2 root causes and fixed minimally with zero new test files:
+1. **`AgentsSurface.browser.test.tsx > clears old detail immediately when the selected agent or its run changes`**:
+   - Root cause: `AgentDetail.tsx` previously pinned `detailRunId = null` for all `app_owned` agents, ignoring replacement non-null `runId` transitions (`run-0` → `replacement-run`) and failing to clear stale detail synchronously inside `flushSync`.
+   - Fix (`apps/web/src/agents/AgentDetail.tsx`): Track the last non-null `runId` per `agent.key` in render-phase state (`appDetailRun`) so turn completion (`runId -> null`) still avoids reloading or flashing (preserving P0 #3), while a distinct non-null `runId` updates `detailTarget` and resets `state` to `{ kind: 'loading' }` during render (clearing stale detail immediately on `flushSync`, aborting the prior `AbortSignal`, and reloading with the new `runId`). Regression added to existing `apps/web/src/agents/AgentDetail.composer.test.tsx`.
+2. **`AnchoredPopup.browser.test.tsx` (3 failures: New Bot short-window light/dark `expected 175 to be -6`, field resize `expected 360 to be 186`)**:
+   - Root cause: Adding `<div ref={attachModelPicker}>` around `<ModelPicker>` inside `<AnchoredPopup>` broke `popupPolish.css`'s direct-child selector `[data-goat2-popup-constrained] > [data-model-panel] { max-height: inherit; }` and `AnchoredPopup`'s direct-child `ResizeObserver`.
+   - Fix (`apps/web/src/providers/ModelChip.tsx`): Removed the wrapper `<div>` completely so `<ModelPicker>` (`[data-model-panel]`) is once again the direct child of `<AnchoredPopup>` (`[data-model-chip-popup]`), moving keyboard-open focus handling onto the outer chip ref callback (`attachChipRoot`) targeting `popupRef.current` (zero new `useEffect` hooks). Direct-child assertion added to existing `apps/web/src/providers/ModelChip.keyboardFocus.test.tsx`.
+- **Fresh verification after follow-up edits**:
+  - Targeted Vitest (`unit` + `unit-compiled`, 18 file runs / 129 tests) + companion ModelChip suites (4 file runs / 8 tests) → **22 passed (22), 137 tests passed (137), 0 failed**.
+  - `pnpm check:parity` → exit 0 (0 findings).
+  - `pnpm check:ratchets` → exit 0 (ALL PASS; `react-compiler-bailouts: 0/0`, `file-lines-over-1000: 0/0`, `react-effect-hooks: 101/101`).
+  - `pnpm -r typecheck` → exit 0.
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` → run on final commit (0 findings).
+  - `crates/goat2-host-core/src` diff vs `origin/goat2` → `+0L`.

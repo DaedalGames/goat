@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -41,7 +42,11 @@ vi.mock("./AgentTranscript", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./AgentTranscript")>();
   return {
     ...actual,
-    AgentTranscript: () => <div data-testid="stub-transcript" />,
+    AgentTranscript: ({ data }: { data: AgentDetailData }) => (
+      <div data-testid="stub-transcript">
+        {data.kind === "available" ? `${data.activity ?? ""} ${data.finalResponse ?? ""}` : null}
+      </div>
+    ),
   };
 });
 
@@ -450,6 +455,86 @@ describe("AgentDetail interactive composer (ModelChip + unified Stop/Send)", () 
       if (origTextGetBoundingClientRect === undefined) delete (Text.prototype as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
       else (Text.prototype as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect = origTextGetBoundingClientRect;
     }
+  });
+
+  it("immediately clears stale detail and reloads when an app_owned agent switches to a replacement non-null runId", async () => {
+    const childId = AGENTS_SCENE_RUNNING_CHILD;
+    const signals: AbortSignal[] = [];
+    const loadDetail = vi.fn<LoadAgentDetail>((_agent, signal) => {
+      signals.push(signal);
+      return signals.length === 1
+        ? Promise.resolve({ kind: "available", activity: "Previous activity", finalResponse: "Previous response" })
+        : new Promise(() => {});
+    });
+    const baseAgent: AgentEntry = {
+      key: "agent-000",
+      origin: "app_owned",
+      parentThreadId: "t-coordinator",
+      childThreadId: childId,
+      viewThreadId: childId,
+      itemId: null,
+      runId: "run-0",
+      driver: "codex",
+      subagentId: null,
+      title: "Agent 000",
+      task: "Inspect task 0",
+      providerInstanceId: "codex",
+      model: "gpt-6.1-sol",
+      effort: null,
+      lifecycle: "running",
+      needsYou: false,
+      createdAt: Date.parse("2026-12-01T10:00:00Z"),
+      updatedAt: Date.parse("2026-12-01T10:05:00Z"),
+      summary: null,
+      canOpen: true,
+      canStop: true,
+      canOpenDetail: true,
+    };
+    const makeProjection = (entry: AgentEntry): AgentProjection => ({
+      entries: [entry],
+      counts: { total: 1, running: 1, needsYou: 0, failed: 0, done: 0 },
+      loading: false,
+      stale: false,
+      complete: true,
+      nativeAgentsTruncated: false,
+      nativeAgentsDropped: 0,
+      sourceRevision: 1,
+    });
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderWith = (entry: AgentEntry) =>
+      flushSync(() =>
+        root?.render(
+          <AgentsSurface
+            projection={makeProjection(entry)}
+            providers={[]}
+            visible
+            selectedAgentKey={entry.key}
+            loadDetail={loadDetail}
+            onOpenThread={() => {}}
+          />,
+        ),
+      );
+
+    renderWith(baseAgent);
+    await vi.waitFor(() => {
+      expect(container?.textContent).toContain("Previous response");
+    });
+
+    // Replace non-null runId synchronously via flushSync: old detail must clear immediately before passive effects
+    renderWith({ ...baseAgent, runId: "replacement-run" });
+    expect(container.textContent).not.toContain("Previous activity");
+    expect(container.textContent).not.toContain("Previous response");
+    expect(container.querySelector("[data-agent-detail-skeleton]")).not.toBeNull();
+
+    await vi.waitFor(() => {
+      expect(signals).toHaveLength(2);
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(loadDetail.mock.calls[1]?.[0].runId).toBe("replacement-run");
   });
 });
 

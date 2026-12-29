@@ -213,21 +213,31 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const [effortOpen, setEffortOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const pickerFocusRef = useRef<HTMLDivElement | null>(null);
   const pickerObserverRef = useRef<MutationObserver | null>(null);
   const focusedKeyboardNonceRef = useRef(0);
   const effortRef = useRef<HTMLButtonElement>(null);
-  const attachModelPicker = (node: HTMLDivElement | null) => {
-    pickerFocusRef.current = node;
-    if (!node) {
+  const [focusEffortControl] = useState(() => (button: HTMLElement | null) => {
+    if (button) queueMicrotask(() => {
+      if (button.isConnected && document.activeElement === effortRef.current) button.focus();
+    });
+  });
+  const effortPopupRef = useRef<HTMLDivElement>(null);
+  const restoreEffortFocus = useRef(false);
+  const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const attachChipRoot = (rootEl: HTMLDivElement | null) => {
+    ref.current = rootEl;
+    if (!rootEl || !open) {
       pickerObserverRef.current?.disconnect();
       pickerObserverRef.current = null;
       return;
     }
-    if (openReason !== "keyboard" || focusedKeyboardNonceRef.current === openNonce) return;
+    const node = popupRef.current;
+    if (!node || openReason !== "keyboard" || focusedKeyboardNonceRef.current === openNonce) return;
     focusedKeyboardNonceRef.current = openNonce;
     const active = document.activeElement;
-    if (isRestorableFocusTarget(active) && !node.contains(active) && !ref.current?.contains(active)) {
+    if (isRestorableFocusTarget(active) && !node.contains(active) && !rootEl.contains(active)) {
       previousFocusRef.current = active;
     }
     const focusRow = () => {
@@ -243,6 +253,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     pickerObserverRef.current?.disconnect();
     pickerObserverRef.current = null;
     if (!focusRow()) {
+      node.tabIndex = -1;
+      node.style.outline = "none";
       node.focus({ preventScroll: true });
       const observer = new MutationObserver(() => {
         if (document.activeElement === node && focusRow()) {
@@ -254,16 +266,6 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       observer.observe(node, { childList: true, subtree: true });
     }
   };
-  const [focusEffortControl] = useState(() => (button: HTMLElement | null) => {
-    if (button) queueMicrotask(() => {
-      if (button.isConnected && document.activeElement === effortRef.current) button.focus();
-    });
-  });
-  const effortPopupRef = useRef<HTMLDivElement>(null);
-  const restoreEffortFocus = useRef(false);
-  const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  const popupRef = useRef<HTMLDivElement | null>(null);
   const off = disabled === true || onChange === null;
   const prevScopeKeyRef = useRef(scopeKey);
   const prevTurnActiveRef = useRef(switchingStopsTurn);
@@ -358,7 +360,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body/container) enter the pickable model list.
     const activeEl = document.activeElement;
-    if (activeEl !== document.body && !ref.current?.contains(activeEl) && activeEl !== pickerFocusRef.current) return;
+    if (activeEl !== document.body && !ref.current?.contains(activeEl) && activeEl !== popupRef.current) return;
     const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
     if (buttons.length === 0) return;
     e.preventDefault();
@@ -422,7 +424,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
   // speed hints switch off while the chip is locked.
   return (
-    <div ref={ref} data-model-chip="" data-model-chip-variant={variant} style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
+    <div ref={attachChipRoot} data-model-chip="" data-model-chip-variant={variant} style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
       {/* The rail shows the bolt only for Fast and Ultrafast (owner 2026-12-18); Standard is set from the popover or picker. */}
       {composer && selected && speed && tierChoice ? (
         <HintTooltip label={lockedReason ? undefined : t("modelChip.speed.cycle", { speed: speedLabel })}>
@@ -546,24 +548,22 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {error ? <HintTooltip label={localizeHostError(error)}><span role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HostErrorText message={error} /></span></HintTooltip> : null}
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
-          <div ref={attachModelPicker} tabIndex={-1} style={{ outline: "none" }}>
-            <ModelPicker
-              persistence={deferredSelection ? undefined : persistenceChoice}
-              accountScope={accountScope}
-              entries={entries}
-              loaded={listed !== null}
-              remote={entriesOverride !== undefined}
-              machine={owner}
-              onOpenProviders={onOpenProviders}
-              selection={deferredSelection ?? selection}
-              activeSelection={selection}
-              width={420}
-              onPick={handlePick}
-              onClose={() => { previousFocusRef.current = null; setOpenReason(null); setOpen(false); }}
-              locked={locked}
-              switchingStopsTurn={switchingStopsTurn}
-            />
-          </div>
+          <ModelPicker
+            persistence={deferredSelection ? undefined : persistenceChoice}
+            accountScope={accountScope}
+            entries={entries}
+            loaded={listed !== null}
+            remote={entriesOverride !== undefined}
+            machine={owner}
+            onOpenProviders={onOpenProviders}
+            selection={deferredSelection ?? selection}
+            activeSelection={selection}
+            width={420}
+            onPick={handlePick}
+            onClose={() => { previousFocusRef.current = null; setOpenReason(null); setOpen(false); }}
+            locked={locked}
+            switchingStopsTurn={switchingStopsTurn}
+          />
         </AnchoredPopup>
       ) : null}
     </div>

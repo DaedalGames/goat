@@ -559,12 +559,33 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const [sendError, setSendError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const loadedTargetRef = useRef<{ target: string; available: boolean }>({ target: '', available: false })
-  const detailRunId = agent.origin === 'app_owned' ? null : agent.runId
+  // Keep the last non-null runId for app_owned agents across turn completion (runId -> null) so P0 #3 never flashes
+  // or reloads mid-typing, while still clearing stale detail immediately when a distinct replacement runId arrives.
+  const [appDetailRun, setAppDetailRun] = useState<{ readonly key: string; readonly runId: string | null }>(() => ({
+    key: agent.key,
+    runId: agent.origin === 'app_owned' ? agent.runId : null,
+  }))
+  const nextAppRunId =
+    agent.origin !== 'app_owned'
+      ? null
+      : appDetailRun.key !== agent.key
+        ? agent.runId
+        : agent.runId ?? appDetailRun.runId
+  if (appDetailRun.key !== agent.key || appDetailRun.runId !== nextAppRunId) {
+    setAppDetailRun({ key: agent.key, runId: nextAppRunId })
+  }
+  const detailRunId = agent.origin === 'app_owned' ? nextAppRunId : agent.runId
+  const detailTarget = JSON.stringify([agent.key, detailRunId, agent.origin, agent.itemId, childThreadTarget, attempt])
+  const [renderedTarget, setRenderedTarget] = useState(detailTarget)
+  if (renderedTarget !== detailTarget) {
+    setRenderedTarget(detailTarget)
+    if (state.kind !== 'loading') setState({ kind: 'loading' })
+  }
   useEffect(() => {
     if (!visible) return
     // A workflow's agent has no item. Its snapshot facts stay up while a transcript is asked for.
     const member = agent.workflowKey !== undefined
-    const target = JSON.stringify([agent.key, detailRunId, agent.origin, agent.itemId, childThreadTarget, attempt])
+    const target = detailTarget
     if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId && !(member && agent.subagentId)) || (agent.origin === 'app_owned' && !childThreadTarget)) {
       loadedTargetRef.current = { target, available: false }
       setState({ kind: 'unavailable', reason: agent.origin === 'provider_native' ? tr('agents.detail.unavailableNative') : tr('agents.detail.unavailableDefault') })
