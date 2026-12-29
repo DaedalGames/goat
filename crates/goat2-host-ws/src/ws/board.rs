@@ -174,7 +174,7 @@ impl BoardHub {
             .or_insert_with(Watch::new)
             .nudge
             .subscribe();
-        if ticker.is_none() {
+        if ticker.as_ref().is_none_or(|h| h.is_finished()) {
             *ticker = Some(tokio::spawn(tick(
                 Arc::downgrade(&self.watched),
                 Arc::downgrade(&self.runtime),

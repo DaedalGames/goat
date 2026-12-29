@@ -500,6 +500,13 @@ impl StallRecorder {
                         return; // the host is gone, whatever its last counts were
                     }
                     tokio::select! {
+                        biased;
+                        changed = active.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                        }
+                        _ = busy.changed() => {}
                         () = &mut sleep => {
                             rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
                             let now = tokio::time::Instant::now();
@@ -511,13 +518,14 @@ impl StallRecorder {
                             expected = now + tick;
                             sleep.as_mut().reset(expected);
                         }
-                        changed = active.changed() => {
-                            if changed.is_err() {
-                                return;
-                            }
-                        }
-                        _ = busy.changed() => {}
                     }
+                }
+                // If a blocking command stalled past `expected` and dropped its `BusyGuard`
+                // before yielding, `busy.changed()` can win the select above: still record the
+                // overdue stall once without keeping any trailing timer armed.
+                let late = tokio::time::Instant::now().saturating_duration_since(expected);
+                if late >= STALL_THRESHOLD {
+                    rec.record("event_loop", late.as_millis() as u64, json!({}));
                 }
             }
         })

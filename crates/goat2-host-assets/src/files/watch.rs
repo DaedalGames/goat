@@ -89,15 +89,27 @@ fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
 }
 
 /// SQLite WAL/SHM/journal sidecars mutate constantly while a host or local DB runs and never
-/// change a user's open folder listing or editable file preview.
+/// change a user's open folder listing or editable file preview. Requires a SQLite DB extension
+/// before `-wal`/`-shm`/`-journal` so ordinary workspace files/folders like `work-journal`,
+/// `pg-wal`, or `ipc-shm` are never filtered out.
 fn is_sqlite_sidecar(path: &Path) -> bool {
+    const SUFFIXES: [&str; 12] = [
+        ".sqlite-wal",
+        ".sqlite-shm",
+        ".sqlite-journal",
+        ".sqlite3-wal",
+        ".sqlite3-shm",
+        ".sqlite3-journal",
+        ".db-wal",
+        ".db-shm",
+        ".db-journal",
+        ".db3-wal",
+        ".db3-shm",
+        ".db3-journal",
+    ];
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|name| {
-            ends_with_ascii_ci(name, "-wal")
-                || ends_with_ascii_ci(name, "-shm")
-                || ends_with_ascii_ci(name, "-journal")
-        })
+        .is_some_and(|name| SUFFIXES.iter().any(|s| ends_with_ascii_ci(name, s)))
 }
 
 impl NotifyBackend {
@@ -744,11 +756,25 @@ mod identity_tests {
 
         let mixed = Event {
             kind: EventKind::Modify(ModifyKind::Any),
-            paths: vec![dir.join("threads.sqlite-wal"), dir.join("notes.md")],
+            paths: vec![
+                dir.join("threads.sqlite-wal"),
+                dir.join("notes.md"),
+                dir.join("work-journal"),
+                dir.join("pg-wal"),
+                dir.join("ipc-shm"),
+            ],
             attrs: Default::default(),
         };
         match classify(mixed) {
-            RawEvent::Paths { paths, .. } => assert_eq!(paths, vec![dir.join("notes.md")]),
+            RawEvent::Paths { paths, .. } => assert_eq!(
+                paths,
+                vec![
+                    dir.join("notes.md"),
+                    dir.join("work-journal"),
+                    dir.join("pg-wal"),
+                    dir.join("ipc-shm"),
+                ]
+            ),
             RawEvent::Overflow => panic!("unexpected overflow"),
         }
     }

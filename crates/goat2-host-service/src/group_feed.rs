@@ -109,6 +109,17 @@ impl GroupFeed {
     }
 
     fn drain_engine_writes(&self) {
+        struct UnwindGuard<'a>(&'a GroupFeed);
+        impl Drop for UnwindGuard<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking()
+                    && let Ok(mut state) = self.0.state.lock()
+                {
+                    state.worker_running = false;
+                }
+            }
+        }
+        let _guard = UnwindGuard(self);
         loop {
             let next = {
                 let Ok(mut state) = self.state.lock() else {
