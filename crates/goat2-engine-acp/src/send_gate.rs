@@ -64,12 +64,18 @@ pub(crate) struct GatedRequests {
     inner: Mutex<Inner>,
 }
 
+/// Maximum unwritten gated request IDs retained for `$/cancel_request` suppression so refused
+/// or dropped callers never leak memory unboundedly over a long connection.
+const MAX_UNWRITTEN_IDS: usize = 256;
+
 #[derive(Default)]
 struct Inner {
     /// Registered and not yet seen by the sink.
     registered: HashMap<String, Waiting>,
     /// Gated requests not written (yet, or ever): a `$/cancel_request` for one is dropped.
     unwritten: HashSet<String>,
+    /// Insertion order for bounding `unwritten`.
+    unwritten_order: VecDeque<String>,
 }
 
 /// How the sink handles one outgoing line.
@@ -97,7 +103,20 @@ impl GatedRequests {
     ) -> oneshot::Receiver<Sent> {
         let (verdict, rx) = oneshot::channel();
         let mut inner = self.lock();
-        inner.unwritten.insert(id.clone());
+        if inner.unwritten.insert(id.clone()) {
+            inner.unwritten_order.push_back(id.clone());
+            while inner.unwritten.len() > MAX_UNWRITTEN_IDS {
+                let Some(oldest) = inner.unwritten_order.pop_front() else {
+                    break;
+                };
+                if !inner.registered.contains_key(&oldest) {
+                    inner.unwritten.remove(&oldest);
+                } else {
+                    inner.unwritten_order.push_back(oldest);
+                    break;
+                }
+            }
+        }
         inner.registered.insert(
             id,
             Waiting {
@@ -123,6 +142,12 @@ impl GatedRequests {
     fn classify(&self, line: &str) -> Line {
         let mut inner = self.lock();
         if inner.unwritten.is_empty() {
+            return Line::Plain;
+        }
+        // Fast path: when no registered request is waiting to be matched, only a
+        // `$/cancel_request` frame can match `unwritten` — skip full JSON DOM parsing of
+        // arbitrary outgoing frames (e.g. multi-MiB base64 media prompts).
+        if inner.registered.is_empty() && !line.contains("$/cancel_request") {
             return Line::Plain;
         }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
@@ -555,5 +580,26 @@ mod tests {
             matches!(gated.classify(&cancel("g")), Line::Plain),
             "the agent is reading the request: its cancel must go out"
         );
+    }
+
+    #[test]
+    fn unwritten_ids_are_bounded_and_plain_frames_bypass_json_parse_when_none_registered() {
+        let gated = GatedRequests::default();
+        let allow = Arc::new(Semaphore::new(0));
+        for i in 0..(MAX_UNWRITTEN_IDS + 64) {
+            let id = format!("\"req-{i}\"");
+            let _rx = gated.register(id.clone(), gate(&allow, true));
+            // Simulate request being dequeued from `registered` without being written.
+            gated.lock().registered.remove(&id);
+        }
+        assert!(
+            gated.lock().unwritten.len() <= MAX_UNWRITTEN_IDS,
+            "unwritten set must stay bounded"
+        );
+        // Non-cancel line stays on fast Plain path even if not valid JSON when `registered` is empty.
+        assert!(matches!(
+            gated.classify("not-even-json-payload"),
+            Line::Plain
+        ));
     }
 }

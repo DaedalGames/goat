@@ -69,10 +69,14 @@ pub fn parse_gnome_shell_major(output: &str) -> Option<u32> {
 /// Probes `gnome-shell --version` with a short bounded timeout ONLY when `env` indicates a pure
 /// Wayland GNOME session (`!DISPLAY && WAYLAND_DISPLAY && XDG_CURRENT_DESKTOP ~ GNOME`), matching
 /// GOAT 1 `linuxSession.ts:137-142` (`WL-204` / `WL-206`).
+///
+/// The GNOME Shell major version is cached per process once probed so repeated preflight checks
+/// and driver launches never re-spawn `gnome-shell --version`.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Option<u32> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     let get = |name: &str| {
@@ -90,35 +94,38 @@ pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Optio
     if !pure_wayland_gnome {
         return None;
     }
-    let program = goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?;
-    let mut cmd = Command::new(program);
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
+    static CACHED_MAJOR: OnceLock<Option<u32>> = OnceLock::new();
+    *CACHED_MAJOR.get_or_init(|| {
+        let program = goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?;
+        let mut cmd = Command::new(program);
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut buf = Vec::new();
+                    if let Some(stdout) = child.stdout.take() {
+                        let _ = stdout.take(1024).read_to_end(&mut buf);
+                    }
+                    return parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
                     return None;
                 }
-                let mut buf = Vec::new();
-                if let Some(stdout) = child.stdout.take() {
-                    let _ = stdout.take(1024).read_to_end(&mut buf);
-                }
-                return parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
-            }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
             }
         }
-    }
+    })
 }

@@ -690,6 +690,32 @@ pub async fn check_grok_provider_status(
         };
     }
 
+    // Short-circuit immediately when unauthenticated: do not spawn drift `--version` probes,
+    // SHA-256 hash binaries on disk, or boot a 9-20s `grok agent stdio` ACP session only to
+    // discard `drift_note` and return `Unauthenticated`.
+    if auth.status == ServerProviderAuthStatus::Unauthenticated {
+        let models = if cli_models.models.is_empty() {
+            fallback
+        } else {
+            grok_models_from_settings(&config.custom_models, cli_models.models)
+        };
+        let live_catalog =
+            !models.is_empty() && models.iter().any(|m| !m.is_custom && m.slug != "grok-4");
+        return snapshot.build(
+            true,
+            Some(ServerProviderCli::Present),
+            version,
+            ServerProviderState::Error,
+            auth,
+            Some(
+                "Grok CLI is installed but not logged in. Add an xAI API key, or run `grok login`."
+                    .into(),
+            ),
+            Some(models),
+            live_catalog,
+        );
+    }
+
     // Deduplicate grok / cursor-agent / agent symlinks by canonical realpath + SHA-256 and detect
     // stale `~/.grok/bin/grok` version drift without touching `acp_initialize_only`.
     // A configured path has no PATH contenders. A fallback already tested all

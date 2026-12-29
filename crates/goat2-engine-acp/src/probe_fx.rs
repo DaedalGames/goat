@@ -299,9 +299,6 @@ pub async fn check_fx_provider_status(
     let status = read_json(&program, &["status", "--json"], &probe_env, timeout)
         .await
         .and_then(|out| decode_fx_status(&out));
-    let listed = read_json(&program, &["models", "--json"], &probe_env, timeout)
-        .await
-        .and_then(|out| decode_fx_models(&out));
     let auth = fx_auth(status.as_ref().and_then(|s| s.auth.as_deref()));
     let default_model = status
         .as_ref()
@@ -309,34 +306,59 @@ pub async fn check_fx_provider_status(
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_owned);
-    let (state, message) = match auth.status {
-        ServerProviderAuthStatus::Unauthenticated => (
-            ServerProviderState::Error,
-            Some("Run `fx login` to sign in.".to_owned()),
-        ),
-        ServerProviderAuthStatus::Unknown => (
-            ServerProviderState::Warning,
-            Some("fx is installed but login state could not be determined.".to_owned()),
-        ),
-        ServerProviderAuthStatus::Authenticated if listed.is_none() => (
+    // Avoid spawning `fx models --json` and scanning skills when `fx status` already confirmed
+    // the CLI is unauthenticated or its login state is unknown.
+    if auth.status != ServerProviderAuthStatus::Authenticated {
+        let (state, message) = match auth.status {
+            ServerProviderAuthStatus::Unauthenticated => (
+                ServerProviderState::Error,
+                Some("Run `fx login` to sign in.".to_owned()),
+            ),
+            _ => (
+                ServerProviderState::Warning,
+                Some("fx is installed but login state could not be determined.".to_owned()),
+            ),
+        };
+        return snapshot(
+            true,
+            binary_path,
+            version,
+            state,
+            auth,
+            message,
+            default_model.as_deref(),
+            &[],
+        );
+    }
+    let (listed, skills) = tokio::join!(
+        async {
+            read_json(&program, &["models", "--json"], &probe_env, timeout)
+                .await
+                .and_then(|out| decode_fx_models(&out))
+        },
+        super::machine_skills(factory, config, &program),
+    );
+    let (state, message) = if listed.is_none() {
+        (
             ServerProviderState::Warning,
             Some(
                 "fx is installed but model listing failed. Model options may be incomplete."
                     .to_owned(),
             ),
-        ),
+        )
+    } else {
         // v1 hides full access when fx reports no such mode (status.ts:39-44, 254-255); GOAT 2
         // runs full access in `ask` then, and says so on the entry.
-        ServerProviderAuthStatus::Authenticated => (
+        (
             ServerProviderState::Ready,
             status
                 .as_ref()
                 .is_none_or(|s| !fx_offers_full_access(s))
                 .then(|| fx_full_access_note().to_owned()),
-        ),
+        )
     };
     ProviderProbeResult {
-        skills: super::machine_skills(factory, config, &program).await,
+        skills,
         ..snapshot(
             true,
             binary_path,
