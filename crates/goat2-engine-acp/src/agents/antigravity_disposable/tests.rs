@@ -217,6 +217,7 @@ fn a_temp_entry_a_process_has_open_stays() {
 
 #[test]
 fn lsof_output_names_the_open_paths() {
+    use goat2_engine_api::open_paths::parse_lsof;
     let out = "p7\nfcwd\nn/tmp/a\np42\nf3\nn/tmp/b/c\nnTCP *:80\n";
     let open = parse_lsof(out, 42).unwrap();
     assert!(holds(&open, Path::new("/tmp/a")));
