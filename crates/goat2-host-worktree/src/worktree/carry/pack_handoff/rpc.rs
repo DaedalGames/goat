@@ -492,8 +492,10 @@ async fn restore(
     if let Err(error) = save_receipt(data_dir, req, &answer) {
         tracing::warn!(%error, "pack handoff: restore receipt not written");
     }
-    if let Err(error) = crate::worktree::blocking::off_worker(move || staging.complete()).await {
-        tracing::warn!(%error, "pack handoff: staging cleanup task failed");
+    match crate::worktree::blocking::off_worker(move || staging.complete()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "pack handoff: staging cleanup failed"),
+        Err(error) => tracing::warn!(%error, "pack handoff: staging cleanup task failed"),
     }
     Ok(answer)
 }

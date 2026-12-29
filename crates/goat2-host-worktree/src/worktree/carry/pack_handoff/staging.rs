@@ -42,8 +42,8 @@ struct Meta {
     manifest: HandoffManifest,
 }
 
-/// A whole pack whose size and SHA-256 match its manifest; only [`HandoffStaging::finish`] makes one.
-/// A clone shares the bytes.
+/// A whole pack whose size and SHA-256 match its manifest; only [`HandoffStaging::assemble`]
+/// (and [`HandoffStaging::finish`]) makes one. A clone shares the bytes.
 #[derive(Clone)]
 pub struct VerifiedPack {
     manifest: HandoffManifest,

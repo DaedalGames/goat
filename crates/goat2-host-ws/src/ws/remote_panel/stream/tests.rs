@@ -334,7 +334,7 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         .lock()
         .unwrap()
         .get(&(machine.node_id.clone(), "term-2".into()))
-        .and_then(|(_, tx)| tx.pending_resize.lock().unwrap().clone());
+        .and_then(|(_, _, tx)| tx.pending_resize.lock().unwrap().clone());
     assert!(
         matches!(
             parked,
@@ -364,6 +364,7 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         .or_default()
         .push((
             "sub-lv-prio".into(),
+            1,
             PreviewCommandTx {
                 queue: cmd_tx,
                 priority_release: priority_release.clone(),
@@ -1081,6 +1082,215 @@ async fn dropping_remote_panel_sub_cleans_up_terminal_and_preview_registries() {
     assert!(
         conn.preview_controls.lock().unwrap().is_empty(),
         "Sub::drop abort must clean up conn.preview_controls via RAII drop guard"
+    );
+    gate.notify_waiters();
+}
+
+#[tokio::test]
+async fn resubscribing_same_sub_id_does_not_clobber_replacement_when_old_sub_drops() {
+    let gate = Arc::new(Notify::new());
+    let rpc_calls = Arc::new(AtomicUsize::new(0));
+    let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+        dialer: Arc::new(StallingDialer { gate: gate.clone() }),
+        rpc_calls: rpc_calls.clone(),
+    });
+    let (raw_tx, mut rx) = mpsc::unbounded_channel();
+    let tx = Tx::new(raw_tx, 1 << 20);
+    let mut conn = RemotePanelConn::default();
+    let mut subs = HashMap::new();
+    let machine = remote_machine();
+    let thread_id = ThreadId::from("thr-resub");
+
+    // 1. Open terminal + preview subscriptions under fixed sub_ids.
+    handle_ui_frame(
+        ClientFrame::SubscribeTerminal {
+            sub_id: "sub-term-same".into(),
+            terminal_id: "term-same".into(),
+            after: None,
+            cols: 80,
+            rows: 24,
+            thread_id: Some(thread_id.clone()),
+            machine: Some(machine.clone()),
+            resize_notifications: None,
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    handle_ui_frame(
+        ClientFrame::SubscribePreviewFrames {
+            sub_id: "sub-prev-same".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(machine.clone()),
+            surface: Some(PreviewFrameSurface::Browser),
+            tab_id: None,
+            bundle_id: None,
+            target: None,
+            max_width: None,
+            frame_interval_ms: None,
+            frame_cap: None,
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+
+    // 2. Re-subscribe with the EXACT SAME sub_ids (aborting T1 asynchronously, registering T2).
+    handle_ui_frame(
+        ClientFrame::SubscribeTerminal {
+            sub_id: "sub-term-same".into(),
+            terminal_id: "term-same".into(),
+            after: None,
+            cols: 100,
+            rows: 30,
+            thread_id: Some(thread_id.clone()),
+            machine: Some(machine.clone()),
+            resize_notifications: None,
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    handle_ui_frame(
+        ClientFrame::SubscribePreviewFrames {
+            sub_id: "sub-prev-same".into(),
+            thread_id: thread_id.clone(),
+            machine: Some(machine.clone()),
+            surface: Some(PreviewFrameSurface::Browser),
+            tab_id: None,
+            bundle_id: None,
+            target: None,
+            max_width: Some(1280),
+            frame_interval_ms: None,
+            frame_cap: None,
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+
+    // Let aborted T1 tasks drop their RAII guards.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        conn.terminal_inputs
+            .lock()
+            .unwrap()
+            .contains_key(&(machine.node_id.clone(), "term-same".into())),
+        "aborted T1 TerminalSubGuard::drop must NOT delete replacement T2"
+    );
+    assert!(
+        conn.preview_controls.lock().unwrap().contains_key(&(
+            machine.node_id.clone(),
+            thread_id.as_str().to_owned(),
+            PreviewFrameSurface::Browser
+        )),
+        "aborted T1 PreviewSubGuard::drop must NOT delete replacement T2"
+    );
+
+    // Sending input to T2 must route over T2's live queue (0 RPC fallback) and T2 preview control must accept take-control.
+    handle_ui_frame(
+        ClientFrame::TerminalInput {
+            terminal_id: "term-same".into(),
+            data: "ls\n".into(),
+            thread_id: Some(thread_id.clone()),
+            machine: Some(machine.clone()),
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    handle_ui_frame(
+        ClientFrame::LiveViewTakeControl {
+            req_id: "req-take-t2".into(),
+            client_request_id: "cid-take-t2".into(),
+            thread_id,
+            machine: Some(machine),
+            surface: PreviewFrameSurface::Browser,
+            tab_id: None,
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    tokio::task::yield_now().await;
+    assert_eq!(rpc_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        rx.try_recv().is_err(),
+        "replacement T2 preview must accept take-control without 'Open remote live view' error"
+    );
+
+    subs.clear();
+    gate.notify_waiters();
+}
+
+#[tokio::test]
+async fn first_frame_oversized_standalone_terminal_input_latches_stopped_tombstone() {
+    let gate = Arc::new(Notify::new());
+    let rpc_calls = Arc::new(AtomicUsize::new(0));
+    let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+        dialer: Arc::new(StallingDialer { gate: gate.clone() }),
+        rpc_calls: rpc_calls.clone(),
+    });
+    let (raw_tx, mut rx) = mpsc::unbounded_channel();
+    let tx = Tx::new(raw_tx, 1 << 20);
+    let mut conn = RemotePanelConn::default();
+    let mut subs = HashMap::new();
+    let machine = remote_machine();
+    let thread_id = ThreadId::from("thr-first-ovf");
+
+    // Chunk 1 exceeds 64 KiB cap with no prior worker -> emits INPUT_OVERFLOW and latches stopped.
+    handle_ui_frame(
+        ClientFrame::TerminalInput {
+            terminal_id: "term-ovf".into(),
+            data: "x".repeat(70 * 1024),
+            thread_id: Some(thread_id.clone()),
+            machine: Some(machine.clone()),
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    // Chunk 2 (trailing newline) must be suppressed, NOT delivered as a partial command.
+    handle_ui_frame(
+        ClientFrame::TerminalInput {
+            terminal_id: "term-ovf".into(),
+            data: "\n".into(),
+            thread_id: Some(thread_id),
+            machine: Some(machine),
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    let first_err = rx.try_recv().expect("INPUT_OVERFLOW error");
+    assert!(
+        first_err
+            .into_text()
+            .contains(crate::terminal::ws::INPUT_OVERFLOW)
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "trailing chunk must be suppressed silently"
+    );
+    assert_eq!(
+        rpc_calls.load(Ordering::SeqCst),
+        0,
+        "oversized first chunk and trailing newline must never execute RPC"
     );
     gate.notify_waiters();
 }

@@ -25,7 +25,7 @@ pub(super) fn try_send_terminal_input(
         .terminal_inputs
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let Some((_, entry)) = guard.get_mut(key) else {
+    let Some((_, _, entry)) = guard.get_mut(key) else {
         return TerminalQueueSend::NoStream;
     };
     if entry.stopped {
@@ -50,7 +50,7 @@ pub(super) fn park_terminal_resize(
         .terminal_inputs
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let Some((_, entry)) = guard.get(key) else {
+    let Some((_, _, entry)) = guard.get(key) else {
         return false;
     };
     if entry.queue.is_closed() {
@@ -65,18 +65,19 @@ pub(super) fn park_terminal_resize(
 }
 
 pub(super) type TerminalInputMap =
-    Arc<Mutex<HashMap<(String, String), (String, TerminalCommandTx)>>>;
-pub(super) type TerminalSubKeysMap = Arc<Mutex<HashMap<String, (String, String)>>>;
+    Arc<Mutex<HashMap<(String, String), (String, u64, TerminalCommandTx)>>>;
+pub(super) type TerminalSubKeysMap = Arc<Mutex<HashMap<String, (u64, (String, String))>>>;
 pub(super) type PreviewControlKey = (String, String, PreviewFrameSurface);
-pub(super) type PreviewControlEntry = (String, PreviewCommandTx);
+pub(super) type PreviewControlEntry = (String, u64, PreviewCommandTx);
 pub(super) type PreviewControlMap =
     Arc<Mutex<HashMap<PreviewControlKey, Vec<PreviewControlEntry>>>>;
-pub(super) type PreviewSubKeysMap = Arc<Mutex<HashMap<String, PreviewControlKey>>>;
+pub(super) type PreviewSubKeysMap = Arc<Mutex<HashMap<String, (u64, PreviewControlKey)>>>;
 pub(super) type WorkspaceUpdateMap =
     Arc<Mutex<HashMap<String, (String, watch::Sender<Option<ClientFrame>>)>>>;
 
 pub(super) struct TerminalSubGuard {
     pub(super) sub_id: String,
+    pub(super) generation: u64,
     pub(super) key: (String, String),
     pub(super) inputs: TerminalInputMap,
     pub(super) sub_keys: TerminalSubKeysMap,
@@ -84,14 +85,17 @@ pub(super) struct TerminalSubGuard {
 impl Drop for TerminalSubGuard {
     fn drop(&mut self) {
         let mut keys = self.sub_keys.lock().unwrap_or_else(|p| p.into_inner());
-        if keys.get(&self.sub_id).is_some_and(|k| k == &self.key) {
+        if keys
+            .get(&self.sub_id)
+            .is_some_and(|(gen_id, _)| *gen_id == self.generation)
+        {
             keys.remove(&self.sub_id);
         }
         drop(keys);
         let mut guard = self.inputs.lock().unwrap_or_else(|p| p.into_inner());
         if guard
             .get(&self.key)
-            .is_some_and(|(id, _)| id == &self.sub_id)
+            .is_some_and(|(id, gen_id, _)| id == &self.sub_id && *gen_id == self.generation)
         {
             guard.remove(&self.key);
         }
@@ -100,6 +104,7 @@ impl Drop for TerminalSubGuard {
 
 pub(super) struct PreviewSubGuard {
     pub(super) sub_id: String,
+    pub(super) generation: u64,
     pub(super) key: PreviewControlKey,
     pub(super) controls: PreviewControlMap,
     pub(super) sub_keys: PreviewSubKeysMap,
@@ -107,13 +112,16 @@ pub(super) struct PreviewSubGuard {
 impl Drop for PreviewSubGuard {
     fn drop(&mut self) {
         let mut keys = self.sub_keys.lock().unwrap_or_else(|p| p.into_inner());
-        if keys.get(&self.sub_id).is_some_and(|k| k == &self.key) {
+        if keys
+            .get(&self.sub_id)
+            .is_some_and(|(gen_id, _)| *gen_id == self.generation)
+        {
             keys.remove(&self.sub_id);
         }
         drop(keys);
         let mut guard = self.controls.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entries) = guard.get_mut(&self.key) {
-            entries.retain(|(id, _)| id != &self.sub_id);
+            entries.retain(|(id, gen_id, _)| !(id == &self.sub_id && *gen_id == self.generation));
             if entries.is_empty() {
                 guard.remove(&self.key);
             }

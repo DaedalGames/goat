@@ -26,7 +26,7 @@ struct FallbackTerminalState {
 
 pub(super) struct FallbackTerminalEntry {
     state: Arc<Mutex<FallbackTerminalState>>,
-    abort: tokio::task::AbortHandle,
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 pub(super) type FallbackTerminalMap = Arc<Mutex<HashMap<(String, String), FallbackTerminalEntry>>>;
@@ -57,15 +57,19 @@ impl Drop for WorkerCleanupGuard {
 
 pub(super) fn clear_for_terminal(map: &FallbackTerminalMap, key: &(String, String)) {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = guard.remove(key) {
-        entry.abort.abort();
+    if let Some(entry) = guard.remove(key)
+        && let Some(abort) = entry.abort
+    {
+        abort.abort();
     }
 }
 
 pub(super) fn abort_all(map: &FallbackTerminalMap) {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
     for (_, entry) in guard.drain() {
-        entry.abort.abort();
+        if let Some(abort) = entry.abort {
+            abort.abort();
+        }
     }
 }
 
@@ -134,6 +138,20 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
     }
 
     if data.len() > MAX_FALLBACK_INPUT_BYTES {
+        if guard.len() < MAX_FALLBACK_TERMINAL_WORKERS {
+            guard.insert(
+                key,
+                FallbackTerminalEntry {
+                    state: Arc::new(Mutex::new(FallbackTerminalState {
+                        pending_input: None,
+                        pending_resize: None,
+                        stopped: true,
+                        running: false,
+                    })),
+                    abort: None,
+                },
+            );
+        }
         drop(guard);
         error(
             tx,
@@ -171,7 +189,13 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
         machine,
         terminal_id,
     });
-    guard.insert(key, FallbackTerminalEntry { state, abort });
+    guard.insert(
+        key,
+        FallbackTerminalEntry {
+            state,
+            abort: Some(abort),
+        },
+    );
 }
 
 pub(super) fn enqueue_resize(
@@ -208,7 +232,7 @@ pub(super) fn enqueue_resize(
                 terminal_id,
             });
             if let Some(e) = guard.get_mut(&key) {
-                e.abort = abort;
+                e.abort = Some(abort);
             }
             return;
         }
@@ -242,7 +266,13 @@ pub(super) fn enqueue_resize(
         machine,
         terminal_id,
     });
-    guard.insert(key, FallbackTerminalEntry { state, abort });
+    guard.insert(
+        key,
+        FallbackTerminalEntry {
+            state,
+            abort: Some(abort),
+        },
+    );
 }
 
 fn spawn_worker(spec: WorkerSpec) -> tokio::task::AbortHandle {

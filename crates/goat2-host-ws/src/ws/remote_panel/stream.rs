@@ -75,6 +75,7 @@ pub(super) struct TerminalCommandTx {
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
 pub(crate) struct RemotePanelConn {
+    next_generation: u64,
     pub(super) terminal_inputs: TerminalInputMap,
     terminal_sub_keys: TerminalSubKeysMap,
     terminal_fallback: fallback::FallbackTerminalMap,
@@ -90,6 +91,11 @@ impl Drop for RemotePanelConn {
 }
 
 impl RemotePanelConn {
+    fn alloc_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
     pub(crate) fn unsubscribe(&mut self, sub_id: &str) {
         self.workspace_updates
             .lock()
@@ -100,12 +106,15 @@ impl RemotePanelConn {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(sub_id);
-        if let Some(key) = term_key {
+        if let Some((gen_id, key)) = term_key {
             let mut guard = self
                 .terminal_inputs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if guard.get(&key).is_some_and(|(id, _)| id == sub_id) {
+            if guard
+                .get(&key)
+                .is_some_and(|(id, g, _)| id == sub_id && *g == gen_id)
+            {
                 guard.remove(&key);
             }
         }
@@ -114,13 +123,13 @@ impl RemotePanelConn {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(sub_id);
-        if let Some(key) = preview_key {
+        if let Some((gen_id, key)) = preview_key {
             let mut guard = self
                 .preview_controls
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if let Some(entries) = guard.get_mut(&key) {
-                entries.retain(|(id, _)| id != sub_id);
+                entries.retain(|(id, g, _)| !(id == sub_id && *g == gen_id));
                 if entries.is_empty() {
                     guard.remove(&key);
                 }
@@ -146,7 +155,7 @@ fn route_remote_live_view_control(
         guard
             .get(&key)
             .and_then(|entries| entries.last())
-            .map(|(_, sender)| sender.clone())
+            .map(|(_, _, sender)| sender.clone())
     };
     let Some(sender) = sender else {
         if !silent_when_absent {
@@ -430,10 +439,11 @@ pub(in crate::ws) fn handle_ui_frame(
             let resize_notify = Arc::new(Notify::new());
             let key = (machine.node_id.clone(), terminal_id.clone());
             fallback::clear_for_terminal(&conn.terminal_fallback, &key);
+            let generation = conn.alloc_generation();
             conn.terminal_sub_keys
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(sub_id.clone(), key.clone());
+                .insert(sub_id.clone(), (generation, key.clone()));
             conn.terminal_inputs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -441,6 +451,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     key.clone(),
                     (
                         sub_id.clone(),
+                        generation,
                         TerminalCommandTx {
                             queue: cmd_tx,
                             stopped: false,
@@ -463,6 +474,7 @@ pub(in crate::ws) fn handle_ui_frame(
             };
             let cleanup_guard = TerminalSubGuard {
                 sub_id: sub_id.clone(),
+                generation,
                 key,
                 inputs: conn.terminal_inputs.clone(),
                 sub_keys: conn.terminal_sub_keys.clone(),
@@ -603,10 +615,11 @@ pub(in crate::ws) fn handle_ui_frame(
                     thread_id.as_str().to_owned(),
                     effective_surface,
                 );
+                let generation = conn.alloc_generation();
                 conn.preview_sub_keys
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(sub_id.clone(), key.clone());
+                    .insert(sub_id.clone(), (generation, key.clone()));
                 conn.preview_controls
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -614,6 +627,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     .or_default()
                     .push((
                         sub_id.clone(),
+                        generation,
                         PreviewCommandTx {
                             queue: cmd_tx,
                             priority_release: priority_release.clone(),
@@ -628,6 +642,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     }),
                     Some(PreviewSubGuard {
                         sub_id: sub_id.clone(),
+                        generation,
                         key,
                         controls: conn.preview_controls.clone(),
                         sub_keys: conn.preview_sub_keys.clone(),

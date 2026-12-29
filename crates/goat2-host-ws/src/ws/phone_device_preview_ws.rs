@@ -787,9 +787,11 @@ async fn run_unified_device_stream(
                     control_ticket = None;
                     flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
                     flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    let _ = writer.try_send_ctrl(AxumWsMsg::Text(
+                    if !writer.try_send_ctrl(AxumWsMsg::Text(
                         json!({ "type": "input", "connected": false }).to_string().into(),
-                    ));
+                    )) {
+                        break;
+                    }
                     continue;
                 }
                 if let Some(seq) = pending_seq.as_mut() {
@@ -842,9 +844,11 @@ async fn run_unified_device_stream(
                             control_ticket = None;
                             flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
                             flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                            let _ = writer.try_send_ctrl(AxumWsMsg::Text(
+                            if !writer.try_send_ctrl(AxumWsMsg::Text(
                                 json!({ "type": "input", "connected": false }).to_string().into(),
-                            ));
+                            )) {
+                                break;
+                            }
                             continue;
                         }
                         if let Some((frames, gap)) = encode_unified_client_message(platform, text.as_str(), &mut held) {
@@ -868,9 +872,11 @@ async fn run_unified_device_stream(
                                             failed = true;
                                             break;
                                         }
-                                        let _ = writer.try_send_ctrl(AxumWsMsg::Text(
+                                        if !writer.try_send_ctrl(AxumWsMsg::Text(
                                             json!({ "type": "input", "connected": false }).to_string().into(),
-                                        ));
+                                        )) {
+                                            failed = true;
+                                        }
                                         break;
                                     }
                                     if !send_upstream_bounded(&mut upstream_tx, frame.clone(), WS_WRITE_TIMEOUT).await {

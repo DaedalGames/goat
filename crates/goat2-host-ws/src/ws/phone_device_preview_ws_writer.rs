@@ -232,7 +232,11 @@ impl DeviceStreamWriter {
 
     pub(super) async fn finish(self, stop_kind: ClientStopKind) {
         let _ = self.stop_tx.send(stop_kind);
-        let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT.saturating_mul(2), self.handle).await;
+        let abort = self.handle.abort_handle();
+        let wait = WS_CLOSE_TIMEOUT.saturating_mul(2) + Duration::from_millis(250);
+        if tokio::time::timeout(wait, self.handle).await.is_err() {
+            abort.abort();
+        }
     }
 }
 
