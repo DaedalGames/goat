@@ -566,4 +566,15 @@ fn a_session_without_secrets_is_still_redacted() {
     assert!(!shown.contains(key), "{shown}");
     assert!(!format!("{events:?}").contains(&home), "{events:?}");
     assert!(shown.contains("<instance home>"), "{shown}");
+
+    // Nothing at all to match exactly: the shared rules still run, on a live delta too.
+    let bare = run(&[
+        json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":format!("use {key}")}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":format!("use {key}")}}),
+    ]);
+    let bare = format!("{bare:?}");
+    assert!(
+        bare.contains("use [REDACTED]") && !bare.contains(key),
+        "{bare}"
+    );
 }

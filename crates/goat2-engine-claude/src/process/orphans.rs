@@ -131,8 +131,8 @@ impl ProcessRegistry {
     /// Opens `root`, creating it and its `live` folder private to the user.
     pub fn install(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        create_private_dir_all(&root.join(LIVE_DIR))?;
         create_private_dir_all(&root)?;
+        create_private_dir_all(&root.join(LIVE_DIR))?;
         Ok(Self { root })
     }
 

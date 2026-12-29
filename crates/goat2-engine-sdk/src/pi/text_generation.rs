@@ -41,6 +41,10 @@ impl Scratch {
             random.finish()
         );
         let dir = std::env::temp_dir().join(name);
+        // The drop removes the folder whole, so one that is there already is never taken over.
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
         // Private from the moment it exists, in a temp folder other accounts can write to too.
         goat2_engine_api::private_fs::create_private_dir_all(&dir)?;
         Ok(Self(dir))

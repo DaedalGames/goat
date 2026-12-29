@@ -6,14 +6,14 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_busy_program_is_tried_again_before_it_is_refused() {
-    let program = std::env::temp_dir().join(format!("goat2-busy-claude-{}", uuid::Uuid::new_v4()));
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agent");
     let writer = std::fs::File::create(&program).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let started = std::time::Instant::now();
     let error = ChildProcess::spawn(&Launch::new(&program)).err().unwrap();
     let elapsed = started.elapsed();
     drop(writer);
-    std::fs::remove_file(&program).unwrap();
     assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
     assert!(elapsed >= Duration::from_millis(5));
 }
