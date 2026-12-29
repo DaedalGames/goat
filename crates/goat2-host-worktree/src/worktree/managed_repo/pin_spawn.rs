@@ -62,132 +62,62 @@ fn spawn_pinned_child(
     args: &[&str],
     extra_env: &[(String, String)],
     isolate_config: bool,
+    path_var: Option<std::ffi::OsString>,
 ) -> Result<(libc::pid_t, std::io::PipeReader, std::io::PipeReader), ManagedRepoError> {
-    use std::ffi::CString;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::ffi::OsStr;
+    use std::os::fd::AsFd;
 
+    use goat2_engine_api::pinned_spawn::PinnedCommand;
     use goat2_engine_api::spawn_guard::{create_locked, spawn_locked};
 
     let program = target.git.program();
-    let candidates = resolve_program_candidates(program)?;
-    let nul = |_| ManagedRepoError::InvalidInput("NUL byte in Git argument or env.".into());
-    let mut argv = Vec::with_capacity(args.len() + 1);
-    argv.push(CString::new(program.as_os_str().as_bytes()).map_err(nul)?);
-    for arg in args {
-        argv.push(CString::new(arg.as_bytes()).map_err(nul)?);
-    }
-
-    let env_pairs = build_pinned_env(target.set_git_dir_dot, isolate_config, extra_env);
-    let mut env_c = Vec::with_capacity(env_pairs.len());
-    for (k, v) in env_pairs {
-        let mut pair = k.into_vec();
-        pair.push(b'=');
-        pair.extend(v.into_vec());
-        env_c.push(CString::new(pair).map_err(nul)?);
-    }
-
-    let argv_ptrs: Vec<*mut libc::c_char> = argv
-        .iter()
-        .map(|s| s.as_ptr().cast_mut())
-        .chain([std::ptr::null_mut()])
-        .collect();
-    let env_ptrs: Vec<*mut libc::c_char> = env_c
-        .iter()
-        .map(|s| s.as_ptr().cast_mut())
-        .chain([std::ptr::null_mut()])
-        .collect();
-
-    let addfchdir = resolve_addfchdir_np().ok_or_else(|| {
-        ManagedRepoError::UnsafePath(
-            "Platform lacks posix_spawn_file_actions_addfchdir_np for descriptor-bound Git.".into(),
-        )
+    let command = PinnedCommand::new(
+        program,
+        path_var,
+        args.iter().map(OsStr::new),
+        build_pinned_env(target.set_git_dir_dot, isolate_config, extra_env),
+    )
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => {
+            ManagedRepoError::InvalidInput("NUL byte in Git argument or env.".into())
+        }
+        _ => ManagedRepoError::Fetch(format!("Could not locate `{}` on PATH.", program.display())),
     })?;
 
     let (stdout_r, stdout_w) = create_locked(std::io::pipe)
         .map_err(|e| ManagedRepoError::Fetch(format!("Could not create git stdout pipe: {e}")))?;
     let (stderr_r, stderr_w) = create_locked(std::io::pipe)
         .map_err(|e| ManagedRepoError::Fetch(format!("Could not create git stderr pipe: {e}")))?;
-
-    let mut pid: libc::pid_t = 0;
-    let mut last_rc = libc::ENOENT;
-    for candidate in &candidates {
-        let path_c = CString::new(candidate.as_os_str().as_bytes()).map_err(nul)?;
-        // SAFETY: actions/attr are initialized before use and destroyed after; pointers and pipes
-        // stay live across `posix_spawn`.
-        let rc = unsafe {
-            let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
-            let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
-            let mut defaults: libc::sigset_t = std::mem::zeroed();
-            let mut step_rc = libc::posix_spawn_file_actions_init(&mut actions);
-            if step_rc == 0 {
-                step_rc = libc::posix_spawnattr_init(&mut attr);
-                if step_rc == 0 {
-                    libc::sigemptyset(&mut defaults);
-                    libc::sigaddset(&mut defaults, libc::SIGPIPE);
-                    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-                    let mut flags = libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF;
-                    #[cfg(target_os = "macos")]
-                    {
-                        flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+    let pid = command
+        .start(
+            target.dir_fd.as_fd(),
+            Some(stdout_w.as_fd()),
+            stderr_w.as_fd(),
+            |call| {
+                spawn_locked(|| {
+                    // SAFETY: the arguments of the call are valid until this closure returns.
+                    unsafe {
+                        libc::posix_spawn(
+                            call.pid,
+                            call.path,
+                            call.actions,
+                            call.attr,
+                            call.argv,
+                            call.env,
+                        )
                     }
-                    step_rc = [
-                        libc::posix_spawn_file_actions_addopen(
-                            &mut actions,
-                            0,
-                            c"/dev/null".as_ptr(),
-                            libc::O_RDONLY,
-                            0,
-                        ),
-                        libc::posix_spawn_file_actions_adddup2(
-                            &mut actions,
-                            stdout_w.as_raw_fd(),
-                            1,
-                        ),
-                        libc::posix_spawn_file_actions_adddup2(
-                            &mut actions,
-                            stderr_w.as_raw_fd(),
-                            2,
-                        ),
-                        addfchdir(&mut actions, target.dir_fd.as_raw_fd()),
-                        libc::posix_spawnattr_setpgroup(&mut attr, 0),
-                        libc::posix_spawnattr_setsigdefault(&mut attr, &defaults),
-                        libc::posix_spawnattr_setflags(&mut attr, flags as _),
-                    ]
-                    .into_iter()
-                    .find(|&r| r != 0)
-                    .unwrap_or_else(|| {
-                        spawn_locked(|| {
-                            libc::posix_spawn(
-                                &mut pid,
-                                path_c.as_ptr(),
-                                &actions,
-                                &attr,
-                                argv_ptrs.as_ptr(),
-                                env_ptrs.as_ptr(),
-                            )
-                        })
-                    });
-                    libc::posix_spawnattr_destroy(&mut attr);
-                }
-                libc::posix_spawn_file_actions_destroy(&mut actions);
+                })
+            },
+        )
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Unsupported && e.raw_os_error().is_none() {
+                return ManagedRepoError::UnsafePath(
+                    "Platform lacks posix_spawn_file_actions_addfchdir_np for descriptor-bound Git."
+                        .into(),
+                );
             }
-            step_rc
-        };
-        last_rc = rc;
-        if rc == 0 || (rc != libc::ENOENT && rc != libc::EACCES && rc != libc::ENOTDIR) {
-            break;
-        }
-    }
-    drop(stdout_w);
-    drop(stderr_w);
-
-    if last_rc != 0 {
-        return Err(ManagedRepoError::Fetch(format!(
-            "Failed to spawn descriptor-bound git: {}",
-            std::io::Error::from_raw_os_error(last_rc)
-        )));
-    }
+            ManagedRepoError::Fetch(format!("Failed to spawn descriptor-bound git: {e}"))
+        })?;
     Ok((pid, stdout_r, stderr_r))
 }
 
@@ -387,7 +317,13 @@ pub(super) async fn run_pinned_git(
     .map_err(not_started)?;
     let is_fenced = found.fence.is_some();
     let (pid, stdout_r, stderr_r) = match found.fence {
-        None => spawn_pinned_child(target, args, extra_env, isolate_config)?,
+        None => spawn_pinned_child(
+            target,
+            args,
+            extra_env,
+            isolate_config,
+            std::env::var_os("PATH"),
+        )?,
         Some(request) => spawn_fenced_child(
             request,
             &found.path,
@@ -790,54 +726,6 @@ pub(super) fn build_pinned_env_from(
     env
 }
 
-#[cfg(unix)]
-fn resolve_program_candidates(program: &Path) -> Result<Vec<std::path::PathBuf>, ManagedRepoError> {
-    if program.components().count() > 1 || program.is_absolute() {
-        return Ok(vec![program.to_path_buf()]);
-    }
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let candidates: Vec<std::path::PathBuf> = std::env::split_paths(&path_var)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| dir.join(program))
-        .collect();
-    if candidates.is_empty() {
-        return Err(ManagedRepoError::Fetch(format!(
-            "Could not locate `{}` on PATH.",
-            program.display()
-        )));
-    }
-    Ok(candidates)
-}
-
-#[cfg(unix)]
-type AddFchdirFn =
-    unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, libc::c_int) -> libc::c_int;
-
-#[cfg(target_os = "macos")]
-fn resolve_addfchdir_np() -> Option<AddFchdirFn> {
-    Some(libc::posix_spawn_file_actions_addfchdir_np)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn resolve_addfchdir_np() -> Option<AddFchdirFn> {
-    static SYM: std::sync::OnceLock<Option<AddFchdirFn>> = std::sync::OnceLock::new();
-    *SYM.get_or_init(|| {
-        // SAFETY: `RTLD_DEFAULT` and a static NUL-terminated symbol name are valid inputs to
-        // `dlsym`; glibc 2.29+ exports `posix_spawn_file_actions_addfchdir_np` with `AddFchdirFn`.
-        unsafe {
-            let ptr = libc::dlsym(
-                libc::RTLD_DEFAULT,
-                c"posix_spawn_file_actions_addfchdir_np".as_ptr(),
-            );
-            if ptr.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute::<*mut libc::c_void, AddFchdirFn>(ptr))
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 mod portable_tests {
     use std::ffi::OsString;
@@ -882,5 +770,50 @@ mod portable_tests {
                 "{forbidden} must be scrubbed from pinned git env"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lookup_tests {
+    use std::io::Read;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// The child enters the repository before it runs git, so a relative PATH entry would name a folder of that repository.
+    #[test]
+    fn a_relative_path_entry_never_runs_a_git_of_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repository, trusted) = (dir.path().join("repository"), dir.path().join("trusted"));
+        std::fs::create_dir_all(repository.join("bin")).unwrap();
+        std::fs::create_dir(&trusted).unwrap();
+        symlink("/bin/echo", repository.join("bin/git")).unwrap();
+        symlink("/bin/sh", trusted.join("git")).unwrap();
+        let git = Git::default();
+        let dir_fd = std::fs::File::open(&repository).unwrap().into();
+        let target = PinnedGitTarget {
+            git: &git,
+            dir_fd: &dir_fd,
+            display_path: &repository,
+            set_git_dir_dot: true,
+            hold_until_exit: None,
+        };
+        let run = |folders: &[&Path]| {
+            let path_var = std::env::join_paths(folders).unwrap();
+            let args = ["-c", "echo trusted; pwd -P"];
+            let (pid, mut stdout, _stderr) =
+                spawn_pinned_child(&target, &args, &[], true, Some(path_var))?;
+            let mut text = String::new();
+            stdout.read_to_string(&mut text).unwrap();
+            assert_eq!(waitpid_reap_blocking(pid), Some(0));
+            Ok::<_, ManagedRepoError>(text)
+        };
+        let inside = std::fs::canonicalize(&repository).unwrap();
+        assert_eq!(
+            run(&[Path::new("bin"), Path::new(""), &trusted]).unwrap(),
+            format!("trusted\n{}\n", inside.display())
+        );
+        let refused = run(&[Path::new("bin")]).unwrap_err().to_string();
+        assert!(refused.contains("on PATH"), "{refused}");
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use goat2_sandbox::NetworkPolicy;
 
 #[test]
 fn execution_mode_parsing_accepts_known_values_and_fails_closed_on_unknown() {
@@ -678,11 +679,11 @@ async fn the_real_launcher_enforces_a_host_list_for_the_host() {
 #[test]
 fn local_ports_limit_the_loopback_and_proxy_modes_only() {
     assert_eq!(
-        super::parse_local_ports(" 3000, 5173 ,").unwrap(),
+        config::parse_local_ports(" 3000, 5173 ,").unwrap(),
         [3000, 5173]
     );
     for bad in ["x", "70000", "-1", "3000;5173"] {
-        assert!(super::parse_local_ports(bad).is_err(), "{bad}");
+        assert!(config::parse_local_ports(bad).is_err(), "{bad}");
     }
     let ports = vec![3000];
     assert_eq!(
