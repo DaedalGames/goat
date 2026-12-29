@@ -1032,10 +1032,61 @@ pub async fn cleanup_preview(
     repo: Option<&Path>,
 ) -> Result<CleanupPreview, InventoryError> {
     let facts = scan(git, ctx, repo).await?;
+
+    // First pass: collect repositories with >=2 clean, sweep-eligible worktrees needing
+    // branch-containment resolution so `for-each-ref` checks are batched while the second pass
+    // emits `kept`/`removed` in exact `facts` order.
+    let mut worktrees_by_repo: HashMap<PathBuf, (usize, Vec<String>)> = HashMap::new();
+    for fact in facts.iter().filter(|f| !f.entry.main) {
+        if sweep_blocker(fact).is_some() {
+            continue;
+        }
+        if !fact.entry.missing && fact.entry.dirty_count != Some(0) {
+            continue;
+        }
+        if fact.entry.ahead_count != Some(0)
+            && let Some(head) = &fact.head
+        {
+            let (count, heads) = worktrees_by_repo
+                .entry(fact.entry.repository.clone())
+                .or_default();
+            *count += 1;
+            if !heads.contains(head) {
+                heads.push(head.clone());
+            }
+        }
+    }
+
+    struct RepoBatch {
+        tips: Option<HashMap<String, Vec<String>>>,
+        uncontained: HashSet<String>,
+    }
+
+    let mut repo_batch: HashMap<PathBuf, RepoBatch> = HashMap::new();
+    for (repository, (count, heads)) in worktrees_by_repo {
+        if count < 2 {
+            continue;
+        }
+        let repo_git = super::managed_repo::git_for_verified_repos_root(
+            git,
+            ctx.managed_repos_root.as_deref(),
+            &repository,
+        );
+        let tips = read_local_branch_tips(&repo_git, &repository).await;
+        let uncontained = if let Some(tip_map) = &tips {
+            let unresolved: Vec<String> = heads
+                .into_iter()
+                .filter(|h| tip_map.get(h).is_none_or(|names| names.len() < 2))
+                .collect();
+            find_independent_uncontained_heads(&repo_git, &repository, &unresolved).await
+        } else {
+            HashSet::new()
+        };
+        repo_batch.insert(repository, RepoBatch { tips, uncontained });
+    }
+
     let mut removed = Vec::new();
     let mut kept = Vec::new();
-    let mut pending: Vec<&WorktreeFacts> = Vec::new();
-
     for fact in facts.iter().filter(|f| !f.entry.main) {
         let entry = |reason: String| CleanupEntry {
             path: fact.entry.path.clone(),
@@ -1062,59 +1113,6 @@ pub async fn cleanup_preview(
                 _ => {}
             }
         }
-        pending.push(fact);
-    }
-
-    // Batch `for-each-ref` checks per repository when multiple worktrees need branch-containment
-    // resolution instead of spawning one `for-each-ref --contains` per worktree.
-    let mut heads_by_repo: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for fact in &pending {
-        if fact.entry.ahead_count != Some(0)
-            && let Some(head) = &fact.head
-        {
-            let list = heads_by_repo
-                .entry(fact.entry.repository.clone())
-                .or_default();
-            if !list.contains(head) {
-                list.push(head.clone());
-            }
-        }
-    }
-
-    struct RepoBatch {
-        tips: Option<HashMap<String, Vec<String>>>,
-        uncontained: HashSet<String>,
-    }
-
-    let mut repo_batch: HashMap<PathBuf, RepoBatch> = HashMap::new();
-    for (repository, heads) in heads_by_repo {
-        if heads.len() < 2 {
-            continue;
-        }
-        let repo_git = super::managed_repo::git_for_verified_repos_root(
-            git,
-            ctx.managed_repos_root.as_deref(),
-            &repository,
-        );
-        let tips = read_local_branch_tips(&repo_git, &repository).await;
-        let uncontained = if let Some(tip_map) = &tips {
-            let unresolved: Vec<String> = heads
-                .into_iter()
-                .filter(|h| tip_map.get(h).is_none_or(|names| names.len() < 2))
-                .collect();
-            find_independent_uncontained_heads(&repo_git, &repository, &unresolved).await
-        } else {
-            HashSet::new()
-        };
-        repo_batch.insert(repository, RepoBatch { tips, uncontained });
-    }
-
-    for fact in pending {
-        let entry = |reason: String| CleanupEntry {
-            path: fact.entry.path.clone(),
-            branch: fact.entry.branch.clone(),
-            reason,
-        };
         let saved = if fact.entry.ahead_count == Some(0) {
             Some("every commit is on a remote".into())
         } else if let Some(head) = fact.head.as_deref()

@@ -216,9 +216,11 @@ impl HubState {
         self.lives.remove(&key.0)
     }
 
-    /// Makes `view` the published view, sends `watch_line` to the view watchers and returns the handles it no
-    /// longer keeps (removed; the caller closes them after unlocking).
-    pub fn swap_view(&mut self, view: Arc<View>, records: usize, watch_line: &Line) -> Vec<Live> {
+    /// Makes `view` the published view and returns the handles it no longer keeps (removed; the
+    /// caller closes them after unlocking). Callers must publish the read-optimized snapshot and
+    /// then call [`Self::notify_view_watchers`] while still holding the hub lock so woken watchers
+    /// immediately observe the new view and record count.
+    pub fn swap_view(&mut self, view: Arc<View>, records: usize) -> Vec<Live> {
         let doomed_keys: Vec<u64> = self
             .lives
             .iter()
@@ -227,11 +229,16 @@ impl HubState {
             .collect();
         self.last_view = view;
         self.records = records;
-        send_all(&mut self.view_watchers, watch_line);
         doomed_keys
             .into_iter()
             .filter_map(|k| self.lives.remove(&k))
             .collect()
+    }
+
+    /// Sends `watch_line` to every registered `watch` stream (after the read-optimized view
+    /// snapshot has been published).
+    pub fn notify_view_watchers(&mut self, watch_line: &Line) {
+        send_all(&mut self.view_watchers, watch_line);
     }
 
     /// Takes every admitted handle (fail-closed and shutdown) and ends every watcher stream.
@@ -364,11 +371,18 @@ mod tests {
             mesh_id: "mesh-1".into(),
             ..Default::default()
         });
+        let (_watch_key, mut watch_rx) = st.add_view_watcher(1).unwrap();
         let line: Line = Arc::from(&b"{}\n"[..]);
-        let _ = st.swap_view(Arc::clone(&next), 42, &line);
+        let _ = st.swap_view(Arc::clone(&next), 42);
+        assert!(
+            watch_rx.try_recv().is_err(),
+            "view_watchers must not wake before publish_view_snapshot updates readers"
+        );
         hub.publish_view_snapshot(Arc::clone(&next), 42);
+        st.notify_view_watchers(&line);
         drop(st);
 
+        assert!(watch_rx.try_recv().is_ok());
         assert_eq!(hub.view().mesh_id, "mesh-1");
         assert_eq!(hub.records(), 42);
 

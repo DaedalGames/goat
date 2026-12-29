@@ -614,19 +614,19 @@ fn freshness_stamp(root: &Path) -> FreshnessStamp {
 
 /// A size measured within [CACHE_FOR] whose directory metadata and reclaim state have not changed.
 pub fn cached(root: &Path) -> Option<Usage> {
-    let stamp = freshness_stamp(root);
-    let cache = cache_state();
-    cache
-        .entries
-        .get(root)
-        .filter(|(at, _)| at.elapsed() < CACHE_FOR)
-        .and_then(|(_, result)| match result {
-            CachedResult::Complete {
-                usage,
-                stamp: cached_stamp,
-            } if **cached_stamp == stamp => Some(*usage),
-            CachedResult::Complete { .. } | CachedResult::Incomplete(_) => None,
-        })
+    let candidate = {
+        let cache = cache_state();
+        cache
+            .entries
+            .get(root)
+            .filter(|(at, _)| at.elapsed() < CACHE_FOR)
+            .and_then(|(_, result)| match result {
+                CachedResult::Complete { usage, stamp } => Some((*usage, stamp.clone())),
+                CachedResult::Incomplete(_) => None,
+            })
+    };
+    let (usage, cached_stamp) = candidate?;
+    (freshness_stamp(root) == *cached_stamp).then_some(usage)
 }
 
 /// [measure], remembering the answer: a finished one is reused within [CACHE_FOR] while the
@@ -645,29 +645,37 @@ pub fn measure_and_remember(
         let current_stamp = freshness_stamp(root);
         let mut cache = cache_state();
         cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
-        let remembered = match cache.entries.get(root) {
-            Some((_, CachedResult::Incomplete(reason))) => Some(Err(*reason)),
-            Some((
-                _,
-                CachedResult::Complete {
-                    usage,
-                    stamp: cached_stamp,
-                },
-            )) if waited_for_another_walk || **cached_stamp == current_stamp => {
-                Some(if usage.files <= limits.max_entries {
-                    Ok(*usage)
-                } else {
-                    Err(Incomplete::TooManyEntries)
-                })
+        let in_flight = cache.in_flight.contains(root);
+        let remembered = if in_flight {
+            None
+        } else {
+            match cache.entries.get(root) {
+                Some((_, CachedResult::Incomplete(reason))) => Some(Err(*reason)),
+                Some((
+                    _,
+                    CachedResult::Complete {
+                        usage,
+                        stamp: cached_stamp,
+                    },
+                )) if waited_for_another_walk || **cached_stamp == current_stamp => {
+                    Some(if usage.files <= limits.max_entries {
+                        Ok(*usage)
+                    } else {
+                        Err(Incomplete::TooManyEntries)
+                    })
+                }
+                Some((_, CachedResult::Complete { .. })) | None => None,
             }
-            Some((_, CachedResult::Complete { .. })) | None => None,
         };
         if let Some(result) = remembered {
             drop(cache);
             log_walk(root, caller, 0, started, result, true);
             return result;
         }
-        if cache.in_flight.insert(root.to_path_buf()) {
+        if !in_flight && cache.in_flight.insert(root.to_path_buf()) {
+            // Drop any stale entry immediately so a waiter woken by an unrelated root's
+            // `notify_all()` can never observe an invalidated entry while this walk runs.
+            cache.entries.remove(root);
             cache.invalidated.remove(root);
             break current_stamp;
         }
@@ -677,19 +685,25 @@ pub fn measure_and_remember(
                 .1
                 .wait_timeout(cache, deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache = next_cache;
-            drop(cache);
+            let still_in_flight = next_cache.in_flight.contains(root);
+            drop(next_cache);
             if timed_out.timed_out() {
                 return Err(Incomplete::OutOfTime);
             }
+            if !still_in_flight {
+                waited_for_another_walk = true;
+            }
         } else {
-            cache = CACHE
+            let next_cache = CACHE
                 .1
                 .wait(cache)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            drop(cache);
+            let still_in_flight = next_cache.in_flight.contains(root);
+            drop(next_cache);
+            if !still_in_flight {
+                waited_for_another_walk = true;
+            }
         }
-        waited_for_another_walk = true;
     };
 
     let walk = walk(root, limits);
@@ -757,13 +771,11 @@ pub async fn measure_for_report(root: PathBuf) -> Option<Usage> {
     .flatten()
 }
 
-/// The size of a worktree that a cleanup report only plans to remove. Every pass lists it again
-/// until cleanup starts, so a valid cached size within [CACHE_FOR] is reused.
+/// The size of a worktree that a cleanup report only plans to remove. Delegates to
+/// [`measure_for_report`] on the blocking pool so freshness checks never block async workers and
+/// fresh cached sizes within [CACHE_FOR] are reused in one pass.
 pub async fn measure_for_preview(root: PathBuf) -> Option<Usage> {
-    match cached(&root) {
-        Some(usage) => Some(usage),
-        None => measure_for_report(root).await,
-    }
+    measure_for_report(root).await
 }
 
 /// The sizes of `roots` an inventory can show at once: every remembered one, then the others

@@ -698,17 +698,20 @@ pub async fn commits_saved(
     {
         return Some(format!("its commits are on branch {other}"));
     }
+    // When `not_on_remote` could not be computed for the pass, check remote reachability before
+    // concluding that an uncontained head has unsaved commits (matches GOAT 1 `savedBy`).
+    if repo.not_on_remote.is_none() && known.entry.ahead_count.is_none() {
+        known = with_ahead(git, &known).await;
+        if known.entry.ahead_count == Some(0) {
+            return saved_by(git, &known).await;
+        }
+    }
     if let Some(head) = &facts.head
         && repo.uncontained.contains(head)
     {
         return None;
     }
-    // The commits on no remote were read for the pass: `saved_by` needs no count, only the
-    // branches that contain HEAD.
-    if repo.not_on_remote.is_some() {
-        return saved_by(git, &known).await;
-    }
-    saved_by(git, &with_ahead(git, facts).await).await
+    saved_by(git, &known).await
 }
 
 /// What a cleanup command answers: the latest finished report and the run it started or joined.

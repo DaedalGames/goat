@@ -1438,3 +1438,48 @@ async fn batched_for_each_ref_checks_avoid_per_worktree_contains_spawns() {
         "expected <= 3 for-each-ref spawns in cleanup_preview for 6 worktrees, got {preview_fer_calls}: {preview_spawns:?}"
     );
 }
+
+#[tokio::test]
+async fn commits_saved_checks_remote_when_not_on_remote_is_missing_even_if_uncontained() {
+    use crate::worktree::inventory_core::{InventoryContext, scan_with};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wts) = five_worktrees(dir.path(), true);
+    let ctx = InventoryContext {
+        threads: vec![],
+        project_roots: vec![repo.clone()],
+        managed_roots: vec![wts.clone()],
+        managed_repos_root: None,
+        managed_records: vec![],
+    };
+    let git = Git::default();
+    let facts = scan_with(&git, &ctx, None, false).await.unwrap();
+    let pushed = facts
+        .iter()
+        .find(|f| f.entry.path.ends_with("pushed"))
+        .unwrap();
+    assert_eq!(pushed.entry.ahead_count, None);
+    let head = pushed.head.clone().unwrap();
+
+    // Simulate a pass where `rev_list_stdin` failed (`not_on_remote: None`) while `uncontained`
+    // contains the remote-pushed head and `tips` only has its own branch.
+    let mut tips = HashMap::new();
+    tips.insert(
+        head.clone(),
+        vec![pushed.entry.branch.clone().unwrap_or_default()],
+    );
+    let mut uncontained = std::collections::HashSet::new();
+    uncontained.insert(head);
+    let degraded_facts = RepoFacts {
+        tips: Some(tips),
+        not_on_remote: None,
+        uncontained,
+        default_target: tokio::sync::OnceCell::new(),
+    };
+
+    assert_eq!(
+        commits_saved(&git, Some(&degraded_facts), pushed).await,
+        Some("every commit is on a remote".into()),
+        "remote-pushed worktree must not be treated as unsaved when not_on_remote is None"
+    );
+}
