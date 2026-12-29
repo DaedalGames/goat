@@ -674,9 +674,9 @@ impl TelegramChannelManager {
         Ok(self.store.enqueue_outbox(req, now_ms)?)
     }
 
-    /// Claims due `pending` outbox rows under `(holder_machine_id, lease_seq)` and delivers them
-    /// via `TelegramBotApiClient::send_message` (BYOB mode), honoring rate limits, plain-text
-    /// fallback on 400 entity errors, and `ambiguous` non-retry semantics on timeout/5xx.
+    /// Claims due `pending` outbox rows one at a time under `(holder_machine_id, lease_seq)` and
+    /// delivers them via `TelegramBotApiClient::send_message` (BYOB mode), honoring rate limits,
+    /// plain-text fallback on 400 entity errors, and `ambiguous` non-retry semantics on timeout/5xx.
     pub async fn flush_outbox(
         &self,
         connection_id: &str,
@@ -690,15 +690,23 @@ impl TelegramChannelManager {
         let token = self
             .load_bot_token(connection_id)?
             .ok_or_else(|| TelegramManagerError::MissingBotToken(connection_id.to_owned()))?;
-        let due = self
-            .store
-            .claim_due_outbox(connection_id, lease_seq, now_ms, limit)?;
-        let mut report = TelegramOutboxFlushReport {
-            claimed: due.len(),
-            ..Default::default()
-        };
+        let mut report = TelegramOutboxFlushReport::default();
 
-        for entry in due {
+        // One row is claimed right before it is sent: a stop (task abort, crash, or lease loss)
+        // between sends leaves unsent rows `pending` (retryable) rather than `in_flight` ->
+        // `ambiguous`.
+        for _ in 0..limit {
+            self.leases
+                .verify_fence(connection_id, holder_machine_id, lease_seq, now_ms)?;
+            let Some(entry) = self
+                .store
+                .claim_due_outbox(connection_id, lease_seq, now_ms, 1)?
+                .pop()
+            else {
+                break;
+            };
+            report.claimed += 1;
+
             let chat_id = match parse_chat_id(&entry.chat_id) {
                 Ok(id) => id,
                 Err(err) => {
@@ -717,7 +725,7 @@ impl TelegramChannelManager {
                 self.rate_limiter
                     .try_acquire(chat_id, is_group_chat_id(chat_id), now_ms)
             {
-                let until = now_ms.saturating_add(wait_ms);
+                let until = now_ms.saturating_add(wait_ms.max(1));
                 self.store
                     .defer_outbox(&entry.outbox_id, lease_seq, until, now_ms)?;
                 report.retried += 1;
