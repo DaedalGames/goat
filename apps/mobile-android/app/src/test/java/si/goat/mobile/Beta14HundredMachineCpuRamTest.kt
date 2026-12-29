@@ -2,7 +2,6 @@ package si.goat.mobile
 
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.content.ContextWrapper
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -67,7 +66,6 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.markdown.StreamingRichMarkdownParser
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1039,13 +1037,4 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("feat/after-cache-clear", client.threadsListMetadata.value["env-home::thr-cache-meta"]?.branchName)
         assertTrue(vm.uiState.value.flatThreads.any { it.id == "env-home::thr-cache-meta" })
     }
-}
-
-/** One vault folder per process: the Rust library keeps the first it gets, and Robolectric gives every test another. */
-private fun oneVaultContext(): Context = object : ContextWrapper(ApplicationProvider.getApplicationContext<Context>()) {
-    override fun getNoBackupFilesDir(): File = vaultDir
-}
-
-private val vaultDir: File by lazy {
-    Files.createTempDirectory("goat2-test-vault").toFile().also { dir -> Runtime.getRuntime().addShutdownHook(Thread { dir.deleteRecursively() }) }
 }
