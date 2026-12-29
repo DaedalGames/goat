@@ -648,7 +648,8 @@ pub(super) async fn turn_files_with_filter(
     Ok((retained, filtered))
 }
 
-/// Compare turn zero directly to the current folder. Without turn zero the scope is unavailable.
+/// Compare the turn-zero commit with the current folder. If that commit is missing,
+/// report `NoCheckpoint` before the first run and `Unavailable` once a run exists.
 pub(super) async fn thread_list(
     thread: &ThreadId,
     cwd: &Path,

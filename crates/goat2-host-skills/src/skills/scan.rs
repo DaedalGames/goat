@@ -16,11 +16,11 @@ use super::{DiscoveredSkillRoot, read_entries_lenient};
 const MAX_DEPTH: usize = 4;
 const MAX_WALK: usize = 2000;
 
-/// How a harness reads a skill folder, beyond <root>/<skill>/SKILL.md.
+/// How a harness reads a skill folder, beyond `<root>/<skill>/SKILL.md`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SkillLayout {
     pub nested: bool,
-    /// <root>/<skill>.md with a description is a skill too.
+    /// `<root>/<skill>.md` with a description is a skill too.
     pub files: bool,
     pub single: bool,
 }

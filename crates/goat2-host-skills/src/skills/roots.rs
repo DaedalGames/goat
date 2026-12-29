@@ -105,7 +105,8 @@ pub fn effective_workspace_cwd<'a>(
     Some(cwd)
 }
 
-/// Search workspace, GOAT, active harness, shared agents, then remaining harnesses with plugins.
+/// Search workspace, GOAT, active harness, shared agents, then remaining harnesses.
+/// Each harness includes its plugins immediately after its home roots.
 /// Without an active harness, Antigravity, Codex and Claude precede shared agents.
 /// Unless `existing_only`, include missing roots worth watching.
 pub fn discover_skill_roots_for_driver(
