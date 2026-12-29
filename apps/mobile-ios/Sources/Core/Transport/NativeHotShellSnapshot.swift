@@ -127,7 +127,9 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
     public var bots: [NativeHotShellBotSummary]
     public let inboxCounts: NativeHotShellInboxCounts
 
-    static func build(from snapshot: WorkspaceSnapshot, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)) -> NativeHotShellSnapshot {
+    static func build(
+        from snapshot: WorkspaceSnapshot, keeping saved: [ThreadSummary] = [], nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)
+    ) -> NativeHotShellSnapshot {
         let machines = Array(snapshot.machines.prefix(maxMachines)).map { m in
             NativeHotShellMachineSummary(
                 id: m.id,
@@ -144,7 +146,7 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
             if t.status == .working { return 2 }
             return 3
         }
-        let sortedCards = snapshot.threads
+        let sortedCards = (snapshot.threads + saved)
             .filter { !$0.isArchived && !$0.isHiddenLineageChild }
             .sorted { lhs, rhs in
                 let isChild = (lhs.launchOrigin?.kind == "launch", rhs.launchOrigin?.kind == "launch")
@@ -181,7 +183,7 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
                     isPinned: t.isPinned,
                     isOwnedAgent: t.isOwnedAgent,
                     unreadCount: max(0, t.unreadCount),
-                    updatedAtMs: Int64((t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
+                    updatedAtMs: Int64(saturating: (t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
                     preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200)),
                     childCounts: t.childCounts == .zero ? nil : t.childCounts,
                     launchOrigin: t.launchOrigin,

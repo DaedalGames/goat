@@ -24,6 +24,8 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+mod control_approval;
+mod control_plane;
 mod secret_fetch;
 #[cfg(unix)]
 mod vault_fence_sessions;
@@ -570,18 +572,35 @@ async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() 
         assert_eq!(code, ErrorCode::PermissionDenied, "{path}");
         assert_eq!(reason, "capability_denied", "{path}");
 
-        // 3. Inside full-access every control write here (machine.trust included) executes
-        //    directly with zero approval popup.
+        // 3. Inside full-access: operational control writes execute directly with zero popup,
+        //    while trust-root mutations (machine.trust, machine.forget) ALWAYS require explicit
+        //    per-call human confirmation (2026-12-29 owner decision).
         let (full_id, full_caller) =
             start_person_run(&host, &codex, "full", RuntimeMode::FullAccess, &cwd).await;
-        assert_mutation_ran(
-            path,
-            invoke_mutation(&host, &full_caller, path, "k-3").await,
-        );
-        assert!(
-            opened_grant_requests(&host, &full_id).is_empty(),
-            "{path} must not open an approval popup in full-access mode"
-        );
+        if matches!(path, "machine.trust" | "machine.forget") {
+            let full_req = needs_human_id(
+                invoke_mutation(&host, &full_caller, path, "k-3").await,
+                path,
+            );
+            assert_eq!(
+                opened_grant_requests(&host, &full_id),
+                vec![full_req.clone()]
+            );
+            resolve_request(&host, &full_id, &full_req, RequestOutcome::Accept).await;
+            assert_mutation_ran(
+                path,
+                invoke_mutation(&host, &full_caller, path, "k-3").await,
+            );
+        } else {
+            assert_mutation_ran(
+                path,
+                invoke_mutation(&host, &full_caller, path, "k-3").await,
+            );
+            assert!(
+                opened_grant_requests(&host, &full_id).is_empty(),
+                "{path} must not open an approval popup in full-access mode"
+            );
+        }
     }
 }
 
@@ -616,7 +635,7 @@ async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
 }
 
 #[tokio::test]
-async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside_it() {
+async fn machine_trust_always_asks_per_binding_even_in_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
     let cwd = dir.path().display().to_string();
@@ -624,11 +643,25 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
     let pen_b = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let dev_a = "remote-alpha";
 
-    // 1. In full-access, machine.trust reaches TrustMachine directly for any binding, with no
-    //    approval card.
+    // 1. Even in full-access, machine.trust NEVER bypasses human confirmation: it opens a
+    //    per-binding Accept/Decline card and executes only after explicit human approval.
     let (full_id, full_caller) =
         start_person_run(&host, &codex, "full-trust", RuntimeMode::FullAccess, &cwd).await;
     for (pen, key) in [(pen_a, "full-trust-a"), (pen_b, "full-trust-b")] {
+        let req_id = needs_human_id(
+            host.mcp()
+                .machine_trust(
+                    &full_caller,
+                    MachineTrustArgs {
+                        pen_node_id: pen.to_owned(),
+                        device_id: dev_a.to_owned(),
+                        client_request_id: key.to_owned(),
+                    },
+                )
+                .await,
+            "machine.trust",
+        );
+        resolve_request(&host, &full_id, &req_id, RequestOutcome::Accept).await;
         assert_mutation_ran(
             "machine.trust",
             host.mcp()
@@ -643,9 +676,10 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
                 .await,
         );
     }
-    assert!(
-        opened_grant_requests(&host, &full_id).is_empty(),
-        "machine.trust must not open an approval popup in full-access mode"
+    assert_eq!(
+        opened_grant_requests(&host, &full_id).len(),
+        2,
+        "machine.trust must open one per-binding approval popup per target even in full-access"
     );
 
     // 2. Outside full-access, machine.trust opens an Accept/Decline-only approval card naming
@@ -739,8 +773,9 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
     assert_ne!(req_a, req_b);
 
     // 3. A Decline recorded in this run still stands after the thread is raised to full-access
-    //    mid-run: machine.trust stays refused for the rest of the run (another binding or a new
-    //    clientRequestId included), while another tool runs directly.
+    //    mid-run: the declined binding stays refused (even with a fresh clientRequestId), while a
+    //    different binding still requires its own explicit per-binding confirmation card and
+    //    another operational tool runs directly.
     resolve_request(&host, &ask_id, &req_b, RequestOutcome::Decline).await;
     raise_to_full_access(&host, &ask_id, "raise-trust").await;
     let (code, reason, _) = err_parts(
@@ -750,14 +785,14 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
                 MachineTrustArgs {
                     pen_node_id: pen_b.to_owned(),
                     device_id: dev_a.to_owned(),
-                    client_request_id: "trust-b".to_owned(),
+                    client_request_id: "trust-b-retry".to_owned(),
                 },
             )
             .await,
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
-    let (code, reason, _) = err_parts(
+    let req_c = needs_human_id(
         host.mcp()
             .machine_trust(
                 &ask_caller,
@@ -768,9 +803,9 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
                 },
             )
             .await,
+        "machine.trust",
     );
-    assert_eq!(code, ErrorCode::PermissionDenied);
-    assert_eq!(reason, "capability_denied");
+    assert_ne!(req_c, req_b);
     super::gate::authorize_control_write(&host, &ask_caller, "bot.create", Some("after-trust"))
         .await
         .expect("another tool still runs directly in full-access");
@@ -2173,6 +2208,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "enableAgentBrowserAccess",
         "showAgentCursor",
         "vaultFenceEnabled",
+        "enforceWorkspaceTransferInFullAccess",
         "browserCaptureRedaction",
         "cursorNameLabel",
         "cursorWindowBorder",
@@ -2246,7 +2282,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + vaultFenceEnabled (SV-6B, person only).
     // + browserCaptureRedaction (person only).
     // + the four limits of project servers (person only).
-    assert_eq!(descriptors.len(), 77);
+    // + enforceWorkspaceTransferInFullAccess (person only).
+    assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2290,6 +2327,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         // Left out of the JSON while false (their default).
         keep_awake_display: true,
         vault_fence_enabled: true,
+        enforce_workspace_transfer_in_full_access: true,
         artifact_storage_limit_gib: 20,
         project_server_idle_minutes: 45,
         project_server_max_per_project: 2,
@@ -2356,7 +2394,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // publicWebhookBaseUrl (#6402) made 48, automaticUpdateWindow (#7237) 49 and artifactStorageLimitGiB 50.
     // vaultFenceEnabled (SV-6B) made 51.
     // browserCaptureRedaction made 52, the four limits of project servers 56.
-    assert_eq!(person_count, 56);
+    // enforceWorkspaceTransferInFullAccess made 57.
+    assert_eq!(person_count, 57);
 }
 
 #[test]
@@ -2453,6 +2492,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
     patch.insert("vaultFenceEnabled".to_owned(), json!(true));
+    patch.insert(
+        "enforceWorkspaceTransferInFullAccess".to_owned(),
+        json!(true),
+    );
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2512,6 +2555,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             enable_computer_screen_capture,
             final_confirm: _,
             vault_fence_enabled,
+            enforce_workspace_transfer_in_full_access,
             default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2628,6 +2672,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
             assert_eq!(vault_fence_enabled, Some(true));
+            assert_eq!(enforce_workspace_transfer_in_full_access, Some(true));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
@@ -2686,6 +2731,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("cursorNameLabel", json!(secret_payload)),
         ("browserCaptureRedaction", json!(secret_payload)),
         ("vaultFenceEnabled", json!(secret_payload)),
+        (
+            "enforceWorkspaceTransferInFullAccess",
+            json!(secret_payload),
+        ),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
         ("memoryDreamEnabled", json!(secret_payload)),

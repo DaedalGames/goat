@@ -46,6 +46,8 @@ pub mod connect;
 pub mod connection_caps;
 pub mod connector;
 pub mod context;
+pub mod control_approvals;
+pub mod control_registry;
 pub mod cua_snapshot;
 pub mod cursor;
 pub mod decision;
@@ -74,6 +76,7 @@ pub mod google_ai_transfer;
 pub mod google_disconnect;
 pub mod handoff_request;
 pub mod host_status;
+pub mod human_approval;
 pub mod ids;
 pub mod inline_marks;
 pub mod leaf_directives;
@@ -141,7 +144,9 @@ pub mod vault_fence;
 pub use account_health::{
     AccountClosedReason, AccountHealthStatus, AccountSelector, ProviderAccountHealth,
 };
-pub use account_settings::{ProviderAccountEdit, ProviderAccounts, RunningSessionSwitchPolicy};
+pub use account_settings::{
+    ExpectedAccount, ProviderAccountEdit, ProviderAccounts, RunningSessionSwitchPolicy,
+};
 pub use serde_util::is_ecmascript_whitespace;
 pub mod forge_pr;
 pub mod push;
@@ -234,6 +239,8 @@ pub use connect::*;
 pub use connection_caps::{CLIENT_PING_CAP, TERMINAL_SEQ_CAP};
 pub use connector::*;
 pub use context::*;
+pub use control_approvals::*;
+pub use control_registry::*;
 pub use cua_snapshot::*;
 pub use cursor::*;
 pub use decision::*;

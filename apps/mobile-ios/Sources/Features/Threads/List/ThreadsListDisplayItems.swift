@@ -17,6 +17,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     /// A job an external client started, among the coordinators.
     case externalJob(ExternalJobItem)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
+    case projectHeader(ThreadProjectHeaderModel)
+    case projectMore(ThreadProjectMoreModel)
 
     var id: String {
         switch self {
@@ -30,6 +32,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
         case .externalJob(let item): return "job:\(item.id)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
+        case .projectHeader(let header): return "project:\(header.key)"
+        case .projectMore(let more): return "project-more:\(more.key)"
         }
     }
 }
@@ -49,16 +53,17 @@ enum ThreadsListDisplayItems {
         })
     }
 
-    private enum Section { case none, pinned, priority, active, shelf }
+    private enum Section { case none, pinned, priority, active, shelf, projects }
 
     /// The jobs among the threads, by urgency and then the newest first. The threads keep their own order.
     private static func placing(_ jobs: [ExternalJobItem], among entries: [ThreadsListDisplayItem]) -> [ThreadsListDisplayItem] {
         guard !jobs.isEmpty else { return entries }
+        // The times stand on the other side, which puts the newest first. The smallest time has no negative.
         let ordered = jobs.enumerated().map { (rank: $1.priorityRank, at: $1.updatedAtMs, offset: $0, item: $1) }
-            .sorted { ($0.rank, -$0.at, $0.offset) < ($1.rank, -$1.at, $1.offset) }
+            .sorted { ($0.rank, $1.at, $0.offset) < ($1.rank, $0.at, $1.offset) }
         var placed: [ThreadsListDisplayItem] = [], rest = entries[...]
         for job in ordered {
-            while case .row(let row)? = rest.first, (row.priorityRank, -row.promptedAtMs) <= (job.rank, -job.at) {
+            while case .row(let row)? = rest.first, (row.priorityRank, job.at) <= (job.rank, row.promptedAtMs) {
                 placed.append(rest.removeFirst())
                 // The line of its group stays under the row.
                 while case .launchGroup? = rest.first { placed.append(rest.removeFirst()) }
@@ -78,6 +83,7 @@ enum ThreadsListDisplayItems {
         var priorityCount = 0
         var priorityEntries: [ThreadsListDisplayItem] = []
         var activeEntries: [ThreadsListDisplayItem] = []
+        var projectEntries: [ThreadsListDisplayItem] = []
         var shelves: [(shelf: ThreadListShelf, count: Int, expanded: Bool, entries: [ThreadsListDisplayItem])] = []
 
         func appendEntry(_ entry: ThreadsListDisplayItem) {
@@ -88,6 +94,8 @@ enum ThreadsListDisplayItems {
                 priorityEntries.append(entry)
             case .none, .active:
                 activeEntries.append(entry)
+            case .projects:
+                projectEntries.append(entry)
             case .shelf:
                 if !shelves.isEmpty {
                     shelves[shelves.count - 1].entries.append(entry)
@@ -110,6 +118,11 @@ enum ThreadsListDisplayItems {
             case .shelfHeader(let shelf, let count, let expanded):
                 section = .shelf
                 shelves.append((shelf: shelf, count: count, expanded: expanded, entries: []))
+            case .projectHeader(let header):
+                section = .projects
+                appendEntry(.projectHeader(header))
+            case .projectMore(let more):
+                appendEntry(.projectMore(more))
             case .row(let row):
                 appendEntry(.row(row))
             case .launchGroup(let group):
@@ -132,14 +145,15 @@ enum ThreadsListDisplayItems {
             let rootPriorityCount = priorityEntries.reduce(into: 0) { count, entry in
                 switch entry { case .row, .externalJob: count += 1; default: break }
             }
-            result.append(.priorityHeader(count: max(priorityCount, rootPriorityCount)))
+            // By project there is no Priority. The jobs of external clients stand above the projects.
+            if projectEntries.isEmpty { result.append(.priorityHeader(count: max(priorityCount, rootPriorityCount))) }
             result += priorityEntries
         }
 
         // RN threadListV2ListItems.ts:351-364: under Priority (or Pinned), "Threads" heads the Unsent rows and the active
         // rows, drawn when either follows; the Unsent rows come before the active rows.
         let hasUnsent = !pending.isEmpty || pendingError != nil
-        if (!pinnedEntries.isEmpty || !priorityEntries.isEmpty) && (hasUnsent || !activeEntries.isEmpty) {
+        if projectEntries.isEmpty && (!pinnedEntries.isEmpty || !priorityEntries.isEmpty) && (hasUnsent || !activeEntries.isEmpty) {
             result.append(.threadsDivider)
         }
         if hasUnsent {
@@ -154,6 +168,7 @@ enum ThreadsListDisplayItems {
             }
         }
         result += activeEntries
+        result += projectEntries
 
         for entry in shelves where entry.count > 0 || !entry.entries.isEmpty {
             let rootShelfCount = entry.entries.reduce(into: 0) { count, item in
@@ -174,7 +189,7 @@ private extension ThreadListRowModel {
     }
 
     /// What orders the threads of one rank.
-    var promptedAtMs: Int64 { Int64(((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
+    var promptedAtMs: Int64 { Int64(saturating: ((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
 }
 
 private extension ExternalJobItem {

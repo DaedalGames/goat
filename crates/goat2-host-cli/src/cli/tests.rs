@@ -2696,6 +2696,7 @@ async fn config_keys_lists_all_31_settings_offline() {
         "cuaStrictInputGuards",
         "finalConfirm",
         "vaultFenceEnabled",
+        "enforceWorkspaceTransferInFullAccess",
         "proactiveBot",
         "enableAgentBrowserAccess",
         "memoryEpisodicRetention",
@@ -2904,6 +2905,7 @@ fn sample_task_record(
         timing: Default::default(),
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_000_000,
+        starts_at_ms: None,
         expires_at_ms: None,
     }
 }

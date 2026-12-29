@@ -22,10 +22,10 @@ import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { homeBotOrder, rosterRows } from "../bot-home/botHomeModel.ts";
 import { stepBotId } from "../ui-state/botNavigation.ts";
-import { addToRail, moveRailItem, panelKeyOf, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
+import { addToRail, isNewChatOpen, moveRailItem, panelKeyOf, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
-import { bindUiHistory } from "../ui-state/history.ts";
+import { bindUiPlaces, placeOfRow, withCloudCards } from "../ui-state/places.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
@@ -64,7 +64,7 @@ import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
-import { routineBotOptions } from "../settings/routines/botOptions.ts";
+import { routineBotOptions, routinesModeChoice } from "../settings/routines/botOptions.ts";
 import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
@@ -139,7 +139,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Media-Studio requests for the app's lifetime.
   useEffect(() => onOpenMediaStudio(() => setUi({ mode: "media" })), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
-  useEffect(() => bindUiHistory(store), [store]);
+  useEffect(() => bindUiPlaces(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
   const inbox = useV1InboxSummary();
   // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
@@ -629,7 +629,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onExportChat: chatTabs && (() => { runBotTabCommand("export"); }),
               onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} }),
-              onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
+              onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId, routinesMachineId: bot.card?.machine?.nodeId ?? null }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),
               onOpenMediaStudio: () => leaveBotFor({ mode: "media" }), appConnections: <AppConnectionsButton place="inspector" />,
               activeTab: activeInspectorTab, activeBucket: inspectorTabState.botId === inspectorBot ? (inspectorTabState.bucket ?? null) : null, onBucketChange: (bucket) => setInspectorTabState({ botId: inspectorBot, tab: activeInspectorTab, bucket }),
@@ -715,8 +715,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? webT("appError.cloneCancelFailed") };
       }}
       openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
-      cards={() => shortcutStateRef.current().cards}
-      openThread={(threadId) => setUi({ mode: "threads", threadId })}
+      cards={() => withCloudCards(client, shortcutStateRef.current().cards)}
+      openThread={(threadId) => setUi(placeOfRow(threadId))}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}
       openBot={(botId) => setUi({ mode: "bots", botId, panelThreadId: null })}
       stepBot={(direction) => {
@@ -730,7 +730,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       bots={paletteBots}
       cwd={activePaletteCwd}
       activeThreadId={activePaletteThreadId}
-      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null && !current.externalJobId; }}
+      isNewChatOpen={() => isNewChatOpen(shortcutStateRef.current().ui)}
       onToggleRightPanel={() => {
         const current = shortcutStateRef.current().ui;
         if (current.mode === "threads") {
@@ -744,7 +744,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
 
   const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
   const returnBot = ui.returnTo ? rows.find((r) => r.botId === ui.returnTo?.botId) ?? null : null;
-  const routineDraftThreadId = ui.routineDraftBotId ? rows.find((r) => r.botId === ui.routineDraftBotId)?.threadId ?? null : null;
   let screen: ReactNode;
   // #5906: the disconnected screen explains a host that is down by itself; every other screen gets the banner.
   let showsDisconnected = false;
@@ -755,13 +754,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
         bots={routineBotOptions(hostBots)}
+        {...routinesModeChoice(rows, ui, setUi)}
         returnBanner={returnBot ? {
           targetId: returnBot.botId,
           label: returnBot.name,
           onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
           onDismiss: () => setUi({ returnTo: null, returnContext: null }),
         } : null}
-        {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
         onOpenThread={(threadId) => {
           const botRow = rows.find((r) => botThreadKey(r) === threadId);
           setUi(

@@ -83,6 +83,7 @@ fn summarize_secret_slot(slot: &McpSecretSlot) -> Value {
     let source = match slot.source {
         McpSecretSource::Stored => "stored",
         McpSecretSource::Reference => "reference",
+        McpSecretSource::SecretRef => "secret_ref",
     };
     map.insert("source".to_owned(), Value::String(source.to_owned()));
     if let Some(provider) = &slot.reference_provider {
@@ -158,6 +159,10 @@ fn scrub_outcome(outcome: CliOutcome, extra_secrets: &[String]) -> CliOutcome {
                 message: scrub_text(&message, extra_secrets),
                 details,
             }
+        }
+        CliOutcome::NeedsPerson(mut value) => {
+            crate::control::redact_value(&mut value, extra_secrets);
+            CliOutcome::NeedsPerson(value)
         }
         CliOutcome::Exited {
             exit_code,

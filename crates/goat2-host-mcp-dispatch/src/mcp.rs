@@ -4,6 +4,7 @@ pub use goat2_host_core::mcp::*;
 
 pub mod artifacts;
 pub mod control_extended;
+pub(crate) mod control_plane;
 pub mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;
@@ -14,6 +15,7 @@ pub mod host_status;
 pub(crate) mod host_status_labels;
 pub(crate) mod offload;
 pub mod part5_ops;
+pub mod pen_pairing;
 pub(crate) mod project_secrets;
 pub(crate) mod provider_lifecycle;
 pub(crate) mod ssh_connect;

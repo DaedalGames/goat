@@ -148,6 +148,12 @@ pub(crate) fn check_outside_client_policy(
             | "attachment.discard"
             | "ssh.thread_launch"
             | "ssh.host_prepare"
+            | "pen.phone_pairings"
+            | "pen.pair_machine"
+            | "pen.unpair_machine"
+            | "pen.create_phone_invite"
+            | "pen.answer_phone_pairing"
+            | "pen.cancel_phone_invite"
             | "ssh.host_add"
             | "ssh.host_forget"
             | "thread_group.create"
@@ -339,6 +345,12 @@ pub(crate) fn check_outside_client_policy(
     {
         return Err(outside_client_capability_denied(
             "Choosing a display parent requires permission to read the destination thread.",
+        ));
+    }
+
+    if path == "provider.update" && args.is_some_and(|args| args["shareActiveThreadMcp"] == true) {
+        return Err(outside_client_capability_denied(
+            "An outside MCP client cannot let itself act as a GOAT thread. A person turns this on in Settings > Providers > Aside.",
         ));
     }
 

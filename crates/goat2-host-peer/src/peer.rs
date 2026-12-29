@@ -72,6 +72,9 @@ pub const MESH_CAP_REMOTE_PULL_REQUESTS: &str = "remote_dispatch.pull_requests/1
 /// (`schedule.*`, `scheduler.status`) to a full peer, writes under the caller's runtime mode
 /// ([crate::remote_surface]).
 pub const MESH_CAP_REMOTE_SCHEDULES: &str = "remote_dispatch.schedules/1";
+/// Peer also serves `PeerRpcBody::SurfaceWrite` for `schedule.run` ([crate::remote_surface]): a peer with
+/// [MESH_CAP_REMOTE_SCHEDULES] alone refuses that path.
+pub const MESH_CAP_REMOTE_SCHEDULE_RUN: &str = "remote_dispatch.schedule_run/1";
 /// Peer serves `PeerRpcBody::SurfaceWrite` for `thread.set_model` with `host`
 /// ([crate::remote_surface]): the thread's launcher or a full peer, under `callerRuntimeMode`.
 pub const MESH_CAP_REMOTE_SET_MODEL: &str = "remote_dispatch.set_model/1";
@@ -130,6 +133,12 @@ pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1
 /// [MESH_CAP_UI_THREAD_CONTROL], with the phone they came from in [crate::rpc::EnvelopeDevice]. The
 /// sending host passes the envelope on and cannot read it.
 pub const MESH_CAP_UI_SECRET_ENVELOPES: &str = "ui_thread_control.secret_envelopes/1";
+/// Peer accepts destination-bound version 2 sealed secret envelopes (`secret_envelopes/2`).
+pub const MESH_CAP_UI_SECRET_ENVELOPES_V2: &str = goat2_contracts::SECRET_ENVELOPES_V2;
+/// Peer accepts `PeerRpcBody::{OpenProviderSecret, AnswerProviderSecret}` for v2 bound remote
+/// provider credentials and MCP environment secrets under Pen Lock.
+pub const MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE: &str =
+    "ui_remote_panels.provider_secret_envelope/1";
 /// Peer serves `PeerRpcBody::VaultPeer` and takes `remote_vault` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_REMOTE_VAULT: &str = "remote_vault/1";
@@ -342,6 +351,9 @@ pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks
 /// Peer lists and imports the conversations of its own Codex apps (list_codex_threads and
 /// import_codex_threads in UiSettings) for a peer with [PeerCapability::ManageThreads].
 pub const MESH_CAP_UI_REMOTE_CODEX_IMPORT: &str = "ui_remote_settings.codex_import/1";
+/// Peer runs the Routines frames on its own scheduled tasks ([crate::remote_settings::is_routines_frame] in
+/// UiSettings) for a peer with thread control. Webhook addresses and secrets stay there.
+pub const MESH_CAP_UI_REMOTE_ROUTINES: &str = "ui_remote_settings.routines/1";
 /// Peer applies one account edit at a time to its own account settings (UiPatchProviderAccounts, ManageSettings).
 /// A host sends it only to a peer that advertises this.
 pub const MESH_CAP_MULTI_ACCOUNT_SETTINGS: &str = "multi_account_settings/1";
@@ -486,6 +498,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_WORKSPACES,
     MESH_CAP_REMOTE_PULL_REQUESTS,
     MESH_CAP_REMOTE_SCHEDULES,
+    MESH_CAP_REMOTE_SCHEDULE_RUN,
     MESH_CAP_REMOTE_SET_MODEL,
     MESH_CAP_REMOTE_REPO_MAP,
     MESH_CAP_REMOTE_REPO_MAP_EXTERNAL,
@@ -509,6 +522,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SECRET_ENVELOPES,
+    MESH_CAP_UI_SECRET_ENVELOPES_V2,
+    MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE,
     MESH_CAP_REMOTE_VAULT,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
@@ -575,6 +590,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
     MESH_CAP_UI_REMOTE_CODEX_IMPORT,
+    MESH_CAP_UI_REMOTE_ROUTINES,
     MESH_CAP_MULTI_ACCOUNT_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,

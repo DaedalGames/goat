@@ -11,6 +11,13 @@ const MAX_JSON_DEPTH: usize = 8;
 const MAX_JSON_NODES: usize = 64;
 const MAX_TIMESTAMP_LEN: usize = 64;
 
+#[path = "usage_limit_aside.rs"]
+mod aside;
+pub use aside::{
+    ASIDE_AUTH_REQUIRED_CODE, ASIDE_RATE_LIMITED_CODE, classify_aside_prompt_auth_error,
+    classify_aside_prompt_usage_limit,
+};
+
 const TIMESTAMP_JSON_KEYS: &[&str] = &[
     "resetAt",
     "reset_at",
@@ -347,13 +354,26 @@ pub(crate) fn prompt_account_signal(
     let status = u16::try_from(error.code)
         .ok()
         .filter(|s| (400..600).contains(s));
+    let aside_ctx = if driver == "aside" {
+        Some(aside::aside_signal_context(error)?)
+    } else {
+        None
+    };
     // Antigravity names 401 and 403 only in its text, and they pause it for a minute at most.
     let read_error = if driver == "antigravity" {
         AccountSignal::from_error_text
     } else {
         AccountSignal::from_error
     };
-    let mut read = read_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    // `aside-acp` only serializes `{kind}` in `error.data` (reset timestamps are parsed separately
+    // by `extract_reset_at`). Skip walking nested `error.data` payloads like `toolOutput` and feed
+    // only the cleaned effective Aside line into `AccountSignal::from_error` to prevent tool or
+    // path-string quarantine.
+    let signal_text = aside_ctx
+        .as_ref()
+        .map_or(error.message.as_str(), |ctx| ctx.cleaned.as_str());
+    let signal_data = (driver != "aside").then_some(error.data.as_ref()).flatten();
+    let mut read = read_error(status, &[signal_text], signal_data, now_ms);
     // The first condition in [AccountErrorCode]'s order wins, as among the shared markers.
     if driver == "antigravity"
         && let Some(code) = crate::agents::antigravity_recovery::account_error_code(error)
@@ -375,6 +395,39 @@ pub(crate) fn prompt_account_signal(
         return None;
     }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
+    if let Some(ctx) = aside_ctx.as_ref() {
+        if classify_aside_prompt_auth_error(error).is_some() {
+            // Preserve stronger terminal account/auth codes (<= AccessRefused); otherwise a
+            // confirmed Aside auth error supersedes weaker rate/usage limit signals.
+            if let Some(existing) = read.as_ref()
+                && existing
+                    .code
+                    .is_some_and(|c| c as u8 <= AccountErrorCode::AccessRefused as u8)
+            {
+                return read;
+            }
+            return Some(AccountSignal {
+                http_status: Some(401),
+                ..AccountSignal::default()
+            });
+        }
+        let aside_code = if aside::is_aside_credits_depleted(ctx.kind, &ctx.cleaned) {
+            Some(AccountErrorCode::CreditsDepleted)
+        } else if aside::is_aside_billing_required(error, ctx.kind, &ctx.cleaned) {
+            Some(AccountErrorCode::BillingRequired)
+        } else if aside::is_aside_rate_limited(error, ctx.kind, &ctx.cleaned) {
+            Some(AccountErrorCode::RateLimit)
+        } else {
+            None
+        };
+        if let Some(code) = aside_code
+            && read
+                .as_ref()
+                .is_none_or(|s| s.code.is_none_or(|existing| existing as u8 > code as u8))
+        {
+            read.get_or_insert_default().code = Some(code);
+        }
+    }
     if driver == "grok"
         && error.code == GROK_RATE_LIMIT_CODE
         && read.as_ref().is_none_or(|s| s.code.is_none())
@@ -389,6 +442,15 @@ pub(crate) fn prompt_account_signal(
         read.get_or_insert_default().http_status = Some(401);
     }
     let Some((_, reset_at)) = usage_limit else {
+        if let Some(ctx) = aside_ctx.as_ref()
+            && let Some(signal) = read
+        {
+            if signal.reset_at_ms.is_none() {
+                let reset_at = extract_reset_at(&ctx.raw_tail, error.data.as_ref(), &[]);
+                return Some(signal.with_reset_at(reset_at.as_deref()));
+            }
+            return Some(signal);
+        }
         return read;
     };
     let mut signal = read.unwrap_or_default();
@@ -418,6 +480,9 @@ pub fn classify_prompt_usage_limit(
 ) -> Option<(String, Option<String>)> {
     let safe_msg =
         sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
+    if error.code != 429 && aside::is_explicit_mcp_or_tool_prefix(&safe_msg.to_ascii_lowercase()) {
+        return None;
+    }
     let mut data_strings = Vec::new();
     if let Some(data) = error.data.as_ref() {
         let mut budget = MAX_JSON_NODES;
@@ -442,263 +507,5 @@ pub fn classify_prompt_usage_limit(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn prompt_errors_say_what_happened_to_the_account() {
-        use goat2_engine_api::AccountErrorCode as C;
-        let error = |code, message: &str, data| PromptError {
-            code,
-            message: message.into(),
-            data,
-        };
-        let read = |driver, e: &PromptError, auth| {
-            let limit = classify_prompt_usage_limit(driver, e, &[]);
-            prompt_account_signal(driver, e, auth, limit.as_ref(), 0)
-        };
-        let agy = error(
-            -32603,
-            "RESOURCE_EXHAUSTED",
-            Some(json!({"error": {"code": 429, "details": [
-                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "metadata": {"quotaResetDelay": "3h"}},
-                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "30s"},
-            ]}})),
-        );
-        let got = read("antigravity", &agy, false).unwrap();
-        assert_eq!(
-            (got.code, got.reset_at_ms),
-            (Some(C::UsageLimit), Some(30_000))
-        );
-        let banned = error(
-            -32603,
-            "403 PERMISSION_DENIED TOS_VIOLATION: appeal at https://support.google.com/appeal",
-            None,
-        );
-        let got = read("antigravity", &banned, false).unwrap();
-        assert_eq!(got.code, Some(C::TosViolation));
-        assert_eq!(
-            got.appeal_url.as_deref(),
-            Some("https://support.google.com/appeal")
-        );
-        let grok = read("grok", &error(-32003, "slow down", None), false).unwrap();
-        assert_eq!(grok.code, Some(C::RateLimit));
-        let cursor = read("cursor", &error(429, "free_usage_limit", None), false).unwrap();
-        assert_eq!((cursor.code, cursor.http_status), (None, Some(429)));
-        let named = read(
-            "cursor",
-            &error(-32603, "user_api_key_rate_limit", None),
-            false,
-        )
-        .unwrap();
-        assert_eq!(named.code, Some(C::UsageLimit));
-        let signed_out = read("cursor", &error(-32603, "Not logged in", None), true).unwrap();
-        assert_eq!(signed_out.http_status, Some(401));
-        assert_eq!(
-            read("fx", &error(-32603, "file not found", None), false),
-            None
-        );
-    }
-
-    /// Antigravity's own words for spent AI credits and an ended sign-in reach the host as such, also
-    /// when no HTTP status comes with them; a bare 401 or 403 stays a passing refusal.
-    #[test]
-    fn antigravity_credits_and_ended_sign_ins_are_named_in_the_signal() {
-        use crate::flavor::AcpFlavor;
-        use goat2_engine_api::AccountErrorCode as C;
-        let flavor = crate::agents::antigravity::Antigravity::default();
-        let read = |driver, message: &str| {
-            let error = PromptError {
-                code: -32603,
-                message: message.into(),
-                data: None,
-            };
-            let limit = (driver == "antigravity")
-                .then(|| flavor.prompt_usage_limit(&error, &[]))
-                .flatten();
-            prompt_account_signal(driver, &error, false, limit.as_ref(), 0)
-                .map(|signal| (signal.code, signal.http_status))
-        };
-        for (message, want) in [
-            ("Out of AI credits", Some((Some(C::CreditsDepleted), None))),
-            (
-                "HTTP 429: out of AI credits",
-                Some((Some(C::CreditsDepleted), Some(429))),
-            ),
-            (
-                "RESOURCE_EXHAUSTED: model quota reached",
-                Some((Some(C::UsageLimit), None)),
-            ),
-            ("Please sign in", Some((Some(C::CredentialsRevoked), None))),
-            (
-                "Token has been expired or revoked.",
-                Some((Some(C::CredentialsRevoked), None)),
-            ),
-            (
-                "HTTP 403 TOS_VIOLATION: please sign in",
-                Some((Some(C::TosViolation), Some(403))),
-            ),
-            ("HTTP 401 Unauthorized", Some((None, Some(401)))),
-            ("HTTP 403 forbidden", Some((None, Some(403)))),
-            ("File not found", None),
-        ] {
-            assert_eq!(read("antigravity", message), want, "{message}");
-        }
-        assert_eq!(
-            read("cursor", "Please sign in"),
-            None,
-            "the words are Antigravity's"
-        );
-    }
-
-    /// Beside a full model only the error's own fields can still close the account, not a request it repeats.
-    #[test]
-    fn a_full_models_error_closes_the_account_only_by_its_own_words() {
-        use goat2_engine_api::AccountErrorCode as C;
-        let code = |message: &str, asked: &str| {
-            let error = PromptError {
-                code: -32603,
-                message: message.into(),
-                data: Some(json!({
-                    "error": {"code": 429, "details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]},
-                    "request": {"text": asked}
-                })),
-            };
-            prompt_account_signal("antigravity", &error, false, None, 0).map(|signal| signal.code)
-        };
-        for asked in [
-            "why does invalid_grant occur?",
-            "please sign in",
-            "account_deactivated",
-            "HTTP 403 tos_violation",
-        ] {
-            assert_eq!(code("RESOURCE_EXHAUSTED", asked), None, "{asked}");
-        }
-        assert_eq!(
-            code("oauth2: invalid_grant", ""),
-            Some(Some(C::CredentialsRevoked))
-        );
-        // Its causes and details are the error's own words too.
-        for data in [
-            json!({"error": {"cause": {"message": "oauth2: invalid_grant"}}}),
-            json!({"error": {"cause": "oauth2: invalid_grant"}}),
-            json!({"cause": {"message": "oauth2: invalid_grant"}}),
-            json!({"details": [{"message": "oauth2: invalid_grant"}]}),
-        ] {
-            let error = PromptError {
-                code: -32603,
-                message: "RESOURCE_EXHAUSTED: no capacity available".into(),
-                data: Some(data),
-            };
-            let signal = prompt_account_signal("antigravity", &error, false, None, 0);
-            assert_eq!(
-                signal.and_then(|signal| signal.code),
-                Some(C::CredentialsRevoked),
-                "{:?}",
-                error.data
-            );
-        }
-        // A required sign-in comes before any other reading of the error.
-        let signed_out = PromptError {
-            code: AUTH_REQUIRED_CODE,
-            message: "Authentication required".into(),
-            data: Some(json!({"error": {"details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]}})),
-        };
-        let signal = prompt_account_signal("antigravity", &signed_out, true, None, 0);
-        assert_eq!(signal.and_then(|signal| signal.http_status), Some(401));
-    }
-
-    /// A prompt error can carry a tool's own refusal. Grok and Cursor also look for such words anywhere in the
-    /// text, so their verdict alone closes nothing.
-    #[test]
-    fn a_refusal_a_tool_met_does_not_close_the_account() {
-        let read = |driver, code, message: &str, data, auth| {
-            let error = PromptError {
-                code,
-                message: message.into(),
-                data,
-            };
-            prompt_account_signal(driver, &error, auth, None, 0)
-        };
-        for driver in ["grok", "fx", "cursor"] {
-            for text in [
-                "MCP server github failed: HTTP 401 Unauthorized",
-                "tool web_fetch failed: HTTP 403 forbidden",
-                "Internal error: gh is not logged in",
-            ] {
-                assert_eq!(
-                    read(driver, -32603, text, None, true),
-                    None,
-                    "{driver} {text}"
-                );
-                let data = Some(json!({"details": text}));
-                assert_eq!(read(driver, -32603, "Internal error", data, true), None);
-            }
-        }
-        // The agent's own refusals still count.
-        let refused = |code, message, data| {
-            read("grok", code, message, data, true).and_then(|s| s.http_status)
-        };
-        assert_eq!(refused(-32000, "Authentication required", None), Some(401));
-        assert_eq!(refused(401, "x", None), Some(401));
-        assert_eq!(refused(-32603, "Unauthorized.", None), Some(401));
-        assert_eq!(
-            refused(-32603, "x", Some(json!({"status": 403}))),
-            Some(403)
-        );
-        // Antigravity states a passing refusal only in its text.
-        let agy = read("antigravity", -32603, "HTTP 403 forbidden", None, false);
-        assert_eq!(agy.unwrap().http_status, Some(403));
-    }
-
-    #[test]
-    fn extracts_explicit_utc_and_offset_timestamps_and_rejects_naive() {
-        assert_eq!(
-            extract_reset_at(
-                "Rate limit exceeded, resets at 2026-12-21T15:30:00Z.",
-                None,
-                &[]
-            )
-            .as_deref(),
-            Some("2026-12-21T15:30:00Z")
-        );
-        assert_eq!(
-            extract_reset_at(
-                "quota reached",
-                Some(&json!({"details": {"reset_at": "2026-12-21T20:00:00+09:00"}})),
-                &[]
-            )
-            .as_deref(),
-            Some("2026-12-21T20:00:00+09:00")
-        );
-        // Naive timestamp without explicit UTC/offset must be rejected.
-        assert_eq!(
-            extract_reset_at("resets at 2026-12-21T15:30:00", None, &[]),
-            None
-        );
-        assert_eq!(
-            extract_reset_at("resets at not-a-timestamp", None, &[]),
-            None
-        );
-    }
-
-    #[test]
-    fn classifies_quota_and_rate_limit_errors_without_false_positives() {
-        let err = PromptError {
-            code: 429,
-            message: "Too many requests".into(),
-            data: Some(json!({"resetAt": "2026-12-22T00:00:00Z"})),
-        };
-        let (msg, reset_at) = classify_prompt_usage_limit("Grok", &err, &[]).unwrap();
-        assert!(msg.contains("Grok"));
-        assert_eq!(reset_at.as_deref(), Some("2026-12-22T00:00:00Z"));
-
-        let benign = PromptError {
-            code: -32603,
-            message: "File not found at /tmp/foo".into(),
-            data: None,
-        };
-        assert_eq!(classify_prompt_usage_limit("Grok", &benign, &[]), None);
-    }
-}
+#[path = "usage_limit_tests.rs"]
+mod tests;

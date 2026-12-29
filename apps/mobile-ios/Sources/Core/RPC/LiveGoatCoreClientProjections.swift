@@ -131,7 +131,7 @@ enum LiveGoatCoreClientProjections {
         let updatedAt: Date? = card.updatedAtMs > 0
             ? Date(timeIntervalSince1970: Double(card.updatedAtMs) / 1000.0)
             : nil
-        return ThreadSummary(
+        var summary = ThreadSummary(
             id: scopedID,
             title: card.title.isEmpty ? "Untitled thread" : card.title,
             projectName: cleanedProject,
@@ -165,6 +165,8 @@ enum LiveGoatCoreClientProjections {
             childCounts: card.fold?.childCounts ?? .zero,
             externalJob: card.externalJobID.map { ExternalJobRef(environmentID: card.environmentID, jobID: $0) }
         )
+        summary.place = card.place
+        return summary
     }
 
     private static func resolveShellCardStatus(_ card: NativeShellCardRecord) -> ThreadListStatus {
@@ -579,7 +581,8 @@ enum LiveGoatCoreClientProjections {
             return val >= 0 ? UInt64(val) : nil
         }
         if let str = value as? String {
-            return UInt64(str)
+            // No more than a number can be above, so that callers can turn it into an Int.
+            return UInt64(str).flatMap { $0 <= UInt64(Int64.max) ? $0 : nil }
         }
         return nil
     }
