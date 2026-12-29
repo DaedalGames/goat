@@ -41,14 +41,8 @@ impl Scratch {
             random.finish()
         );
         let dir = std::env::temp_dir().join(name);
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&dir)?;
+        // Private from the moment it exists, in a temp folder other accounts can write to too.
+        goat2_engine_api::private_fs::create_private_dir_all(&dir)?;
         Ok(Self(dir))
     }
 }
