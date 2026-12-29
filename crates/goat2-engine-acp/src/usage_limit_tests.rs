@@ -1093,6 +1093,7 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
 #[test]
 fn strict_rfc3339_validation_preserves_leap_timezone_and_non_naive_rules() {
     for valid in [
+        "1970-01-01T00:00:00+09:00",
         "2024-02-29T00:00:00Z",
         "2026-12-21t15:30:00z",
         "2026-12-21T15:30:00.123456Z",
@@ -1119,7 +1120,8 @@ fn strict_rfc3339_validation_preserves_leap_timezone_and_non_naive_rules() {
         "2026-12-21T15:30Z",         // missing seconds (non-RFC 3339)
         "2026-12-21T24:00:00Z",      // ISO-8601 24:00 (non-RFC 3339)
         "2026-12-31T23:59:61Z",      // invalid second > 60
-        "1969-12-31T23:59:59Z",      // pre-epoch year
+        "1969-12-31T23:59:59Z",      // pre-1970 year
+        "1969-12-31T23:59:59-09:00", // pre-1970 year with negative offset
         "2026-12-21T15:30:00Zjunk",  // trailing junk
     ] {
         assert_eq!(
@@ -1135,13 +1137,19 @@ fn rate_limit_429_matching_enforces_word_boundaries_and_collect_prompt_error_tex
     for valid in [
         "http 429",
         "http/2 429",
+        "http_status: 429",
         "statuscode 429",
         "status_code 429",
+        "error_code: 429",
+        "errorcode: 429",
         "status: 429",
         "code=429",
         "429 too many requests",
+        "429 too many tokens",
         "429 rate limited",
         "429 rate limit",
+        "429 rate limits",
+        "429 rate exceeded",
         "429 resource_exhausted",
     ] {
         assert!(
@@ -1176,5 +1184,88 @@ fn rate_limit_429_matching_enforces_word_boundaries_and_collect_prompt_error_tex
         texts.len(),
         64,
         "root + 63 items (array itself uses 1 of 64 nodes)"
+    );
+}
+
+#[test]
+fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
+    use crate::flavor::AcpFlavor;
+    use goat2_engine_api::AccountErrorCode as C;
+
+    let grok = crate::agents::grok::Grok::default();
+    for err in [
+        PromptError {
+            code: 401,
+            message: "Tool web_fetch failed: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github failed: request refused".into(),
+            data: Some(json!({"status": 401})),
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github failed: HTTP 429 Too Many Requests".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Internal error".into(),
+            data: Some(json!({"details": "MCP server github failed: HTTP 401 Unauthorized"})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Prompt failed\nMCP server github failed: HTTP 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to call MCP tool github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"tool": "web_fetch", "status": 401})),
+        },
+    ] {
+        let auth = grok.is_prompt_auth_error(&err).is_some();
+        let limit = grok.prompt_usage_limit(&err, &[]);
+        assert!(
+            !auth,
+            "quoted tool/MCP error must not trigger Grok auth: {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("grok", &err, auth, limit.as_ref(), 0),
+            None,
+            "quoted tool/MCP error must never emit Grok account signal: {err:?}"
+        );
+    }
+
+    // Grok's own -32003 rate-limit code and genuine auth/revocation errors still emit signals.
+    let rate_limited = PromptError {
+        code: GROK_RATE_LIMIT_CODE,
+        message: "slow down".into(),
+        data: None,
+    };
+    assert_eq!(
+        prompt_account_signal("grok", &rate_limited, false, None, 0).and_then(|s| s.code),
+        Some(C::RateLimit)
+    );
+    let real_auth = PromptError {
+        code: -32000,
+        message: "Authentication required".into(),
+        data: None,
+    };
+    assert!(grok.is_prompt_auth_error(&real_auth).is_some());
+    assert_eq!(
+        prompt_account_signal("grok", &real_auth, true, None, 0).and_then(|s| s.http_status),
+        Some(401)
     );
 }

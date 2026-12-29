@@ -218,8 +218,13 @@ impl AccountSignal {
         }
         let lower = all.to_ascii_lowercase();
         let status = http_status.or(facts.status).or_else(|| {
-            stated_http_status(&lower)
-                .filter(|status| refusals_in_text || matches!(status, 429 | 529))
+            if refusals_in_text {
+                stated_http_status(&lower)
+            } else {
+                [429u16, 529]
+                    .into_iter()
+                    .find(|&s| has_stated_status_lower(&lower, s))
+            }
         });
         let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
         let mut code = MARKERS
@@ -417,6 +422,9 @@ const STATUS_LEADS: &[&str] = &[
     "http ",
     "http/1.1 ",
     "http/2 ",
+    "http_status ",
+    "http_status: ",
+    "http_status=",
     "status ",
     "status: ",
     "status=",
@@ -424,8 +432,16 @@ const STATUS_LEADS: &[&str] = &[
     "status code: ",
     "statuscode ",
     "statuscode: ",
+    "statuscode=",
     "status_code ",
     "status_code: ",
+    "status_code=",
+    "error_code ",
+    "error_code: ",
+    "error_code=",
+    "errorcode ",
+    "errorcode: ",
+    "errorcode=",
     "code ",
     "code: ",
     "code=",
@@ -439,9 +455,12 @@ const STATUS_TAILS: &[(u16, &str)] = &[
     (403, " forbidden"),
     (403, " permission_denied"),
     (429, " too many requests"),
+    (429, " too many tokens"),
     (429, " resource_exhausted"),
     (429, " rate limit"),
+    (429, " rate limits"),
     (429, " rate limited"),
+    (429, " rate exceeded"),
 ];
 
 fn normalize_ascii_lower(text: &str) -> std::borrow::Cow<'_, str> {
@@ -527,7 +546,7 @@ mod tests;
 
 #[cfg(test)]
 mod stated_http_status_tests {
-    use super::{has_stated_http_status, stated_http_status};
+    use super::{AccountSignal, has_stated_http_status, stated_http_status};
 
     #[test]
     fn stated_http_status_enforces_word_boundaries_and_case_insensitivity() {
@@ -536,10 +555,19 @@ mod stated_http_status_tests {
             ("HTTP/2 401", Some(401)),
             ("status=401", Some(401)),
             ("status_code: 401", Some(401)),
+            ("http_status: 401", Some(401)),
+            ("error_code: 401", Some(401)),
+            ("errorCode: 401", Some(401)),
             ("StatusCode 429", Some(429)),
             ("status_code 429", Some(429)),
+            ("http_status: 429", Some(429)),
+            ("error_code: 429", Some(429)),
+            ("errorcode: 429", Some(429)),
             ("429 Rate Limited", Some(429)),
             ("429 rate limit exceeded", Some(429)),
+            ("429 rate limits", Some(429)),
+            ("429 rate exceeded", Some(429)),
+            ("429 too many tokens", Some(429)),
             ("HTTP/1.1 403 Forbidden", Some(403)),
             ("error: 529", Some(529)),
             ("Error 4012: unexpected token", None),
@@ -559,5 +587,9 @@ mod stated_http_status_tests {
         assert!(!has_stated_http_status(mixed, 403));
         assert!(!has_stated_http_status("HTTP 200 OK", 200));
         assert!(!has_stated_http_status("HTTP 600", 600));
+
+        // In `from_error` (refusals_in_text = false), an earlier text-only 401 must not shadow 429.
+        let signal = AccountSignal::from_error(None, &[mixed], None, 0).expect("429 signal");
+        assert_eq!(signal.http_status, Some(429));
     }
 }

@@ -126,8 +126,7 @@ fn sanitize_and_validate_timestamp(raw: &str, extra_secrets: &[String]) -> Optio
     {
         return None;
     }
-    goat2_engine_api::parse_rfc3339_ms(trimmed)
-        .is_some_and(|ms| ms >= 0)
+    (goat2_engine_api::parse_rfc3339_ms(trimmed).is_some() && &bytes[..4] >= b"1970".as_slice())
         .then(|| trimmed.to_owned())
 }
 
@@ -361,6 +360,12 @@ pub(crate) fn prompt_account_signal(
     } else {
         None
     };
+    if driver == "grok"
+        && error.code != GROK_RATE_LIMIT_CODE
+        && crate::agents::grok_auth::is_quoted_tool_error(error)
+    {
+        return None;
+    }
     // Antigravity names 401 and 403 only in its text, and they pause it for a minute at most.
     let read_error = if driver == "antigravity" {
         AccountSignal::from_error_text
