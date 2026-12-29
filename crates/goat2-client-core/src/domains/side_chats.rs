@@ -128,11 +128,7 @@ fn is_archived_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) ->
 
 /// Archived side chats of a main thread, newest activity first, for the reversible "Archived side chats"
 /// disclosure in mobile Side Chats sheets (1:1 mirrored in Swift & Kotlin until the next UniFFI refresh).
-pub fn archived_side_chats(
-    parent_id: &str,
-    machine: &str,
-    cards: &[SideChatCard],
-) -> Vec<String> {
+pub fn archived_side_chats(parent_id: &str, machine: &str, cards: &[SideChatCard]) -> Vec<String> {
     let parent_id = parent_id.trim();
     if parent_id.is_empty() {
         return Vec::new();
@@ -213,8 +209,22 @@ mod tests {
             card("arch-new", "mac", Some("p1"), true, Some(150), Some(400)),
             card("arch-tie-a", "mac", Some("p1"), true, Some(300), None),
             card("arch-tie-b", "mac", Some("p1"), true, Some(300), None),
-            card("arch-other-machine", "linux", Some("p1"), true, Some(900), Some(900)),
-            card("arch-other-parent", "mac", Some("p2"), true, Some(900), Some(900)),
+            card(
+                "arch-other-machine",
+                "linux",
+                Some("p1"),
+                true,
+                Some(900),
+                Some(900),
+            ),
+            card(
+                "arch-other-parent",
+                "mac",
+                Some("p2"),
+                true,
+                Some(900),
+                Some(900),
+            ),
             card("arch-no-parent", "mac", None, true, Some(900), Some(900)),
         ];
         assert_eq!(
