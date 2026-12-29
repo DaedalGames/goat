@@ -409,6 +409,7 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         webhook_auth: Some("url_token".into()),
         webhook_path: Some("/v1/hooks/sched_gate/WEBHOOK_TOKEN_CANARY_5531".into()),
         capture_mode: Some(false),
+        starts_at: None,
         expires_at: None,
         semantic_filter: None,
         delivery_mode: None,
@@ -659,6 +660,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         webhook_auth: Some("hmac".into()),
         webhook_path: Some("/v1/hooks/sched_hook/ROTATION_TOKEN_CANARY_7741".into()),
         capture_mode: Some(false),
+        starts_at: None,
         expires_at: None,
         semantic_filter: None,
         delivery_mode: None,
@@ -984,4 +986,22 @@ fn a_phone_cannot_change_where_captures_hide_secrets() {
         assert!(!phone_frame_allowed(&update));
         assert!(!temporary_web_frame_allowed(&update));
     }
+}
+
+/// The click that approves a control plan is the person's own, so a phone without owner trust cannot send it.
+#[test]
+fn a_click_on_a_control_plan_needs_owner_trust() {
+    let resolve = |id: &str| ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "r".into(),
+        client_request_id: "c".into(),
+        thread_id: "thr_1".into(),
+        request_id: id.into(),
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        text: None,
+        answers: None,
+        option_id: None,
+    };
+    assert!(needs_owner_trust(&resolve("grant_control_1")));
+    assert!(!needs_owner_trust(&resolve("grant_1")));
 }
