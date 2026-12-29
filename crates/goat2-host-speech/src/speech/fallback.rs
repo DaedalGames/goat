@@ -14,6 +14,7 @@ pub enum AccelerationPreference {
     Auto,
     /// Explicitly request a specific GPU device, still falling back to CPU on crashes.
     Gpu { device: String },
+    /// Always run on CPU.
     Cpu,
 }
 

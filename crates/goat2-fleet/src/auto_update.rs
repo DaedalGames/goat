@@ -72,9 +72,11 @@ pub fn target_key(candidate: &Candidate) -> String {
 /// Why a candidate does not run this round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
+    /// Automatic updates for this item are disabled.
     SwitchedOff,
     /// Manual updates remain possible after automatic attempts run out.
     GaveUp { attempts: u32 },
+    /// A Child waits until Home runs the target version.
     WaitingForHome,
     /// Home restarts OpenCodex only when all Children are known to be idle.
     WaitingForChildren,
@@ -88,10 +90,13 @@ pub enum Held {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wait {
+    /// Both switches are off.
     Off,
+    /// Wait for active threads to finish.
     Busy { threads: u32 },
     /// The machine's activity could not be read, which counts as busy.
     ActivityUnknown,
+    /// Earliest retry after a failed update.
     BackingOff { until_ms: u64 },
 }
 

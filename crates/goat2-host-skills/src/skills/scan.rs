@@ -1,3 +1,4 @@
+//! Discover skill files using the layout rules of each harness.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;

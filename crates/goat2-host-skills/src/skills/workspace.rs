@@ -1,3 +1,4 @@
+//! Find workspace skill roots up to the repository boundary.
 
 use std::collections::BTreeSet;
 use std::fs;
