@@ -10,7 +10,9 @@ use goat2_contracts::{CloudAgentResult, CloudAgentSessionState, CloudAgentTimeli
 use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 
 use super::super::KnownModels;
-use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row};
+use super::super::shared::testkit::{
+    Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row,
+};
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
 
@@ -116,12 +118,12 @@ impl Lab {
 
 #[test]
 fn nothing_of_an_enclosing_session_reaches_a_program() {
-    let mut command = cli::command(
+    let mut command = shared_cli::command(
         std::path::Path::new("/bin/true"),
         &[],
         std::path::Path::new("/"),
     );
-    cli::forget(&mut command, |name| name == "PATH");
+    shared_cli::forget(&mut command, |name| name == "PATH");
     let removed = |name: &str| command.get_envs().any(|set| set == (name.as_ref(), None));
     for name in [
         "OPENAI_API_KEY",
