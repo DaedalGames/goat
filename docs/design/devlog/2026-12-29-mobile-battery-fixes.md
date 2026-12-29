@@ -59,6 +59,12 @@ Every captured ping of the new build got exactly one pong (885 pings in the wind
   streaming screen. A screenshot of the same moment showed a normal title and newer text. Check such a state with a screenshot.
 - `ThreadsKeyboardSelectionTest` fails now and then on both builds (3 of 12 before, 2 of 12 after).
 
+- A frame of a running turn that arrives just after the person went to another thread now changes nothing. It had marked the link that was left
+  as working (1 s pings). Writing "not visible" to its link is wrong too: the same link may carry the next thread's turn.
+- A top-level constant in `SupervisorFallbackEngine.kt` broke every Android build without the Rust library, because the stand-in file has the
+  same name. The local builds had the library and did not show it. Compile `:app:compilePreviewDebugKotlin` without the generated bindings
+  before a hand-over.
+
 ## Follow-ups, all older than this change
 
 1. **One unreachable computer costs data all the time.** It is dialled about every 8 s in front, and each try loads the whole thread list again from
@@ -73,4 +79,5 @@ Every captured ping of the new build got exactly one pong (885 pings in the wind
   and the app connected again and showed the missed thread and its reply on return.
 - Any iOS build, test or measurement of the shared Rust changes.
 - Two direct links at once. The machine with several computers had one direct and one relay link.
-- An independent review of `17425b31cb`, the last code commit. It fixes the P2 findings of the review before it.
+- An independent review of the two fixes made after the merge of `goat2` (`ce07e1e590` and `070aeae79f`).
+- Emulator runs and measurements after that merge. All numbers above are from before it.
