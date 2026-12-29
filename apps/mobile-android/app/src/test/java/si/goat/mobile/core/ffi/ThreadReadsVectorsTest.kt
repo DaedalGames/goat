@@ -24,10 +24,11 @@ class ThreadReadsVectorsTest {
 
     @Test
     fun aWaitingReadShowsAsOnDesktop() {
-        for (case in cases("crates/goat2-client-core/tests/fixtures/thread-reads.json")) {
-            val seq = if (case.isNull("seq")) null else case.getLong("seq")
-            assertEquals(case.getString("name"), case.getBoolean("shown"), DirectThreadReadsUniFfi.showsUnread(case.getBoolean("unread"), case.getLong("appliedSeq"), seq))
-        }
+        val cases = cases("crates/goat2-client-core/tests/fixtures/thread-reads.json")
+        val shown = DirectThreadReadsUniFfi.showUnread(
+            cases.map { RustThreadNews(it.getBoolean("unread"), it.getLong("appliedSeq"), if (it.isNull("seq")) null else it.getLong("seq")) },
+        )
+        assertEquals(cases.map { it.getString("name") to it.getBoolean("shown") }, cases.map { it.getString("name") }.zip(shown))
     }
 
     @Test

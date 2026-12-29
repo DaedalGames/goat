@@ -3,6 +3,8 @@ package si.goat.mobile.core.transport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,7 +35,7 @@ class MarkAllReadPerfTest {
         val computer = Beta26Computer.start(this)
         computer.answers["mark_read_many"] = { """{"markReadMany":{"failed":[]}}""" }
         computer.hostStatus { put("markReadMany", true) }
-        fun card(index: Int, seq: Int = 7) = JSONObject().put("id", "t$index").put("title", "t$index").put("status", "idle").put("unread", index % 4 == 0)
+        fun card(index: Int, seq: Int = 7) = JSONObject().put("id", "t$index").put("title", "t$index at $seq").put("status", "idle").put("unread", index % 4 == 0)
             .put("appliedSeq", seq).put("createdAt", "2026-12-24T08:00:00Z")
         fun emit(cards: List<JSONObject>) = computer.emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(cards)))
         val load = milliseconds { (0 until 2_000).map { card(it) }.chunked(200).forEach(::emit) }
@@ -43,7 +45,14 @@ class MarkAllReadPerfTest {
         repeat(20) { buildThreadListV2Partition(input) }
         val layout = median(25) { buildThreadListV2Partition(input) }
         var seq = 8
-        val oneCard = median(15) { emit(listOf(card(1, seq++))) }
+        /** One card of the computer changes, up to the list that shows it. While no screen shows the list, it is published once a second. */
+        fun oneCardChanges() = median(25) {
+            emit(listOf(card(1, ++seq)))
+            advanceTimeBy(1_001L)
+            runCurrent()
+            assertEquals("t1 at $seq", computer.client.workspace.value.threads.first { it.id == "$ENV::t1" }.title)
+        }
+        val oneCard = oneCardChanges()
         val before = lists(computer)
         val unread = threads.filter { it.unreadCount > 0 }.map { it.id }
         assertEquals(500, unread.size)
@@ -54,9 +63,22 @@ class MarkAllReadPerfTest {
         }
         val commands = computer.sent("mark_read_many").size + computer.sent("mark_read").size
         val left = computer.client.workspace.value.threads.count { it.unreadCount > 0 }
-        println("PERF load=%.2f layout=%.2f oneCard=%.2f tap=%.2f commands=%d stillUnread=%d listRequests=%d"
-            .format(load, layout, oneCard, tap, commands, left, lists(computer) - before))
+        val asked = lists(computer) - before
+        // The same threads have news again, and the computer does not answer the next tap yet.
+        (0 until 2_000 step 4).map { card(it, 9) }.chunked(200).forEach(::emit)
+        advanceTimeBy(1_001L)
+        runCurrent()
+        computer.hold("mark_read_many")
+        val waiting = async { computer.client.markThreadsRead(unread, 1L) }
+        runCurrent()
+        val shown = computer.client.workspace.value.threads.count { it.unreadCount > 0 }
+        val oneCardWhileReadsWait = oneCardChanges()
+        computer.release("mark_read_many")
+        waiting.getCompleted()
+        println("PERF load=%.2f layout=%.2f oneCard=%.2f oneCardWhileReadsWait=%.2f tap=%.2f commands=%d stillUnread=%d listRequests=%d"
+            .format(load, layout, oneCard, oneCardWhileReadsWait, tap, commands, left, asked))
         assertEquals("one command for the computer", 1, commands)
         assertEquals(0, left)
+        assertEquals("a waiting read shows as read", 0, shown)
     }
 }

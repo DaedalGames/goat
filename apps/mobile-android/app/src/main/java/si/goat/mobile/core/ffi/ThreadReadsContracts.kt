@@ -8,8 +8,8 @@ interface ThreadReadsFfi {
     /** [saved] is what [RustReadQueue.save] gave. */
     fun readQueue(saved: String?): RustReadQueue
 
-    /** Whether a thread shows as unread while a read of this phone waits. */
-    fun showsUnread(cardUnread: Boolean, appliedSeq: Long, readHere: Long?): Boolean
+    /** Whether each thread shows as unread while reads of this phone wait. Asked once for a list. */
+    fun showUnread(threads: List<RustThreadNews>): List<Boolean>
 
     /** The rows that Priority shows, in its order. Asked once for a list. */
     fun placePriorityRows(rows: List<RustPriorityRow>): List<RustPriorityPlace>
@@ -17,6 +17,9 @@ interface ThreadReadsFfi {
 
 /** What a row lifts from the threads it started. */
 enum class RustPriorityLift { APPROVAL, INPUT, WORKING, UNSEEN }
+
+/** What decides whether a thread shows as unread. [readHere] is how far its waiting read reaches. */
+data class RustThreadNews(val cardUnread: Boolean, val appliedSeq: Long, val readHere: Long?)
 
 /** What gives a row its place. Snoozed, pinned and archived rows are left out before. */
 data class RustPriorityRow(

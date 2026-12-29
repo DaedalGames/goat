@@ -6,8 +6,8 @@ import org.json.JSONObject
 /** Stands in for thread_reads_ffi.rs on a JVM without the Rust library. An app never contains it. ThreadReadsVectorsTest holds it to the vectors. */
 internal object DirectThreadReadsUniFfi : ThreadReadsFfi {
     override fun readQueue(saved: String?): RustReadQueue = ReadQueueStandIn(saved)
-    override fun showsUnread(cardUnread: Boolean, appliedSeq: Long, readHere: Long?): Boolean =
-        cardUnread && (readHere == null || appliedSeq > readHere)
+    override fun showUnread(threads: List<RustThreadNews>): List<Boolean> =
+        threads.map { it.cardUnread && (it.readHere == null || it.appliedSeq > it.readHere) }
 
     override fun placePriorityRows(rows: List<RustPriorityRow>): List<RustPriorityPlace> = rows.withIndex()
         .mapNotNull { (index, row) -> rank(row)?.let { RustPriorityPlace(index, it) } }

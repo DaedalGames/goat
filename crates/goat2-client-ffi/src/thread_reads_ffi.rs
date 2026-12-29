@@ -241,6 +241,23 @@ pub fn thread_shows_unread(card_unread: bool, applied_seq: u64, read_here: Optio
     core::shows_unread(card_unread, applied_seq, read_here)
 }
 
+/// What decides whether a thread shows as unread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct FfiThreadNews {
+    pub card_unread: bool,
+    pub applied_seq: u64,
+    pub read_here: Option<u64>,
+}
+
+/// [thread_shows_unread] for a list, in its order. Android pays for each call, so it asks once for a list.
+#[uniffi::export]
+pub fn threads_show_unread(threads: Vec<FfiThreadNews>) -> Vec<bool> {
+    threads
+        .into_iter()
+        .map(|it| core::shows_unread(it.card_unread, it.applied_seq, it.read_here))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiPriorityLift {
     Approval,
@@ -308,6 +325,23 @@ pub fn place_priority_rows(rows: Vec<FfiPriorityRow>) -> Vec<FfiPriorityPlace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_gets_the_answer_of_each_thread_in_its_order() {
+        let news = |card_unread, applied_seq, read_here| FfiThreadNews {
+            card_unread,
+            applied_seq,
+            read_here,
+        };
+        let threads = vec![
+            news(true, 7, Some(7)),
+            news(true, 8, Some(7)),
+            news(true, 7, None),
+            news(false, 8, Some(7)),
+        ];
+        assert_eq!(threads_show_unread(threads), [false, true, true, false]);
+        assert!(threads_show_unread(Vec::new()).is_empty());
+    }
 
     #[test]
     fn commands_carry_the_wire_params_of_the_host() {
