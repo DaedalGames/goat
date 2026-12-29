@@ -133,6 +133,7 @@ internal data class ThreadComposerRenderSlice(
     val liveReconnectStartedAtMs: Long? = null,
     val enterBehavior: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
     val quote: QuotedMessage? = null,
+    val sendPresentation: ComposerSendPresentation? = null,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -170,6 +171,7 @@ internal fun buildThreadComposerRenderSlice(
     liveReconnectStartedAtMs = state.liveReconnectStartedAtMs,
     enterBehavior = state.enterBehavior,
     quote = state.quote,
+    sendPresentation = state.sendPresentation,
 )
 
 /**
@@ -499,15 +501,19 @@ private fun ThreadComposerBarContent(
                             onClick = onStartLiveVoice,
                         )
                     } else {
+                        val (resolvedSendIcon, resolvedSendLabel) = si.goat.mobile.features.threads.composer.resolveComposerSendVisual(
+                            presentation = slice.sendPresentation,
+                            isOffline = slice.isOffline,
+                            sendBlockedReason = slice.sendBlockedReason,
+                        )
                         GoatComposerSendButton(
                             canSend = slice.canSend,
                             isRunning = slice.isStreaming,
                             onSend = onSend,
                             onStop = onStop,
-                            sendContentDescription = slice.sendBlockedReason
-                                ?: if (slice.isOffline) ComposerCopy.queueMessageA11y() else ComposerCopy.sendMessageA11y(),
+                            sendContentDescription = resolvedSendLabel,
                             stopContentDescription = ComposerCopy.stopRunA11y(),
-                            sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
+                            sendIcon = resolvedSendIcon,
                         )
                     }
                 },
