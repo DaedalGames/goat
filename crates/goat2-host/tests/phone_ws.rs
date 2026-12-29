@@ -1832,6 +1832,71 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
     assert_eq!(&raw_response[header_end + 4..], png_bytes);
 
+    // An image another live thread keeps shows in this thread; that thread's other files do not.
+    ws.send(Message::text(
+        json!({
+            "type": "start_thread",
+            "reqId": "req-start-neighbour",
+            "clientRequestId": "cid-start-neighbour",
+            "kind": "user",
+            "title": "Neighbour",
+            "modelSelection": { "instanceId": "codex", "model": "test-model" },
+            "cwd": workspace_s
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-start-neighbour"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let neighbour_dir = h
+        .data_dir
+        .join("threads")
+        .join(res["value"]["threadId"].as_str().unwrap());
+    std::fs::create_dir_all(neighbour_dir.join("blobs")).unwrap();
+    std::fs::write(neighbour_dir.join("blobs/att_1.png"), png_bytes).unwrap();
+    std::fs::write(neighbour_dir.join("card.png"), png_bytes).unwrap();
+    for (req, file, shows) in [
+        ("req-their-image", "blobs/att_1.png", true),
+        ("req-their-card", "card.png", false),
+    ] {
+        ws.send(Message::text(
+            json!({
+                "type": "workspace_asset_url",
+                "reqId": req,
+                "clientRequestId": req,
+                "cwd": workspace_s,
+                "relativePath": neighbour_dir.join(file).to_str().unwrap(),
+                "threadId": local_thread_id
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let (res, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["ok"], shows, "{res}");
+        if !shows {
+            assert_eq!(res["error"]["reason"], "workspace_path_outside_root");
+            continue;
+        }
+        let url = res["value"]["assetUrl"]["relativeUrl"].as_str().unwrap();
+        let mut stream = pen_client_stream(h.port, &h.key, PHONE_ID, PHONE_KEY).await;
+        let request = format!("GET {url} HTTP/1.1\r\nHost: pen\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut raw)
+            .await
+            .unwrap();
+        assert!(raw.starts_with(b"HTTP/1.1 200 OK"));
+        assert!(raw.ends_with(png_bytes));
+    }
+
     // 4. Preparing worktree thread (commit 6f7dd55): thread-bound workspace reads must fail closed
     //    and never fall back to reading or minting assets from the project's main checkout.
     ws.send(Message::text(

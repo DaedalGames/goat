@@ -2244,6 +2244,46 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
         .create(&bot_empty_tid, make_bot_created(String::new()))
         .unwrap();
 
+    // A thread with a workspace: asking through it must not avoid the rule for the bot threads.
+    let user_tid = ThreadId::new("user-with-ws");
+    mesh.b
+        .host
+        .store()
+        .create(
+            &user_tid,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                bot_id: None,
+                ..make_bot_created(media_dir.to_str().unwrap().to_owned())
+            },
+        )
+        .unwrap();
+
+    // Images that other live threads of machine B keep: one named by its exact path, one only by the
+    // folder it is in, one not at all.
+    let named_tid = ThreadId::new("their-named");
+    let folder_tid = ThreadId::new("their-folder");
+    for tid in [&named_tid, &folder_tid] {
+        let store = mesh.b.host.store();
+        store.create(tid, make_bot_created(String::new())).unwrap();
+    }
+    let b_threads = std::fs::canonicalize(mesh.b._dir.path())
+        .unwrap()
+        .join("threads");
+    let their_named_png = b_threads.join("their-named/blobs/att_1.png");
+    let their_unnamed_png = b_threads.join("their-named/blobs/att_2.png");
+    let their_folder_png = b_threads.join("their-folder/blobs/att_1.png");
+    let their_card_png = b_threads.join("their-named/card.png");
+    for path in [
+        &their_named_png,
+        &their_unnamed_png,
+        &their_folder_png,
+        &their_card_png,
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, VALID_PNG).unwrap();
+    }
+
     let make_item = |tid: &ThreadId, n: u32, body: TurnItemBody| {
         LogEvent::ItemCompleted(Box::new(ItemCompleted {
             run_id: RunId::new("run-1"),
@@ -2269,7 +2309,7 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
         }))
     };
 
-    for tid in [&bot_home_tid, &bot_empty_tid] {
+    for tid in [&bot_home_tid, &bot_empty_tid, &user_tid] {
         mesh.b
             .host
             .store()
@@ -2297,7 +2337,7 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
                             delivery: None,
                             message_id: MessageId::new("a-1"),
                             text: format!(
-                                "Here is the shot: ![shot]({}) and folder [ref]({}). Also mentioned: `{}`, `{}`, `{}`, `{}`, `{}`, `{}`, and relative ![rel](rel-only.png).",
+                                "Here is the shot: ![shot]({}) and folder [ref]({}). Also mentioned: `{}`, `{}`, `{}`, `{}`, `{}`, `{}`, and relative ![rel](rel-only.png). Theirs: ![a]({}), `{}`, folder `{}`.",
                                 assistant_png.display(),
                                 ref_folder.display(),
                                 secret_ssh_key.display(),
@@ -2306,6 +2346,9 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
                                 non_media_txt.display(),
                                 non_media_hwp.display(),
                                 fake_png.display(),
+                                their_named_png.display(),
+                                their_card_png.display(),
+                                their_folder_png.parent().unwrap().display(),
                             ),
                             attachments: None,
                             streaming: false,
@@ -2422,6 +2465,18 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
             &bot_home_tid,
             fake_home_str,
             folder_png.to_str().unwrap(),
+        ),
+        (
+            "ok-their-image",
+            &bot_home_tid,
+            fake_home_str,
+            their_named_png.to_str().unwrap(),
+        ),
+        (
+            "ok-their-image-through-user-thread",
+            &user_tid,
+            media_dir.to_str().unwrap(),
+            their_named_png.to_str().unwrap(),
         ),
     ] {
         send_json(
@@ -2564,6 +2619,41 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
             &bot_home_tid,
             fake_home_str,
             traversal_abs.as_str(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-their-unnamed",
+            &bot_home_tid,
+            fake_home_str,
+            their_unnamed_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-their-folder-only",
+            &bot_home_tid,
+            fake_home_str,
+            their_folder_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-their-card",
+            &bot_home_tid,
+            fake_home_str,
+            their_card_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-their-unnamed-through-user-thread",
+            &user_tid,
+            media_dir.to_str().unwrap(),
+            their_unnamed_png.to_str().unwrap(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "deny-their-folder-only-through-user-thread",
+            &user_tid,
+            media_dir.to_str().unwrap(),
+            their_folder_png.to_str().unwrap(),
             "workspace_path_outside_root",
         ),
         (

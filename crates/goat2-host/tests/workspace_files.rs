@@ -70,33 +70,37 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
     let uuid = "01234567-89ab-cdef-0123-456789abcdef";
     let (store, _) = LaneAStore::open(data.path()).unwrap();
     let engine: EngineConfig = serde_json::from_value(serde_json::json!({"providerInstanceId":"antigravity-test","modelSelection":{"instanceId":"antigravity-test","model":"test"},"runtimeMode":"full-access","cwd":cwd})).unwrap();
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "media".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: Some(EngineRef {
-                    driver: EngineDriver::Antigravity,
-                    id: uuid.into(),
-                }),
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    // The second thread is the owner's too; its images show in the first one.
+    let neighbour = ThreadId::new("media-neighbour");
+    for id in [&id, &neighbour] {
+        store
+            .create(
+                id,
+                ThreadCreated {
+                    capability_ceiling: None,
+                    kind: ThreadKind::User,
+                    title: "media".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: Some(EngineRef {
+                        driver: EngineDriver::Antigravity,
+                        id: uuid.into(),
+                    }),
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                    google_workspace_connectors: None,
+                },
+            )
+            .unwrap();
+    }
     drop(store);
     let key = Sha256::digest(b"antigravity-test")
         .iter()
@@ -111,9 +115,11 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         .join(".system_generated/steps/24/media_0.png");
     let blob = data.path().join("threads/media-test/blobs/shot.png");
     let other = data.path().join("threads/other/blobs/shot.png");
+    let theirs = data.path().join("threads/media-neighbour/blobs/shot.png");
+    let their_card = data.path().join("threads/media-neighbour/card.png");
     let fake = brain.with_file_name("fake.png");
     let png = b"\x89PNG\r\n\x1a\nfixture";
-    for path in [&brain, &blob, &other, &fake] {
+    for path in [&brain, &blob, &other, &theirs, &their_card, &fake] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             path,
@@ -158,7 +164,7 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
             }
         }
     };
-    for (req, path) in [("brain", &brain), ("blob", &blob)] {
+    for (req, path) in [("brain", &brain), ("blob", &blob), ("theirs", &theirs)] {
         let response = ask(req, path.to_str().unwrap(), Some(id.as_str())).await;
         let relative = response["value"]["assetUrl"]["relativeUrl"]
             .as_str()
@@ -196,10 +202,23 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
             Some(id.as_str()),
             "workspace_path_outside_root",
         ),
+        // A folder no live thread owns.
         (
             "other",
             other.to_str().unwrap(),
             Some(id.as_str()),
+            "workspace_path_outside_root",
+        ),
+        (
+            "their-card",
+            their_card.to_str().unwrap(),
+            Some(id.as_str()),
+            "workspace_path_outside_root",
+        ),
+        (
+            "theirs-no-thread",
+            theirs.to_str().unwrap(),
+            None,
             "workspace_path_outside_root",
         ),
         (
@@ -212,6 +231,32 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         let response = ask(req, path, thread).await;
         assert_eq!(response["error"]["reason"], reason, "{response}");
     }
+    // Only the image shows: the Files viewer still may not read another thread's folder.
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({"type":"workspace_read_file","reqId":"read-theirs","clientRequestId":"read-theirs",
+            "cwd":cwd,"relativePath":theirs.to_str().unwrap(),"threadId":id.as_str()})
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let refused = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["reqId"] == "read-theirs" {
+                break value;
+            }
+        }
+    };
+    assert_eq!(
+        refused["error"]["reason"], "workspace_path_outside_root",
+        "{refused}"
+    );
     host.shutdown().await;
     server.abort();
 }

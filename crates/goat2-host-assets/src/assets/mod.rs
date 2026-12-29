@@ -25,6 +25,9 @@ mod html_list;
 mod image_dedupe;
 mod link_count;
 pub mod surface_icons;
+mod thread_folder_media;
+#[cfg(all(test, unix))]
+mod thread_folder_media_tests;
 mod thread_media;
 mod thread_referenced;
 pub mod video_metadata;
