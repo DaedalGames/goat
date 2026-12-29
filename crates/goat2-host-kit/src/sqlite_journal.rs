@@ -88,19 +88,25 @@ pub fn open_private_sqlite_nofollow(
         ensure_regular_file_or_missing(&sqlite_sidecar_path(&db_path, suffix))?;
     }
 
+    #[cfg(windows)]
+    let pin = precreate_and_harden_db(&db_path)?;
+    #[cfg(not(windows))]
     precreate_and_harden_db(&db_path)?;
 
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(&db_path, flags)?;
+    #[cfg(windows)]
+    drop(pin);
     harden_sqlite_sidecars(&db_path)?;
     Ok((conn, db_path))
 }
 
 /// Hardens permissions on `db_path` and any existing `-wal`, `-shm`, or `-journal` companion
-/// files without following symlinks or opening FIFOs/devices (`0o600` via `fchmod` on Unix;
-/// protected owner-only DACL via [`crate::owner_acl::Pinned`] on Windows).
+/// files without following symlinks, opening FIFOs/devices, or dropping POSIX `fcntl` database
+/// locks (Linux `O_PATH` + `/proc/self/fd` `chmod`, macOS `fchmodat(..., AT_SYMLINK_NOFOLLOW)`,
+/// Windows [`crate::owner_acl::Pinned`]).
 pub fn harden_sqlite_sidecars(db_path: &Path) -> Result<(), PrivateSqliteError> {
     restrict_sqlite_file(db_path)?;
     for suffix in SQLITE_SIDECAR_SUFFIXES {
@@ -188,10 +194,17 @@ fn precreate_and_harden_db(db_path: &Path) -> Result<(), PrivateSqliteError> {
 }
 
 #[cfg(windows)]
-fn precreate_and_harden_db(db_path: &Path) -> Result<(), PrivateSqliteError> {
+fn precreate_and_harden_db(
+    db_path: &Path,
+) -> Result<Option<crate::owner_acl::Pinned>, PrivateSqliteError> {
+    // Hold the pin across SQLite's open so the file cannot be swapped between creation/hardening
+    // and `Connection::open_with_flags` (both use FILE_SHARE_READ | FILE_SHARE_WRITE).
     match crate::owner_acl::Pinned::create(db_path, crate::owner_acl::Kind::File) {
-        Ok(_pinned) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => restrict_sqlite_file(db_path),
+        Ok(pinned) => Ok(Some(pinned)),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            restrict_sqlite_file(db_path)?;
+            Ok(None)
+        }
         Err(err) => Err(PrivateSqliteError::Io(err)),
     }
 }
@@ -201,44 +214,137 @@ fn precreate_and_harden_db(_db_path: &Path) -> Result<(), PrivateSqliteError> {
     Ok(())
 }
 
-#[cfg(unix)]
+/// Hardens a single SQLite file on Linux without opening an ordinary descriptor (closing any
+/// normal fd on Unix releases all POSIX `fcntl` advisory locks held by this process on that
+/// inode, including SQLite's own WAL/SHM locks). `O_PATH` descriptors do not participate in
+/// POSIX record-lock release on `close()`.
+#[cfg(target_os = "linux")]
 fn restrict_sqlite_file(path: &Path) -> Result<(), PrivateSqliteError> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+
     ensure_regular_file_or_missing(path)?;
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        PrivateSqliteError::InvalidPath(format!(
+            "database path contains NUL byte: {}",
+            path.display()
+        ))
+    })?;
+    // SAFETY: `c_path` is NUL-terminated; O_PATH | O_NOFOLLOW | O_CLOEXEC never follows symlinks,
+    // never blocks on FIFOs, and does not drop POSIX fcntl locks when closed.
+    let raw_fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw_fd < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::NotFound {
+            return Ok(());
+        }
+        if err.raw_os_error() == Some(libc::ELOOP) {
             return Err(PrivateSqliteError::InvalidPath(format!(
                 "database path is a symlink: {}",
                 path.display()
             )));
         }
-        Err(err) => return Err(PrivateSqliteError::Io(err)),
-    };
-    if !file.metadata()?.file_type().is_file() {
+        return Err(PrivateSqliteError::Io(err));
+    }
+    // SAFETY: `raw_fd >= 0` is a freshly opened descriptor owned here.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    // SAFETY: zeroed `libc::stat` is valid and populated by `fstat`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is a valid open descriptor and `st` is a valid out pointer.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(PrivateSqliteError::Io(io::Error::last_os_error()));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(PrivateSqliteError::InvalidPath(format!(
             "database path must be a regular file: {}",
             path.display()
         )));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(())
+    let proc_fd = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|_| {
+        PrivateSqliteError::InvalidPath("invalid /proc/self/fd descriptor path".to_owned())
+    })?;
+    // SAFETY: `proc_fd` is NUL-terminated; `chmod` on `/proc/self/fd/<O_PATH>` acts on the pinned
+    // inode without opening or closing a normal fd, preserving all POSIX fcntl locks.
+    if unsafe { libc::chmod(proc_fd.as_ptr(), 0o600) } == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::NotFound {
+        // Minimal container without `/proc`: fall back to path `chmod` after re-checking `lstat`.
+        ensure_regular_file_or_missing(path)?;
+        // SAFETY: `c_path` is NUL-terminated.
+        if unsafe { libc::chmod(c_path.as_ptr(), 0o600) } != 0 {
+            let fallback_err = io::Error::last_os_error();
+            if fallback_err.kind() != io::ErrorKind::NotFound {
+                return Err(PrivateSqliteError::Io(fallback_err));
+            }
+        }
+        return Ok(());
+    }
+    Err(PrivateSqliteError::Io(err))
+}
+
+/// Hardens a single SQLite file on macOS via `fchmodat(..., AT_SYMLINK_NOFOLLOW)`, which never
+/// opens/closes a file descriptor (preserving all POSIX `fcntl` locks held by SQLite) and never
+/// follows a symlink if one races in after `lstat`.
+#[cfg(target_os = "macos")]
+fn restrict_sqlite_file(path: &Path) -> Result<(), PrivateSqliteError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    ensure_regular_file_or_missing(path)?;
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        PrivateSqliteError::InvalidPath(format!(
+            "database path contains NUL byte: {}",
+            path.display()
+        ))
+    })?;
+    // SAFETY: `c_path` is NUL-terminated; `AT_SYMLINK_NOFOLLOW` never follows symlinks and
+    // `fchmodat` does not open or close any descriptor, preserving SQLite's POSIX locks.
+    if unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            0o600,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0
+    {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::NotFound {
+        return Ok(());
+    }
+    Err(PrivateSqliteError::Io(err))
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn restrict_sqlite_file(path: &Path) -> Result<(), PrivateSqliteError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    ensure_regular_file_or_missing(path)?;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(PrivateSqliteError::Io(err)),
+    }
 }
 
 #[cfg(windows)]
 fn restrict_sqlite_file(path: &Path) -> Result<(), PrivateSqliteError> {
     use crate::owner_acl::{Kind, Pinned, Verdict, WrongObject, is_transient_lock};
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
-    const MAX_RETRIES: u32 = 3;
-    const RETRY_DELAY: Duration = Duration::from_millis(10);
+    const RETRY_DELAYS_MS: [u64; 4] = [10, 25, 50, 100];
 
-    for attempt in 0..=MAX_RETRIES {
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
         match Pinned::open(path, Kind::File) {
             Ok(pinned) => {
                 if pinned.verdict()? != Verdict::Exact {
@@ -250,8 +356,17 @@ fn restrict_sqlite_file(path: &Path) -> Result<(), PrivateSqliteError> {
             Err(err) if WrongObject::is(&err) => {
                 return Err(PrivateSqliteError::InvalidPath(err.to_string()));
             }
-            Err(err) if attempt < MAX_RETRIES && is_transient_lock(&err) => {
-                std::thread::sleep(RETRY_DELAY);
+            // Retry transient sharing/lock violations and ERROR_ACCESS_DENIED (which Windows
+            // returns briefly while a companion -journal/-wal sidecar is delete-pending).
+            Err(err)
+                if (is_transient_lock(&err)
+                    || err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)) =>
+            {
+                if let Some(&delay_ms) = RETRY_DELAYS_MS.get(attempt) {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    continue;
+                }
+                return Err(PrivateSqliteError::Io(err));
             }
             Err(err) => return Err(PrivateSqliteError::Io(err)),
         }

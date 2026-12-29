@@ -281,17 +281,38 @@ impl Runtime {
         let lease_seq = seq(params, "leaseSeq")?;
         let (ctx, entry) = self.leased(params)?;
         let file = super::download::download_file(&ctx, &url, max_bytes).await?;
-        // The lease may have been lost while the body streamed: publish nothing then.
-        entry.sidecar.assert_active_lease(lease_seq)?;
         let size_bytes = file.bytes.len();
         let dest_path = dest.clone();
         let bytes = file.bytes;
+        let sidecar = entry.sidecar.clone();
         tokio::task::spawn_blocking(move || {
-            goat2_host_kit::durable_fs::write_file_atomic_private(Path::new(&dest_path), &bytes)
+            use goat2_host_kit::durable_fs::{AtomicWriteStage, write_file_atomic_observed};
+            let mut lease_error = None;
+            let write_result = write_file_atomic_observed(
+                Path::new(&dest_path),
+                &bytes,
+                Some(0o600),
+                &mut |stage| {
+                    if stage == AtomicWriteStage::Rename
+                        && let Err(err) = sidecar.assert_active_lease(lease_seq)
+                    {
+                        // The lease may have been lost while streaming or staging: abort before
+                        // rename so the staged temp is unlinked and nothing is published.
+                        lease_error = Some(err);
+                        return Err(std::io::Error::other("slack lease no longer active"));
+                    }
+                    Ok(())
+                },
+            );
+            if let Some(err) = lease_error {
+                return Err(IpcError::from(err));
+            }
+            write_result.map_err(|e| write_error(&e))
         })
         .await
-        .map_err(|e| IpcError::new(IpcCode::Transport, format!("could not write the file: {e}")))?
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| {
+            IpcError::new(IpcCode::Transport, format!("could not write the file: {e}"))
+        })??;
         Ok(json!({
             "path": dest,
             "sizeBytes": size_bytes,

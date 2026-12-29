@@ -288,6 +288,8 @@ fn windows_open_private_sqlite_allows_junction_parent_and_refuses_junction_db_or
 #[cfg(unix)]
 #[test]
 fn unix_open_private_sqlite_allows_symlink_parent_and_refuses_symlink_or_fifo_targets() {
+    use std::os::unix::ffi::OsStrExt as _;
+
     let root = tempfile::tempdir().unwrap();
     let real_parent = root.path().join("real-parent");
     std::fs::create_dir(&real_parent).unwrap();
@@ -307,10 +309,100 @@ fn unix_open_private_sqlite_allows_symlink_parent_and_refuses_symlink_or_fifo_ta
     ));
 
     let fifo_db = real_parent.join("fifo.sqlite");
-    let fifo_c = std::ffi::CString::new(fifo_db.as_os_str().as_encoded_bytes()).unwrap();
+    let fifo_c = std::ffi::CString::new(fifo_db.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
     assert!(matches!(
         open_private_sqlite_nofollow(&fifo_db),
         Err(PrivateSqliteError::InvalidPath(_))
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_harden_sqlite_sidecars_preserves_wal_posix_locks() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("locked.sqlite");
+    let (conn, resolved) = open_private_sqlite_nofollow(&db_path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE t (x INTEGER);
+         INSERT INTO t VALUES (1);",
+    )
+    .unwrap();
+    let wal = sqlite_sidecar_path(&resolved, "-wal");
+    let shm = sqlite_sidecar_path(&resolved, "-shm");
+    assert!(wal.is_file());
+    assert!(shm.is_file());
+
+    // Loosen permissions so harden_sqlite_sidecars actually executes chmod/fchmodat.
+    std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&shm, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    #[cfg(target_os = "linux")]
+    let locks_before = {
+        use std::os::unix::fs::MetadataExt as _;
+        count_proc_posix_locks(std::fs::metadata(&shm).unwrap().ino())
+    };
+
+    harden_sqlite_sidecars(&resolved).unwrap();
+
+    assert_eq!(
+        std::fs::metadata(&wal).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&shm).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let locks_after = count_proc_posix_locks(std::fs::metadata(&shm).unwrap().ino());
+        assert!(
+            locks_before > 0,
+            "expected SQLite to hold POSIX locks on -shm before hardening"
+        );
+        assert_eq!(
+            locks_after, locks_before,
+            "harden_sqlite_sidecars must not drop SQLite's POSIX fcntl locks on -shm"
+        );
+    }
+
+    // Subsequent commits remain visible to a fresh connection on the same WAL.
+    conn.execute("INSERT INTO t VALUES (2)", []).unwrap();
+    let reader = Connection::open(&resolved).unwrap();
+    let count: i64 = reader
+        .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[cfg(target_os = "linux")]
+fn count_proc_posix_locks(target_ino: u64) -> usize {
+    let pid = std::process::id().to_string();
+    let Ok(text) = std::fs::read_to_string("/proc/locks") else {
+        return 0;
+    };
+    text.lines()
+        .filter(|line| {
+            let mut parts = line.split_whitespace();
+            let (_id, kind, _mode, _access, owner_pid, dev_ino) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            );
+            kind == Some("POSIX")
+                && owner_pid == Some(pid.as_str())
+                && dev_ino
+                    .and_then(|s| s.rsplit(':').next())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    == Some(target_ino)
+        })
+        .count()
 }

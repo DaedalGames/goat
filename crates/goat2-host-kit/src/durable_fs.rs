@@ -222,6 +222,7 @@ fn sibling_temp_path(path: &Path) -> io::Result<(&Path, PathBuf)> {
     Ok((dir, tmp))
 }
 
+#[cfg(windows)]
 fn is_private_mode(mode: Option<u32>) -> bool {
     mode.is_some_and(|m| m & 0o077 == 0)
 }
@@ -291,20 +292,24 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Like [`write_file_atomic`], setting explicit POSIX permissions (e.g. `0o600`) on the staged
 /// temporary file on Unix, and enforcing a protected owner-only DACL via [`crate::owner_acl::Pinned`]
-/// before any bytes are written on Windows whenever `mode & 0o077 == 0`.
+/// before any bytes are written on Windows whenever `mode & 0o077 == 0` (fails closed on Windows
+/// volumes without ACL support such as FAT32/exFAT).
 pub fn write_file_atomic_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     write_file_atomic_observed(path, bytes, Some(mode), &mut |_| Ok(()))
 }
 
 /// Like [`write_file_atomic`], restricting the staged and published file to the current user alone:
 /// `0o600` (`O_CREAT | O_EXCL | O_NOFOLLOW` + `fchmod`) on Unix and a protected owner-only DACL
-/// (`crate::owner_acl::Pinned::create`) applied before any bytes are written on Windows.
+/// (`crate::owner_acl::Pinned::create`) applied before any bytes are written on Windows (fails
+/// closed on Windows volumes without ACL support such as FAT32/exFAT).
 pub fn write_file_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_file_atomic_with_mode(path, bytes, 0o600)
 }
 
 /// Like [`write_file_atomic_private`], publishing `path` via atomic hard link only when `path`
 /// does not already exist. Returns `Ok(true)` if written, `Ok(false)` if `path` already existed.
+/// Once the hard link succeeds, a post-publish parent-directory sync failure is logged and does
+/// not misreport the already-published file as unwritten.
 pub fn write_file_atomic_private_if_absent(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     if fs::symlink_metadata(path).is_ok() {
         return Ok(false);
@@ -324,7 +329,13 @@ pub fn write_file_atomic_private_if_absent(path: &Path, bytes: &[u8]) -> io::Res
     match fs::hard_link(&tmp, path) {
         Ok(()) => {
             let _ = fs::remove_file(&tmp);
-            sync_parent_dir(dir)?;
+            if let Err(error) = sync_parent_dir(dir) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "private file was published via hard link, but parent folder sync failed"
+                );
+            }
             Ok(true)
         }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
