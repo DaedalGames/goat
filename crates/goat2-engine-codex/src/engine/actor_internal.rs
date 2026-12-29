@@ -28,8 +28,6 @@ impl Actor {
         }
     }
 
-    /// Apply any queued inbound frames before judging a background RPC reply.
-    /// Returns `false` if the actor exited while draining.
     pub(self) async fn drain_inbound(&mut self) -> bool {
         while let Ok(inbound) = self.inbound.try_recv() {
             Box::pin(self.on_inbound_event(Some(inbound))).await;

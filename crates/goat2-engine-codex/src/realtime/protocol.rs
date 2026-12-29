@@ -1,5 +1,3 @@
-//! Wire protocol types and notification parser for `codex app-server` WebRTC V3 realtime.
-
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

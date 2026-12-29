@@ -1,5 +1,3 @@
-//! Session start configuration helpers: instructions, open modes, MCP filtering, and skill roots.
-
 use super::super::*;
 
 /// Combine the system prompt and preamble for turn/start additionalContext (crate::context).

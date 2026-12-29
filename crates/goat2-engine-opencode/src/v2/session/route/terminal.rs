@@ -1,5 +1,3 @@
-//! Error classification, usage-limit retry tracking, and terminal event handling for OpenCode 2.
-
 use std::sync::Arc;
 
 use goat2_engine_api::TurnOutcome;

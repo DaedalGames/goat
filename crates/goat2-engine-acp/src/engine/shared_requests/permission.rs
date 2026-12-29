@@ -1,5 +1,3 @@
-//! Inbound `session/request_permission` evaluation, policy enforcement, and approval opening.
-
 use super::super::held_requests::{Filed, HeldRequest};
 use super::super::*;
 use super::answer::{record_refusal_locked, record_refusal_on};

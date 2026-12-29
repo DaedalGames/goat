@@ -1,5 +1,3 @@
-//! Internal turn dispatch, compaction, status guard, persistence interrupt, and steer handlers.
-
 use super::super::*;
 
 impl Actor {

@@ -1,6 +1,3 @@
-//! Thread open handshake: `initialize`, `config/read`, `skills/extraRoots/set`, and
-//! `thread/start` / `thread/resume` (with `thread/fork` fallback).
-
 use super::super::*;
 use super::config::{
     SKILLS_EXTRA_ROOTS_SET, SKILLS_EXTRA_ROOTS_TIMEOUT, collect_codex_skill_extra_roots,

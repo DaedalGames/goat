@@ -1,5 +1,3 @@
-//! Target file path extraction across ACP locations, diff content, raw inputs, and policy diffs.
-
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
@@ -286,4 +284,24 @@ pub(super) fn collect_all_paths(
     let direct_changed = changed_paths_of_tool_call(tool_call);
     out.merge_changed_paths(Some(&direct_changed));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn move_pair_endpoints_are_deduplicated_against_changed_paths() {
+        let tool_call = json!({
+            "kind": "move",
+            "content": [{
+                "type": "diff",
+                "changes": [{"operation": "move", "oldPath": "a.rs", "path": "b.rs"}]
+            }]
+        });
+        let extracted = collect_all_paths(&tool_call, None, None, false);
+        assert_eq!(extracted.entries, vec!["a.rs -> b.rs"]);
+        assert!(!extracted.has_unknown);
+    }
 }

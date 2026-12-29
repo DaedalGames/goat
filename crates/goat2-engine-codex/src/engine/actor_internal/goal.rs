@@ -1,6 +1,3 @@
-//! Internal goal lifecycle handlers (`GoalRead`, `GoalActivated`, `GoalControlAnswer`,
-//! `DirectGoalControlAnswered`, and `GoalPaused`).
-
 use super::super::*;
 
 impl Actor {

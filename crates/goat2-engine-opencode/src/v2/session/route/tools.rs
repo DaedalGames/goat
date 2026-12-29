@@ -1,5 +1,3 @@
-//! Tool lifecycle routing and completion projection for OpenCode 2 turns.
-
 use std::sync::Arc;
 
 use goat2_contracts::TurnItemStatus;

@@ -1,5 +1,3 @@
-//! Child and detached-subagent event routing for OpenCode 2 sessions.
-
 use std::sync::Arc;
 
 use serde_json::Value;

@@ -719,6 +719,3 @@ pub(crate) fn local_tool_state(
     state.merge(projected_call);
     flavor.normalize_tool_call(state)
 }
-
-#[cfg(test)]
-mod tests;

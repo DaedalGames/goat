@@ -1,5 +1,3 @@
-//! Resolution of human permission answers, TOCTOU verification, and refusal recording.
-
 use super::super::*;
 use crate::computer_use::{self, ComputerUseArbitration};
 

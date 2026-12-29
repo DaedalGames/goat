@@ -1,5 +1,3 @@
-//! Live `codex app-server` WebRTC V3 realtime bridge, handshake, and event pump.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
