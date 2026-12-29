@@ -1,17 +1,10 @@
-//! Pending L1 approval envelope persistence, expiry, locking, and dismissal.
-
 use super::super::*;
 use super::PENDING_L1_MAX_AGE_DAYS;
 
 impl MemoryDreamEngine {
-    /// Synchronously expires any staged `.dream/pending_l1_approval.json` items whose
-    /// `base_sha256` no longer matches the current on-disk SHA-256 of their target L1 file
-    /// (`MEMORY.md` or `USER.md`) OR whose RFC3339 `at` timestamp is older than
-    /// [`PENDING_L1_MAX_AGE_DAYS`] days.
-    ///
-    /// Preserves still-fresh items and the `cleanupMigration` envelope flag; removes the file
-    /// completely when no fresh items remain. Called at startup outside a runtime, so it never
-    /// waits: when an approve, dismiss or commit holds the proposal lock it skips (`Ok(Vec::new())`).
+    /// At startup expire proposals past [`PENDING_L1_MAX_AGE_DAYS`] or with changed base
+    /// hashes. Preserve fresh entries and `cleanupMigration`, removing the file if empty.
+    /// Return `Ok(Vec::new())` without waiting if the proposal lock is busy.
     pub fn expire_stale_pending_l1_approvals_sync(&self) -> Result<Vec<String>, MemoryError> {
         let Ok(_guard) = self.pending_l1_lock.try_lock() else {
             return Ok(Vec::new());

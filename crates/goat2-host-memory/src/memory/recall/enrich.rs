@@ -202,14 +202,10 @@ fn enrich_single_markdown_doc(
     Vec::new()
 }
 
-/// Inspects the matched file (on a blocking thread, bounded to 64 KiB for regular pages and
-/// 256 KiB per shard for episodic shards) to classify `## Current` vs `## History`, extract
-/// frontmatter `id` and explicit `observed:` dates (NEVER file mtime!).
-///
-/// Virtual merged episodic paths (`episodic/YYYY-MM-DD.md`) are resolved against their on-disk
-/// per-device shards (`episodic/YYYY-MM-DD/*.md` and legacy `*.jsonl`) with fail-closed scope
-/// isolation. `authoritative_project` MUST come strictly from `req.project_key` (never from a
-/// `cwd` basename hint).
+/// Read up to 64 KiB per page or 256 KiB per episodic shard on a blocking thread. Classify
+/// Current/History and extract page ID and explicit dates, never mtime. Resolve virtual daily
+/// pages against device Markdown or legacy JSONL shards. Fail closed on scope and use only
+/// `req.project_key` for `authoritative_project`.
 pub(super) fn enrich_shared_hit(
     memory_root: Option<&Path>,
     recall_hit: &RecallSearchHit,

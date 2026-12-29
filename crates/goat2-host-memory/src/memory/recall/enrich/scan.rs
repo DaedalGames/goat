@@ -1,5 +1,3 @@
-//! Verified markdown body line scanning, section/date tracking, and term matching.
-
 use unicode_normalization::UnicodeNormalization;
 
 use super::super::render::{extract_attr, extract_inline_iso_date, is_hangul_syllable};
@@ -121,9 +119,8 @@ impl BodyLineState {
     }
 }
 
-/// Enriches a single line match (for pure semantic hits with zero lexical overlap) by locating
-/// `target_line` (or the nearest following verified content line) and capturing its section,
-/// `## History` classification, and explicit `observed:`/`superseded:` dates.
+/// For semantic hits without lexical overlap, read section and observed/superseded dates at the
+/// target or next verified content line.
 pub(super) fn enrich_line_at(
     raw: &str,
     body_start_offset: usize,

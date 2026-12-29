@@ -1,5 +1,3 @@
-//! Path exclusion, bounded symlink-safe reads, and fail-closed episodic scope isolation.
-
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -8,9 +6,8 @@ use goat2_contracts::limits::MEMORY_PAGE_MAX_BYTES;
 use goat2_memory::io::safe_read_to_string;
 use goat2_memory::paths::resolve_no_symlinks;
 
-/// Derives an optional project hint from `project_key` or the `cwd` basename for search ranking
-/// metadata ONLY. Callers MUST NEVER pass a `cwd`-derived hint into `in_session`,
-/// `enrich_shared_hit`, or episodic visibility checks (use authoritative `req.project_key` only).
+/// A `cwd` basename may rank hits. Only `req.project_key` can establish project membership for
+/// session, enrichment or episodic visibility checks.
 pub(in super::super) fn resolve_project_hint(
     project_key: Option<&str>,
     cwd: Option<&str>,
@@ -149,14 +146,10 @@ pub(super) fn parse_episodic_comment_meta(comment: &str) -> Option<EpisodicEntry
     saw_episodic_marker.then_some(meta)
 }
 
-// A daily shard is shared across threads. Its path and an index excerpt cannot establish
-// ownership. Enforce fail-closed scope isolation from the real on-disk heading + entry metadata:
-// 1. Bot-scoped or `bots/` paths are never visible in shared recall.
-// 2. Any `project:<owner>` or `path:projects/<owner>[/...]` restricts visibility strictly to that
-//    project (never falling through to `scope:shared`).
-// 3. Any `path:threads/<id>.md` restricts visibility strictly to that thread.
-// 4. `scope:shared` / `scope:user` (with no project/thread/bot restriction) is visible across
-//    threads; `scope:thread` or absent scope requires a single matching `thread:<id>`.
+// Daily shards span threads. Authorize from on-disk heading and entry metadata, never the shard
+// path or index excerpt. Exclude bot scopes and paths. Project tags and project or thread paths
+// restrict ownership even under shared scope. Without restrictions, shared/user entries cross
+// threads. Thread or absent scope requires one matching thread ID.
 pub(super) fn visible_entry(
     section: Option<&str>,
     entry_meta: Option<&EpisodicEntryMeta>,
@@ -246,9 +239,8 @@ pub(super) fn visible_entry(
         }
     }
 
-    // 4. Monotonic scope resolution: an entry comment can narrow a heading scope, never loosen a
-    //    stricter heading scope (e.g. `scope:thread` or unknown heading scope cannot be widened to
-    //    `shared`). In its own project an entry is visible unless a scope narrows it to a thread.
+    // Entry metadata can narrow but never widen a heading scope. Even matching projects must
+    // honor thread restrictions.
     let in_project = !project_owners.is_empty();
     let in_thread = heading_threads.len() == 1 && thread == Some(heading_threads[0].as_str());
     let allows = |scope: Option<&str>| match scope {

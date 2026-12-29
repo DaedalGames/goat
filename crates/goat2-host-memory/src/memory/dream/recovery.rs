@@ -11,12 +11,8 @@ use super::*;
 pub const PENDING_L1_MAX_AGE_DAYS: i64 = 7;
 
 impl MemoryDreamEngine {
-    /// Recovers any incomplete `.dream/<runId>/` transactional staging directories left behind
-    /// by a crash on boot:
-    /// - `staged`: rolls back cleanly by deleting `.dream/<runId>/`.
-    /// - `committing`: rolls forward remaining staged files whose on-disk SHA-256 still matches
-    ///   `base_sha256` (topic pages first, L1 last), then cleans up `.dream/<runId>/`.
-    /// - `committed`: removes the leftover staging directory.
+    /// On boot discard staged runs and clean up committed ones. Roll committing runs forward
+    /// only on matching base hashes, topics before L1.
     pub async fn recover_incomplete_dreams(
         &self,
         service: &MemoryService,

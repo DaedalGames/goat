@@ -1,6 +1,3 @@
-//! Virtual merged episodic path resolution (`episodic/YYYY-MM-DD.md`) and legacy `.jsonl`
-//! episodic shard enrichment with fail-closed scope isolation.
-
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -186,9 +183,8 @@ pub(super) fn enrich_virtual_episodic_hit(
     Vec::new()
 }
 
-/// Resolves a pure-semantic hit on virtual `episodic/YYYY-MM-DD.md` by locating the referenced
-/// entry (`<!-- mem:<entry_id>` or excerpt body) in the on-disk shard while enforcing
-/// `visible_entry` on its real disk heading + entry metadata.
+/// Locate a virtual semantic hit by entry ID or body in the real shard and apply
+/// `visible_entry` to its heading and entry metadata.
 fn find_virtual_semantic_match_in_shard(
     raw: &str,
     target_entry_id: Option<&str>,

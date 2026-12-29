@@ -1,5 +1,3 @@
-//! `tokio-tungstenite` Discord Gateway v10 WebSocket runner, backoff, and URL/close-code helpers.
-
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -15,7 +13,6 @@ use super::{GatewayAction, GatewayLoopEvent};
 const INITIAL_RECONNECT_BACKOFF_MS: u64 = 1_000;
 const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
 
-/// Ensures a Discord Gateway WebSocket URL specifies `?v=10&encoding=json`.
 pub fn ensure_gateway_query(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.contains("v=10") && trimmed.contains("encoding=json") {
@@ -28,13 +25,10 @@ pub fn ensure_gateway_query(raw: &str) -> String {
     }
 }
 
-/// Returns `true` for Discord Gateway close codes that cannot recover by reconnecting.
 pub fn is_fatal_gateway_close_code(code: u16) -> bool {
     matches!(code, 4004 | 4010 | 4011 | 4012 | 4013 | 4014)
 }
 
-/// Runs the Discord Gateway v10 WebSocket session loop over `tokio-tungstenite`, handling
-/// jittered heartbeats, `Identify`/`Resume`, `Reconnect`, `InvalidSession`, and clean shutdown.
 pub async fn run_gateway_loop(
     initial_gateway_url: String,
     token: SecretToken,

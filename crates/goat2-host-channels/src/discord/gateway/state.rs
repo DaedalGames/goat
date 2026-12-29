@@ -1,5 +1,3 @@
-//! Deterministic Discord Gateway v10 session state machine.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -25,7 +23,6 @@ fn insert_bounded<V>(map: &mut BTreeMap<String, V>, key: String, value: V, max_e
     map.insert(key, value);
 }
 
-/// Deterministic Discord Gateway v10 session state machine.
 #[derive(Debug, Clone, Default)]
 pub struct GatewaySessionState {
     pub bot_user_id: Option<String>,
@@ -177,7 +174,6 @@ impl GatewaySessionState {
         self.quoted_references.len()
     }
 
-    /// Processes one parsed [`GatewayFrame`] and returns the next [`GatewayAction`].
     pub fn on_frame(
         &mut self,
         frame: GatewayFrame,

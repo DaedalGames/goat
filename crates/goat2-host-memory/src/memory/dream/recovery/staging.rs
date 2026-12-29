@@ -1,5 +1,3 @@
-//! Crash recovery of `.dream/dream-*` transactional staging directories.
-
 use super::super::*;
 
 struct StagedEntryMeta {
@@ -173,9 +171,8 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Idempotently publish a revertible Dreaming run in `.history/runs.jsonl` ONLY
-        // once no transient I/O failures or unresolved groups remain, so a partial
-        // recovery pass never publishes an incomplete run or discards an unresolved manifest.
+        // Publish the revertible run idempotently only after every group settles.
+        // Keep the manifest on transient I/O failure.
         if !transient_io_failure && !unresolved_groups && !recovered_diffs.is_empty() {
             let published = self
                 .publish_recovered_history_run(service, manifest, recovered_diffs)

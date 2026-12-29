@@ -1,6 +1,3 @@
-//! Public types, constants, zeroizing token wrapper, errors, and snowflake helpers for
-//! [`super::DiscordPassiveClient`].
-
 use std::cmp::Ordering;
 use std::fmt;
 use std::time::Duration;
@@ -16,13 +13,10 @@ use super::protocol::build_bot_auth_header;
 /// human-confirmed draft replies.
 pub const DISCORD_PASSIVE_TOKEN_SECRET_KEY: &str = "discord-passive-bot-token";
 
-/// Default Discord REST API v10 base URL.
 pub const DISCORD_API_V10_BASE_URL: &str = "https://discord.com/api/v10";
 
-/// Maximum messages fetched per passive sweep request.
 pub const DISCORD_MAX_FETCH_LIMIT: u8 = 50;
 
-/// Discord's per-message Unicode character limit.
 pub const DISCORD_MAX_MESSAGE_CHARS: usize = 2_000;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -61,7 +55,6 @@ impl fmt::Display for DiscordPassiveToken {
     }
 }
 
-/// Configuration for [`super::DiscordPassiveClient`].
 #[derive(Clone)]
 pub struct DiscordPassiveConfig {
     pub base_url: String,
@@ -92,7 +85,6 @@ impl fmt::Debug for DiscordPassiveConfig {
     }
 }
 
-/// One Discord message returned by [`super::DiscordPassiveClient::fetch_messages_after`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscordPassiveMessage {
     pub id: String,
@@ -147,7 +139,6 @@ pub enum DiscordPassiveError {
 }
 
 impl DiscordPassiveError {
-    /// Returns `true` when the request definitely did not land on Discord.
     pub fn is_definite_not_sent(&self) -> bool {
         matches!(
             self,
@@ -159,7 +150,6 @@ impl DiscordPassiveError {
         )
     }
 
-    /// Returns `true` when the request may already have landed on Discord.
     pub fn is_ambiguous(&self) -> bool {
         matches!(self, Self::Ambiguous { .. })
     }

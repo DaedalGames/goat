@@ -1,5 +1,3 @@
-//! Discord Gateway v10 JSON frame and dispatch event parsing.
-
 use serde_json::Value;
 
 use super::{
@@ -8,7 +6,6 @@ use super::{
     OP_HEARTBEAT_ACK, OP_HELLO, OP_INVALID_SESSION, OP_RECONNECT,
 };
 
-/// Parses a raw JSON text frame from Discord Gateway v10.
 pub fn parse_gateway_frame(raw: &str) -> Result<GatewayFrame, GatewayError> {
     let val: Value =
         serde_json::from_str(raw).map_err(|e| GatewayError::InvalidJson(e.to_string()))?;

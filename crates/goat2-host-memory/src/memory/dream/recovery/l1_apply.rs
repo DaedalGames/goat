@@ -1,5 +1,3 @@
-//! Pending L1 safety-gate validation, auto-apply drain, and explicit user approval.
-
 use super::super::*;
 
 struct PendingL1VerificationContext {

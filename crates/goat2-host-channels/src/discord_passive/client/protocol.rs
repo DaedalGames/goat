@@ -1,6 +1,3 @@
-//! Wire JSON DTOs, Bot auth header construction, token-redacting error sanitization, and
-//! Discord REST v10 `Retry-After` / HTTP error classification.
-
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles};
 use reqwest::header::{HeaderValue, RETRY_AFTER};
 use serde::Deserialize;
