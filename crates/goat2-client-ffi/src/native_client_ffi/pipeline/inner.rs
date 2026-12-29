@@ -428,6 +428,21 @@ impl MegazordInner {
         }
     }
 
+    /// A frame of a running turn came over this socket. The person may have left the thread while it was on its way. Then
+    /// [Self::report_turns] has said what holds now, and the socket may already carry the turn of the next thread.
+    pub(crate) fn report_running_frame(
+        &self,
+        socket_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Result<(), FfiNativeClientError> {
+        let guard = self.lock_runtime()?;
+        if guard.runtime.is_visible_turn(environment_id, thread_id) {
+            let _ = self.pen.set_socket_turn(socket_id, true);
+        }
+        Ok(())
+    }
+
     pub(crate) fn current_surface_ffi(&self) -> Result<FfiClientSurface, FfiNativeClientError> {
         let guard = self.lock_runtime()?;
         Ok(match guard.runtime.active_surface() {

@@ -88,6 +88,23 @@ impl PenTransportManager {
 }
 
 #[cfg(test)]
+impl PenTransportManager {
+    /// A host socket at rest on a direct link.
+    pub(crate) fn insert_test_direct_socket(&self, socket_id: &str) {
+        self.insert_test_active_slot(socket_id, false);
+        let slot = self.lookup_active_slot(socket_id).expect("slot");
+        slot.inbound
+            .opened(Some(goat2_mobile_transport::liveness::LinkStats::new()));
+        slot.inbound.follow_work(HOST_WS_PATH);
+    }
+
+    pub(crate) fn test_socket_works(&self, socket_id: &str) -> bool {
+        let slot = self.lookup_active_slot(socket_id).expect("slot");
+        slot.inbound.work().expect("link").is_working()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use goat2_mobile_transport::liveness::{LinkStats, WORK_HOLD};

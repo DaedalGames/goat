@@ -622,3 +622,10 @@ impl NativeClientHandle {
         self.inner.metrics.reset();
     }
 }
+
+#[cfg(test)]
+impl NativeClientHandle {
+    pub(super) fn megazord(&self) -> &MegazordInner {
+        &self.inner
+    }
+}

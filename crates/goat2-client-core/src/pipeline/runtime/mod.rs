@@ -212,6 +212,14 @@ impl NativeClientRuntime {
             .map(|((env, _), _)| env.as_str())
     }
 
+    /// Whether this thread is on the screen and a turn runs in it.
+    pub fn is_visible_turn(&self, environment_id: &str, thread_id: &str) -> bool {
+        self.is_thread_visible(environment_id, thread_id)
+            && self
+                .thread_meta(environment_id, thread_id)
+                .is_some_and(|meta| meta.is_running)
+    }
+
     pub fn thread_meta(
         &self,
         environment_id: &str,

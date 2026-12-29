@@ -31,6 +31,8 @@ mod shell_sync;
 mod streams;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_tests;
 mod v3_store;
 
 use self::parser::{PeekResult, peek_frame_envelope};
@@ -310,10 +312,7 @@ impl MegazordInner {
             && let Some(meta) = &decision.thread_meta
         {
             if meta.is_running {
-                // The person may have left while this frame was on its way.
-                let guard = self.lock_runtime()?;
-                let runs = guard.runtime.visible_turn_machine().is_some();
-                let _ = self.pen.set_socket_turn(socket_id, runs);
+                self.report_running_frame(socket_id, &meta.environment_id, &meta.thread_id)?;
             } else {
                 // Any socket can have been marked for the turn of a relayed thread.
                 self.report_turns();
