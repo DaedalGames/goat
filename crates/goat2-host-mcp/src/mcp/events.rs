@@ -849,7 +849,9 @@ fn now_unix_ms() -> i64 {
 }
 
 fn sanitize_short_field(raw: &str, max_bytes: usize) -> String {
-    let redacted = redact_string_all(raw);
+    // Strip control characters before redaction so a control-split secret cannot reassemble.
+    let pre_cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let redacted = redact_string_all(&pre_cleaned);
     let cleaned: String = redacted.chars().filter(|c| !c.is_control()).collect();
     let trimmed = cleaned.trim();
     if trimmed.len() <= max_bytes {
@@ -884,3 +886,16 @@ fn sanitize_and_cap_payload(mut payload: Value) -> Value {
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod short_field_redaction_tests {
+    use super::sanitize_short_field;
+
+    #[test]
+    fn control_split_secret_is_redacted_before_stripping() {
+        let split = "ghp_01234\x0756789abcdefghij";
+        let cleaned = sanitize_short_field(split, 128);
+        assert!(!cleaned.contains("ghp_"), "secret leaked: {cleaned}");
+        assert_eq!(cleaned, "[REDACTED]");
+    }
+}

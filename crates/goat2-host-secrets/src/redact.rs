@@ -3,7 +3,7 @@
 //! goat2-host `control/mod.rs`, PART_HOT Wave 2 W2-ports).
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use base64::Engine as _;
@@ -48,7 +48,7 @@ pub fn redact_text_with_sorted(
 
 /// Recursively redacts all strings and object keys in `value` using `redact`.
 /// Uses a zero-allocation fast path when no object keys change, and keeps colliding
-/// redacted keys apart via [`insert_apart`].
+/// redacted keys apart in linear time (`"<key> 2"`, `"<key> 3"`, ...).
 pub fn redact_value_with(value: &mut Value, redact: impl Fn(&str) -> String) {
     redact_value_with_ref(value, &redact);
 }
@@ -70,9 +70,25 @@ fn redact_value_with_ref(value: &mut Value, redact: &impl Fn(&str) -> String) {
             let any_key_changed = map.keys().any(|key| redact(key) != *key);
             if any_key_changed {
                 let old = std::mem::take(map);
+                let mut next_suffix: HashMap<String, usize> = HashMap::new();
                 for (key, mut entry) in old {
                     redact_value_with_ref(&mut entry, redact);
-                    insert_apart(map, redact(&key), entry);
+                    let base = redact(&key);
+                    let final_key = if !map.contains_key(&base) {
+                        base
+                    } else {
+                        let mut n = next_suffix.get(&base).copied().unwrap_or(2);
+                        let chosen = loop {
+                            let candidate = format!("{base} {n}");
+                            n += 1;
+                            if !map.contains_key(&candidate) {
+                                break candidate;
+                            }
+                        };
+                        next_suffix.insert(base, n);
+                        chosen
+                    };
+                    map.insert(final_key, entry);
                 }
             } else {
                 for entry in map.values_mut() {
@@ -342,5 +358,21 @@ mod tests {
         assert_eq!(clean_keys["beta"]["delta"], json!("ok"));
         assert!(clean_keys.as_object().unwrap().contains_key("alpha"));
         assert!(clean_keys.as_object().unwrap().contains_key("beta"));
+    }
+
+    #[test]
+    fn redact_value_with_handles_many_colliding_keys_linearly() {
+        let mut map = serde_json::Map::new();
+        map.insert("[REDACTED] 2".to_owned(), json!("preexisting"));
+        for i in 0..4_000usize {
+            let key = format!("ghp_{i:024}");
+            map.insert(key, json!(i));
+        }
+        let mut value = Value::Object(map);
+        redact_value_with(&mut value, redact_text);
+        let obj = value.as_object().unwrap();
+        assert_eq!(obj.len(), 4_001);
+        assert_eq!(obj.get("[REDACTED] 2"), Some(&json!("preexisting")));
+        assert!(!obj.keys().any(|k| k.contains("ghp_")));
     }
 }

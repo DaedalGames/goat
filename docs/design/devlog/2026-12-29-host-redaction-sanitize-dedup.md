@@ -56,4 +56,19 @@
 
 ## Cross-Model C4 Review
 
-- Pending Codex `anthropic/claude-opus-5-6` (`high`) review.
+- **Round 1** (`codex` `anthropic/claude-opus-5-6`, `high`, commit `4841fea9`): `0 P0, 1 P1, 3 P2, 4 P3`.
+  - **P1-1 fixed (`replay.rs`):** Restored unanchored `gh[pousr]_`, `github_pat_`, and `glpat-` patterns in `EXTRA_LIVE_TOKEN` alongside `goat2_secret_redaction::find_first_secret_match(..., HighConfidenceOnly)` so JSON-escaped prefixes (`\n`, `\t`, `\u001b[31m`, `%3A`) are rejected; added regression tests.
+  - **P2-1 & P3-1 fixed (`util.rs`, `code_run/port.rs`, `events.rs`):** Added `normalize_single_line` (mapping `\t` to `' '` and stripping control chars) and `sanitize_single_line_with` so control characters are stripped *before* secret redaction and capping, preventing control-split secret reassembly; applied the same ordering in `events.rs::sanitize_short_field` with regression tests.
+  - **P2-2 fixed (`goat2-host-secrets/src/redact.rs`):** Replaced quadratic `insert_apart` probing in `redact_value_with_ref` with linear per-object `HashMap<String, usize>` suffix tracking; added 4,000-collision regression test (12 `goat2-host-secrets` tests complete in 0.89s).
+  - **P3-4 fixed (`util.rs`):** Clarified `redact_url_credentials` doc comment on whitespace-token boundaries.
+  - **Deferred follow-ups (existing / out of write scope):** P2-3 (`packages/secret-redaction/rules.json` `ghs_<digits>_<JWT>` and ANSI-prefix rules — `crates/goat2-secret-redaction` and `packages/secret-redaction` are read-only in this lane), P3-2 (`ci_log.rs` `spawn_blocking`), P3-3 (`client_tokens.rs` outside write scope).
+
+## Verification Log (Post-Round-1 Fixes)
+
+- 347 targeted unit tests across all 9 affected crates: `0` failed (`channels` 93, `forge` 21, `kit` 33, `mcp` 41, `mcp-dispatch` 28, `ports` 30, `projects` 71, `secrets` 12, `worktree` 18).
+- `cargo clippy --locked --all-targets` on all 9 affected crates `-- -D warnings`: pass (0 warnings).
+- `cargo fmt --all -- --check`: pass.
+- `python3 scripts/check-layers.py --manifests`: pass (`80 crates, 0 without a layer, 0 layer violations`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: pass (`0 finding(s)`).
+- `.dSYM` count in `target/debug/deps`: `0`.
+- Round 2 C4 review: pending.

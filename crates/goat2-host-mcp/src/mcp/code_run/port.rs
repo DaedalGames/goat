@@ -39,7 +39,7 @@ impl ServiceGoatCallPort {
         if raw == "{}" || raw == "null" || raw.trim().is_empty() {
             return None;
         }
-        goat2_host_kit::util::sanitize_single_line(&self.redact_text(&raw), 160)
+        goat2_host_kit::util::sanitize_single_line_with(&raw, 160, |s| self.redact_text(s))
             .filter(|s| s != "{}" && s != "null")
     }
 
@@ -87,7 +87,7 @@ impl ServiceGoatCallPort {
             }
             _ => None,
         }?;
-        goat2_host_kit::util::sanitize_single_line(&self.redact_text(&hint), 160)
+        goat2_host_kit::util::sanitize_single_line_with(&hint, 160, |s| self.redact_text(s))
     }
 
     pub(super) async fn flush_progress(&self) {
@@ -370,7 +370,9 @@ impl GoatCallPort for ServiceGoatCallPort {
             GoatCallOutcome::Error { code, message, .. } => (
                 "failed",
                 Some(code.clone()),
-                goat2_host_kit::util::sanitize_single_line(&self.redact_text(message), 160),
+                goat2_host_kit::util::sanitize_single_line_with(message, 160, |s| {
+                    self.redact_text(s)
+                }),
             ),
         };
         let (done_snapshot, done_total) = {

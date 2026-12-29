@@ -175,16 +175,13 @@ impl GatedInterval {
     }
 }
 
-/// Collapses Unicode line breaks to spaces, strips remaining control characters, trims
-/// surrounding whitespace, and caps the result to `max_chars` Unicode scalar values.
-/// Returns `None` when nothing non-whitespace remains.
-pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
-    let collapsed: String = raw
-        .chars()
+/// Collapses Unicode line breaks and tabs to spaces and strips remaining control characters.
+pub fn normalize_single_line(raw: &str) -> String {
+    raw.chars()
         .filter_map(|c| {
             if matches!(
                 c,
-                '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+                '\t' | '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
             ) {
                 Some(' ')
             } else if c.is_control() {
@@ -193,7 +190,14 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
                 Some(c)
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Collapses Unicode line breaks and tabs to spaces, strips remaining control characters, trims
+/// surrounding whitespace, and caps the result to `max_chars` Unicode scalar values.
+/// Returns `None` when nothing non-whitespace remains.
+pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = normalize_single_line(raw);
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
         return None;
@@ -201,6 +205,22 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
     let clipped: String = trimmed.chars().take(max_chars).collect();
     let clipped = clipped.trim();
     (!clipped.is_empty()).then(|| clipped.to_owned())
+}
+
+/// Normalizes `raw` to a single line (stripping control characters BEFORE `transform`), applies
+/// `transform` (e.g. secret redaction) to the full normalized text so control-character splitting
+/// cannot reassemble a secret after redaction, and then caps the result to `max_chars` chars.
+pub fn sanitize_single_line_with(
+    raw: &str,
+    max_chars: usize,
+    transform: impl FnOnce(&str) -> String,
+) -> Option<String> {
+    let normalized = normalize_single_line(raw);
+    if normalized.trim().is_empty() {
+        return None;
+    }
+    let transformed = transform(&normalized);
+    sanitize_single_line(&transformed, max_chars)
 }
 
 /// Like [`sanitize_single_line`], keeping only the first non-empty line (for `--version` output
@@ -221,11 +241,12 @@ pub fn redact_url_query_credentials(text: &str) -> String {
         .into_owned()
 }
 
-/// Parse-free URL credential stripper (`SourceControlRepositoryService.ts:138-149`, stricter):
-/// for each whitespace-delimited token containing a URL scheme, removes everything from the first
-/// `?` or `#` after the scheme through the end of the token, then removes everything between the
-/// first `://` and the last `@` in what remains, and finally runs [`redact_url_query_credentials`]
-/// so bare `wsTicket=`/`dpop=` parameters outside `scheme://` URLs are scrubbed too.
+/// Parse-free URL credential stripper (`SourceControlRepositoryService.ts:138-149`, whitespace-token
+/// variant): for each whitespace-delimited token containing a URL scheme, removes everything from
+/// the first `?` or `#` after the scheme through the end of the token, then removes everything
+/// between the first `://` and the last `@` in what remains, and finally runs
+/// [`redact_url_query_credentials`] so bare `wsTicket=`/`dpop=` parameters outside `scheme://`
+/// URLs are scrubbed too.
 pub fn redact_url_credentials(text: &str) -> String {
     static TOKEN: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\S+").expect("valid token regex"));
@@ -259,14 +280,14 @@ pub fn redact_url_credentials(text: &str) -> String {
 mod sanitizer_tests {
     use super::{
         redact_url_credentials, redact_url_query_credentials, sanitize_first_line,
-        sanitize_single_line,
+        sanitize_single_line, sanitize_single_line_with,
     };
 
     #[test]
     fn single_and_first_line_sanitizers_collapse_strip_and_cap() {
         assert_eq!(
-            sanitize_single_line("  hello\r\nworld\u{2028}ok\x07  ", 64),
-            Some("hello  world ok".to_owned())
+            sanitize_single_line("  hello\r\nworld\u{2028}ok\x07\tnow  ", 64),
+            Some("hello  world ok now".to_owned())
         );
         assert_eq!(sanitize_single_line(" \n\t\x07 ", 64), None);
         assert_eq!(sanitize_single_line("abcdef", 3), Some("abc".to_owned()));
@@ -275,6 +296,12 @@ mod sanitizer_tests {
             Some("rustc 1.95.0 (abc)".to_owned())
         );
         assert_eq!(sanitize_first_line("   \n\t\n", 120), None);
+        // Control chars are stripped before `transform`, so a split secret cannot reassemble.
+        assert_eq!(
+            sanitize_single_line_with("tok sec\x07ret\x1b123", 64, |s| s
+                .replace("secret123", "[REDACTED]")),
+            Some("tok [REDACTED]".to_owned())
+        );
     }
 
     #[test]

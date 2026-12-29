@@ -539,9 +539,12 @@ impl ContractFixture {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
+        // Keep unanchored forge-token checks alongside `HighConfidenceOnly`: `parse` inspects raw
+        // JSON text where escapes such as `\n`, `\t`, `\u001b[31m`, or `%3A` can sit immediately
+        // before a token prefix and suppress boundary-anchored rules in `rules.json`.
         static EXTRA_LIVE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(
-                r"ATBB[A-Za-z0-9]{20,}|(?i:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}",
+                r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?i:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}",
             )
             .expect("valid replay live token regex")
         });
@@ -675,6 +678,10 @@ mod redaction_tests {
             "xoxb-1234567890-abcdef",
             "ATBB0123456789abcdefghij",
             "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            r"line\nghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            r"line\tgithub_pat_11ABCDEFGHIJKLMNOPQRSTUV",
+            r"\u001b[31mglpat-abcdefghijklmnopqrstuvwx",
+            "%3Aghs_abcdefghijklmnopqrstuvwxyz0123456789",
         ] {
             let err = ContractFixture::parse(&fixture(secret)).unwrap_err();
             assert!(err.contains("looks like a real token"), "{secret}: {err}");
