@@ -7,7 +7,6 @@ export interface ThreadNotificationObservation {
   readonly requestId?: string | null;
   /** The thread is idle and its latest run completed. */
   readonly settled: boolean;
-  /** When the latest run completed, if it did. */
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
@@ -91,7 +90,6 @@ export function createThreadNotificationGate<Key>(
         releases.set(key, { at, timer: undefined });
       }
     },
-    /** Forgets threads that left the snapshot. */
     retain(keys: ReadonlySet<Key>): void {
       for (const key of handled.keys()) if (!keys.has(key)) handled.delete(key);
       for (const key of releases.keys()) if (!keys.has(key)) cancel(key);
