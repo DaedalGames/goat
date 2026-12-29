@@ -267,7 +267,7 @@ fn open_private_existing_or_create(path: &Path, append: bool) -> io::Result<File
             .write(!append)
             .create(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW);
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let file = options.open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {

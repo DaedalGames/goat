@@ -662,15 +662,22 @@ fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> 
     serde_json::from_slice(&content).ok()
 }
 
-/// Opens a file below the home folder, following no symbolic link below `home`. Canonicalizing
-/// `home` first preserves macOS `/var` -> `/private/var` tolerance while `tool_media::anchored`
-/// walks every step from `/` with `O_NOFOLLOW` so no component below `home` can escape via a link.
+/// Opens a file below `home` without following symlinks below `home`. Canonicalizing `home`
+/// preserves macOS `/var` -> `/private/var` tolerance and opening it directly keeps search-only
+/// (`0711`) parent directories working, while `tool_media::anchored` walks every step below.
 #[cfg(unix)]
 pub(crate) fn open_below(home: &Path, below: &[&str]) -> Option<File> {
     use goat2_engine_api::tool_media::anchored;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::OpenOptionsExt;
     let (file_name, dirs) = below.split_last()?;
     let real_home = std::fs::canonicalize(home).ok()?;
-    let mut dir = anchored::open_root(&real_home).ok()?;
+    let home_dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&real_home)
+        .ok()?;
+    let mut dir = OwnedFd::from(home_dir);
     for segment in dirs {
         dir = anchored::open_dir_at(&dir, segment).ok()?;
     }
@@ -963,4 +970,23 @@ fn preferred_model(default: DefaultModel) -> Option<PreferredModel> {
         effort: normalize_effort(default.thinking_level.as_deref()),
         speed: normalize_speed(default.speed.as_deref()),
     })
+}
+
+#[cfg(all(test, unix))]
+mod open_below_tests {
+    use super::open_below;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn open_below_succeeds_under_search_only_parent_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("restricted");
+        let home = parent.join("aside-home");
+        std::fs::create_dir_all(home.join("u/0")).unwrap();
+        std::fs::write(home.join("u/0/settings.json"), b"{}").unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o311)).unwrap();
+        let opened = open_below(&home, &["u", "0", "settings.json"]);
+        let _ = std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755));
+        assert!(opened.is_some());
+    }
 }

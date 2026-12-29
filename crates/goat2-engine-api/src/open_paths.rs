@@ -68,7 +68,7 @@ pub fn holds(open: &OpenPaths, entry: &Path) -> bool {
 /// points from `/proc/self/mountinfo`. A process that ended meanwhile, or that hides its files
 /// even from its owner (an SSH agent), is left out.
 #[cfg(target_os = "linux")]
-pub fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
+fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() };
@@ -117,7 +117,7 @@ pub fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
 
 /// `lsof` (part of macOS) for the same: `n` lines hold the paths, never a command line.
 #[cfg(target_os = "macos")]
-pub fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
+fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -165,17 +165,8 @@ pub fn each_open(found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
 
 /// Platforms without `/proc` or macOS `lsof` fail closed (`None`).
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn each_open(_found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
+fn each_open(_found: &mut dyn FnMut(Option<u32>, PathBuf)) -> Option<()> {
     None
-}
-
-/// Parse an `lsof -Fpn` listing into a set of open paths; `None` when it does not name `own_pid`.
-pub fn parse_lsof(out: &str, own_pid: u32) -> Option<OpenPaths> {
-    let mut open = OpenPaths::new();
-    each_listed(out, own_pid, &mut |_, path| {
-        open.insert(path);
-    })?;
-    Some(open)
 }
 
 /// Walk each path in an `lsof -Fpn` listing together with the preceding `p<pid>` line.
@@ -224,15 +215,23 @@ fn unescape(path: &str) -> String {
 mod tests {
     use super::*;
 
+    fn collect_listed(out: &str, own_pid: u32) -> Option<OpenPaths> {
+        let mut open = OpenPaths::new();
+        each_listed(out, own_pid, &mut |_, path| {
+            open.insert(path);
+        })?;
+        Some(open)
+    }
+
     #[test]
-    fn parse_lsof_unescapes_and_requires_own_pid() {
+    fn each_listed_unescapes_and_requires_own_pid() {
         let out = "p7\nfcwd\nn/tmp/a b\np42\nf3\nn/tmp/tab\\there/back\\\\slash\nnTCP *:80\n";
-        let open = parse_lsof(out, 42).unwrap();
+        let open = collect_listed(out, 42).unwrap();
         assert!(holds(&open, Path::new("/tmp/a b")));
         assert!(holds(&open, Path::new("/tmp/tab\there")));
         assert!(holds(&open, Path::new("/tmp/tab\there/back\\slash")));
         assert!(!holds(&open, Path::new("/tmp/a")));
-        assert_eq!(parse_lsof(out, 99), None);
+        assert_eq!(collect_listed(out, 99), None);
     }
 
     #[test]

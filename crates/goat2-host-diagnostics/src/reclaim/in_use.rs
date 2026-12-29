@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+#[cfg(all(test, unix))]
+pub(super) use goat2_engine_api::open_paths::each_listed;
 pub(super) use goat2_engine_api::open_paths::holds;
 pub use goat2_engine_api::open_paths::{Holder, holder_within, holders};
-#[cfg(all(test, unix))]
-pub(super) use goat2_engine_api::open_paths::{each_listed, parse_lsof};
 
 /// The open paths, or None when that cannot be told (then nothing is removed).
 pub(super) type OpenPaths = Option<BTreeSet<PathBuf>>;
@@ -22,6 +22,15 @@ pub(super) fn open_paths() -> OpenPaths {
     {
         goat2_engine_api::open_paths::open_paths()
     }
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn parse_lsof(out: &str, own_pid: u32) -> OpenPaths {
+    let mut open = BTreeSet::new();
+    each_listed(out, own_pid, &mut |_, path| {
+        open.insert(path);
+    })?;
+    Some(open)
 }
 
 #[cfg(all(test, unix))]

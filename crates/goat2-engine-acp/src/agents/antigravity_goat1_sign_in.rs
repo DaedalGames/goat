@@ -138,7 +138,7 @@ pub fn adopt(
             ));
         }
     }
-    let lock = private_fs::open_private_write(&acp_directory.join(LOCK))?;
+    let lock = open_adoption_lock(&acp_directory.join(LOCK))?;
     lock.lock()?;
     if std::fs::symlink_metadata(acp_directory.join(MARKER)).is_ok() {
         return Ok(Adoption::AlreadyChecked);
@@ -218,6 +218,60 @@ fn newest_goat1_sign_in(
     Ok(newest.map(|(_, path, name)| (path, name)))
 }
 
+/// Open the empty adoption lock file privately, migrating a legacy non-link empty lock file left
+/// by an earlier version (wider Unix mode or inherited Windows DACL) via [private_fs::restrict_file].
+fn open_adoption_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    match private_fs::open_private_write(path) {
+        Ok(file) => Ok(file),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            let meta = std::fs::symlink_metadata(path)?;
+            if !meta.file_type().is_file()
+                || private_fs::is_link_or_reparse_point(&meta)
+                || meta.len() != 0
+            {
+                return Err(err);
+            }
+            private_fs::restrict_file(path)?;
+            private_fs::open_private_write(path)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg(test)]
 #[path = "antigravity_goat1_sign_in_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod legacy_lock_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_wider_empty_lock_file_is_migrated_to_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let acp = dir.path().join("antigravity-acp");
+        std::fs::create_dir_all(&acp).unwrap();
+        let lock_path = acp.join(LOCK);
+        std::fs::write(&lock_path, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("icacls")
+                .arg(&lock_path)
+                .args(["/grant", "*S-1-1-0:R"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "icacls failed");
+        }
+        assert!(!private_fs::is_private(&lock_path).unwrap());
+        assert_eq!(
+            adopt(&acp, &[], "0".repeat(64).as_str()).unwrap(),
+            Adoption::NoGoat1SignIn
+        );
+        assert!(private_fs::is_private(&lock_path).unwrap());
+    }
+}

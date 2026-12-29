@@ -628,14 +628,19 @@ pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Resu
 
 /// Write pre-serialized `body` bytes to `path`, readable by this user only (0600 on Unix,
 /// owner-only DACL on Windows): a unique exclusively created temporary file, synced, renamed over
-/// the old one, then the folder synced.
+/// the old one, then the folder synced (propagating folder-sync errors for WAL durability).
 pub fn save_private_bytes(path: &Path, body: &[u8]) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     save_hook::run(path);
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    goat2_engine_api::private_fs::write_private_atomic(path, body)
+    goat2_engine_api::private_fs::write_private_atomic(path, body)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Atomically save a private JSON file (0600 on Unix, owner-only DACL on Windows) only if `path`
@@ -644,11 +649,19 @@ pub fn save_private_if_absent(path: &Path, value: &impl serde::Serialize) -> std
     if std::fs::symlink_metadata(path).is_ok() {
         return Ok(false);
     }
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    goat2_engine_api::private_fs::write_private_new(path, &body)
+    let wrote = goat2_engine_api::private_fs::write_private_new(path, &body)?;
+    #[cfg(unix)]
+    if wrote
+        && let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
+    {
+        tracing::warn!(%error, "private JSON imported, but the folder sync failed");
+    }
+    Ok(wrote)
 }
 
 /// Create or check a person-chosen private home (`shadowHomePath`): the last component must be
