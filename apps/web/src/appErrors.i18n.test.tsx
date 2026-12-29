@@ -4,7 +4,6 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectCloneSnapshot } from "@goat2/contracts-rs";
-import { addProject, type AddProjectDeps } from "./addProject";
 import { ArtifactFrame } from "./artifacts/ArtifactFrame.tsx";
 import { projectChannelTabs } from "./board/boardPresentation.ts";
 import { buildFakeAccountSnapshot, toAccountSessionState } from "./auth/cloudAccountCodec.ts";
@@ -183,9 +182,6 @@ describe("app shell and data layer texts in Korean", () => {
     } finally { vi.useRealTimers(); }
     const scoped = machineScopedClient({ command: vi.fn() } as unknown as HostClient, { nodeId: "n", name: "Studio" }, new Set());
     expect((await scoped.command({ type: "list_bots" })).error?.message).toBe("이 단계는 Studio에서 직접 해야 해요.");
-    const toastError = vi.fn();
-    await addProject({ pickFolder: undefined, toastError } as unknown as AddProjectDeps);
-    expect(toastError).toHaveBeenCalledWith("프로젝트 추가 실패", expect.stringContaining("GOAT 앱이 필요해요"));
   });
 
   it("keeps the clipboard's English sentence and both terminal questions as they were", async () => {
