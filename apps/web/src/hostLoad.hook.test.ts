@@ -167,4 +167,32 @@ describe("useFleetLoad across a reconnect", () => {
     act(() => client.publish({ snapshot: fleet("critical"), unavailable: null }));
     expect(read().warned).toBe(1);
   });
+
+  it("does not re-render when new fleet frames carry structurally identical machine/sample payloads", () => {
+    const client = new FakeClient();
+    host.client = client;
+    let renders = 0;
+    function CountingProbe() {
+      renders += 1;
+      useFleetLoad();
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root!.render(createElement(CountingProbe)));
+    act(() => client.publish({ snapshot: fleet("ok"), unavailable: null }));
+    const afterFirst = renders;
+
+    // Emit distinct FleetSnapshot objects with identical structural content -> zero extra renders.
+    act(() => {
+      client.publish({ snapshot: fleet("ok"), unavailable: null });
+      client.publish({ snapshot: fleet("ok"), unavailable: null });
+    });
+    expect(renders).toBe(afterFirst);
+
+    // Emit an actual sample change -> re-renders once.
+    act(() => client.publish({ snapshot: fleet("critical"), unavailable: null }));
+    expect(renders).toBe(afterFirst + 1);
+  });
 });

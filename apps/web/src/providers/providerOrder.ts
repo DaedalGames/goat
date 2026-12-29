@@ -123,10 +123,12 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
     }
     if (typeof client.watchSettings !== "function") return;
     const stopSettings = client.watchSettings(onSettings);
-    if (typeof client.subscribe !== "function" || typeof client.getSnapshot !== "function") return stopSettings;
+    const subscribeConn =
+      typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe;
+    if (typeof subscribeConn !== "function" || typeof client.getSnapshot !== "function") return stopSettings;
     const sync = () => setConnected(client.getSnapshot().connection === "open");
     sync();
-    const stopConnection = client.subscribe(sync);
+    const stopConnection = subscribeConn(sync);
     return () => {
       stopConnection();
       stopSettings();

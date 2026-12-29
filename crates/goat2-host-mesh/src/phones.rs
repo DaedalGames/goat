@@ -473,6 +473,8 @@ pub struct Phones {
     /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
     /// already-paired phones (eliminating silent TOFU first-bind race).
     sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
+    /// Generation counter bumped whenever `sign_key_binds` changes so `host_status` pushes live updates.
+    sign_key_binds_watch: watch::Sender<u64>,
     /// The check with six digits. None on a host that does not serve it.
     machine_checks: std::sync::OnceLock<crate::machine_check::MachineChecks>,
     /// Removed phones the offline trust store took neither in its journal nor its database; retried
@@ -684,6 +686,7 @@ impl Phones {
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
             sign_key_binds: Mutex::new(BTreeMap::new()),
+            sign_key_binds_watch: watch::channel(0).0,
             machine_checks: std::sync::OnceLock::new(),
             offline_unrevoked: Mutex::new(Vec::new()),
             last_seen_persist: Mutex::new(LastSeenPersist::default()),
@@ -1256,8 +1259,13 @@ impl Phones {
                 .sign_key_binds
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let before_binds = binds.len();
             binds.retain(|_, b| !ids.contains(&b.phone_id));
+            let changed_binds = binds.len() != before_binds;
             drop(binds);
+            if changed_binds {
+                self.notify_sign_key_binds_changed();
+            }
             self.flush_room_revocations_later();
         }
         if !removed {
@@ -1394,7 +1402,19 @@ impl Phones {
             expires_at_ms: now.saturating_add(SIGN_KEY_BIND_TTL_MS),
         };
         binds.insert(entry.bind_id.clone(), entry.clone());
+        drop(binds);
+        self.notify_sign_key_binds_changed();
         Ok(entry)
+    }
+
+    /// Subscribe to changes in pending LocalUiOnly sign-key bind confirmations (`host_status` WS push).
+    pub fn watch_sign_key_binds(&self) -> watch::Receiver<u64> {
+        self.sign_key_binds_watch.subscribe()
+    }
+
+    fn notify_sign_key_binds_changed(&self) {
+        self.sign_key_binds_watch
+            .send_modify(|seq| *seq = seq.saturating_add(1));
     }
 
     /// Lists non-expired pending LocalUiOnly sign-key bind confirmations.
@@ -1428,6 +1448,7 @@ impl Phones {
             binds.retain(|_, b| b.expires_at_ms > now);
             binds.remove(bind_id).ok_or(SignKeyBindError::NotFound)?
         };
+        self.notify_sign_key_binds_changed();
         if !accept {
             return Ok(pending);
         }
@@ -2039,7 +2060,12 @@ impl Phones {
                         .sign_key_binds
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
+                    let before_binds = binds.len();
                     binds.retain(|_, b| b.phone_id != accepted.device_id);
+                    if binds.len() != before_binds {
+                        drop(binds);
+                        self.notify_sign_key_binds_changed();
+                    }
                 }
                 if revoke_noise_pub {
                     self.flush_room_revocations_later();
