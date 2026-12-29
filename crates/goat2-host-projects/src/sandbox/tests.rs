@@ -548,14 +548,17 @@ fn a_workspace_or_program_on_a_share_or_a_git_bash_drive_is_refused() {
 fn a_repository_folder_on_a_share_is_not_looked_up() {
     let dir = tempfile::tempdir().unwrap();
     let local = dir.path().to_str().unwrap();
-    assert!(resolve_existing_canonical_dir(dir.path(), local).is_some());
+    assert!(worktree_git::resolve_existing_canonical_dir(dir.path(), local).is_some());
     // The same folder through this computer's own server, where that is allowed.
     let share = format!(r"\\localhost\{}", local.replacen(':', "$", 1));
     if !Path::new(&share).is_dir() {
         eprintln!("NOT RUN: this user has no administrative share");
         return;
     }
-    assert_eq!(resolve_existing_canonical_dir(dir.path(), &share), None);
+    assert_eq!(
+        worktree_git::resolve_existing_canonical_dir(dir.path(), &share),
+        None
+    );
 }
 
 #[cfg(windows)]

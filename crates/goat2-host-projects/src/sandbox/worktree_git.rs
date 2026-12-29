@@ -14,7 +14,7 @@ pub(super) fn refuse_remote_path(field: &'static str, path: &Path) -> Result<(),
     Ok(())
 }
 
-fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<PathBuf> {
+pub(super) fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
