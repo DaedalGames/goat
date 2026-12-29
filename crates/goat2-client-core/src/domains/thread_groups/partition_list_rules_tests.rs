@@ -230,6 +230,22 @@ fn a_hold_ends_when_the_settled_state_changes() {
 }
 
 #[test]
+fn a_settled_launcher_stays_settled_and_its_unread_child_has_its_own_row() {
+    let child = PartitionThreadInput {
+        unread_count: 1,
+        launched_by: Some("launcher".to_owned()),
+        ..thread("child")
+    };
+    let failed = PartitionThreadInput {
+        status: PartitionThreadStatus::Failed,
+        ..settled("failed")
+    };
+    let layout = partition_thread_list_v2(&input(vec![settled("launcher"), child, failed]));
+    assert_eq!(layout.priority_thread_ids, ["child"]);
+    assert_eq!(layout.settled_count, 2);
+}
+
+#[test]
 fn attention_stands_before_work_and_a_wake_counts_as_news() {
     let list = input(vec![
         with_status("runs", PartitionThreadStatus::Working),
