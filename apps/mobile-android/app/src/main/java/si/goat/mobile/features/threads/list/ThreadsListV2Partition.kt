@@ -747,5 +747,6 @@ internal fun buildThreadRowEntry(
         canMoveUp = canMoveUp,
         canMoveDown = canMoveDown,
         childKind = null,
+        autoReviewActive = thread.autoReviewActive,
     )
 }

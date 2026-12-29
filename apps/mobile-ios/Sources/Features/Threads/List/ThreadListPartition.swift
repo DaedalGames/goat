@@ -29,7 +29,7 @@ public enum ThreadListPartition {
             launchLift: lift.map { lift in
                 switch lift { case .approval: .approval; case .input: .input; case .working: .working; case .unseen: .unseen }
             },
-            isSettled: settled, heldSettled: held, promptedAtMs: Int64((promptedAt?.timeIntervalSince1970 ?? 0) * 1000)
+            isSettled: settled, heldSettled: held, promptedAtMs: Int64(saturating: (promptedAt?.timeIntervalSince1970 ?? 0) * 1000)
         )
     }
 

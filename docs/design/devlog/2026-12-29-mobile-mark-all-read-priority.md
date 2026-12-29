@@ -98,9 +98,39 @@ Limits:
 
 Two existing tests changed: `AndroidBeta5IntegratorInvariantsTest` (approved), and one assertion of `LaunchedReadsTests.testAGroupIsNotReadBeforeTheHostSaysHelloAgain`, which required that a read made offline is dropped.
 
-## Phase 2: results so far
+## Review
 
-- Rust: queue 10, shared vectors and FFI pass.
-- iOS on a Simulator with the real core: 31 targeted tests passed before the last review fixes. They have to run again.
-- Web: 30 targeted tests pass. `pnpm check:parity`: 0 findings.
-- NOT RUN: Android (not compiled yet), the full iOS suite (stopped when the disk filled up), before and after measurements, `check:ratchets`, `check-discipline`, Clippy on the last Rust change, the independent review, a paired device.
+Independent Opus 5.6 (high), three rounds, source only.
+
+| Round | Commit | Result |
+|---|---|---|
+| 1 | `9b17af4bf4` | 1 P1: the Read action of one row on Android did not use the queue. 6 P2, 6 P3. |
+| 2 | `5ff37d2e38` | 1 P1: the Swift stand-in no longer compiled. 3 P2, 4 P3. |
+| 3 | `6eaa7dba0f` | Approved, 0 P0, P1 or P2. 3 P3 left. |
+
+Changed after round 3, and not reviewed: where Android keeps whether a host forwards reads, and the merge of `goat2`.
+
+Left for later:
+
+- A refusal can miss the tap that made the read, when another tap's call carries it. The list shows the thread as unread again, but there is no message.
+- A row that was let go while it still runs is not held after its next news is read. Android and iOS agree, web holds it.
+- When both routes already have waiting reads, a read that moves from one to the other is not saved again. After a restart it waits for the first one.
+- The queue has no shared vectors of its own. Its Kotlin and Swift stand-ins, used only in builds without the Rust library, are kept in line by hand.
+
+## Performance
+
+2,000 threads, 500 of them unread. Debug builds on one Mac, the old and the new code in turn, medians. iOS: a Simulator, 10 runs each. Android: a JVM with the real Rust library, the second of two rounds with 3 runs each. The first round ran while the Mac was busy and was slower.
+
+| | iOS before | iOS after | Android before | Android after |
+|---|---|---|---|---|
+| Load the list | 97 ms | 98 ms | 134 ms | 145 ms |
+| Lay out the list | 44.9 ms | 35.5 ms | 3.8 ms | 5.1 ms |
+| One card changes | 7.5 ms | 7.6 ms | 0.5 ms | 0.5 ms |
+| Mark all as read | 390 ms | 384 ms | 47 ms | 63 ms |
+| Commands for the tap | 2 (two computers) | 2 | 1 (one computer) | 1 |
+| Lists asked for again | 0 | 0 | 0 | 0 |
+
+- Android pays for handing 500 rows and reads to the Rust library. The core is asked only about rows that can have a place, so the cost follows the unread, running and held rows, and not the length of the list.
+- Nothing was added that runs on a timer. The queue sends on a tap, a host's status, a connection, or when a linked machine is back.
+- An earlier version was slower on iOS (one call into Rust for each thread) and was fixed before these runs.
+- Not measured: a phone, scrolling, CPU over time, wakeups while idle.
