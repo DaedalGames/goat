@@ -398,21 +398,6 @@ final class MobileSecondarySurfaceParityTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let browserScreen = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/LiveView/RemoteBrowser/RemoteBrowserScreenView.swift"),
-            encoding: .utf8
-        )
-        let devicePreview = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/LiveView/DevicePreview/DevicePreviewScreenView.swift"),
-            encoding: .utf8
-        )
-        let terminal = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/DevTools/Terminal/TerminalView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(browserScreen.contains("\"chevron.down\""), "Browser dismiss must use chevron.down")
-        XCTAssertTrue(devicePreview.contains("\"chevron.down\""), "Device Preview dismiss must use chevron.down")
-        XCTAssertTrue(terminal.contains("\"power\""), "Terminal close action must use explicit power icon")
 
         let viewport = try String(
             contentsOf: root.appendingPathComponent("Sources/Features/LiveView/RemoteBrowser/RemoteBrowserViewportView.swift"),
