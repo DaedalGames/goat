@@ -76,5 +76,9 @@ export function groupLibrary(items: readonly LibraryItem[], now: Date): Array<{ 
 }
 
 export function formatBytes(bytes: number): string {
-  return formatSharedBytes(bytes, { maxDecimals: 1 });
+  return formatSharedBytes(bytes, {
+    locale: "en",
+    maxUnit: "MB",
+    scaledDigits: (scaled, unit) => (unit === "MB" || scaled < 10 ? 1 : 0),
+  });
 }

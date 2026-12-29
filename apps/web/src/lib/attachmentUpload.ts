@@ -60,5 +60,11 @@ export async function runAttachmentUploadCycle<Target>(input: {
 
 export function formatAttachmentSize(sizeBytes: number): string {
   if (sizeBytes === 0) return "0 bytes";
-  return formatBytes(sizeBytes, { maxDecimals: 1 });
+  const kilobytes = Math.max(1, Math.ceil(sizeBytes / 1024));
+  // Pick the unit after rounding, so 1023.5 KB reads "1.0 MB", not "1024 KB".
+  return formatBytes(kilobytes >= 1024 ? sizeBytes : kilobytes * 1024, {
+    locale: "en",
+    maxUnit: "MB",
+    scaledDigits: (_scaled, unit) => (unit === "MB" ? 1 : 0),
+  });
 }

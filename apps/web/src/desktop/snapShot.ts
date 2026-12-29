@@ -186,9 +186,22 @@ function buildLastCapture(result: SnapShotCaptureSuccess): SnapShotLastCapture {
   };
 }
 
+const SNAPSHOT_SIZE_KEYS = {
+  B: "settings.snapshots.size.bytes",
+  KB: "settings.snapshots.size.kilobytes",
+  MB: "settings.snapshots.size.megabytes",
+} as const;
+
 function formatCapturedFeedback(capture: SnapShotLastCapture): string {
   const app = capture.context?.appName?.trim();
-  const size = formatBytes(capture.byteLength);
+  const locale = getWebLocale();
+  const size = formatBytes(capture.byteLength, {
+    locale,
+    maxUnit: "MB",
+    scaledDigits: (_scaled, unit) => (unit === "KB" ? 1 : 2),
+    formatUnit: (unit, value) =>
+      webT(SNAPSHOT_SIZE_KEYS[unit as keyof typeof SNAPSHOT_SIZE_KEYS], { value }, locale),
+  });
   return app
     ? webT("settings.snapshots.feedback.capturedFrom", { filename: capture.filename, size, app })
     : webT("settings.snapshots.feedback.captured", { filename: capture.filename, size });
