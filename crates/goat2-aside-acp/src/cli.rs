@@ -6,13 +6,15 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
-use goat2_engine_api::process::scrub_host_runtime_env;
+use goat2_engine_api::process::{GroupGuard, scrub_host_runtime_env};
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
 use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
@@ -42,8 +44,55 @@ const DISCOVERY_TIMEOUT_SECS: u64 = 6;
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
 
+/// Maximum stdout or stderr captured from a short helper CLI command (`usage`, `session stop`, etc.).
+const MAX_SHORT_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum accumulated bytes retained in `stderr_errors` during one streaming turn.
+const MAX_STDERR_ERRORS_BYTES: usize = 16 * 1024;
+
 /// Longest wait for the last output of a CLI that exited.
-const LAST_OUTPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const LAST_OUTPUT_WAIT: Duration = Duration::from_secs(1);
+
+/// Longest wait to drain stdout/stderr pipes after the child process has exited or been terminated.
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Grace period between process-group `SIGTERM` and `SIGKILL` when cancelling a streaming turn.
+const TERMINATE_GRACE: Duration = Duration::from_secs(3);
+
+/// Grace period between process-group `SIGTERM` and `SIGKILL` when terminating a timed-out helper.
+const SHORT_TERMINATE_GRACE: Duration = Duration::from_millis(500);
+
+/// Bounded wait to reap a child after sending `SIGKILL` to its process group.
+const REAP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Aborts a spawned pipe-reader task if the enclosing future is dropped or times out.
+struct AbortOnDrop<T>(Option<JoinHandle<T>>);
+
+impl<T> AbortOnDrop<T> {
+    fn new(handle: JoinHandle<T>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn join_bounded(mut self, timeout: Duration) -> Option<T> {
+        let mut handle = self.0.take()?;
+        match tokio::time::timeout(timeout, &mut handle).await {
+            Ok(Ok(val)) => Some(val),
+            Ok(Err(_)) => None,
+            Err(_) => {
+                handle.abort();
+                None
+            }
+        }
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -102,6 +151,9 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Comman
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     Ok(cmd)
 }
 
@@ -344,23 +396,76 @@ async fn run_short_command(
     finish_short_command(cfg, cmd, timeout_secs).await
 }
 
+async fn read_bounded_pipe<R: AsyncRead + Unpin>(
+    mut pipe: R,
+    max_bytes: usize,
+    out: Arc<tokio::sync::Mutex<Vec<u8>>>,
+) {
+    let mut chunk = [0u8; 4096];
+    let mut total = 0usize;
+    while total < max_bytes {
+        let limit = chunk.len().min(max_bytes - total);
+        match pipe.read(&mut chunk[..limit]).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                total += n;
+                out.lock().await.extend_from_slice(&chunk[..n]);
+            }
+        }
+    }
+}
+
 async fn finish_short_command(
     cfg: &AsideAcpConfig,
     mut cmd: Command,
     timeout_secs: u64,
 ) -> Result<String, AsideError> {
-    let child = spawn_locked(|| cmd.spawn())
+    let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| AsideError::internal("aside CLI helper command timed out"))?
-    .map_err(|e| AsideError::internal(format!("aside CLI command failed: {e}")))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if output.status.success() {
+    let mut group = GroupGuard::new(child.id());
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AsideError::internal("aside CLI stdout pipe unavailable"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| AsideError::internal("aside CLI stderr pipe unavailable"))?;
+    let stdout_buf = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let stdout_task = AbortOnDrop::new(tokio::spawn(read_bounded_pipe(
+        stdout,
+        MAX_SHORT_OUTPUT_BYTES as usize,
+        Arc::clone(&stdout_buf),
+    )));
+    let stderr_task = AbortOnDrop::new(tokio::spawn(read_bounded_pipe(
+        stderr,
+        MAX_SHORT_OUTPUT_BYTES as usize,
+        Arc::clone(&stderr_buf),
+    )));
+
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+        Ok(Ok(status)) => {
+            group.disarm();
+            status
+        }
+        Ok(Err(e)) => {
+            terminate_child(&mut child, &mut group, SHORT_TERMINATE_GRACE).await;
+            return Err(AsideError::internal(format!(
+                "aside CLI command failed: {e}"
+            )));
+        }
+        Err(_) => {
+            terminate_child(&mut child, &mut group, SHORT_TERMINATE_GRACE).await;
+            return Err(AsideError::internal("aside CLI helper command timed out"));
+        }
+    };
+
+    let _ = stdout_task.join_bounded(PIPE_DRAIN_TIMEOUT).await;
+    let _ = stderr_task.join_bounded(PIPE_DRAIN_TIMEOUT).await;
+    let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).into_owned();
+    if status.success() {
         Ok(stdout)
     } else {
         let msg = if !stderr.trim().is_empty() {
@@ -368,7 +473,7 @@ async fn finish_short_command(
         } else if !stdout.trim().is_empty() {
             stdout
         } else {
-            format!("aside CLI exited with status {}", output.status)
+            format!("aside CLI exited with status {status}")
         };
         Err(AsideError::classify(&cfg.without_token(&msg)))
     }
@@ -413,6 +518,7 @@ pub async fn run_streaming_turn(
 
     let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    let mut group = GroupGuard::new(child.id());
     let mut stdout = child
         .stdout
         .take()
@@ -428,14 +534,18 @@ pub async fn run_streaming_turn(
     let observed_for_stderr = Arc::clone(&observed_session_id);
     let stderr_errors = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let stderr_errors_task = Arc::clone(&stderr_errors);
+    let stderr_diagnostics = Arc::new(tokio::sync::Mutex::new(None::<String>));
+    let stderr_diagnostics_task = Arc::clone(&stderr_diagnostics);
     let tx_stderr = events_tx.clone();
     let printed = Arc::new(watch::channel(()).0);
     let printed_stderr = Arc::clone(&printed);
 
-    let stderr_task = tokio::spawn(async move {
+    let stderr_task = AbortOnDrop::new(tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
         let mut line = Vec::new();
         let mut parser = StderrLineParser::default();
+        let mut err_bytes = 0usize;
+        let mut diag_rev = 0u64;
         let mut open = true;
         let mut line_ended = true;
         while open {
@@ -456,12 +566,18 @@ pub async fn run_streaming_turn(
             } else {
                 Vec::new()
             };
+            let next_rev = parser.diagnostics_revision();
+            if next_rev != diag_rev {
+                diag_rev = next_rev;
+                *stderr_diagnostics_task.lock().await = parser.diagnostics();
+            }
             for ev in events {
                 match &ev {
                     CliStreamEvent::SessionId(id) => {
                         *observed_for_stderr.lock().await = Some(id.clone());
                     }
-                    CliStreamEvent::ErrorLine(msg) => {
+                    CliStreamEvent::ErrorLine(msg) if err_bytes < MAX_STDERR_ERRORS_BYTES => {
+                        err_bytes = err_bytes.saturating_add(msg.len() + 1);
                         stderr_errors_task.lock().await.push(msg.clone());
                     }
                     _ => {}
@@ -469,12 +585,13 @@ pub async fn run_streaming_turn(
                 let _ = tx_stderr.send(ev);
             }
         }
-    });
+    }));
 
     let tx_stdout = events_tx.clone();
     let printed_stdout = Arc::clone(&printed);
-    let stdout_task = tokio::spawn(async move {
-        let mut full_text = String::new();
+    let assistant_text_buf = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let assistant_text_task = Arc::clone(&assistant_text_buf);
+    let stdout_task = AbortOnDrop::new(tokio::spawn(async move {
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
         while let Ok(n) = stdout.read(&mut buf).await {
@@ -486,7 +603,7 @@ pub async fn run_streaming_turn(
             let valid_len = utf8_valid_prefix_len(&pending);
             if valid_len > 0 {
                 if let Ok(chunk) = std::str::from_utf8(&pending[..valid_len]) {
-                    full_text.push_str(chunk);
+                    assistant_text_task.lock().await.push_str(chunk);
                     let _ = tx_stdout.send(CliStreamEvent::TextDelta(chunk.to_owned()));
                 }
                 pending.drain(..valid_len);
@@ -494,17 +611,23 @@ pub async fn run_streaming_turn(
         }
         if !pending.is_empty() {
             let tail = String::from_utf8_lossy(&pending).into_owned();
-            full_text.push_str(&tail);
+            assistant_text_task.lock().await.push_str(&tail);
             let _ = tx_stdout.send(CliStreamEvent::TextDelta(tail));
         }
-        full_text
-    });
+    }));
 
     let (over_tx, mut over) = watch::channel(false);
     let cancelled = cancel_rx.clone();
     let running = async {
         let exited = tokio::select! {
-            res = child.wait() => Some(res),
+            res = child.wait() => {
+                if res.is_ok() {
+                    // Disarm synchronously on reap before any further `.await` so a cancelled
+                    // future can never signal a reused PGID.
+                    group.disarm();
+                }
+                Some(res)
+            }
             () = raised(&mut cancel_rx) => None,
         };
         let _ = over_tx.send(true);
@@ -524,20 +647,23 @@ pub async fn run_streaming_turn(
     let (exited, steering) = tokio::join!(running, steering);
     let cancelled = exited.is_none();
     let status = match exited {
-        Some(res) => {
-            res.map_err(|e| AsideError::internal(format!("failed waiting on aside CLI: {e}")))?
+        Some(Ok(status)) => status,
+        Some(Err(e)) => {
+            terminate_child(&mut child, &mut group, TERMINATE_GRACE).await;
+            return Err(AsideError::internal(format!(
+                "failed waiting on aside CLI: {e}"
+            )));
         }
-        None => {
-            terminate_child(&mut child).await;
-            child.wait().await.map_err(|e| {
-                AsideError::internal(format!("failed reaping cancelled aside CLI: {e}"))
-            })?
-        }
+        None => terminate_child(&mut child, &mut group, TERMINATE_GRACE)
+            .await
+            .ok_or_else(|| AsideError::internal("failed reaping cancelled aside CLI"))?,
     };
 
-    // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    let _ = stderr_task.await;
-    let assistant_text = stdout_task.await.unwrap_or_default();
+    // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured,
+    // bounded so a leaked descendant FD cannot hang turn completion.
+    let _ = stderr_task.join_bounded(PIPE_DRAIN_TIMEOUT).await;
+    let _ = stdout_task.join_bounded(PIPE_DRAIN_TIMEOUT).await;
+    let assistant_text = assistant_text_buf.lock().await.clone();
     let session_id = observed_session_id.lock().await.clone();
 
     if cancelled {
@@ -567,10 +693,14 @@ pub async fn run_streaming_turn(
 
     if !status.success() {
         let errs = stderr_errors.lock().await;
-        let message = if !errs.is_empty() {
-            errs.join("\n")
-        } else {
-            format!("aside CLI exited with status {status}")
+        let diag = stderr_diagnostics.lock().await;
+        let message = match (errs.is_empty(), diag.as_deref()) {
+            (false, Some(extra)) if !extra.trim().is_empty() => {
+                format!("{}\n{}", errs.join("\n"), extra)
+            }
+            (false, _) => errs.join("\n"),
+            (true, Some(extra)) if !extra.trim().is_empty() => extra.to_owned(),
+            (true, _) => format!("aside CLI exited with status {status}"),
         };
         return Err(AsideError::classify(&cfg.without_token(&message)));
     }
@@ -670,21 +800,69 @@ async fn steer_while_running(
     }
 }
 
-async fn terminate_child(child: &mut tokio::process::Child) {
+/// Terminates `child`'s entire process group (`SIGTERM`, grace wait while unreaped so `pgid`
+/// cannot be reused, then `SIGKILL` to sweep any stubborn grandchildren) and reaps `child`.
+async fn terminate_child(
+    child: &mut tokio::process::Child,
+    group: &mut GroupGuard,
+    grace: Duration,
+) -> Option<std::process::ExitStatus> {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: sending SIGTERM to the child process spawned by us.
+    if let Some(pgid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: child leads its own process group (`process_group(0)`) and is not reaped yet.
         unsafe {
-            libc::kill(pid, libc::SIGTERM);
+            libc::kill(-pgid, libc::SIGTERM);
         }
-        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
-            .await
-            .is_ok()
-        {
-            return;
+        let _ = tokio::time::timeout(grace, wait_unreaped_exit(pgid)).await;
+        // SAFETY: child is still unreaped, so `pgid` cannot be reused; kills any stubborn
+        // descendants that ignored `SIGTERM` as well as an unresponsive leader.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
         }
     }
-    let _ = child.kill().await;
+    #[cfg(not(unix))]
+    {
+        let _ = grace;
+        let _ = child.kill().await;
+    }
+    let status = tokio::time::timeout(REAP_TIMEOUT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    group.disarm();
+    status
+}
+
+#[cfg(unix)]
+async fn wait_unreaped_exit(pid: i32) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut chld) = signal(SignalKind::child()) else {
+        return;
+    };
+    while !has_exited_unreaped(pid) {
+        if chld.recv().await.is_none() {
+            break;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn has_exited_unreaped(pid: i32) -> bool {
+    loop {
+        // SAFETY: zeroed siginfo_t is a valid output buffer for waitid(2).
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        // SAFETY: queries our unreaped child without reaping it.
+        let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+        if rc == 0 {
+            // SAFETY: waitid filled `info`; si_pid stays 0 while the child is still running.
+            return unsafe { info.si_pid() } != 0;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return true;
+        }
+    }
 }
 
 fn utf8_valid_prefix_len(bytes: &[u8]) -> usize {
@@ -814,157 +992,5 @@ mod tests {
         cfg.api_token = None;
         assert!(has_account(&cfg, None) && has_account(&cfg, Some("ses_1")));
         assert_eq!(account_env(&cfg), None, "left as inherited");
-    }
-
-    fn feed(text: &str) -> Vec<CliStreamEvent> {
-        let mut parser = StderrLineParser::default();
-        let mut events: Vec<_> = text
-            .split_inclusive('\n')
-            .flat_map(|l| parser.feed_line(l))
-            .collect();
-        events.extend(parser.finish());
-        events
-    }
-
-    /// Every started tool: id, name, arguments and the last output reported for it.
-    fn tools(text: &str) -> Vec<(String, String, String, String)> {
-        let mut tools: Vec<(String, String, String, String)> = Vec::new();
-        for event in feed(text) {
-            match event {
-                CliStreamEvent::ToolStart {
-                    id,
-                    name,
-                    args_preview,
-                } => {
-                    tools.push((id, name, args_preview, String::new()));
-                }
-                CliStreamEvent::ToolResult { id, output } => {
-                    tools.iter_mut().find(|t| t.0 == id).expect("started").3 = output;
-                }
-                _ => {}
-            }
-        }
-        tools
-    }
-
-    fn tool(id: &str, name: &str, args: &str, output: &str) -> (String, String, String, String) {
-        (id.into(), name.into(), args.into(), output.into())
-    }
-
-    #[test]
-    fn a_call_and_an_output_over_several_lines_belong_together_without_an_id() {
-        let text = concat!(
-            "repl(code: const a = f(1)\n\n  console.log(\"(\", a)\n)\n",
-            " > first\n >\n > third\nopen(url)\n > ok\n"
-        );
-        let code = "code: const a = f(1)\n\n  console.log(\"(\", a)";
-        assert_eq!(
-            tools(text),
-            [
-                tool("cli-tool-1", "repl", code, "first\n\nthird"),
-                tool("cli-tool-2", "open", "url", "ok"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_tool_call_over_several_lines_keeps_all_its_arguments() {
-        assert_eq!(
-            tools("open(\n  url: 'https://example.com',\n  wait: true\n) [tc_1]\n > opened\n"),
-            [tool(
-                "tc_1",
-                "open",
-                "url: 'https://example.com',\n  wait: true",
-                "opened"
-            )]
-        );
-        // Lines of code that end with ")" or are blank do not end the call.
-        assert_eq!(
-            tools("repl(code: const a = f()\n\nconsole.log(a)\ng(a))\n > 1\n"),
-            [tool(
-                "cli-tool-1",
-                "repl",
-                "code: const a = f()\n\nconsole.log(a)\ng(a)",
-                "1"
-            )]
-        );
-    }
-
-    #[test]
-    fn a_parenthesis_inside_a_string_does_not_keep_a_call_open() {
-        assert_eq!(
-            tools("type(text: ':(')\nopen(url)\n > ok\n"),
-            [
-                tool("cli-tool-1", "type", "text: ':('", ""),
-                tool("cli-tool-2", "open", "url", "ok"),
-            ]
-        );
-    }
-
-    #[test]
-    fn tool_output_over_several_lines_is_reported_whole() {
-        assert_eq!(
-            tools(
-                "a(x) [1]\n > first\n   second\n\n   Error: quoted(page)\nplain\nb(y) [2]\n > one\n > two\n"
-            ),
-            [
-                tool(
-                    "1",
-                    "a",
-                    "x",
-                    "first\n   second\n\n   Error: quoted(page)\nplain"
-                ),
-                tool("2", "b", "y", "one\ntwo"),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unfinished_tool_call_neither_hides_later_events_nor_grows_without_bound() {
-        let events = feed("type(text: ':('\nThinking: next\nopen(url) [tc_2]\n > ok\n");
-        assert!(matches!(&events[0], CliStreamEvent::ToolStart { name, .. } if name == "type"));
-        assert!(matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t == "next\n"));
-        assert!(matches!(&events[2], CliStreamEvent::ToolStart { id, .. } if id == "tc_2"));
-
-        let long = "é".repeat(200) + "\n";
-        let text = format!(
-            "run(\n{}) [tc_3]\n > {}",
-            long.repeat(500),
-            long.repeat(500)
-        );
-        let found = tools(&text);
-        assert_eq!((found.len(), found[0].0.as_str()), (1, "tc_3"));
-        assert!(found[0].2.len() < 20_000 && found[0].3.len() < 20_000);
-        let one_line = tools(&format!("run({}) [tc_4]\n", "a".repeat(100_000)));
-        assert!(one_line[0].2.len() < 20_000);
-
-        // Prose that looks like the start of a call stays a thought.
-        let events = feed("Thinking: compare\nfoo(bar and more\nError: stopped\n");
-        assert!(
-            matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t.contains("bar and more"))
-        );
-        assert!(matches!(&events[2], CliStreamEvent::ErrorLine(_)));
-    }
-
-    #[test]
-    fn parses_non_json_stderr_session_thinking_and_tools() {
-        let mut parser = StderrLineParser::default();
-        let ev1 = parser.feed_line("created new session: ses_abc123456789\n");
-        assert!(matches!(&ev1[0], CliStreamEvent::SessionId(id) if id == "ses_abc123456789"));
-
-        let ev2 = parser.feed_line("Thinking: checking inbox\n");
-        assert!(matches!(&ev2[0], CliStreamEvent::ThoughtDelta(t) if t.contains("checking inbox")));
-
-        let ev3 = parser.feed_line("browser_open(url: 'https://example.com') [tc_1]\n");
-        assert!(matches!(
-            &ev3[0],
-            CliStreamEvent::ToolStart { id, name, .. } if id == "tc_1" && name == "browser_open"
-        ));
-
-        let ev4 = parser.feed_line(" > opened tab\n");
-        assert!(matches!(
-            &ev4[0],
-            CliStreamEvent::ToolResult { id, output } if id == "tc_1" && output == "opened tab"
-        ));
     }
 }

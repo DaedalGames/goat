@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use goat2_engine_api::process::{CappedLine, discard_until_newline, read_capped_line};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, MutexGuard, OnceCell, mpsc, oneshot, watch};
 
 use crate::catalog::{AsideCatalog, EFFORT_ULTRABROWSE, SessionSelection, TransportMode};
@@ -25,6 +27,32 @@ use crate::usage::AsideUsageSummary;
 const AGENT_NAME: &str = "aside-acp";
 const AGENT_TITLE: &str = "Aside";
 const AGENT_VERSION: &str = "0.1.0";
+
+/// Maximum single ACP JSON-RPC stdin line (64 MiB covers 20 MiB base64 images plus text).
+const MAX_ACP_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Bounded stdout write/flush timeout so a wedged client pipe cannot deadlock the writer task.
+const WRITER_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bounded wait for active turns to settle after stdin EOF triggers cancellation.
+const EOF_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bounded wait for the stdout writer task to drain queued replies after stdin EOF.
+const EOF_WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy)]
+struct ServerTimeouts {
+    writer_io: Duration,
+    eof_cancel: Duration,
+    eof_writer_drain: Duration,
+}
+
+impl Default for ServerTimeouts {
+    fn default() -> Self {
+        Self {
+            writer_io: WRITER_IO_TIMEOUT,
+            eof_cancel: EOF_CANCEL_TIMEOUT,
+            eof_writer_drain: EOF_WRITER_DRAIN_TIMEOUT,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct LiveSession {
@@ -73,7 +101,7 @@ pub(crate) struct ServerContext {
     pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
     pub(crate) active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     pub(crate) deleting_sessions: Mutex<HashSet<String>>,
-    pub(crate) pending_client_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    pub(crate) pending_client_requests: Mutex<Option<HashMap<String, oneshot::Sender<Value>>>>,
     pub(crate) next_outbound_id: AtomicU64,
     pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
 }
@@ -89,7 +117,7 @@ impl ServerContext {
             sessions: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
             deleting_sessions: Mutex::new(HashSet::new()),
-            pending_client_requests: Mutex::new(HashMap::new()),
+            pending_client_requests: Mutex::new(Some(HashMap::new())),
             next_outbound_id: AtomicU64::new(1),
             writer_tx,
         }
@@ -130,20 +158,27 @@ impl ServerContext {
         let id_num = self.next_outbound_id.fetch_add(1, Ordering::Relaxed);
         let id_key = format!("aside-req-{id_num}");
         let (tx, rx) = oneshot::channel();
-        self.pending_client_requests
-            .lock()
-            .await
-            .insert(id_key.clone(), tx);
+        {
+            let mut pending = self.pending_client_requests.lock().await;
+            let map = pending.as_mut()?;
+            map.insert(id_key.clone(), tx);
+        }
         self.send_message(json!({
             "jsonrpc": "2.0",
             "id": id_key,
             "method": method,
             "params": params
         }));
-        tokio::time::timeout(std::time::Duration::from_secs(300), rx)
+        let response = tokio::time::timeout(Duration::from_secs(300), rx)
             .await
             .ok()
-            .and_then(Result::ok)
+            .and_then(Result::ok);
+        if response.is_none()
+            && let Some(map) = self.pending_client_requests.lock().await.as_mut()
+        {
+            map.remove(&id_key);
+        }
+        response
     }
 
     pub(crate) async fn resolve_catalog(
@@ -379,24 +414,41 @@ impl ServerContext {
 }
 
 /// Run the ACP server over `reader` and `writer` until EOF.
-pub async fn run_server<R, W>(
+pub async fn run_server<R, W>(config: AsideAcpConfig, reader: R, writer: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_server_with_timeouts(config, reader, writer, ServerTimeouts::default()).await
+}
+
+async fn run_server_with_timeouts<R, W>(
     config: AsideAcpConfig,
-    reader: R,
+    mut reader: R,
     mut writer: W,
+    timeouts: ServerTimeouts,
 ) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
+    let writer_io_timeout = timeouts.writer_io;
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = writer_rx.recv().await {
             if let Ok(mut line) = serde_json::to_string(&msg) {
                 line.push('\n');
-                if writer.write_all(line.as_bytes()).await.is_err() {
+                if !matches!(
+                    tokio::time::timeout(writer_io_timeout, writer.write_all(line.as_bytes()))
+                        .await,
+                    Ok(Ok(()))
+                ) {
                     break;
                 }
-                if writer.flush().await.is_err() {
+                if !matches!(
+                    tokio::time::timeout(writer_io_timeout, writer.flush()).await,
+                    Ok(Ok(()))
+                ) {
                     break;
                 }
             }
@@ -408,8 +460,17 @@ where
     // Recover orphaned sessions BEFORE accepting turns so new prompts never race orphan cleanup.
     ctx.sweep_orphaned_sessions().await;
 
-    let mut lines = reader.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = match read_capped_line(&mut reader, MAX_ACP_LINE_BYTES).await {
+            Ok(CappedLine::Line(line)) => line,
+            Ok(CappedLine::TooLong) => {
+                if discard_until_newline(&mut reader).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            Ok(CappedLine::Eof) | Err(_) => break,
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -425,7 +486,13 @@ where
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| id_val.to_string());
-            if let Some(tx) = ctx.pending_client_requests.lock().await.remove(&key) {
+            if let Some(tx) = ctx
+                .pending_client_requests
+                .lock()
+                .await
+                .as_mut()
+                .and_then(|map| map.remove(&key))
+            {
                 let _ = tx.send(msg);
             }
             continue;
@@ -456,8 +523,39 @@ where
         }
     }
 
+    // Stdin reached EOF (or errored): permanently close pending client request registration
+    // (dropping existing senders so no concurrent task can register a 300 s wait after EOF)
+    // and cancel all active turns so spawned CLI/remote work terminates cleanly.
+    let _ = ctx.pending_client_requests.lock().await.take();
+    let active_done: Vec<watch::Receiver<bool>> = {
+        let active = ctx.active_turns.lock().await;
+        active
+            .values()
+            .map(|handle| {
+                let _ = handle.cancel_tx.send(true);
+                handle.done_rx.clone()
+            })
+            .collect()
+    };
+    if !active_done.is_empty() {
+        let deadline = tokio::time::Instant::now() + timeouts.eof_cancel;
+        for mut done_rx in active_done {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = tokio::time::timeout(remaining, done_rx.wait_for(|&done| done)).await;
+        }
+    }
+
     drop(ctx);
-    let _ = writer_task.await;
+    let mut writer_task = writer_task;
+    if tokio::time::timeout(timeouts.eof_writer_drain, &mut writer_task)
+        .await
+        .is_err()
+    {
+        writer_task.abort();
+    }
     Ok(())
 }
 
@@ -828,5 +926,71 @@ async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, para
     }
     if let Some(req_id) = id {
         ctx.send_response(req_id, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(dir: &std::path::Path) -> AsideAcpConfig {
+        AsideAcpConfig {
+            aside_bin: "nonexistent-aside-cli".into(),
+            api_token: None,
+            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: dir.join("state"),
+            models_config_path: dir.join("models.toml"),
+            aside_home: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn wedged_stdout_pipe_does_not_deadlock_server_shutdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = test_config(dir.path());
+        let (mut client_in, srv_in) = tokio::io::duplex(4096);
+        // Tiny 16-byte stdout buffer that is never drained -> write_all blocks immediately.
+        let (srv_out, _unread_client_out) = tokio::io::duplex(16);
+        let timeouts = ServerTimeouts {
+            writer_io: Duration::from_millis(120),
+            eof_cancel: Duration::from_millis(200),
+            eof_writer_drain: Duration::from_millis(200),
+        };
+        let server = tokio::spawn(async move {
+            run_server_with_timeouts(cfg, BufReader::new(srv_in), srv_out, timeouts).await
+        });
+        for id in 1..=5 {
+            let line = format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"protocolVersion": 1}})
+            );
+            client_in.write_all(line.as_bytes()).await.expect("write");
+        }
+        client_in.flush().await.expect("flush");
+        drop(client_in);
+        let res = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("server must exit within bounded writer timeout")
+            .expect("join ok");
+        assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn send_client_request_returns_none_immediately_after_eof_closes_pending_map() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (writer_tx, _writer_rx) = mpsc::unbounded_channel();
+        let ctx = ServerContext::new(test_config(dir.path()), writer_tx);
+        let _ = ctx.pending_client_requests.lock().await.take();
+        let res = tokio::time::timeout(
+            Duration::from_millis(200),
+            ctx.send_client_request("session/request_permission", json!({})),
+        )
+        .await
+        .expect("closed pending map must return immediately instead of waiting 300s");
+        assert!(res.is_none());
     }
 }

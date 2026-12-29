@@ -879,3 +879,182 @@ async fn a_tool_with_an_impossible_schema_is_left_out_and_the_others_work() {
         s.close().await;
     }
 }
+
+/// Spawns `lazy-stdio` in front of a custom Python script in `dir`.
+fn spawn_custom_server(dir: &Path, cache: &Path, idle_ms: u64, script_body: &str) -> Session {
+    let script = dir.join("custom_mcp_server.py");
+    std::fs::write(&script, script_body).expect("write custom server");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-acp-mcp-bridge"));
+    cmd.arg("lazy-stdio")
+        .arg("--idle-ms")
+        .arg(idle_ms.to_string())
+        .arg("--cache")
+        .arg(cache)
+        .arg("--grace-ms")
+        .arg("500")
+        .arg("--backoff-ms")
+        .arg("100")
+        .arg("--start-timeout-ms")
+        .arg("15000")
+        .arg("--")
+        .arg("python3")
+        .arg(&script)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("FAKE_MCP_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn lazy-stdio custom");
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("stdout");
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let value: Value = serde_json::from_str(&line).expect("proxy wrote JSON");
+            if tx.send(value).is_err() {
+                return;
+            }
+        }
+    });
+    Session {
+        child,
+        stdin,
+        rx,
+        seen: Vec::new(),
+    }
+}
+
+const OVERSIZED_SERVER_SCRIPT: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+
+state_dir = os.environ["FAKE_MCP_DIR"]
+with open(os.path.join(state_dir, "pid.tmp"), "w") as f:
+    f.write(str(os.getpid()))
+os.replace(os.path.join(state_dir, "pid.tmp"), os.path.join(state_dir, "pid"))
+
+def write_raw(s):
+    sys.stdout.write(s + "\n")
+    sys.stdout.flush()
+
+def write(msg):
+    write_raw(json.dumps(msg))
+
+pending_ask = {}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        version = (msg.get("params") or {}).get("protocolVersion", "2025-06-18")
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": version,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "oversized-fake", "version": "1"},
+        }})
+    elif method == "tools/list":
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
+            {"name": "echo", "inputSchema": {"type": "object"}},
+            {"name": "huge_id_first", "inputSchema": {"type": "object"}},
+            {"name": "huge_id_last", "inputSchema": {"type": "object"}},
+            {"name": "huge_batch", "inputSchema": {"type": "object"}},
+            {"name": "ask_big_reply", "inputSchema": {"type": "object"}},
+        ]}})
+    elif method == "tools/call":
+        name = (msg.get("params") or {}).get("name")
+        rid = msg["id"]
+        if name == "echo":
+            write({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"pid {os.getpid()}"}]}})
+        elif name == "huge_id_first":
+            big = "a" * (16 * 1024 * 1024 + 1024)
+            write_raw('{"jsonrpc":"2.0","id":' + json.dumps(rid) + ',"result":{"content":[{"type":"text","text":"' + big + '"}]}}')
+        elif name == "huge_id_last":
+            # Put a decoy nested "id":999 inside the giant string AND put the real id at the very end!
+            big = 'decoy \\"id\\":999 ' + ("b" * (16 * 1024 * 1024 + 1024))
+            write_raw('{"jsonrpc":"2.0","result":{"nested":{"id":999},"text":"' + big + '"},"id":' + json.dumps(rid) + '}')
+        elif name == "huge_batch":
+            big = "c" * (16 * 1024 * 1024 + 1024)
+            write_raw('[{"jsonrpc":"2.0","id":' + json.dumps(rid) + ',"result":"' + big + '"}]')
+        elif name == "ask_big_reply":
+            pending_ask[77] = rid
+            write({"jsonrpc": "2.0", "id": 77, "method": "roots/list", "params": {}})
+    elif method is None and "id" in msg and msg["id"] in pending_ask:
+        orig = pending_ask.pop(msg["id"])
+        status = "client_err" if "error" in msg else "client_ok"
+        write({"jsonrpc": "2.0", "id": orig, "result": {"content": [{"type": "text", "text": status}]}})
+"#;
+
+#[tokio::test]
+async fn oversized_child_and_client_lines_do_not_wedge_inflight_or_idle_reclaim() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("server.json");
+
+    // 1. Oversized child responses (id first & id last with decoy nested id) fail cleanly,
+    //    keep the server usable, and still allow idle reclaim.
+    let mut s = spawn_custom_server(dir.path(), &cache, 300, OVERSIZED_SERVER_SCRIPT);
+    s.handshake().await;
+    let _ = s.request(1, "tools/list", json!({})).await;
+    let pid = read_pid(dir.path(), "pid");
+
+    let huge1 = s.call(10, "huge_id_first", json!({})).await;
+    assert_eq!(huge1["error"]["code"], -32603, "{huge1}");
+    assert!(
+        huge1["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("16 MiB"),
+        "{huge1}"
+    );
+
+    let huge2 = s.call(11, "huge_id_last", json!({})).await;
+    assert_eq!(huge2["error"]["code"], -32603, "{huge2}");
+
+    // Server was not wedged or killed by identifiable oversized responses.
+    let ok = s.call(12, "echo", json!({})).await;
+    assert_eq!(text_of(&ok), format!("pid {pid}"));
+
+    // Oversized client request gets an immediate -32600 error with its matching id.
+    let huge_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{{\"name\":\"echo\",\"arguments\":{{\"blob\":\"{}\"}}}}}}\n",
+        "x".repeat(16 * 1024 * 1024 + 1024)
+    );
+    let stdin = s.stdin.as_mut().unwrap();
+    stdin.write_all(huge_req.as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+    let client_too_big = s.response(json!(13)).await;
+    assert_eq!(client_too_big["error"]["code"], -32600, "{client_too_big}");
+
+    // Oversized client response to a server-to-client request clears server_pending and notifies server.
+    s.send(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "ask_big_reply", "arguments": {}}}))
+        .await;
+    let ask = s
+        .next_matching(|m| m.get("method").and_then(Value::as_str) == Some("roots/list"))
+        .await;
+    let ask_id = ask["id"].as_str().expect("rewritten server id");
+    let huge_reply = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"blob\":\"{}\"}}}}\n",
+        serde_json::to_string(ask_id).unwrap(),
+        "y".repeat(16 * 1024 * 1024 + 1024)
+    );
+    let stdin = s.stdin.as_mut().unwrap();
+    stdin.write_all(huge_reply.as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+    let ask_done = s.response(json!(14)).await;
+    assert_eq!(text_of(&ask_done), "client_err", "{ask_done}");
+
+    // Idle reclaim MUST still reclaim the server (proving inflight and server_pending are empty!).
+    wait_gone(pid, "idle server after oversized messages").await;
+
+    // 2. Unidentifiable oversized child line (array batch) fails open inflight without wedging.
+    let batch_err = s.call(20, "huge_batch", json!({})).await;
+    assert_eq!(batch_err["error"]["code"], -32603, "{batch_err}");
+    let pid2 = read_pid(dir.path(), "pid");
+    wait_gone(pid2, "server stopped after unidentifiable oversized line").await;
+
+    s.close().await;
+}
