@@ -42,7 +42,6 @@ internal object DirectThreadListPartitionUniFfi : ThreadListPartitionFfi {
             everyPriority = layout.everyPriority?.map { RustListPriorityRoot(it.threadId, it.scopeKey, it.settled) },
             settledCount = layout.settledCount.toInt(), hiddenSettledCount = layout.hiddenSettledCount.toInt(), hiddenIdleCount = layout.hiddenIdleCount.toInt(),
             groups = layout.launchGroups.map { RustListLaunchGroup(it.parentId, counts(it.counts), it.childIds) },
-            childIdsByParentId = layout.childrenByParentId.associate { it.key to it.ids },
             markAllRead = plan(layout.markAllReadPlan), clearRead = plan(layout.clearReadPlan),
             projects = layout.projectsState?.let { RustListProjects(it.closedKeys.toSet(), it.showsFailure, it.hasMoreOutside) },
             hasFailed = layout.panicRecovered,
@@ -74,7 +73,7 @@ private fun plan(from: FfiThreadListPriorityReadPlan) = RustListReadPlan(
 private fun item(from: FfiThreadListItem): RustListItem = when (from) {
     is FfiThreadListItem.PinnedHeader -> RustListItem.PinnedHeader
     is FfiThreadListItem.BotsFoldHeader -> RustListItem.BotsFoldHeader(from.header.count.toInt(), from.header.runningThreadIds, from.header.expanded)
-    is FfiThreadListItem.BotsFoldRow -> RustListItem.BotsFoldRow(from.row.threadId, from.row.exactBotId, from.row.botName)
+    is FfiThreadListItem.BotsFoldRow -> RustListItem.BotsFoldRow(from.row.threadId, from.row.resolvedBotId, from.row.resolvedBotMachineId, from.row.botName)
     is FfiThreadListItem.PriorityHeader -> RustListItem.PriorityHeader
     is FfiThreadListItem.ThreadsDivider -> RustListItem.ThreadsDivider
     is FfiThreadListItem.Row -> from.row.let {

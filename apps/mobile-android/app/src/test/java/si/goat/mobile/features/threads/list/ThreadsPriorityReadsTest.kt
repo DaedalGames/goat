@@ -39,16 +39,19 @@ class ThreadsPriorityReadsTest {
         val computers = FakeComputers().apply { refuseGroup = true }
         val local = MutableStateFlow(ThreadsPartitionLocalState())
         val lead = launchedThread("lead", unread = true)
+        val child = launchedThread("child", unread = true, sequence = 4L)
         val counts = RustGroupCounts(total = 1475, unread = 42)
         val plan = buildThreadListV2Partition(
             ThreadListV2Input(
-                threads = listOf(lead.thread), metadataByThreadId = mapOf(lead.thread.id to lead.metadata!!),
+                threads = listOf(lead.thread, child.thread),
+                metadataByThreadId = mapOf(lead.thread.id to lead.metadata!!, child.thread.id to child.metadata!!.copy(launchedByThreadId = lead.thread.id)),
                 launched = LaunchedSlice(groupCounts = mapOf(lead.thread.id to CoordinatorCounts(counts, listOf(countedGroup(counts))))),
             ),
         ).priorityMarkAllPlan
         val reported = mutableListOf<CoreActionResult>()
         ThreadsPriorityReads(backgroundScope, { computers }, local, { 5L }) { reported += it }.run(plan)
         assertEquals("Up to the counts on screen", listOf(7L), computers.plans.single().groups.getValue(lead.thread.id).groups.map { it.group.latestSeq })
+        assertEquals("A computer without group reads reads the child alone", 4L, computers.plans.single().threads[child.thread.id])
         assertEquals("The coordinator comes back", emptySet<String>(), local.value.priorityReleaseVersions.keys)
         assertEquals(1, reported.size)
     }

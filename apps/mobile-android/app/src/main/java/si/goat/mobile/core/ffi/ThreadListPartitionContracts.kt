@@ -90,7 +90,7 @@ sealed interface RustListItem {
     data class BotsFoldHeader(val count: Int, val runningThreadIds: List<String>, val expanded: Boolean) : RustListItem
 
     /** [botId] is null when no known bot started the work. */
-    data class BotsFoldRow(val threadId: String, val botId: String?, val botName: String) : RustListItem
+    data class BotsFoldRow(val threadId: String, val botId: String?, val botMachineId: String?, val botName: String) : RustListItem
     data object PriorityHeader : RustListItem
     data object ThreadsDivider : RustListItem
     data class Row(
@@ -126,7 +126,7 @@ data class RustListLayout(
     /** Every row of Priority, also behind Show more. Null while the list shows no Priority, when the holds stay as they are. */
     val everyPriority: List<RustListPriorityRoot>?,
     val settledCount: Int, val hiddenSettledCount: Int, val hiddenIdleCount: Int,
-    val groups: List<RustListLaunchGroup>, val childIdsByParentId: Map<String, List<String>>,
+    val groups: List<RustListLaunchGroup>,
     val markAllRead: RustListReadPlan, val clearRead: RustListReadPlan, val projects: RustListProjects?,
     /** The library failed inside. The list is empty for that reason and not because there are no threads. */
     val hasFailed: Boolean,

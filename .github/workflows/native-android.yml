@@ -18,6 +18,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-android/**'
+      - 'crates/goat2-client-core/src/domains/thread_groups/**'
+      - 'crates/goat2-client-ffi/src/thread_groups_ffi/**'
       - 'native/android/libs/**'
       - 'scripts/check-native-mobile-ratchets.ts'
       - 'scripts/ci-lidge-android.sh'

@@ -236,7 +236,7 @@ private class ThreadListEntries(
             botName = item.botName,
             machineLabel = metaMap[thread.id]?.remoteMachineName?.takeIf { it.isNotBlank() }
                 ?: if (input.hostCount > 1) input.hostLabelsById[thread.environmentId] ?: thread.environmentName.takeIf { it.isNotBlank() } else null,
-            bot = bots.firstOrNull { it.rosterEnvironmentId == thread.environmentId } ?: bots.firstOrNull(),
+            bot = bots.firstOrNull { it.rosterEnvironmentId == item.botMachineId } ?: bots.firstOrNull(),
         )
     }
 
@@ -262,10 +262,12 @@ private class ThreadListEntries(
 
     private fun readPlan(from: RustListReadPlan) = PriorityReadPlan(
         ThreadReadPlan(
-            sequences(from.threadIds),
+            // A group read may be impossible, or leave out a child on another computer. The children stand here too, and each that no group
+            // read covers is read alone (LaunchedThreadsClient.noteReads).
+            sequences(from.threadIds + from.groups.flatMap { it.unseenChildIds }),
             from.groups.associate { group ->
                 val counted = input.launched.groupCounts[group.coordinatorId]?.groups.orEmpty()
-                group.coordinatorId to GroupRead(counted, sequences(layout.childIdsByParentId[group.coordinatorId].orEmpty()))
+                group.coordinatorId to GroupRead(counted, sequences(group.unseenChildIds))
             },
         ),
         from.releaseKeys,
