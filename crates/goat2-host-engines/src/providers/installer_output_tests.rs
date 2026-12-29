@@ -275,6 +275,14 @@ fn npm_config_and_url_credentials_without_a_known_shape_are_removed() {
             "tok1",
         ),
         (
+            "git clone https://opaqueTok9f3kQz:x-oauth-basic@github.com/o/r",
+            "opaqueTok9f3kQz",
+        ),
+        (
+            "git clone https://opaqueTok9f3kQz:x@github.com/o/r",
+            "opaqueTok9f3kQz",
+        ),
+        (
             "git clone https://git:s3cr3tpass@github.com/org/repo.git",
             "s3cr3tpass",
         ),

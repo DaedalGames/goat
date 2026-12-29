@@ -535,10 +535,19 @@ fn hex_right_after_a_replaced_secret_is_never_a_digest() {
 
 #[test]
 fn redact_url_userinfo_handles_credentials_preserves_git_ssh_and_blocks_multi_at_smuggling() {
+    // Default mode (RedactWhole) redacts the whole userinfo, including tokens passed as usernames.
     for (input, expected) in [
         (
+            "git clone https://opaqueTok9f3kQz:x-oauth-basic@github.com/o/r",
+            "git clone https://[REDACTED]@github.com/o/r",
+        ),
+        (
+            "git clone https://opaqueTok9f3kQz:x@github.com/o/r",
+            "git clone https://[REDACTED]@github.com/o/r",
+        ),
+        (
             "https://alice:s3cr3tpass@example.com/v1/items?a=1",
-            "https://alice:[REDACTED]@example.com/v1/items?a=1",
+            "https://[REDACTED]@example.com/v1/items?a=1",
         ),
         (
             "https://onlytoken@registry.example.com/pkg",
@@ -546,15 +555,15 @@ fn redact_url_userinfo_handles_credentials_preserves_git_ssh_and_blocks_multi_at
         ),
         (
             "https://opaque_token:@registry.example.com/pkg",
-            "https://[REDACTED]:@registry.example.com/pkg",
+            "https://[REDACTED]@registry.example.com/pkg",
         ),
         (
             "https://:onlypass@registry.example.com/pkg",
-            "https://:[REDACTED]@registry.example.com/pkg",
+            "https://[REDACTED]@registry.example.com/pkg",
         ),
         (
             "GET https://a:b@c:d@registry.corp.example/pkg",
-            "GET https://a:[REDACTED]@registry.corp.example/pkg",
+            "GET https://[REDACTED]@registry.corp.example/pkg",
         ),
         (
             "GET https://tok1@tok2:part@registry.corp.example/pkg",
@@ -565,12 +574,24 @@ fn redact_url_userinfo_handles_credentials_preserves_git_ssh_and_blocks_multi_at
             "see <https://[REDACTED]@registry.corp.example/pkg>",
         ),
         (
+            "see <https://corpToken8f3kQz@registry.corp.example>",
+            "see <https://[REDACTED]@registry.corp.example>",
+        ),
+        (
+            "<https://example.com>alice@example.com",
+            "<https://example.com>alice@example.com",
+        ),
+        (
+            "https://user:pa<ss@example.com/x and https://to<ken@example.com/y",
+            "https://[REDACTED]@example.com/x and https://[REDACTED]@example.com/y",
+        ),
+        (
             "https://git:s3cr3t@github.com/org/repo.git",
-            "https://git:[REDACTED]@github.com/org/repo.git",
+            "https://[REDACTED]@github.com/org/repo.git",
         ),
         (
             "https://git:@github.com/org/repo.git",
-            "https://[REDACTED]:@github.com/org/repo.git",
+            "https://[REDACTED]@github.com/org/repo.git",
         ),
         (
             "git+ssh://git@github.com/openai/codex.git",
@@ -590,21 +611,73 @@ fn redact_url_userinfo_handles_credentials_preserves_git_ssh_and_blocks_multi_at
         ),
         (
             "http://u1:p1@h1:8080/x https://t2@h2/y",
-            "http://u1:[REDACTED]@h1:8080/x https://[REDACTED]@h2/y",
+            "http://[REDACTED]@h1:8080/x https://[REDACTED]@h2/y",
         ),
         (
             "가 https://한글:비번@example.com/경로 나",
-            "가 https://한글:[REDACTED]@example.com/경로 나",
+            "가 https://[REDACTED]@example.com/경로 나",
         ),
     ] {
         let out = redact_url_userinfo(input);
         assert_eq!(out, expected, "{input}");
         assert_eq!(redact_url_userinfo(&out), out, "idempotent: {out}");
     }
-    assert_eq!(
-        redact_url_userinfo_with_replacement("https://tok@example.com/x", "***"),
-        "https://***@example.com/x"
-    );
+
+    // PreserveUsernameWithPassword mode keeps the username when a non-empty password is present.
+    for (input, expected) in [
+        (
+            "https://alice:s3cr3tpass@example.com/v1/items?a=1",
+            "https://alice:***@example.com/v1/items?a=1",
+        ),
+        (
+            "https://onlytoken@registry.example.com/pkg",
+            "https://***@registry.example.com/pkg",
+        ),
+        (
+            "https://opaque_token:@registry.example.com/pkg",
+            "https://***:@registry.example.com/pkg",
+        ),
+        (
+            "https://:onlypass@registry.example.com/pkg",
+            "https://:***@registry.example.com/pkg",
+        ),
+        (
+            "GET https://a:b@c:d@registry.corp.example/pkg",
+            "GET https://a:***@registry.corp.example/pkg",
+        ),
+        (
+            "GET https://tok1@tok2:part@registry.corp.example/pkg",
+            "GET https://***@registry.corp.example/pkg",
+        ),
+        (
+            "https://user:pa<ss@example.com/x and https://to<ken@example.com/y",
+            "https://user:***@example.com/x and https://***@example.com/y",
+        ),
+        (
+            "https://git:s3cr3t@github.com/org/repo.git",
+            "https://git:***@github.com/org/repo.git",
+        ),
+        (
+            "git+ssh://git@github.com/openai/codex.git",
+            "git+ssh://git@github.com/openai/codex.git",
+        ),
+    ] {
+        let out = redact_url_userinfo_with_mode(
+            input,
+            "***",
+            UrlUserinfoMode::PreserveUsernameWithPassword,
+        );
+        assert_eq!(out, expected, "{input}");
+        assert_eq!(
+            redact_url_userinfo_with_mode(
+                &out,
+                "***",
+                UrlUserinfoMode::PreserveUsernameWithPassword,
+            ),
+            out,
+            "idempotent: {out}"
+        );
+    }
 }
 
 #[test]

@@ -280,7 +280,11 @@ fn split_secret_flag_assignment(arg: &str) -> Option<(&str, &str)> {
 }
 
 fn scrub_scalar(arg: &str, live_secrets: &SecretSet, rep: &str) -> String {
-    let step1 = crate::redact_url_userinfo_with_replacement(arg, rep);
+    let step1 = crate::redact_url_userinfo_with_mode(
+        arg,
+        rep,
+        crate::UrlUserinfoMode::PreserveUsernameWithPassword,
+    );
     let step2 = live_secrets.replace_in(&step1, rep);
     crate::redact_text(&step2)
 }
@@ -346,6 +350,8 @@ mod tests {
             "https://user:pw@git.example.com/org/repo.git",
             "git+ssh://git@github.com/org/repo.git",
             "https://git:s3cr3t@github.com/org/repo.git",
+            "https://user:pa<ss@git.example.com/org/repo.git",
+            "https://to<ken@registry.example.com/pkg",
         ]
         .into_iter()
         .map(String::from)
@@ -364,6 +370,8 @@ mod tests {
                 "https://user:[REDACTED]@git.example.com/org/repo.git",
                 "git+ssh://git@github.com/org/repo.git",
                 "https://git:[REDACTED]@github.com/org/repo.git",
+                "https://user:[REDACTED]@git.example.com/org/repo.git",
+                "https://[REDACTED]@registry.example.com/pkg",
             ]
         );
     }

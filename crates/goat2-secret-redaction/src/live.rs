@@ -124,10 +124,15 @@ pub fn register_live_secret_variants(value: &str) -> Option<LiveSecretGroup> {
     if value.len() < MIN_LIVE_SECRET_BYTES {
         return None;
     }
-    let guards: Vec<LiveSecret> = secret_echo_forms(value)
+    let forms = secret_echo_forms(value);
+    let guards: Vec<LiveSecret> = forms
         .iter()
         .filter_map(|form| register_live_secret(form))
         .collect();
+    for form in forms {
+        let mut bytes = form.into_bytes();
+        zero(&mut bytes);
+    }
     if guards.is_empty() {
         None
     } else {
