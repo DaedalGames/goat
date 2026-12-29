@@ -1089,3 +1089,92 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         Some(401)
     );
 }
+
+#[test]
+fn strict_rfc3339_validation_preserves_leap_timezone_and_non_naive_rules() {
+    for valid in [
+        "2024-02-29T00:00:00Z",
+        "2026-12-21t15:30:00z",
+        "2026-12-21T15:30:00.123456Z",
+        "2026-12-21T20:00:00+09:00",
+        "2026-12-21T08:00:00-04:00",
+        "2026-12-31T23:59:60Z",
+    ] {
+        assert_eq!(
+            extract_reset_at("quota reached", Some(&json!({"reset_at": valid})), &[]).as_deref(),
+            Some(valid),
+            "expected valid RFC 3339 timestamp: {valid}"
+        );
+    }
+
+    for invalid in [
+        "2026-12-21T15:30:00",       // naive (no timezone)
+        "2025-02-29T00:00:00Z",      // non-leap year Feb 29
+        "2026-02-30T00:00:00Z",      // impossible Feb day
+        "2026-04-31T00:00:00Z",      // impossible Apr day
+        "2026-12-21T15:30:00+0900",  // missing colon in timezone offset
+        "2026-12-21T15:30:00+24:00", // out-of-range tz hour
+        "2026-12-21T15:30:00+00:60", // out-of-range tz minute
+        "2026-12-21T15:30:00.Z",     // empty fractional part
+        "2026-12-21T15:30Z",         // missing seconds (non-RFC 3339)
+        "2026-12-21T24:00:00Z",      // ISO-8601 24:00 (non-RFC 3339)
+        "2026-12-31T23:59:61Z",      // invalid second > 60
+        "1969-12-31T23:59:59Z",      // pre-epoch year
+        "2026-12-21T15:30:00Zjunk",  // trailing junk
+    ] {
+        assert_eq!(
+            extract_reset_at("quota reached", Some(&json!({"reset_at": invalid})), &[]),
+            None,
+            "expected invalid RFC 3339 timestamp to be rejected: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn rate_limit_429_matching_enforces_word_boundaries_and_collect_prompt_error_texts_is_bounded() {
+    for valid in [
+        "http 429",
+        "http/2 429",
+        "statuscode 429",
+        "status_code 429",
+        "status: 429",
+        "code=429",
+        "429 too many requests",
+        "429 rate limited",
+        "429 rate limit",
+        "429 resource_exhausted",
+    ] {
+        assert!(
+            is_rate_limit_or_quota(-32603, valid),
+            "expected 429 rate-limit match: {valid}"
+        );
+    }
+
+    for non_match in [
+        "http 4290",
+        "error 4291",
+        "myhttp 429",
+        "line 429 too many arguments",
+        "open /tmp/build-14291/out",
+    ] {
+        assert!(
+            !is_rate_limit_or_quota(-32603, non_match),
+            "expected word-boundary rejection for: {non_match}"
+        );
+    }
+
+    // Shared collect_prompt_error_texts enforces node budget (64) and skips blank strings.
+    let items: Vec<Value> = (0..100).map(|i| json!(format!("item-{i}"))).collect();
+    let err = PromptError {
+        code: -32603,
+        message: "root".into(),
+        data: Some(Value::Array(items)),
+    };
+    let texts = collect_prompt_error_texts(&err);
+    assert_eq!(texts[0], "root");
+    assert_eq!(
+        texts.len(),
+        64,
+        "root + 63 items (array itself uses 1 of 64 nodes)"
+    );
+}

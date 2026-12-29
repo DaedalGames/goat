@@ -294,15 +294,14 @@ pub fn auth_method_id(has_key: bool) -> &'static str {
 /// True when a `session/prompt` JSON-RPC error indicates Grok authentication or credential
 /// failure requiring sign-in / API key configuration.
 pub fn is_prompt_auth_error(error: &crate::flavor::PromptError) -> bool {
+    let msg_prefix_end = error.message.floor_char_boundary(16 * 1024);
+    let msg_lower = error.message[..msg_prefix_end].to_ascii_lowercase();
+    if crate::usage_limit::is_explicit_mcp_or_tool_prefix(&msg_lower) {
+        return false;
+    }
     if error.code == -32000 || error.code == 401 {
         return true;
     }
-    let mut parts = vec![error.message.clone()];
-    if let Some(data) = error.data.as_ref() {
-        let mut budget = 64usize;
-        crate::usage_limit::collect_json_strings(data, 0, &mut budget, &mut parts);
-    }
-    let lower = parts.join(" ").to_ascii_lowercase();
     const AUTH_MARKERS: &[&str] = &[
         "auth_required",
         "authentication required",
@@ -324,23 +323,132 @@ pub fn is_prompt_auth_error(error: &crate::flavor::PromptError) -> bool {
         "expired token",
         "invalid token",
         "session expired",
-        "http 401",
-        "http/1.1 401",
-        "http/2 401",
-        "status 401",
-        "status: 401",
-        "status=401",
-        "code 401",
-        "code: 401",
-        "error 401",
-        "401 unauthorized",
     ];
-    AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
+    crate::usage_limit::collect_prompt_error_texts(error)
+        .into_iter()
+        .any(|part| {
+            let lower = part.to_ascii_lowercase();
+            !crate::usage_limit::is_explicit_mcp_or_tool_prefix(&lower)
+                && (AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
+                    || goat2_engine_api::has_stated_http_status(&lower, 401))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C4 anti-quarantine: quoted MCP, tool, plugin, or connector 401/auth failures (in
+    /// `error.message` or `error.data`) and non-word-bounded `401*` numbers must never classify as
+    /// Grok account auth errors.
+    #[test]
+    fn quoted_mcp_or_tool_auth_errors_and_partial_401_numbers_never_quarantine_grok() {
+        use crate::flavor::PromptError;
+        use serde_json::json;
+
+        for err in [
+            PromptError {
+                code: -32603,
+                message: "MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: 401,
+                message: "Tool web_fetch failed: 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Error: Internal error: Tool browser failed: invalid api key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Plugin stripe failed: token expired".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Connector linear: authentication failed".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "ToolError: HTTP 401 Unauthorized".into(),
+                data: Some(json!({"detail": "401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"details": "MCP server github failed: HTTP 401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Error 4012: unexpected token in JSON".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Status 40100: custom app code".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                !is_prompt_auth_error(&err),
+                "quoted tool/MCP error or partial 401 number must not quarantine Grok: {err:?}"
+            );
+        }
+
+        // Genuine Grok auth errors (codes, markers, and word-bounded 401 in message or data)
+        // must continue to classify as auth errors.
+        for err in [
+            PromptError {
+                code: -32000,
+                message: "Authentication required".into(),
+                data: None,
+            },
+            PromptError {
+                code: 401,
+                message: "Invalid API key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "HTTP/2 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "status_code: 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"error": "status=401"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Unauthorized: tool call denied by provider".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                is_prompt_auth_error(&err),
+                "genuine Grok auth error must still classify: {err:?}"
+            );
+        }
+    }
 
     /// R-FP-5: the API key file and its folder are this user's alone on every platform (the DACL
     /// on Windows, where a mode secures nothing), also when a key is saved again.
