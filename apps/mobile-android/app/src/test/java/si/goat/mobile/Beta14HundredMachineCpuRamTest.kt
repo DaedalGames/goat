@@ -176,7 +176,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun dedupCardsAcrossMultiEnvPrefersDirectHostOverRelayedCopies() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         val envIds = (0 until 25).map { "env-$it" }.toTypedArray()
         seedHosts(store, *envIds)
@@ -269,7 +269,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun mergeCardsCursorDeltaUpdatesTopLevelEpochAndCardSeqWhilePreservingRemotes() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -347,7 +347,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun singleCardFlushTriggersSingleThreadsViewModelProjectionNotDouble() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -433,7 +433,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun persistedCardBaselinesNeverExceed512KiBInSharedPreferences() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
         val store = InMemorySecretStore()
         val envIds = (0 until 100).map { "env-m$it" }.toTypedArray()
@@ -508,7 +508,7 @@ class Beta14HundredMachineCpuRamTest {
             )
         }
 
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         val envIds = (0 until 10).map { "env-p$it" }.toTypedArray()
         seedHosts(store, *envIds)
@@ -625,7 +625,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun onStopRunsSingleQuiesceAndCloseAcrossDriverAndLiveClient() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -690,7 +690,7 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("set_push", pushFrame!!.getString("type"))
         assertEquals(300, pushFrame.getInt("coalesceMs"))
 
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-push", "env-legacy")
         val bridge = FakeNativeClientBridge()
@@ -779,7 +779,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun asyncRegistrationRaceStillInvokesSingleQuiesceAndMemoryTrimSeparatesOwnership() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-race")
         val bridge = FakeNativeClientBridge()
@@ -812,7 +812,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun boundedBaselineStoreEnforces512KiBUtf8AcrossColdStartOfflineHostsAndKoreanText() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         val store = LiveGoatCoreClientCardsPolicy.createBoundedBaselineStore(prefs)
@@ -835,7 +835,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun shadowedRelayedIdleCardDoesNotTerminateDirectActiveStreamOrOverwritePinOrder() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-direct", "env-relay")
         val bridge = FakeNativeClientBridge()
@@ -963,7 +963,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun metadataChangeWithCacheSummaryUpdateStillReachesThreadsViewModel() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
