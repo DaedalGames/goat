@@ -270,6 +270,14 @@ fn npm_config_and_url_credentials_without_a_known_shape_are_removed() {
             "corpToken8f3kQz",
         ),
         ("GET https://a:b@c:d@registry.corp.example/pkg", "b@c:d"),
+        (
+            "GET https://tok1@tok2:part@registry.corp.example/pkg",
+            "tok1",
+        ),
+        (
+            "git clone https://git:s3cr3tpass@github.com/org/repo.git",
+            "s3cr3tpass",
+        ),
     ] {
         let cleaned = clean(text);
         assert!(!cleaned.contains(secret), "{cleaned}");

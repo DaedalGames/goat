@@ -532,3 +532,133 @@ fn hex_right_after_a_replaced_secret_is_never_a_digest() {
         assert!(!after.contains("4111111111111111"), "{after}");
     }
 }
+
+#[test]
+fn redact_url_userinfo_handles_credentials_preserves_git_ssh_and_blocks_multi_at_smuggling() {
+    for (input, expected) in [
+        (
+            "https://alice:s3cr3tpass@example.com/v1/items?a=1",
+            "https://alice:[REDACTED]@example.com/v1/items?a=1",
+        ),
+        (
+            "https://onlytoken@registry.example.com/pkg",
+            "https://[REDACTED]@registry.example.com/pkg",
+        ),
+        (
+            "https://opaque_token:@registry.example.com/pkg",
+            "https://[REDACTED]:@registry.example.com/pkg",
+        ),
+        (
+            "https://:onlypass@registry.example.com/pkg",
+            "https://:[REDACTED]@registry.example.com/pkg",
+        ),
+        (
+            "GET https://a:b@c:d@registry.corp.example/pkg",
+            "GET https://a:[REDACTED]@registry.corp.example/pkg",
+        ),
+        (
+            "GET https://tok1@tok2:part@registry.corp.example/pkg",
+            "GET https://[REDACTED]@registry.corp.example/pkg",
+        ),
+        (
+            "see <https://corpToken8f3kQz@registry.corp.example/pkg>",
+            "see <https://[REDACTED]@registry.corp.example/pkg>",
+        ),
+        (
+            "https://git:s3cr3t@github.com/org/repo.git",
+            "https://git:[REDACTED]@github.com/org/repo.git",
+        ),
+        (
+            "https://git:@github.com/org/repo.git",
+            "https://[REDACTED]:@github.com/org/repo.git",
+        ),
+        (
+            "git+ssh://git@github.com/openai/codex.git",
+            "git+ssh://git@github.com/openai/codex.git",
+        ),
+        (
+            "ssh://git@github.com/org/repo.git",
+            "ssh://git@github.com/org/repo.git",
+        ),
+        (
+            "npm error 404 https://registry.npmjs.org/@openai%2fcodex",
+            "npm error 404 https://registry.npmjs.org/@openai%2fcodex",
+        ),
+        (
+            "https://@example.com/path and https://:@example.com/path",
+            "https://@example.com/path and https://:@example.com/path",
+        ),
+        (
+            "http://u1:p1@h1:8080/x https://t2@h2/y",
+            "http://u1:[REDACTED]@h1:8080/x https://[REDACTED]@h2/y",
+        ),
+        (
+            "가 https://한글:비번@example.com/경로 나",
+            "가 https://한글:[REDACTED]@example.com/경로 나",
+        ),
+    ] {
+        let out = redact_url_userinfo(input);
+        assert_eq!(out, expected, "{input}");
+        assert_eq!(redact_url_userinfo(&out), out, "idempotent: {out}");
+    }
+    assert_eq!(
+        redact_url_userinfo_with_replacement("https://tok@example.com/x", "***"),
+        "https://***@example.com/x"
+    );
+}
+
+#[test]
+fn secret_echo_forms_emits_deduplicated_longest_first_variants() {
+    assert!(secret_echo_forms("").is_empty());
+    assert_eq!(
+        secret_echo_forms("plain_token-1.2"),
+        vec!["plain_token-1.2"]
+    );
+
+    let forms = secret_echo_forms("a/b!\"c");
+    assert!(forms.contains(&"a/b!\"c".to_owned()));
+    assert!(forms.contains(&"a/b!\\\"c".to_owned()));
+    assert!(forms.contains(&"a%2Fb!%22c".to_owned()));
+    assert!(forms.contains(&"a%2fb!%22c".to_owned()));
+    assert!(forms.contains(&"a%2Fb%21%22c".to_owned()));
+    assert!(forms.contains(&"a%2fb%21%22c".to_owned()));
+    // Longest-first and deduplicated.
+    for pair in forms.windows(2) {
+        assert!(pair[0].len() >= pair[1].len(), "{forms:?}");
+        assert_ne!(pair[0], pair[1], "{forms:?}");
+    }
+}
+
+#[test]
+fn redact_diagnostic_covers_query_and_bare_token_assignments() {
+    for (input, expected) in [
+        (
+            "ws failed: wss://api.aside.com/x?token=tok_live_12345&a=1",
+            "ws failed: wss://api.aside.com/x?token=[REDACTED]&a=1",
+        ),
+        (
+            "ws failed: wss://api.aside.com/x?a=1&token=tok_live_12345&b=2",
+            "ws failed: wss://api.aside.com/x?a=1&token=[REDACTED]&b=2",
+        ),
+        (
+            "ws failed: wss://api.aside.com/x?token=short&a=1",
+            "ws failed: wss://api.aside.com/x?token=[REDACTED]&a=1",
+        ),
+        (
+            "ws failed: wss://api.aside.com/x?a=1&token=short",
+            "ws failed: wss://api.aside.com/x?a=1&token=[REDACTED]",
+        ),
+        (
+            "rejected token=tok_live_12345 on wire",
+            "rejected token=[REDACTED] on wire",
+        ),
+        (
+            "rejected token=abc on wire",
+            "rejected token=[REDACTED] on wire",
+        ),
+    ] {
+        let out = redact_diagnostic(input);
+        assert_eq!(out, expected, "{input}");
+        assert_eq!(redact_diagnostic(&out), out, "idempotent: {out}");
+    }
+}
