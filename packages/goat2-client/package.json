@@ -52,10 +52,6 @@
       "types": "./src/shared/fleetMachineDescription.ts",
       "import": "./src/shared/fleetMachineDescription.ts"
     },
-    "./fleet-host-health": {
-      "types": "./src/shared/fleetHostHealth.ts",
-      "import": "./src/shared/fleetHostHealth.ts"
-    },
     "./remote-launches": {
       "types": "./src/shared/remoteLaunches.ts",
       "import": "./src/shared/remoteLaunches.ts"
