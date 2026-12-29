@@ -244,6 +244,7 @@ extension LiveGoatCoreClientFrames {
     }
 
     private func handleCardsResetFrame(_ root: [String: Any], environmentID: String) {
+        groupsAndJobs.noteListReset(environmentID: environmentID)
         let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if rawRemoteNode.isEmpty {
             mainListFills.stop(environmentID: environmentID)
