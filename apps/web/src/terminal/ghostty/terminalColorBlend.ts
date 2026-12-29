@@ -44,13 +44,20 @@ export function compositeOver(top: TranslucentColor, bottom: GhosttyColor): Ghos
   return { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b) };
 }
 
-/** WCAG 2.2 relative luminance of an sRGB color. */
-export function relativeLuminance(color: GhosttyColor): number {
-  const linear = (value: number) => {
-    const channel = value / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  };
+/** WCAG 2.2 relative luminance of an sRGB color with channels in 0..1. */
+export function relativeLuminanceUnit(color: {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+}): number {
+  const linear = (channel: number) =>
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+}
+
+/** WCAG 2.2 relative luminance of an 8-bit sRGB color (channels in 0..255). */
+export function relativeLuminance(color: GhosttyColor): number {
+  return relativeLuminanceUnit({ r: color.r / 255, g: color.g / 255, b: color.b / 255 });
 }
 
 export function contrastRatio(a: GhosttyColor, b: GhosttyColor): number {

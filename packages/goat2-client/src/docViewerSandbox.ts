@@ -10,6 +10,8 @@
  */
 
 /** The bootstrap that runs inside the opaque-origin viewer before any document content exists. */
+import { isRecord } from "./shared/records.ts";
+
 export const DOC_VIEWER_BOOTSTRAP_SCRIPT = [
   '(function(){"use strict";',
   "var w=window,d=document,def=Object.defineProperty,info=console.info.bind(console),stringify=JSON.stringify;",
@@ -193,10 +195,6 @@ export type DocViewerReport =
 
 const MAX_HREF_LENGTH = 8192;
 const NONCE_PATTERN = /^[0-9a-f]{32}$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function readCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;

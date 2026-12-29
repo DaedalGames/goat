@@ -14,3 +14,18 @@ it("writes a size with the decimal sign of the interface language", async () => 
     expect(formatBytes(512), locale).toBe("512 B");
   }
 });
+
+it("returns an empty string for negative or non-finite values", () => {
+  expect(formatBytes(-1)).toBe("");
+  expect(formatBytes(Number.NaN)).toBe("");
+  expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("");
+});
+
+it("supports compact formatting with at most one decimal digit", () => {
+  expect([
+    formatBytes(512, { maxDecimals: 1 }),
+    formatBytes(2048, { maxDecimals: 1 }),
+    formatBytes(50 * 1024, { maxDecimals: 1 }),
+    formatBytes(3 * 1024 * 1024, { maxDecimals: 1 }),
+  ]).toEqual(["512 B", "2.0 KB", "50 KB", "3.0 MB"]);
+});
