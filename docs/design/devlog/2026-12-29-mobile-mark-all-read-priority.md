@@ -100,50 +100,78 @@ Two existing tests changed: `AndroidBeta5IntegratorInvariantsTest` (approved), a
 
 ## Review
 
-Independent Opus 5.6 (high), three rounds, source only.
+Independent, source only.
 
-| Round | Commit | Result |
-|---|---|---|
-| 1 | `9b17af4bf4` | 1 P1: the Read action of one row on Android did not use the queue. 6 P2, 6 P3. |
-| 2 | `5ff37d2e38` | 1 P1: the Swift stand-in no longer compiled. 3 P2, 4 P3. |
-| 3 | `6eaa7dba0f` | Approved, 0 P0, P1 or P2. 3 P3 left. |
+| Round | Reviewer | Commit | Result |
+|---|---|---|---|
+| 1 | Opus 5.6 (high) | `9b17af4bf4` | 1 P1: the Read action of one row on Android did not use the queue. 6 P2, 6 P3. |
+| 2 | Opus 5.6 (high) | `5ff37d2e38` | 1 P1: the Swift stand-in no longer compiled. 3 P2, 4 P3. |
+| 3 | Opus 5.6 (high) | `6eaa7dba0f` | Approved, 0 P0, P1 or P2. 3 P3 left. |
+| 4, what changed after round 3 | Opus 5.6 | `9d46714cbc` | 1 P2: Android asked the core once per waiting read, twice per publish. P3: a host stayed marked as unable to forward reads after a reconnect. |
+| 5, the fixes for round 4 | Gemini 4 Neon (high) | `b259adf68d` | Not approved: 2 P1, 2 P2, 1 P3. |
+| 6 | Gemini 4 Neon (high) | `846d1a8710` | Approved, no findings. |
 
-Changed after round 3, and not reviewed: where Android keeps whether a host forwards reads, and the merge of `goat2`.
+How rounds 4 and 5 were resolved:
+
+- **One call per publish** (`threads_show_unread`). Android asks once which waiting reads cover their threads, and uses the answer for the cards and their metadata. `WaitingReadOverlayTest` counts the calls and fails with one call per read. The single call on Android is deleted. iOS still uses it, where a call is cheap.
+- **Reconnect.** The hello of a new connection clears what the host could not do before. The first version of this fix also sent reads of linked machines before the status of the host. A host without `remoteMarkRead` ignores the machine and would mark a thread of its own. Such a read now waits for the status. Reads of the host's own threads go out at once, as before.
+- What is known of a host is changed under one lock, and a late frame of an old connection no longer replaces the status of the new one.
+- The exports of `thread_reads_ffi` are in the list that the Android build requires, so older bindings are named instead of failing to compile.
+- The benchmark no longer moves the clock past the time limit of the request that it holds.
+
+Found by the full test runs, after round 6 (iOS only, not reviewed):
+
+- The iOS queue saved the reads of tests in the Application Support folder of the Mac, and the next test run read them. `M3IntiOSThreadList6718Tests` failed from the second run on. Tests now keep the queue in memory, as other stores do.
+- One iOS test used a refusal without a code. Hosts always send one, and a failure without a code is a read that got no answer, which is kept. The test now sends `forbidden`. What it checks is unchanged.
 
 Left for later:
 
 - A refusal can miss the tap that made the read, when another tap's call carries it. The list shows the thread as unread again, but there is no message.
 - A row that was let go while it still runs is not held after its next news is read. Android and iOS agree, web holds it.
 - When both routes already have waiting reads, a read that moves from one to the other is not saved again. After a restart it waits for the first one.
+- A read of a linked machine that was made before the status of a host that does not forward reads stays on the phone, and its thread shows as read there, until the thread has news or the host is updated.
 - The queue has no shared vectors of its own. Its Kotlin and Swift stand-ins, used only in builds without the Rust library, are kept in line by hand.
 
 ## Performance
 
-2,000 threads, 500 of them unread. Debug builds on one Mac, the old and the new code in turn, medians. iOS: a Simulator, 10 runs each. Android: a JVM with the real Rust library, the second of two rounds with 3 runs each. The first round ran while the Mac was busy and was slower.
+2,000 threads, 500 of them unread. Debug builds on one Mac, medians. iOS: a Simulator, 10 runs each, measured before the review fixes, which do not change iOS app behavior.
 
-| | iOS before | iOS after | Android before | Android after |
-|---|---|---|---|---|
-| Load the list | 97 ms | 98 ms | 134 ms | 145 ms |
-| Lay out the list | 44.9 ms | 35.5 ms | 3.8 ms | 5.1 ms |
-| One card changes | 7.5 ms | 7.6 ms | 0.5 ms | 0.5 ms |
-| Mark all as read | 390 ms | 384 ms | 47 ms | 63 ms |
-| Commands for the tap | 2 (two computers) | 2 | 1 (one computer) | 1 |
-| Lists asked for again | 0 | 0 | 0 | 0 |
+| iOS | Before | After |
+|---|---|---|
+| Load the list | 97 ms | 98 ms |
+| Lay out the list | 44.9 ms | 35.5 ms |
+| One card changes | 7.5 ms | 7.6 ms |
+| Mark all as read | 390 ms | 384 ms |
+| Commands for the tap | 2 (two computers) | 2 |
 
-- Android pays for handing 500 rows and reads to the Rust library. The core is asked only about rows that can have a place, so the cost follows the unread, running and held rows, and not the length of the list.
-- Nothing was added that runs on a timer. The queue sends on a tap, a host's status, a connection, or when a linked machine is back.
-- An earlier version was slower on iOS (one call into Rust for each thread) and was fixed before these runs.
+Android: a JVM with the real Rust library, the three versions in turn, 7 runs each after a first one that is left out.
+
+| Android | `goat2` (`a27c4edb02`) | Reviewed (`9d46714cbc` with `goat2`) | Now |
+|---|---|---|---|
+| Load the list | 140 ms | 146 ms | 144 ms |
+| Lay out the list | 4.7 ms | 5.5 ms | 6.1 ms |
+| One card changes | 1.0 ms | 1.0 ms | 1.0 ms |
+| One card changes while 500 reads wait | does not apply | 6.0 ms | 1.3 ms |
+| Mark all as read | 55.6 ms | 62.0 ms | 50.6 ms |
+| Commands for the tap | 1 | 1 | 1 |
+
+- Other work ran on the Mac during these runs. An earlier, quieter set of 7 gave 43.7, 45.1 and 35.8 ms for the tap, and 3.4, 4.4 and 4.4 ms for the layout.
+- **Layout is about 1 ms slower than on `goat2`, and the fix does not change that.** It does not go through the waiting reads. It is the price of handing 500 rows to the shared Priority rules, once for the list and once for Clear read. Leaving out rows without a reason earlier, or the second call, saved less than 0.5 ms each, so neither was kept.
+- No list is asked for again, and nothing was added that runs on a timer.
 - Not measured: a phone, scrolling, CPU over time, wakeups while idle.
 
 ## Verification
 
-On the merge with `goat2` (`05efcf2afc`):
+On `6800ff7b16`, which contains `goat2` up to `a27c4edb02`. Only this file changed after it.
 
-- Rust client-core, wire and FFI: 1,832 pass. Clippy and rustfmt are clean.
-- Android: 7,199 tests, 37 skipped, 1 failed. `PerfCReactivityQuiesceTest` fails on `AgentApprovalsScreen.kt` from #7723, and both files are the same on `goat2`. Before the merge all 7,061 passed. The read and Priority tests also pass with the real Rust library.
-- iOS on a Simulator: 104 targeted tests pass. The package and its tests also compile without the Rust library, with warnings as errors.
-- Web: 13,618 unit tests pass, and the type check is clean.
-- Ratchets, parity and discipline: clean.
-- The new Android tests for the first review were run on the code before their fixes, and 3 of 4 failed there. The fourth, for Mark unread, passed there because another fault hid the one it covers.
+- Rust client-core, wire and FFI: 1,834 pass. Clippy and rustfmt are clean. One earlier run on a busy Mac failed `hundred_agent_2000_eps_zero_ping_pong_stress_proof`, a test of the card cache that this branch does not touch. It then passed 20 of 20 on its own, and in the full run.
+- Android `testPreviewDebugUnitTest` with its Compose part: 7,224 tests, 37 skipped, 0 failed, on `846d1a8710`. Only iOS files changed after it. The read and Priority tests also pass with the real Rust library.
+- iOS `swift test` on a Mac: 7,741 XCTest and 931 Swift Testing tests pass, 108 skipped, 0 failed. Three tests of `Build26NewTaskListInboxTests` (`testALinkIn…`) were left out. They click in a window and wait for ever on a Mac with a locked screen, also on `goat2` (`51d05d1650`).
+- iOS Simulator with the real Rust library: 192 targeted tests for reads, Priority, the list and bots pass.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` **fails** with Xcode 27.3 on one line, `LiveGoatCoreClient+SideChats.swift:160` from #7747, and it fails there on `goat2` too. Without the flag this is the only warning.
+- Web: 13,626 unit tests pass, 3 skipped, and the type check is clean.
+- Ratchets, parity pairs and discipline: clean. `crates/goat2-host-core/src` is the same as on `goat2`.
+- The new tests fail without their fixes: the call count, both reconnect tests, the late frame of an old connection, and the saved reads of tests.
+- Pictures of Priority before and after Mark all as read, in Light and Dark: `MarkAllReadRenderTest`, drawn without a device.
 
-NOT RUN: the full iOS suite (the Simulator timed out before the first test, three times, and eight tests outside this change fail and two hang on the old code too), `swift test`, web browser tests, the Android dev and production variants, a phone or a paired host, scrolling, CPU over time, idle wakeups, screenshots.
+NOT RUN: the three iOS tests above, the full iOS suite on a Simulator, web browser tests, the Android dev and production variants, an emulator, a phone or a paired host, scrolling, CPU over time, idle wakeups.
