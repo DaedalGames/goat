@@ -162,11 +162,9 @@ impl Shared {
             policy.runtime_mode,
             goat2_contracts::RuntimeMode::Unknown(_)
         );
-        // v1 adapter.ts:5148-5175 with autoAcceptPolicyRequest (autoAcceptEdits.ts:148-160): policy
-        // reads every path this call's updates named, not only the request's (final review
-        // finding 2). Tracked calls are the root session's. The disposition is decided under the
-        // lock that records a denial (STEER-01): no reply or prompt settle sees the request
-        // handled before its decline is recorded.
+        // Policy reads every path named across this call's updates (root session only).
+        // Decide disposition and record any denial under the same lock (STEER-01) so no reply
+        // or prompt settle observes the request handled before its decline is recorded.
         let disposition = {
             let mut state = self.state();
             let session = text_field(&params, "sessionId");
@@ -192,12 +190,10 @@ impl Shared {
                     &policy.runtime_mode,
                     goat2_contracts::RuntimeMode::Unknown(mode) if mode_key_is_plan(mode)
                 );
-            // Always evaluate flavor/policy disposition first so explicit `Deny` rules are never
-            // bypassed. In non-plan known runtime modes, verified `goat_run` (sandboxed Code Mode
-            // outer runner — individual gated calls inside the script enforce policy on the host)
-            // and `goat_describe` (strictly read-only catalog lookup) are auto-allowed when policy
-            // does not deny them. In plan mode, only read-only `goat_describe` may be
-            // auto-allowed; `goat_run` must not bypass plan-mode restrictions.
+            // Evaluate policy first so explicit `Deny` rules are never bypassed. In known non-plan
+            // modes, verified `goat_run` (inner gated calls enforce policy on the host) and
+            // read-only `goat_describe` auto-allow unless denied; plan mode only auto-allows
+            // `goat_describe` so `goat_run` cannot bypass plan-mode restrictions.
             let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
             let disposition = if policy_disposition == Disposition::Deny {
                 Disposition::Deny
@@ -249,11 +245,9 @@ impl Shared {
         };
         match disposition {
             Disposition::Allow => {
-                // v1 `selectAutoApprovedPermissionOption`: allow-once first, then the flavor's
-                // session choice (never a broader grant listed before it, final review finding 1).
-                // Outside full-access, never fall back to `allow_always` for non-cacheable GOAT
-                // screen/runner/dispatcher tools so an auto-allowed call cannot persist a session
-                // grant covering future `screen.run` calls.
+                // Prefer allow-once, then the flavor's session choice (never a broader grant).
+                // Outside full-access, block session fallback for non-cacheable GOAT tools so an
+                // auto-allowed call cannot persist a grant covering future `screen.run` calls.
                 let block_session_fallback = policy.runtime_mode
                     != goat2_contracts::RuntimeMode::FullAccess
                     && identity
