@@ -400,7 +400,9 @@ private fun CardTrailingCluster(
 
             entry.statusWord != null -> {
                 val startedAt = entry.thread.activeRunStartedAtMs
-                val effectiveDuration = if (liveTickNowMs != null && startedAt != null) {
+                val effectiveDuration = if (!entry.isMachineOnline) {
+                    null
+                } else if (liveTickNowMs != null && startedAt != null) {
                     formatVisibleElapsedDuration(startedAt, liveTickNowMs)
                 } else {
                     entry.workingDurationLabel
@@ -409,6 +411,7 @@ private fun CardTrailingCluster(
                     word = entry.statusWord,
                     durationLabel = effectiveDuration,
                     colors = colors,
+                    machineReachability = entry.machineReachability,
                 )
             }
 
