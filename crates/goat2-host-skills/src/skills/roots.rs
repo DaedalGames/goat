@@ -304,7 +304,7 @@ fn untrusted_relative_installs_use_global_config_only() {
 #[cfg(test)]
 static ROOT_DISCOVERY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn root_discovery_scans_for_test() -> u64 {
     ROOT_DISCOVERY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
 }

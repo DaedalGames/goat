@@ -721,6 +721,28 @@ fn watch_system_admin_dirs(watch: &mut WatchSet) {
             watch.push(PathBuf::from("/etc/claude-code/.claude/skills"));
         }
     }
+    #[cfg(windows)]
+    {
+        if let Some(pd) = std::env::var_os("ProgramData").map(PathBuf::from)
+            && pd.is_absolute()
+        {
+            watch.push(pd.join("OpenAI"));
+            watch.push(pd.join("OpenAI").join("Codex"));
+            watch.push(pd.join("OpenAI").join("Codex").join("skills"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from)
+            && pf.is_absolute()
+        {
+            let base = pf.join("ClaudeCode");
+            watch.push(base.clone());
+            watch.push(base.join(".claude"));
+            watch.push(base.join(".claude").join("skills"));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = watch;
+    }
 }
 
 fn watch_skills_json(watch: &mut WatchSet, file: &Path, resolve: impl Fn(&str) -> Option<PathBuf>) {
