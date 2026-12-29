@@ -6,6 +6,10 @@
 //! a line a program reads in cooked mode, and a CLI may print a pasted code itself, so drivers
 //! mask the values the person typed.
 
+/// Maximum prefix of CLI version output scanned by [parse_cli_version] (64 KiB).
+pub const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
+const MAX_VERSION_LEN: usize = 64;
+
 /// Removes ANSI CSI and OSC sequences (an OSC 8 hyperlink keeps only its visible text) and other
 /// two-character escapes.
 pub fn strip_ansi(input: &str) -> String {
@@ -44,6 +48,106 @@ pub fn strip_ansi(input: &str) -> String {
         }
     }
     out
+}
+
+/// Extract a bounded semver token matching GOAT v1 `parseGenericCliVersion`
+/// (`packages/provider-core/src/server/snapshotProbe.ts:222-228 @ 916b5ccc1b2`), e.g.
+/// `2.1.332 (Claude Code)` -> `2.1.332` or `pi v0.73.1-beta.2+build.1` -> `0.73.1-beta.2+build.1`.
+///
+/// Strips ANSI CSI, OSC, and two-character escape sequences via [strip_ansi], scans at most
+/// [MAX_VERSION_SCAN_BYTES] (64 KiB), and never relays arbitrary diagnostics, escape sequences,
+/// or secrets as a provider version.
+pub fn parse_cli_version(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let bounded = if text.len() > MAX_VERSION_SCAN_BYTES {
+        &text[..text.floor_char_boundary(MAX_VERSION_SCAN_BYTES)]
+    } else {
+        text
+    };
+    let clean = strip_ansi(bounded);
+    let bytes = clean.as_bytes();
+    let is_before_edge =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
+    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if i > 0 && is_before_edge(bytes[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
+            cursor += 1;
+        }
+        let ver_start = cursor;
+        let mut ok = true;
+        for part in 0..3 {
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == start {
+                ok = false;
+                break;
+            }
+            if part < 2 {
+                if bytes.get(cursor) != Some(&b'.') {
+                    ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !ok {
+            i += 1;
+            continue;
+        }
+        if bytes.get(cursor) == Some(&b'-')
+            && let Some(end) = scan_dotted_ident(bytes, cursor + 1)
+        {
+            cursor = end;
+        }
+        if bytes.get(cursor) == Some(&b'+')
+            && let Some(end) = scan_dotted_ident(bytes, cursor + 1)
+        {
+            cursor = end;
+        }
+        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
+        let dotted_word = bytes.get(cursor) == Some(&b'.')
+            && bytes
+                .get(cursor + 1)
+                .is_some_and(|&b| b.is_ascii_alphanumeric());
+        if !after_blocked && !dotted_word {
+            let candidate = &clean[ver_start..cursor];
+            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
+                return Some(candidate.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_dotted_ident(bytes: &[u8], start: usize) -> Option<usize> {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    let mut sub = start;
+    loop {
+        let seg_start = sub;
+        while sub < bytes.len() && is_ident(bytes[sub]) {
+            sub += 1;
+        }
+        if sub == seg_start {
+            return None;
+        }
+        if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b)) {
+            sub += 1;
+        } else {
+            return Some(sub);
+        }
+    }
 }
 
 /// What the person typed into a sign-in terminal, whole lines or one key at a time, each value with
@@ -336,5 +440,42 @@ mod tests {
         assert_eq!(typed.mask("abc", 3), "***");
         typed.push("\r", 3);
         assert!(!typed.is_empty());
+    }
+
+    #[test]
+    fn parse_cli_version_strips_csi_and_osc_escapes_and_enforces_bounds() {
+        assert_eq!(
+            parse_cli_version("2.1.332 (Claude Code)").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(
+            parse_cli_version("pi v0.73.1-beta.2+build.1\n").as_deref(),
+            Some("0.73.1-beta.2+build.1")
+        );
+        assert_eq!(
+            parse_cli_version("2026-12-04T12:00:00Z WARN token=sk-secret\n\x1b[32m0.73.1\x1b[0m\n")
+                .as_deref(),
+            Some("0.73.1")
+        );
+        // OSC window title / hyperlink escapes containing bogus versions must be stripped.
+        assert_eq!(
+            parse_cli_version("\x1b]0;claude 9.9.9\x072.1.332 (Claude Code)").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(
+            parse_cli_version("\x1b]8;;https://example.com/v9.9.9\x1b\\2.1.332\x1b]8;;\x1b\\")
+                .as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(parse_cli_version("Error: Bearer sk-secret-12345\n"), None);
+        assert_eq!(parse_cli_version("1.2.3.4"), None);
+        assert_eq!(parse_cli_version("node_1.2.3"), None);
+        assert_eq!(parse_cli_version(""), None);
+        let overlong = format!("0.73.1-{}", "a".repeat(70));
+        assert_eq!(parse_cli_version(&overlong), None);
+        // Beyond 64 KiB scan bound is ignored, including multi-byte UTF-8 on the boundary.
+        let mut beyond = "한".repeat(MAX_VERSION_SCAN_BYTES / 3 + 1);
+        beyond.push_str(" 1.2.3");
+        assert_eq!(parse_cli_version(&beyond), None);
     }
 }
