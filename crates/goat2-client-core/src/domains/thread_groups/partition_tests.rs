@@ -514,8 +514,14 @@ fn search_ranking_tiers_pinned_active_sorting_and_r5_07_disjoint_scope() {
     old_run.updated_at_ms = Some(10);
     let mut recent = base_thread("m1::recent", "m1");
     recent.updated_at_ms = Some(1000);
-    let kept = retain_page_one_needs_you_and_running(&[old_run, recent], 1, false);
-    assert_eq!(kept.len(), 2);
+    let mut old_pin = base_thread("m1::old_pin", "m1");
+    old_pin.is_pinned = true;
+    let old_idle = base_thread("m1::old_idle", "m1");
+    let page = [old_run, recent, old_pin, old_idle];
+    let kept = retain_page_one_needs_you_and_running(&page, 1, false);
+    let mut ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["m1::old_pin", "m1::old_run", "m1::recent"]);
 }
 
 #[test]
