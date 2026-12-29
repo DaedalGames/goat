@@ -9,9 +9,7 @@ import android.os.Build
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,12 +98,18 @@ class GoatNativeApplication : Application() {
     internal val roamingRecoveryCoordinator: PenRoamingRecoveryCoordinator by lazy {
         PenRoamingRecoveryCoordinator(
             scope = appScope,
+            onForgetPaths = { DirectCoreUtilityUniFfi.penForgetPaths() },
+            onRetireTunnels = { retireOldPenTunnels() },
             onNetworkAvailable = { isPathChange -> liveCoreClient?.onNetworkAvailable(isPathChange) },
+            onNetworkLost = { liveCoreClient?.onNetworkLost() },
+            hasHealthyConnections = { liveCoreClient?.hasHealthyForegroundConnections() == true },
         )
     }
     private val roamingLifecycleParticipant = object : GoatLifecycleParticipant {
         override fun willResignActive() = Unit
-        override fun didEnterBackground() = Unit
+        override fun didEnterBackground() {
+            roamingRecoveryCoordinator.onBackground()
+        }
         override fun willEnterForeground() {
             roamingRecoveryCoordinator.onForegroundResume()
         }
@@ -611,189 +615,5 @@ class GoatNativeApplication : Application() {
             }
             return if (missing.isEmpty()) "available" else "missing_classes=${missing.joinToString(",")}"
         }
-    }
-}
-
-/**
- * Extracts topology-only fingerprints from Android [NetworkCapabilities] and [LinkProperties]
- * so roaming recovery reacts to Wi-Fi/Cellular/Ethernet/VPN/Tailscale/IP/DNS transitions while
- * ignoring noisy signal-strength (RSSI) or bandwidth estimate ticks.
- */
-internal object RoamingNetworkFingerprint {
-    fun fromCapabilities(capabilities: NetworkCapabilities): String {
-        val parts = ArrayList<String>(9)
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "wifi"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "cell"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "eth"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) parts += "vpn"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) parts += "bt"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) parts += "internet"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) parts += "validated"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) parts += "not_vpn"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) parts += "unmetered"
-        return parts.joinToString("|")
-    }
-
-    fun fromLinkProperties(linkProperties: LinkProperties): String {
-        val iface = linkProperties.interfaceName.orEmpty().trim()
-        val addrs = linkProperties.linkAddresses
-            .mapNotNull { it.address?.hostAddress }
-            .sorted()
-            .joinToString(",")
-        val dns = linkProperties.dnsServers
-            .mapNotNull { it.hostAddress }
-            .sorted()
-            .joinToString(",")
-        val domains = linkProperties.domains.orEmpty().trim()
-        return "$iface|$addrs|dns=$dns|domains=$domains"
-    }
-}
-
-/**
- * Debounced roaming recovery coordinator invoking Rust `pen_forget_paths()` and
- * [retireOldPenTunnels] off the main thread on real network topology transitions and foreground
- * resume without storming relays during rapid Wi-Fi/Cellular/VPN handover bursts.
- */
-internal class PenRoamingRecoveryCoordinator(
-    private val scope: CoroutineScope,
-    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
-    private val onForgetPaths: () -> Boolean = { DirectCoreUtilityUniFfi.penForgetPaths() },
-    private val onRetireTunnels: () -> Int? = { retireOldPenTunnels() },
-    private val onNetworkAvailable: (isPathChange: Boolean) -> Unit = {},
-) {
-    private val lock = Any()
-    private var hasObservedNetwork: Boolean = false
-    private var lastNetworkKey: String? = null
-    private var lastCapabilitiesFingerprint: String? = null
-    private var lastLinkFingerprint: String? = null
-    private var networkLostSinceLastAvailable: Boolean = false
-    private var pendingJob: Job? = null
-    private var pendingGeneration: Long = 0L
-    private var pendingNotifyNetworkAvailable: Boolean = false
-
-    fun onAvailable(networkKey: String) {
-        val notifyInitial = synchronized(lock) {
-            if (!hasObservedNetwork) {
-                hasObservedNetwork = true
-                lastNetworkKey = networkKey
-                networkLostSinceLastAvailable = false
-                true
-            } else {
-                val changed = networkKey != lastNetworkKey || networkLostSinceLastAvailable
-                lastNetworkKey = networkKey
-                networkLostSinceLastAvailable = false
-                if (changed) {
-                    lastCapabilitiesFingerprint = null
-                    lastLinkFingerprint = null
-                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                }
-                false
-            }
-        }
-        if (notifyInitial) {
-            scope.launch(dispatcher) { runCatching { onNetworkAvailable(false) } }
-        }
-    }
-
-    fun onLost(networkKey: String) {
-        synchronized(lock) {
-            if (hasObservedNetwork && (lastNetworkKey == null || lastNetworkKey == networkKey)) {
-                networkLostSinceLastAvailable = true
-            }
-        }
-    }
-
-    fun onCapabilitiesChanged(networkKey: String, capabilitiesFingerprint: String) {
-        synchronized(lock) {
-            if (!hasObservedNetwork) {
-                hasObservedNetwork = true
-                lastNetworkKey = networkKey
-                lastCapabilitiesFingerprint = capabilitiesFingerprint
-                return
-            }
-            val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
-            if (networkChanged) {
-                lastNetworkKey = networkKey
-                networkLostSinceLastAvailable = false
-                lastCapabilitiesFingerprint = capabilitiesFingerprint
-                lastLinkFingerprint = null
-                scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                return
-            }
-            val previous = lastCapabilitiesFingerprint
-            if (previous == null) {
-                lastCapabilitiesFingerprint = capabilitiesFingerprint
-                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
-                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                }
-                return
-            }
-            if (previous == capabilitiesFingerprint) return
-            lastCapabilitiesFingerprint = capabilitiesFingerprint
-            scheduleRecoveryLocked(notifyNetworkAvailable = true)
-        }
-    }
-
-    fun onLinkPropertiesChanged(networkKey: String, linkFingerprint: String) {
-        synchronized(lock) {
-            if (!hasObservedNetwork) {
-                hasObservedNetwork = true
-                lastNetworkKey = networkKey
-                lastLinkFingerprint = linkFingerprint
-                return
-            }
-            val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
-            if (networkChanged) {
-                lastNetworkKey = networkKey
-                networkLostSinceLastAvailable = false
-                lastLinkFingerprint = linkFingerprint
-                lastCapabilitiesFingerprint = null
-                scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                return
-            }
-            val previous = lastLinkFingerprint
-            if (previous == null) {
-                lastLinkFingerprint = linkFingerprint
-                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
-                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                }
-                return
-            }
-            if (previous == linkFingerprint) return
-            lastLinkFingerprint = linkFingerprint
-            scheduleRecoveryLocked(notifyNetworkAvailable = true)
-        }
-    }
-
-    fun onForegroundResume() {
-        synchronized(lock) {
-            scheduleRecoveryLocked(notifyNetworkAvailable = false)
-        }
-    }
-
-    private fun scheduleRecoveryLocked(notifyNetworkAvailable: Boolean) {
-        pendingNotifyNetworkAvailable = pendingNotifyNetworkAvailable || notifyNetworkAvailable
-        val generation = ++pendingGeneration
-        pendingJob?.cancel()
-        pendingJob = scope.launch(dispatcher) {
-            if (debounceMs > 0L) delay(debounceMs)
-            val shouldNotify = synchronized(lock) {
-                if (generation != pendingGeneration) return@launch
-                val notify = pendingNotifyNetworkAvailable
-                pendingNotifyNetworkAvailable = false
-                pendingJob = null
-                notify
-            }
-            runCatching { onForgetPaths() }
-            runCatching { onRetireTunnels() }
-            if (shouldNotify) {
-                runCatching { onNetworkAvailable(true) }
-            }
-        }
-    }
-
-    companion object {
-        const val DEFAULT_DEBOUNCE_MS: Long = 350L
     }
 }

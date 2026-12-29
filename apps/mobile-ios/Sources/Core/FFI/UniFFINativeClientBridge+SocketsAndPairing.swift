@@ -7,12 +7,16 @@ import ObjectiveC
 public protocol PenRoamingBridgeProtocol: AnyObject, Sendable {
     func penForgetPaths()
     @discardableResult func penRetireTunnels() -> UInt32
+    /// Retires only stale tunnels when supported by the native library, preserving healthy tunnels.
+    /// Returns `nil` when only unconditional `penRetireTunnels()` is implemented.
+    @discardableResult func penRetireStaleTunnels() -> UInt32?
     func noteDirectHintNetworkChanged()
     @discardableResult func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool
     func isSocketOnRelay(socketID: String) -> Bool
 }
 
 public extension PenRoamingBridgeProtocol {
+    @discardableResult func penRetireStaleTunnels() -> UInt32? { nil }
     func isSocketOnRelay(socketID: String) -> Bool { false }
 }
 
@@ -332,6 +336,7 @@ extension UniFFINativeClientBridge {
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
     public func penForgetPaths() { GoatClientCore.penForgetPaths() }
     @discardableResult public func penRetireTunnels() -> UInt32 { GoatClientCore.penRetireTunnels() }
+    @discardableResult public func penRetireStaleTunnels() -> UInt32? { GoatClientCore.penRetireStaleTunnels().tunnelsRetired }
     public func noteDirectHintNetworkChanged() { handle.penTransport().directHintCache()?.noteNetworkChanged() }
 
     @discardableResult
@@ -350,6 +355,7 @@ extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
     public func penForgetPaths() {}
     @discardableResult public func penRetireTunnels() -> UInt32 { 0 }
+    @discardableResult public func penRetireStaleTunnels() -> UInt32? { nil }
     public func noteDirectHintNetworkChanged() {}
     @discardableResult public func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool { false }
     public func isSocketOnRelay(socketID: String) -> Bool { false }
