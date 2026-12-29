@@ -690,6 +690,8 @@ async fn discover(
         Some(listed) => (Some(listed.models), listed.hidden_slugs),
         None => (None, std::collections::HashSet::new()),
     };
+    // Best-effort fallback: codex 0.180.0 omits `contextWindow` from `model/list`, so fill
+    // missing per-slug limits from `<codex_home>/models_cache.json` within the discovery deadline.
     if let Some(models) = models.as_mut()
         && !init.codex_home.trim().is_empty()
         && models.iter().any(|m| {
@@ -700,9 +702,14 @@ async fn discover(
         })
     {
         let cache_path = Path::new(&init.codex_home).join("models_cache.json");
-        let limits = tokio::task::spawn_blocking(move || cache_model_limits(&cache_path))
-            .await
-            .unwrap_or_default();
+        let limits = timeout_at(
+            discovery_deadline,
+            tokio::task::spawn_blocking(move || cache_model_limits(&cache_path)),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
         apply_cached_model_limits(models, &limits);
     }
     Ok(Snapshot {

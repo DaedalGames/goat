@@ -962,3 +962,33 @@ fn codex_0_180_0_priority_and_additional_speed_tiers_enable_fast_mode_and_bound_
         Some(goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
     );
 }
+
+#[test]
+fn cache_model_limits_handles_duplicates_and_non_files_gracefully() {
+    let dir = std::env::temp_dir().join(format!("goat2-cache-limits-unit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Directory path (non-file) and missing path return empty maps without error.
+    assert!(models::cache_model_limits(&dir).is_empty());
+    assert!(models::cache_model_limits(&dir.join("missing.json")).is_empty());
+
+    // Duplicate slugs keep valid fields across entries, with later valid values winning.
+    let cache = dir.join("models_cache.json");
+    std::fs::write(
+        &cache,
+        json!({
+            "models": [
+                {"slug": "dup", "context_window": 400_000, "auto_compact_token_limit": 360_000},
+                {"slug": "dup", "context_window": null, "auto_compact_token_limit": 380_000}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let limits = models::cache_model_limits(&cache);
+    let dup = limits.get("dup").expect("dup entry");
+    assert_eq!(dup.context_window, Some(400_000));
+    assert_eq!(dup.auto_compact_token_limit, Some(380_000));
+    assert_eq!(dup.effective_context_window(), Some(400_000));
+    let _ = std::fs::remove_dir_all(&dir);
+}

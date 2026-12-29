@@ -170,13 +170,13 @@ describe("providerManifest", () => {
       summarizeModelCapabilities({
         capabilities: null,
         additionalSpeedTiers: ["fast"],
-      } as Parameters<typeof summarizeModelCapabilities>[0]).hasFast,
+      }).hasFast,
     ).toBe(true);
     expect(
       summarizeModelCapabilities({
         capabilities: {
           additionalSpeedTiers: ["Ultrafast"],
-        } as ServerProviderModel["capabilities"],
+        },
       }).hasFast,
     ).toBe(true);
     expect(
@@ -211,7 +211,7 @@ describe("providerManifest", () => {
           ],
         },
         additionalSpeedTiers: ["standard"],
-      } as Parameters<typeof summarizeModelCapabilities>[0]).hasFast,
+      }).hasFast,
     ).toBe(false);
   });
 
