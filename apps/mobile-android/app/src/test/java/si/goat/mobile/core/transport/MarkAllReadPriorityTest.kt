@@ -47,10 +47,7 @@ class MarkAllReadPriorityTest {
         val card = JSONObject().put("id", "a").put("title", "a").put("status", "idle").put("unread", true).put("appliedSeq", 7)
         val cards = JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray().put(card))
         computer.emit(cards)
-        val socket = computer.bridge.openedManagedSockets.last { it.first == ENV }.second.socketId
-        computer.bridge.emitChange(
-            NativeClientChange(revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socket, attachmentEpoch = 1L, connected = false),
-        )
+        computer.disconnect()
         runCurrent()
         val read = async { computer.client.markThreadsRead(listOf("$ENV::a"), 1L) }
         computer.pump()
@@ -67,6 +64,49 @@ class MarkAllReadPriorityTest {
         computer.emit(cards)
         computer.pump()
         assertEquals(listOf(7L), computer.sent("mark_read").map { it.getLong("seq") })
+    }
+
+    private fun Beta26Computer.disconnect() {
+        val socket = bridge.openedManagedSockets.last { it.first == ENV }.second.socketId
+        bridge.emitChange(
+            NativeClientChange(revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = socket, attachmentEpoch = 1L, connected = false),
+        )
+    }
+
+    /** The host was updated while the phone was away. Its status comes after its hello. */
+    @Test
+    fun aHostThatComesBackIsNotHeldToWhatItCouldNotDoBefore() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.hostStatus {}
+        computer.cards("a", isLinked = true)
+        val refused = async { computer.client.markThreadRead("$REMOTE::a", 1L) }
+        computer.pump()
+        assertTrue("${refused.await()}", refused.await() is CoreActionResult.Rejected)
+        computer.disconnect()
+        advanceTimeBy(60_000L)
+        runCurrent()
+        computer.connect(ENV, epoch = 2L)
+        computer.hello()
+        computer.relays("online")
+        computer.cards("a", isLinked = true)
+        val read = async { computer.client.markThreadRead("$REMOTE::a", 1L) }
+        computer.pump()
+        assertEquals(CoreActionResult.Accepted, read.await())
+        assertEquals(listOf(REMOTE), computer.sent("mark_read").map { it.getJSONObject("machine").getString("nodeId") })
+    }
+
+    /** A status that came before the hello of the same connection still counts, and so does the next one. */
+    @Test
+    fun theHelloOfAConnectionDoesNotUndoItsStatus() {
+        val reads = WaitingReads({ 1L })
+        fun frame(type: String, socket: String) = reads.onFrame(ENV, socket, type, JSONObject().put("type", type)) { true }
+        frame("host_status", "s1")
+        frame("phone_hello", "s1")
+        assertEquals(false, reads.canForward(ENV))
+        frame("phone_hello", "s2")
+        assertEquals(true, reads.canForward(ENV))
+        frame("host_status", "s2")
+        assertEquals(false, reads.canForward(ENV))
     }
 
     /** The app closes before the computer is back. */

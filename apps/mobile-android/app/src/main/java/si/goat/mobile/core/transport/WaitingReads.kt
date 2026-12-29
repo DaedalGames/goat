@@ -19,7 +19,7 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     private var core = rules.readQueue(null)
     private var saved: SharedPreferences? = null
     private val connections = ConcurrentHashMap<String, String>()
-    /** Hosts whose last status does not name reads of linked machines. */
+    /** Hosts whose status on this connection does not name reads of linked machines. */
     private val cannotForward = ConcurrentHashMap.newKeySet<String>()
     /** Linked machines with waiting reads that were offline when their host last spoke of them. */
     private val offline = HashSet<RustReadRoute>()
@@ -83,6 +83,8 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     /** News of a host: it is ready, or a linked machine can be back. */
     fun onFrame(environmentId: String, socketId: String, type: String, root: JSONObject, isOnline: (nodeId: String) -> Boolean) {
         when (type) {
+            // It can have been updated meanwhile. The status that follows says what it takes now.
+            "phone_hello" -> if (root.isNull("machine") && connections[environmentId] != socketId) cannotForward.remove(environmentId)
             "host_status" -> if (root.isNull("machine")) {
                 val forwardsReads = root.optBoolean("remoteMarkRead")
                 if (forwardsReads) cannotForward.remove(environmentId) else cannotForward.add(environmentId)
