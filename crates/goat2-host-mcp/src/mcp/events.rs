@@ -849,10 +849,13 @@ fn now_unix_ms() -> i64 {
 }
 
 fn sanitize_short_field(raw: &str, max_bytes: usize) -> String {
-    // Strip control characters before redaction so a control-split secret cannot reassemble.
-    let pre_cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let redacted = redact_string_all(&pre_cleaned);
-    let cleaned: String = redacted.chars().filter(|c| !c.is_control()).collect();
+    // Redact before AND after normalization so newline/control-bounded secrets (headers, PEM
+    // blocks, `\n`/`\x07`+token) AND control-split secrets are both caught, while collapsing
+    // tabs/newlines to spaces instead of joining adjacent words.
+    let first = redact_string_all(raw);
+    let normalized = goat2_host_kit::util::normalize_single_line(&first);
+    let second = redact_string_all(&normalized);
+    let cleaned = goat2_host_kit::util::normalize_single_line(&second);
     let trimmed = cleaned.trim();
     if trimmed.len() <= max_bytes {
         return trimmed.to_owned();
@@ -892,10 +895,51 @@ mod short_field_redaction_tests {
     use super::sanitize_short_field;
 
     #[test]
-    fn control_split_secret_is_redacted_before_stripping() {
-        let split = "ghp_01234\x0756789abcdefghij";
-        let cleaned = sanitize_short_field(split, 128);
-        assert!(!cleaned.contains("ghp_"), "secret leaked: {cleaned}");
-        assert_eq!(cleaned, "[REDACTED]");
+    fn sanitize_short_field_redacts_before_and_after_normalization() {
+        let ghp = format!("{}{}", "ghp_", "0123456789abcdefghij");
+        let pem_body = "MIIEowIBAAKCAQEAn0123456789abcdef0123456789abcdef";
+        let cases: [(&str, String, &str); 9] = [
+            (
+                "control-split token",
+                "ghp_01234\x0756789abcdefghij".to_owned(),
+                "56789abcdefghij",
+            ),
+            (
+                "Cookie header on line 2",
+                "failed\nCookie: session=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Set-Cookie header on line 2",
+                "failed\nSet-Cookie: sid=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Authorization ApiKey header on line 2",
+                "failed\nAuthorization: ApiKey supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "truncated PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}"),
+                pem_body,
+            ),
+            (
+                "complete PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"),
+                pem_body,
+            ),
+            ("newline then token", format!("line\n{ghp}"), &ghp),
+            ("tab then token", format!("line\t{ghp}"), &ghp),
+            ("BEL then token", format!("line\x07{ghp}"), &ghp),
+        ];
+        for (label, input, secret) in cases {
+            let cleaned = sanitize_short_field(&input, 256);
+            assert!(
+                !cleaned.contains(secret),
+                "{label} leaked secret: {cleaned}"
+            );
+        }
+        assert_eq!(sanitize_short_field("word1\tword2", 64), "word1 word2");
     }
 }

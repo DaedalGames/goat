@@ -63,12 +63,15 @@
   - **P3-4 fixed (`util.rs`):** Clarified `redact_url_credentials` doc comment on whitespace-token boundaries.
   - **Deferred follow-ups (existing / out of write scope):** P2-3 (`packages/secret-redaction/rules.json` `ghs_<digits>_<JWT>` and ANSI-prefix rules — `crates/goat2-secret-redaction` and `packages/secret-redaction` are read-only in this lane), P3-2 (`ci_log.rs` `spawn_blocking`), P3-3 (`client_tokens.rs` outside write scope).
 
-## Verification Log (Post-Round-1 Fixes)
+- **Round 2** (`codex` `anthropic/claude-opus-5-6`, `high`, commit `23bcaf77`): `0 P0, 1 P1 (P1-2)` — Round 1 P1-1, P2-2, P3-1 (for `util.rs`), P3-4 confirmed fixed; normalizing before redaction introduced P1-2 (leaking line-2 headers, truncated/complete PEM keys, newline/tab/BEL-prefixed tokens, and multi-line exact `ApprovalValues` secrets).
+  - **P1-2 fixed (`util.rs`, `events.rs`, `code_run/port.rs`):** Changed `sanitize_single_line_with` (`impl Fn(&str) -> String`) and `events.rs::sanitize_short_field` to **redact -> `normalize_single_line` -> redact** (then trim + cap), preserving both line/control-bounded secrets AND catching control-split secrets while collapsing tabs/newlines to spaces in `events.rs` too. Added end-to-end regression tests covering all 10 cases (including multi-line `ApprovalValues` in `code_run/port.rs` and all 9 cases in `events.rs`).
 
-- 347 targeted unit tests across all 9 affected crates: `0` failed (`channels` 93, `forge` 21, `kit` 33, `mcp` 41, `mcp-dispatch` 28, `ports` 30, `projects` 71, `secrets` 12, `worktree` 18).
+## Verification Log (Post-Round-2 Fix)
+
+- 348 targeted unit tests across all 9 affected crates: `0` failed (`channels` 93, `forge` 21, `kit` 33, `mcp` 42, `mcp-dispatch` 28, `ports` 30, `projects` 71, `secrets` 12, `worktree` 18).
 - `cargo clippy --locked --all-targets` on all 9 affected crates `-- -D warnings`: pass (0 warnings).
 - `cargo fmt --all -- --check`: pass.
 - `python3 scripts/check-layers.py --manifests`: pass (`80 crates, 0 without a layer, 0 layer violations`).
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: pass (`0 finding(s)`).
 - `.dSYM` count in `target/debug/deps`: `0`.
-- Round 2 C4 review: pending.
+- Delta sign-off on P1-2 + final `pnpm check:ratchets`: pending.

@@ -207,20 +207,27 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
     (!clipped.is_empty()).then(|| clipped.to_owned())
 }
 
-/// Normalizes `raw` to a single line (stripping control characters BEFORE `transform`), applies
-/// `transform` (e.g. secret redaction) to the full normalized text so control-character splitting
-/// cannot reassemble a secret after redaction, and then caps the result to `max_chars` chars.
+/// Applies `transform` (e.g. secret redaction) BOTH before and after [`normalize_single_line`],
+/// then trims and caps the result to `max_chars` Unicode scalar values.
+///
+/// Redacting before normalization preserves newline/control boundaries required by header, PEM,
+/// and multi-line exact-secret rules; redacting again after normalization catches any secret
+/// split across control characters that stripping reassembles.
 pub fn sanitize_single_line_with(
     raw: &str,
     max_chars: usize,
-    transform: impl FnOnce(&str) -> String,
+    transform: impl Fn(&str) -> String,
 ) -> Option<String> {
-    let normalized = normalize_single_line(raw);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let first = transform(raw);
+    let normalized = normalize_single_line(&first);
     if normalized.trim().is_empty() {
         return None;
     }
-    let transformed = transform(&normalized);
-    sanitize_single_line(&transformed, max_chars)
+    let second = transform(&normalized);
+    sanitize_single_line(&second, max_chars)
 }
 
 /// Like [`sanitize_single_line`], keeping only the first non-empty line (for `--version` output
@@ -296,11 +303,32 @@ mod sanitizer_tests {
             Some("rustc 1.95.0 (abc)".to_owned())
         );
         assert_eq!(sanitize_first_line("   \n\t\n", 120), None);
-        // Control chars are stripped before `transform`, so a split secret cannot reassemble.
+        // Redacting on both sides of normalization preserves newline/control-bounded secrets
+        // (multi-line exact values, line-start headers) AND catches control-split secrets.
         assert_eq!(
             sanitize_single_line_with("tok sec\x07ret\x1b123", 64, |s| s
                 .replace("secret123", "[REDACTED]")),
             Some("tok [REDACTED]".to_owned())
+        );
+        assert_eq!(
+            sanitize_single_line_with("prefix line1\nline2 suffix", 64, |s| s
+                .replace("line1\nline2", "[REDACTED]")),
+            Some("prefix [REDACTED] suffix".to_owned())
+        );
+        assert_eq!(
+            sanitize_single_line_with("ok\nCookie: secret_val", 64, |s| {
+                s.lines()
+                    .map(|l| {
+                        if l.starts_with("Cookie:") {
+                            "Cookie: [REDACTED]".to_owned()
+                        } else {
+                            l.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            Some("ok Cookie: [REDACTED]".to_owned())
         );
     }
 

@@ -403,3 +403,70 @@ impl GoatCallPort for ServiceGoatCallPort {
         outcome
     }
 }
+
+#[cfg(test)]
+mod sanitize_single_line_redaction_tests {
+    #[test]
+    fn sanitize_single_line_with_redacts_line_bounded_split_and_multiline_approval_secrets() {
+        let approvals =
+            std::sync::Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
+        let multiline_secret = "approval-secret-line1\napproval-secret-line2";
+        let _guard = approvals.register(multiline_secret);
+        let redact = |text: &str| {
+            let without_live = approvals.redact(text);
+            let without_rules = goat2_host_secrets::redact::redact_text(&without_live);
+            crate::auth::redact_client_tokens(&without_rules)
+        };
+
+        let ghp = format!("{}{}", "ghp_", "0123456789abcdefghij");
+        let pem_body = "MIIEowIBAAKCAQEAn0123456789abcdef0123456789abcdef";
+        let cases: [(&str, String, &str); 10] = [
+            (
+                "Cookie header on line 2",
+                "failed\nCookie: session=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Set-Cookie header on line 2",
+                "failed\nSet-Cookie: sid=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Authorization ApiKey header on line 2",
+                "failed\nAuthorization: ApiKey supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "truncated PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}"),
+                pem_body,
+            ),
+            (
+                "complete PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"),
+                pem_body,
+            ),
+            ("newline then token", format!("line\n{ghp}"), &ghp),
+            ("tab then token", format!("line\t{ghp}"), &ghp),
+            ("BEL then token", format!("line\x07{ghp}"), &ghp),
+            (
+                "BEL-split token",
+                "ghp_01234\x0756789abcdefghij".to_owned(),
+                "56789abcdefghij",
+            ),
+            (
+                "multi-line ApprovalValues secret",
+                format!("err {multiline_secret} done"),
+                "approval-secret-line1",
+            ),
+        ];
+        for (label, input, secret) in cases {
+            let cleaned = goat2_host_kit::util::sanitize_single_line_with(&input, 256, redact)
+                .unwrap_or_default();
+            assert!(
+                !cleaned.contains(secret),
+                "{label} leaked secret: {cleaned}"
+            );
+        }
+    }
+}
