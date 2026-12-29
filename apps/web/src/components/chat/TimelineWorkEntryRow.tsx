@@ -284,9 +284,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
-  const [expanded, setExpanded] = useState(
-    () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
-  );
+  const viewState = groupView?.state ?? ctx.workGroupViewState;
+  const errorLogKey = `error-log:${workEntry.id}`;
+  const [expanded, setExpanded] = useState(() => viewState.expandedEntries.has(workEntry.id));
+  const [errorLogOpen, setErrorLogOpen] = useState(() => viewState.expandedEntries.has(errorLogKey));
   const noticeMessage =
     workEntry.structuredPayload?.type === "system_notice"
       ? workEntry.structuredPayload.message
@@ -298,13 +299,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   };
   const toggleExpanded = () => {
     const next = !expanded;
-    if (groupView) {
-      groupView.onToggleEntry(!next, workEntry.id);
-      if (next) groupView.state.expandedEntries.add(workEntry.id);
-      else groupView.state.expandedEntries.delete(workEntry.id);
-    } else {
-      props.onToggleEntry?.(!next);
-    }
+    if (groupView) groupView.onToggleEntry(!next, workEntry.id);
+    else props.onToggleEntry?.(!next);
+    if (next) viewState.expandedEntries.add(workEntry.id);
+    else viewState.expandedEntries.delete(workEntry.id);
     setExpanded(next);
   };
   const failureItem = workEntry.projectedItem?.item;
@@ -371,24 +369,24 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           </p>
         ) : null}
         {failureItem.failure.log ? (
-          <details className="ms-7 pb-1 text-xs text-muted-foreground">
-            <summary className="w-fit cursor-pointer rounded-sm -outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              {tr("threadPr.showLog")}
-            </summary>
-            <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-2 font-mono text-xs">
-              {failureItem.failure.log}
-            </pre>
+          <details
+            open={errorLogOpen}
+            onToggle={(e) => {
+              const open = e.currentTarget.open;
+              if (open === errorLogOpen) return;
+              if (open) viewState.expandedEntries.add(errorLogKey); else viewState.expandedEntries.delete(errorLogKey);
+              setErrorLogOpen(open);
+            }}
+            className="ms-7 pb-1 text-xs text-muted-foreground"
+          >
+            <summary className="w-fit cursor-pointer rounded-sm -outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{tr("threadPr.showLog")}</summary>
+            <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-2 font-mono text-xs">{failureItem.failure.log}</pre>
           </details>
         ) : null}
         {approval ? <SetupRefusalPrompt key={`${approval.runId}:${approval.refusal.digest}`} actions={approval} /> : null}
         {retryRunId !== null && !approval && onRetryWorkspacePreparation ? (
           <div className="ms-7 pb-1">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => onRetryWorkspacePreparation(retryRunId)}
-            >
+            <Button type="button" size="xs" variant="outline" onClick={() => onRetryWorkspacePreparation(retryRunId)}>
               <RotateCcwIcon aria-hidden />
               {tr("status.action.retry")}
             </Button>

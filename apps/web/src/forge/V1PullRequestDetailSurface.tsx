@@ -175,6 +175,7 @@ export function V1PullRequestDetailSurface({
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
+  const [codeMountedScope, setCodeMountedScope] = useState<string | null>(null);
   const [mergeSelection, setMergeSelection] = useState<{ scope: string; method: PullRequestMergeMethod } | null>(null);
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
@@ -355,6 +356,15 @@ export function V1PullRequestDetailSurface({
   };
 
   const safeSummaryUrl = summary ? safeHttpUrl(summary.url) : null;
+  const canRenderCode = Boolean(
+    activeDetail && !error && enabled && cwd && supportsDiff && port.getPullRequestDiff,
+  );
+  if (effectiveTab === "code" && canRenderCode && visible && codeMountedScope !== actionScopeKey) {
+    setCodeMountedScope(actionScopeKey);
+  }
+  const keepCodeMounted =
+    canRenderCode && (codeMountedScope === actionScopeKey || (effectiveTab === "code" && visible));
+  const showCode = effectiveTab === "code" && keepCodeMounted;
 
   if (selectedIssue?.scope === actionScopeKey && cwd && visible && enabled) {
     return <V1IssueDetailSurface key={JSON.stringify(selectedIssue.issue)} port={port} cwd={cwd} issue={selectedIssue.issue} threadId={threadId} machine={machine} onBack={() => setSelectedIssue(null)} paneControls={paneControls} headerInset={headerInset} />;
@@ -506,10 +516,23 @@ export function V1PullRequestDetailSurface({
         </div>
       </div>
 
-      {/* Tab Body */}
-      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && supportsDiff && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>
-      ) : <ScrollArea className="min-h-0 flex-1">
+      {/* Tab Body — keep Code mounted off-flow (not display:none) so inner scrollTop survives Summary/Timeline switches. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {keepCodeMounted && cwd ? (
+          <div
+            data-pr-code-tab-panel={showCode ? "visible" : "hidden"}
+            className={
+              showCode
+                ? "flex min-h-0 flex-1 flex-col"
+                : "pointer-events-none invisible absolute inset-0 flex flex-col overflow-hidden"
+            }
+            aria-hidden={!showCode || undefined}
+            inert={!showCode ? true : undefined}
+          >
+            <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>
+          </div>
+        ) : null}
+        {!showCode ? <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
@@ -711,7 +734,8 @@ export function V1PullRequestDetailSurface({
             </div>
           )}
         </div>
-      </ScrollArea>}
+      </ScrollArea> : null}
+      </div>
       {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
     </PullRequestPeopleContext>

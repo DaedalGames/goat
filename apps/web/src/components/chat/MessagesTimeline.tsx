@@ -1354,11 +1354,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const registerTimeline = canvas?.registerTimeline;
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);
+  const [timelineSelectionActive, setTimelineSelectionActive] = useState(false);
   // Stable so the list attaches once per mount. A re-attach reports no overflow for a frame,
   // which flips the resting composer, resizes it, and re-renders this list again.
   const shouldPreserveReadingPosition = useStableCallback(
     () =>
-      !liveFollowEnabled &&
+      (!liveFollowEnabled || timelineSelectionActive) &&
       !anchoredEndSpace &&
       !findActive &&
       !citationPositioning &&
@@ -1389,6 +1390,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const viewport = scrollNode ? attachTimelineViewport(scrollNode) : null;
     viewportRef.current = viewport;
     setTimelineViewport(viewport);
+    setTimelineSelectionActive(viewport?.isSelectionActive?.() ?? false);
+    const stopSelectionActive = viewport?.onSelectionActiveChange?.(setTimelineSelectionActive);
     const stopPreservingReadingPosition = scrollNode
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
@@ -1428,6 +1431,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (scrollNode) delete scrollNode.dataset.timelineScrolling;
       stopListeningToContentSize?.();
       stopPreservingReadingPosition?.();
+      stopSelectionActive?.();
+      setTimelineSelectionActive(false);
       stopRememberingRelease?.();
       onContentOverflowChange?.(false);
       stopDisclosureReveal?.();
@@ -1542,6 +1547,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
     anchoredEndSpace ||
     !liveFollowEnabled ||
+    timelineSelectionActive ||
     fullscreenAppRowId !== null ||
     disclosureToggleSettling
       ? false

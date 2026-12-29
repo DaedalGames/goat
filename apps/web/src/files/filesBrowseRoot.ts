@@ -288,6 +288,94 @@ export function useFilesBrowseRoot(scopeKey: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
+// Per-surface selected file store (React Compiler safe via useSyncExternalStore; survives tab switches)
+
+export interface FilesSurfaceSelection {
+  readonly path: string;
+  readonly line: number | null;
+  readonly revealId: number;
+  readonly folderTrail?: string | undefined;
+}
+
+export interface StoredSurfaceSelection {
+  readonly selection: FilesSurfaceSelection | null;
+  readonly lastHandledRevealKey: string | null;
+}
+
+const MAX_SURFACE_SELECTIONS = 128;
+const surfaceSelections = new Map<string, StoredSurfaceSelection>();
+const selectionListeners = new Set<() => void>();
+
+function emitSelectionsChanged(): void {
+  for (const listener of [...selectionListeners]) listener();
+}
+
+function subscribeSelections(listener: () => void): () => void {
+  selectionListeners.add(listener);
+  return () => {
+    selectionListeners.delete(listener);
+  };
+}
+
+export function filesRevealKey(
+  initialPath: string | null | undefined,
+  initialLine: number | null | undefined,
+  initialRevealId: number | undefined,
+): string | null {
+  return initialPath ? `${initialPath}\0${initialLine ?? ""}\0${initialRevealId ?? 1}` : null;
+}
+
+export function useFilesSurfaceSelectionEntry(scopeKey: string): StoredSurfaceSelection | undefined {
+  return useSyncExternalStore(
+    subscribeSelections,
+    () => surfaceSelections.get(scopeKey),
+    () => undefined,
+  );
+}
+
+/** Pure derivation: never mutates the store during render. */
+export function resolveFilesSurfaceSelection(
+  stored: StoredSurfaceSelection | undefined,
+  initialPath: string | null | undefined,
+  initialLine: number | null | undefined,
+  initialRevealId: number | undefined,
+): FilesSurfaceSelection | null {
+  const revealKey = filesRevealKey(initialPath, initialLine, initialRevealId);
+  if (initialPath && revealKey !== null && stored?.lastHandledRevealKey !== revealKey) {
+    return {
+      path: initialPath,
+      line: initialLine ?? null,
+      revealId: initialRevealId ?? 1,
+    };
+  }
+  return stored?.selection ?? null;
+}
+
+export function setFilesSurfaceSelection(
+  scopeKey: string,
+  selection: FilesSurfaceSelection | null,
+  handledRevealKey?: string | null,
+): void {
+  const existing = surfaceSelections.get(scopeKey);
+  const nextRevealKey =
+    handledRevealKey !== undefined ? handledRevealKey : (existing?.lastHandledRevealKey ?? null);
+  if (selection === null && nextRevealKey === null) {
+    if (!existing) return;
+    surfaceSelections.delete(scopeKey);
+    emitSelectionsChanged();
+    return;
+  }
+  surfaceSelections.delete(scopeKey);
+  surfaceSelections.set(scopeKey, { selection, lastHandledRevealKey: nextRevealKey });
+  while (surfaceSelections.size > MAX_SURFACE_SELECTIONS) {
+    const oldest = surfaceSelections.keys().next().value;
+    if (oldest === undefined) break;
+    surfaceSelections.delete(oldest);
+  }
+  emitSelectionsChanged();
+}
+
+// ---------------------------------------------------------------------------
 // Per-machine recent custom folders (persisted in localStorage, isolated by machineKey)
 
 export function readRecentBrowseRoots(machineKey: string): readonly string[] {

@@ -1,5 +1,5 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Schema from "effect/Schema";
 import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat2/client/pull-request-anchor";
 import { pullRequestDiffPathMatches } from "./pullRequestDiffPathMatches.ts";
@@ -7,6 +7,7 @@ import { isTestChangedFile } from "@goat2/client/changed-file-kind";
 import { isWorkspaceImagePreviewPath } from "@goat2/client/media-preview";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, updateClientSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useHideTestFiles } from "../diffs/useHideTestFiles";
 import { hasCutLines } from "@goat2/client/diff-cut-lines";
 import type { PullRequestCommit, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
@@ -17,9 +18,11 @@ import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { DiffFileTree } from "../diffs/DiffFileTree";
 import { diffFileTreeEntries } from "../diffs/diffFileTree.logic";
 import { StyledDiffCodeView } from "../diffs/StyledDiffCodeView";
-import type { CodeViewAnnotationArgs, CodeViewDiffItem } from "@pierre/diffs/react";
+import type { CodeViewAnnotationArgs, CodeViewDiffItem, CodeViewHandle } from "@pierre/diffs/react";
 import type { CodeViewItem, SelectedLineRange } from "@pierre/diffs";
 import { useCodeViewFileReveal } from "../diffs/useCodeViewFileReveal";
+import { useCodeViewScrollRestore } from "../diffs/useCodeViewScrollRestore";
+import { isDiffHeaderSelectionClick } from "../DiffPanel";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -48,6 +51,50 @@ import "../../i18n/groups/prDetail";
 import { useLocalViewedFiles } from "../../forge/localViewedFiles";
 
 type ReviewGroup = { threads: ReadonlyArray<PullRequestReviewThread>; pending: ReadonlyArray<PendingReviewComment>; draft: boolean };
+
+interface PullRequestCodeViewState {
+  readonly ignoreWhitespace: boolean;
+  readonly foldOverride: DiffFoldOverride;
+  readonly foldChoices: ReadonlyMap<string, boolean>;
+}
+
+const DEFAULT_PR_CODE_VIEW_STATE: PullRequestCodeViewState = {
+  ignoreWhitespace: false,
+  foldOverride: null,
+  foldChoices: new Map(),
+};
+const MAX_PR_CODE_VIEW_SCOPES = 64;
+const prCodeViewStateByScope = new Map<string, PullRequestCodeViewState>();
+const prCodeViewListeners = new Set<() => void>();
+
+function subscribePrCodeViewState(listener: () => void): () => void {
+  prCodeViewListeners.add(listener);
+  return () => {
+    prCodeViewListeners.delete(listener);
+  };
+}
+
+function readPrCodeViewState(scope: string): PullRequestCodeViewState {
+  return prCodeViewStateByScope.get(scope) ?? DEFAULT_PR_CODE_VIEW_STATE;
+}
+
+function updatePrCodeViewState(
+  scope: string,
+  updater: (current: PullRequestCodeViewState) => PullRequestCodeViewState,
+): void {
+  const current = readPrCodeViewState(scope);
+  const next = updater(current);
+  if (next === current) return;
+  prCodeViewStateByScope.delete(scope);
+  prCodeViewStateByScope.set(scope, next);
+  while (prCodeViewStateByScope.size > MAX_PR_CODE_VIEW_SCOPES) {
+    const oldest = prCodeViewStateByScope.keys().next().value;
+    if (oldest === undefined) break;
+    prCodeViewStateByScope.delete(oldest);
+  }
+  for (const listener of [...prCodeViewListeners]) listener();
+}
+
 export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted, viewed, viewedError, viewedPending, onViewedChange, localViewedKey }: {
   localViewedKey: string | null;
   viewed: Awaited<ReturnType<NonNullable<ForgePort["getPullRequestViewedFiles"]>>> | null; viewedError: boolean; viewedPending: boolean; onViewedChange: ((path: string, checked: boolean) => void) | undefined;
@@ -79,12 +126,50 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [sentinel, nextCursor, loading, error, onLoadMore]);
-  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
-  const [foldOverride, setFoldOverride] = useState<DiffFoldOverride>(null);
-  const [foldChoices, setFoldChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const resolvedTheme = useRenderedAppearance();
   const scope = `${input.pullRequest.host}/${input.pullRequest.repository}#${input.pullRequest.number}:${commit ?? "all"}`;
+  const viewState = useSyncExternalStore(
+    subscribePrCodeViewState,
+    () => readPrCodeViewState(scope),
+    () => DEFAULT_PR_CODE_VIEW_STATE,
+  );
+  const { ignoreWhitespace, foldOverride, foldChoices } = viewState;
+  const setIgnoreWhitespace = (next: boolean) =>
+    updatePrCodeViewState(scope, (current) =>
+      current.ignoreWhitespace === next ? current : { ...current, ignoreWhitespace: next },
+    );
+  const setFoldOverride = (next: DiffFoldOverride) =>
+    updatePrCodeViewState(scope, (current) =>
+      current.foldOverride === next ? current : { ...current, foldOverride: next },
+    );
+  const setFoldChoices = (
+    next: ReadonlyMap<string, boolean> | ((choices: ReadonlyMap<string, boolean>) => ReadonlyMap<string, boolean>),
+  ) =>
+    updatePrCodeViewState(scope, (current) => {
+      const resolved = typeof next === "function" ? next(current.foldChoices) : next;
+      return resolved === current.foldChoices ? current : { ...current, foldChoices: resolved };
+    });
+  const resolvedTheme = useRenderedAppearance();
   const reveal = useCodeViewFileReveal(scope);
+  const scroll = useCodeViewScrollRestore(
+    scope,
+    !loading && nextCursor === null,
+    nextCursor && !loading && !error ? onLoadMore : null,
+  );
+  const viewerHandleRef = useRef<CodeViewHandle<ReviewGroup, undefined> | null>(null);
+  const attachViewer = useStableCallback((handle: CodeViewHandle<ReviewGroup, undefined> | null) => {
+    viewerHandleRef.current = handle;
+    scroll.attach(handle);
+    reveal.attach(handle);
+  });
+  const handleCodeScroll = useStableCallback((scrollTop: number, source: object) => {
+    const instance = viewerHandleRef.current?.getInstance();
+    if (instance && instance.getHeight() === 0) return;
+    scroll.onScroll(scrollTop, source);
+  });
+  const flushViewer = useStableCallback(() => {
+    scroll.flush();
+    reveal.flush();
+  });
   const slices: DiffSlice[] = pages.map((source, i) => ({ source, cursor: i ? pages[i - 1]?.nextCursor ?? null : null, patch: source.patch, truncated: source.truncated, nextCursor: source.nextCursor, omittedFileStats: source.omittedFileStats ?? [] }));
   const { parsedSlices, loadedFiles: pagedFiles } = diffModel(slices, `pull-request:${scope}:${resolvedTheme}:${ignoreWhitespace}`, ignoreWhitespace);
   const loadedFiles = pagedFiles.map((file) => {
@@ -156,6 +241,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
     const shortened = (withheldPatch !== undefined && hasCutLines(withheldPatch)) || pages.some((page) => hasCutLines(page.patch));
     const canRevealRange = range !== null && canExpandContext && !shortened;
     setLinkNotice(range && !canRevealRange ? webT("prDetail.linkedLineUnavailable") : null);
+    scroll.discard();
     reveal.request(item.id, range && canRevealRange ? { start: range.start, end: range.end, side: range.side === "left" ? "deletions" : "additions", endSide: range.endSide === "left" ? "deletions" : "additions" } : undefined);
     onRevealSettled?.(revealUrl);
   }, [revealUrl, pendingPath, nextCursor, loading, error, commit, pages.length, onLoadMore, onRevealSettled, revealExhausted]);
@@ -181,7 +267,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
   const options = { diffStyle: diffLayout === "split" ? "split" as const : "unified" as const, lineDiffType: "none" as const, overflow: wordWrap ? "wrap" as const : "scroll" as const, theme: resolveDiffThemeName(resolvedTheme), preferredHighlighter: PREFERRED_HIGHLIGHTER, themeType: resolvedTheme, stickyHeaders: true, enableGutterUtility: canStartDraft && (!draft || !!moving) && !review?.pending, enableLineSelection: canStartDraft && (!draft || !!moving) && !review?.pending && review?.canRange === true, onGutterUtilityClick: beginComment, onLineSelectionEnd: beginComment, ...(loadDiffFiles ? { loadDiffFiles: (file: Parameters<typeof loadDiffFiles>[0]) => {
     const patch = withheld[resolveFileDiffPath(file)]?.result?.patch;
     return patch && hasCutLines(patch) ? Promise.reject(new Error("Unchanged lines are unavailable in a file with shortened lines.")) : loadDiffFiles(file);
-  } } : {}), onPostRender: reveal.flush };
+  } } : {}), onPostRender: flushViewer };
   const omitted = pages.flatMap((page) => page.omittedFileStats ?? []);
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -192,7 +278,7 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
           <Tooltip><TooltipTrigger render={<Toggle aria-label={t(ignoreWhitespace ? "changes.panel.whitespaceShow" : "changes.panel.whitespaceHide")} variant="ghost" size="sm" pressed={ignoreWhitespace} onPressedChange={(pressed) => setIgnoreWhitespace(Boolean(pressed))} />}><PilcrowIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{t(ignoreWhitespace ? "changes.panel.whitespaceShow" : "changes.panel.whitespaceHide")}</TooltipPopup></Tooltip>
           <ToggleGroup aria-label={t("prDetail.diffLayout")} className="shrink-0" variant="segmented" value={[diffLayout]} onValueChange={(value) => { const next = value[0]; if (next === "stacked" || next === "split") void updateClientSettings({ diffLayout: next }); }}><Toggle aria-label={t("prDetail.diffStacked")} value="stacked"><Rows3Icon className="size-3.5" /></Toggle><Toggle aria-label={t("prDetail.diffSplit")} value="split"><Columns2Icon className="size-3.5" /></Toggle></ToggleGroup>
           <Tooltip><TooltipTrigger render={<Toggle aria-label={t(wordWrap ? "changes.panel.wrapOffAria" : "changes.panel.wrapOnAria")} variant="ghost" size="sm" pressed={wordWrap} onPressedChange={(pressed) => void updateClientSettings({ wordWrap: Boolean(pressed) })} />}><TextWrapIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{t(wordWrap ? "changes.panel.wrapOff" : "changes.panel.wrapOn")}</TooltipPopup></Tooltip>
-          {items.length ? <Tooltip><TooltipTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={t(allFilesCollapsed ? "prDetail.expandFiles" : "prDetail.collapseFiles")} onClick={() => { setFoldOverride(allFilesCollapsed ? "expanded" : "folded"); setFoldChoices(new Map()); void updateClientSettings({ diffFilesCollapsed: !allFilesCollapsed }); }} />}>{allFilesCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}</TooltipTrigger><TooltipPopup side="top">{t(allFilesCollapsed ? "prDetail.expandFiles" : "prDetail.collapseFiles")}</TooltipPopup></Tooltip> : null}
+          {items.length ? <Tooltip><TooltipTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={t(allFilesCollapsed ? "prDetail.expandFiles" : "prDetail.collapseFiles")} onClick={() => { scroll.discard(); setFoldOverride(allFilesCollapsed ? "expanded" : "folded"); setFoldChoices(new Map()); void updateClientSettings({ diffFilesCollapsed: !allFilesCollapsed }); }} />}>{allFilesCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}</TooltipTrigger><TooltipPopup side="top">{t(allFilesCollapsed ? "prDetail.expandFiles" : "prDetail.collapseFiles")}</TooltipPopup></Tooltip> : null}
           {testFileCount > 0 ? <Tooltip><TooltipTrigger render={<Toggle aria-label={t("changes.panel.testHide")} variant="ghost" size="sm" pressed={hideTestFiles} onPressedChange={(pressed) => setHideTestFiles(Boolean(pressed))} />}><FlaskConicalIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{t(hideTestFiles ? "changes.panel.showTests" : "changes.panel.testHide")}</TooltipPopup></Tooltip> : null}
           {items.length ? <Tooltip><TooltipTrigger render={<Toggle aria-label={t(fileTreeOpen ? "changes.panel.treeHide" : "changes.panel.treeShow")} variant="ghost" size="sm" pressed={fileTreeOpen} onPressedChange={(pressed) => setFileTreeOpen(Boolean(pressed))} />}><FolderTreeIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{t(fileTreeOpen ? "changes.panel.treeHide" : "changes.panel.treeShow")}</TooltipPopup></Tooltip> : null}
         </div>
@@ -220,7 +306,9 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative min-h-0 min-w-0 flex-1" onClickCapture={(event) => {
-          for (const node of event.nativeEvent.composedPath()) {
+          const composedPath = event.nativeEvent.composedPath?.() ?? [];
+          if (isDiffHeaderSelectionClick(event, composedPath)) return;
+          for (const node of composedPath) {
             if (!(node instanceof HTMLElement)) continue;
             if (node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement || node.hasAttribute("data-viewed-toggle")) return;
             if (node.hasAttribute("data-diffs-header")) {
@@ -230,8 +318,8 @@ export function PullRequestCodeTab({ pages, commits, reviewThreads, commit, onSe
               return;
             }
           }
-        }}><StyledDiffCodeView<ReviewGroup> className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} selectedLines={selectedLines} onSelectedLinesChange={setSelectedLines} options={options} renderHeaderMetadata={(item) => { if (item.type !== "diff") return null; const path = resolveFileDiffPath(item.fileDiff), state = viewedByPath.get(path); if (!state) return null; return <label data-viewed-toggle className="flex items-center gap-1 text-xs"><input type="checkbox" className="accent-current" disabled={(!onViewedChange && !localViewedKey) || viewedPending} checked={state === "viewed"} onClick={(event) => { shiftViewed.current = event.shiftKey; }} onChange={(event) => { const checked = event.target.checked; if (!localViewedKey) { onViewedChange?.(path, checked); return; } const range = getFileViewedRange(items.map((entry) => ({ fileKey: entry.id, path: resolveFileDiffPath(entry.fileDiff) })), item.id, shiftViewed.current ? lastViewedFile.current : null); lastViewedFile.current = item.id; shiftViewed.current = false; localViewed.update(range.map((file) => file.path), checked); setFoldChoices((choices) => range.reduce((next, file) => withFileDiffFold(next, file.fileKey, checked), choices)); }} aria-label={t("pullRequestPanel.viewedFile", { path })} /><span>{state === "dismissed" ? t("pullRequestPanel.changedSinceViewed") : t("pullRequestPanel.viewed")}</span></label>; }} renderAnnotation={(...[annotation]: CodeViewAnnotationArgs<ReviewGroup>) => <div className="py-1 font-sans text-foreground">{annotation.metadata.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} cwd={input.cwd} />)}{annotation.metadata.pending.filter((comment) => comment.id !== draft?.editingId).map((comment) => <div key={comment.id} className="mx-3 my-2 rounded-xl border border-dashed border-border/70 bg-background p-3 text-sm"><p className="text-xs text-muted-foreground">{t("prDetail.pendingComment")}</p><p className="mt-2 whitespace-pre-wrap">{comment.body}</p><Button size="xs" variant="ghost" disabled={!!draft} onClick={() => review?.setWorking(comment.sourceRevision, { path: comment.path, ...(comment.oldPath ? { oldPath: comment.oldPath } : {}), position: comment.position, ...(comment.startPosition ? { startPosition: comment.startPosition } : {}), sourceRevision: comment.sourceRevision, editingId: comment.id, body: comment.body })}>{t("prDetail.editPendingComment")}</Button><Button size="xs" variant="ghost" onClick={() => review?.remove(comment)}>{t("prDetail.discardComment")}</Button></div>)}{annotation.metadata.draft && draft ? <PullRequestInlineDraft path={draft.path} line={annotation.lineNumber} text={draft.body} onTextChange={(body) => review?.setWorking(draft.sourceRevision, { ...draft, body })} editing={!!draft.editingId} moving={draft.moveSource?.kind === "comment"} stale={draftStale} onCancel={() => review?.setWorking(draft.sourceRevision, null)} onComment={(body) => { if (!review || draftStale) return; if (draft.moveSource) { if (!review.move(draft, body)) { setMoveError(webT("prDetail.moveConflict")); return; } } else { const existing = review.comments.find((comment) => comment.id === draft.editingId); if (existing) review.edit(existing, body); else if ((!draft.editingId || body !== draft.submittedBody) && !review.add({ path: draft.path, ...(draft.oldPath ? { oldPath: draft.oldPath } : {}), position: draft.position, ...(draft.startPosition ? { startPosition: draft.startPosition } : {}), body })) return; review.setWorking(draft.sourceRevision, null); } }} /> : null}</div>} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
-        {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={t("prDetail.fileTree", { number: input.pullRequest.number })} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
+        }}><StyledDiffCodeView<ReviewGroup> className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={attachViewer} onScroll={handleCodeScroll} items={items} selectedLines={selectedLines} onSelectedLinesChange={setSelectedLines} options={options} renderHeaderMetadata={(item) => { if (item.type !== "diff") return null; const path = resolveFileDiffPath(item.fileDiff), state = viewedByPath.get(path); if (!state) return null; return <label data-viewed-toggle className="flex items-center gap-1 text-xs"><input type="checkbox" className="accent-current" disabled={(!onViewedChange && !localViewedKey) || viewedPending} checked={state === "viewed"} onClick={(event) => { shiftViewed.current = event.shiftKey; }} onChange={(event) => { const checked = event.target.checked; if (!localViewedKey) { onViewedChange?.(path, checked); return; } const range = getFileViewedRange(items.map((entry) => ({ fileKey: entry.id, path: resolveFileDiffPath(entry.fileDiff) })), item.id, shiftViewed.current ? lastViewedFile.current : null); lastViewedFile.current = item.id; shiftViewed.current = false; localViewed.update(range.map((file) => file.path), checked); setFoldChoices((choices) => range.reduce((next, file) => withFileDiffFold(next, file.fileKey, checked), choices)); }} aria-label={t("pullRequestPanel.viewedFile", { path })} /><span>{state === "dismissed" ? t("pullRequestPanel.changedSinceViewed") : t("pullRequestPanel.viewed")}</span></label>; }} renderAnnotation={(...[annotation]: CodeViewAnnotationArgs<ReviewGroup>) => <div className="py-1 font-sans text-foreground">{annotation.metadata.threads.map((thread) => <ReviewThreadCard key={thread.id} thread={thread} cwd={input.cwd} />)}{annotation.metadata.pending.filter((comment) => comment.id !== draft?.editingId).map((comment) => <div key={comment.id} className="mx-3 my-2 rounded-xl border border-dashed border-border/70 bg-background p-3 text-sm"><p className="text-xs text-muted-foreground">{t("prDetail.pendingComment")}</p><p className="mt-2 whitespace-pre-wrap">{comment.body}</p><Button size="xs" variant="ghost" disabled={!!draft} onClick={() => review?.setWorking(comment.sourceRevision, { path: comment.path, ...(comment.oldPath ? { oldPath: comment.oldPath } : {}), position: comment.position, ...(comment.startPosition ? { startPosition: comment.startPosition } : {}), sourceRevision: comment.sourceRevision, editingId: comment.id, body: comment.body })}>{t("prDetail.editPendingComment")}</Button><Button size="xs" variant="ghost" onClick={() => review?.remove(comment)}>{t("prDetail.discardComment")}</Button></div>)}{annotation.metadata.draft && draft ? <PullRequestInlineDraft path={draft.path} line={annotation.lineNumber} text={draft.body} onTextChange={(body) => review?.setWorking(draft.sourceRevision, { ...draft, body })} editing={!!draft.editingId} moving={draft.moveSource?.kind === "comment"} stale={draftStale} onCancel={() => review?.setWorking(draft.sourceRevision, null)} onComment={(body) => { if (!review || draftStale) return; if (draft.moveSource) { if (!review.move(draft, body)) { setMoveError(webT("prDetail.moveConflict")); return; } } else { const existing = review.comments.find((comment) => comment.id === draft.editingId); if (existing) review.edit(existing, body); else if ((!draft.editingId || body !== draft.submittedBody) && !review.add({ path: draft.path, ...(draft.oldPath ? { oldPath: draft.oldPath } : {}), position: draft.position, ...(draft.startPosition ? { startPosition: draft.startPosition } : {}), body })) return; review.setWorking(draft.sourceRevision, null); } }} /> : null}</div>} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
+        {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={t("prDetail.fileTree", { number: input.pullRequest.number })} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { scroll.discard(); setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
       {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{t(error ? "status.action.retry" : loading ? "prDetail.loadingMoreFiles" : "prDetail.loadMoreFiles")}</Button></div> : null}
       {parsedSlices.map((parsed, index) => parsed?.kind === "raw" ? <pre key={index} className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-xs">{parsed.reason}{"\n"}{parsed.text}</pre> : null)}

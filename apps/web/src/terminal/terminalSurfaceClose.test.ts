@@ -1,10 +1,11 @@
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, TerminalSummary } from "../host/wire.ts";
+import { ensureLocalApi } from "../localApi.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { installTerminalHost } from "../state/terminal";
@@ -38,6 +39,11 @@ const summary = (threadId: string, terminalId: string): TerminalSummary => ({
 });
 const reqIdOf = (frame: ClientFrame | undefined) => (frame as { reqId: string }).reqId;
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {}, suppressedTerminalIdsByThreadKey: {} });
@@ -81,7 +87,9 @@ it("a terminal tab whose terminal_close fails comes back with the error, after v
     removeHost();
   }
 });
-it("closeListed (a multi-tab close with side chat tabs among the closed) closes the listed terminal tabs' host terminals without asking and leaves other tabs", async () => {
+it("closeListed (a multi-tab close with side chat tabs among the closed) closes the listed terminal tabs' host terminals when confirmed and leaves other tabs", async () => {
+  vi.stubGlobal("window", globalThis);
+  const confirm = vi.spyOn(ensureLocalApi().dialogs, "confirm").mockResolvedValue(true);
   const { client, sent, emit, removeHost } = host();
   const threadId = ThreadId.make("t-close-listed");
   const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
@@ -100,10 +108,147 @@ it("closeListed (a multi-tab close with side chat tabs among the closed) closes 
 
     terminalSurfaceCloses(ref, registry).closeListed(terminalTabs);
     await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map(({ id }) => id))
       .toEqual(["side-chat:side-1"]);
     expect(sent.filter((frame) => frame.type === "terminal_close").map((frame) => (frame as { terminalId: string }).terminalId).toSorted())
       .toEqual(["t1", "t2"]);
+  } finally {
+    release();
+    removeHost();
+  }
+});
+
+it("closeOtherSurfaces, closeSurfacesToRight, and closeAllSurfaces confirm before killing live PTYs and keep them when cancelled (#8)", async () => {
+  vi.stubGlobal("window", globalThis);
+  const confirm = vi.spyOn(ensureLocalApi().dialogs, "confirm").mockResolvedValue(false);
+  const { client, sent, emit, removeHost } = host();
+  const threadId = ThreadId.make("t-batch-confirm");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    emit({
+      type: "command_result",
+      reqId: reqIdOf(sent.find((frame) => frame.type === "terminal_list")),
+      ok: true,
+      value: { terminals: [summary(threadId, "t1"), summary(threadId, "t2"), summary(threadId, "t3")] },
+    } as HostFrame);
+    await settle();
+    useRightPanelStore.getState().openTerminal(ref, "t1");
+    useRightPanelStore.getState().openTerminal(ref, "t2");
+    useRightPanelStore.getState().openTerminal(ref, "t3");
+    const surfaces = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces;
+    const closes = terminalSurfaceCloses(ref, registry);
+
+    // Cancel Close Others
+    closes.closeOtherSurfaces(surfaces[0]!);
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(3);
+    expect(sent.filter((frame) => frame.type === "terminal_close")).toHaveLength(0);
+
+    // Cancel Close to Right
+    closes.closeSurfacesToRight(surfaces[0]!);
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(3);
+
+    // Cancel Close All
+    closes.closeAllSurfaces();
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(3);
+
+    // Confirm Close All -> closes tabs and terminates live PTYs
+    confirm.mockResolvedValueOnce(true);
+    closes.closeAllSurfaces();
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(4);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(0);
+    expect(
+      sent
+        .filter((frame) => frame.type === "terminal_close")
+        .map((frame) => (frame as { terminalId: string }).terminalId)
+        .toSorted(),
+    ).toEqual(["t1", "t2", "t3"]);
+  } finally {
+    release();
+    removeHost();
+  }
+});
+
+it("batch close skips confirmation when all closed terminals have already exited (live: false) (#8)", async () => {
+  vi.stubGlobal("window", globalThis);
+  const confirm = vi.spyOn(ensureLocalApi().dialogs, "confirm").mockResolvedValue(false);
+  const { client, sent, emit, removeHost } = host();
+  const threadId = ThreadId.make("t-batch-exited");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    emit({
+      type: "command_result",
+      reqId: reqIdOf(sent.find((frame) => frame.type === "terminal_list")),
+      ok: true,
+      value: {
+        terminals: [
+          { ...summary(threadId, "t1"), live: false },
+          { ...summary(threadId, "t2"), live: false },
+        ],
+      },
+    } as HostFrame);
+    await settle();
+    useRightPanelStore.getState().openTerminal(ref, "t1");
+    useRightPanelStore.getState().openTerminal(ref, "t2");
+
+    terminalSurfaceCloses(ref, registry).closeAllSurfaces();
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(0);
+  } finally {
+    release();
+    removeHost();
+  }
+});
+
+it("batch close only closes the confirmed snapshot if another terminal opens while the confirm dialog is pending (#8)", async () => {
+  vi.stubGlobal("window", globalThis);
+  let resolveConfirm!: (value: boolean) => void;
+  const confirm = vi
+    .spyOn(ensureLocalApi().dialogs, "confirm")
+    .mockImplementation(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }));
+  const { client, sent, emit, removeHost } = host();
+  const threadId = ThreadId.make("t-batch-race");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    emit({
+      type: "command_result",
+      reqId: reqIdOf(sent.find((frame) => frame.type === "terminal_list")),
+      ok: true,
+      value: { terminals: [summary(threadId, "t1"), summary(threadId, "t2")] },
+    } as HostFrame);
+    await settle();
+    useRightPanelStore.getState().openTerminal(ref, "t1");
+
+    terminalSurfaceCloses(ref, registry).closeAllSurfaces();
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    // While the confirmation dialog is open, a second terminal tab opens.
+    useRightPanelStore.getState().openTerminal(ref, "t2");
+
+    // User confirms closing the original snapshot (t1): t2 must remain open and alive!
+    resolveConfirm(true);
+    await settle();
+    const remaining = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces;
+    expect(remaining).toMatchObject([{ kind: "terminal", terminalIds: ["t2"] }]);
+    expect(
+      sent
+        .filter((frame) => frame.type === "terminal_close")
+        .map((frame) => (frame as { terminalId: string }).terminalId),
+    ).toEqual(["t1"]);
   } finally {
     release();
     removeHost();

@@ -8,7 +8,12 @@ import {
 } from "@goat2/client/runtime/state/terminalSession";
 
 import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
+  compileResolvedKeybindingsConfig,
+} from "@goat2/client/runtime/shared/keybindings";
+import {
   shouldHandleTerminalExit,
+  shouldYieldTerminalKeyEvent,
   synchronizeTerminalOutput,
   synchronizeTerminalSession,
 } from "./ThreadTerminalDrawer";
@@ -103,4 +108,80 @@ it("reports an attach failure that leaves the output unchanged", () => {
   expect(terminal.getSelection).not.toHaveBeenCalled();
   expect(terminal.getSelectionCellCount).not.toHaveBeenCalled();
   expect(terminal.clearSelection).not.toHaveBeenCalled();
+});
+
+describe("shouldYieldTerminalKeyEvent (#8)", () => {
+  const key = (
+    keyName: string,
+    mods: Partial<{
+      code: string;
+      metaKey: boolean;
+      ctrlKey: boolean;
+      altKey: boolean;
+      shiftKey: boolean;
+      repeat: boolean;
+    }> = {},
+  ) => ({
+    key: keyName,
+    code: mods.code ?? keyName,
+    metaKey: mods.metaKey ?? false,
+    ctrlKey: mods.ctrlKey ?? false,
+    altKey: mods.altKey ?? false,
+    shiftKey: mods.shiftKey ?? false,
+    repeat: mods.repeat ?? false,
+  });
+
+  it("yields F6 / Shift+F6 / Mod+F6 workspace focus chords (including repeat) so Ghostty never types ~", () => {
+    for (const platform of ["MacIntel", "Linux x86_64"]) {
+      expect(shouldYieldTerminalKeyEvent(key("F6"), DEFAULT_RESOLVED_KEYBINDINGS, {}, platform)).toBe(true);
+      expect(shouldYieldTerminalKeyEvent(key("F6", { repeat: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, platform)).toBe(true);
+      expect(shouldYieldTerminalKeyEvent(key("F6", { shiftKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, platform)).toBe(true);
+      expect(
+        shouldYieldTerminalKeyEvent(
+          key("F6", platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true }),
+          DEFAULT_RESOLVED_KEYBINDINGS,
+          {},
+          platform,
+        ),
+      ).toBe(true);
+      expect(
+        shouldYieldTerminalKeyEvent(
+          key("F6", platform === "MacIntel" ? { metaKey: true, shiftKey: true } : { ctrlKey: true, shiftKey: true }),
+          DEFAULT_RESOLVED_KEYBINDINGS,
+          {},
+          platform,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("yields workspace/right-panel/terminalFocus chords while preserving PTY control keys", () => {
+    // macOS Cmd chords active in terminal
+    expect(shouldYieldTerminalKeyEvent(key("b", { code: "KeyB", metaKey: true, altKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("b", { code: "KeyB", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("o", { code: "KeyO", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("\\", { code: "Backslash", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("j", { code: "KeyJ", metaKey: true, shiftKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("t", { code: "KeyT", metaKey: true, shiftKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("j", { code: "KeyJ", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("d", { code: "KeyD", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("n", { code: "KeyN", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("[", { code: "BracketLeft", metaKey: true, shiftKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(true);
+    expect(shouldYieldTerminalKeyEvent(key("1", { code: "Digit1", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, { isDesktop: true, isWeb: false, modelPickerOpen: false }, "MacIntel")).toBe(true);
+
+    // Custom rightPanel.toggleMaximized binding yields in terminal
+    const withMaximize = [
+      ...DEFAULT_RESOLVED_KEYBINDINGS,
+      ...compileResolvedKeybindingsConfig([{ key: "mod+shift+y", command: "rightPanel.toggleMaximized" }]),
+    ];
+    expect(shouldYieldTerminalKeyEvent(key("y", { code: "KeyY", metaKey: true, shiftKey: true }), withMaximize, {}, "MacIntel")).toBe(true);
+
+    // Linux/Windows Ctrl+B (tmux), Ctrl+O (shell), Ctrl+\ (SIGQUIT), Ctrl+C, Escape, and plain typing stay in PTY
+    expect(shouldYieldTerminalKeyEvent(key("b", { code: "KeyB", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "Linux x86_64")).toBe(false);
+    expect(shouldYieldTerminalKeyEvent(key("o", { code: "KeyO", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "Linux x86_64")).toBe(false);
+    expect(shouldYieldTerminalKeyEvent(key("\\", { code: "Backslash", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "Linux x86_64")).toBe(false);
+    expect(shouldYieldTerminalKeyEvent(key("c", { code: "KeyC", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "Linux x86_64")).toBe(false);
+    expect(shouldYieldTerminalKeyEvent(key("Escape"), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(false);
+    expect(shouldYieldTerminalKeyEvent(key("a", { code: "KeyA" }), DEFAULT_RESOLVED_KEYBINDINGS, {}, "MacIntel")).toBe(false);
+  });
 });

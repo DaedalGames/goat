@@ -29,7 +29,8 @@ import {
   ChevronDownIcon,
 } from "~/components/solar";
 import * as Schema from "effect/Schema";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { isSelectionClick } from "./chat/selectionClick";
 import { useDiffViewControls } from "./diffs/useDiffViewControls";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { useFileContextMenuHandler } from "../fileContextMenu";
@@ -58,6 +59,49 @@ import {
   resolveDiffThemeName,
   resolveFileDiffPath,
 } from "../lib/diffRendering";
+/**
+ * True when a click on a diff header ends a text-selection drag (including selections
+ * inside Pierre's Shadow DOM), so dragging to copy a file path never opens or collapses it.
+ */
+export function isDiffHeaderSelectionClick(
+  event: ReactMouseEvent<HTMLElement>,
+  composedPath: readonly EventTarget[] = event.nativeEvent.composedPath?.() ?? [],
+): boolean {
+  if (isSelectionClick(event)) return true;
+  if (event.detail === 0) return false;
+  const boundary = event.currentTarget;
+  const containsThroughShadow = (node: Node | null): boolean => {
+    let current: Node | null = node;
+    while (current !== null) {
+      if (boundary.contains(current)) return true;
+      const root = current.getRootNode();
+      current = root instanceof ShadowRoot ? root.host : null;
+    }
+    return false;
+  };
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed) {
+    for (let index = 0; index < selection.rangeCount; index += 1) {
+      const range = selection.getRangeAt(index);
+      if (
+        !range.collapsed &&
+        (containsThroughShadow(range.startContainer) || containsThroughShadow(range.endContainer))
+      ) {
+        return true;
+      }
+    }
+  }
+  for (const node of composedPath) {
+    if (node instanceof ShadowRoot) {
+      const shadowSelection = (
+        node as ShadowRoot & { readonly getSelection?: () => Selection | null }
+      ).getSelection?.();
+      if (shadowSelection && !shadowSelection.isCollapsed) return true;
+    }
+  }
+  return false;
+}
+
 import { selectVisibleDiffFiles } from "./DiffPanel.logic";
 import { DiffPanelAwaitingCheckpoint, useDiffPanelTurn } from "./diffs/DiffPanelTurn";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
@@ -1145,6 +1189,9 @@ export default function DiffPanel({
                   className="min-h-0 min-w-0 flex-1"
                   onClickCapture={(event) => {
                     const composedPath = event.nativeEvent.composedPath?.() ?? [];
+                    if (isDiffHeaderSelectionClick(event, composedPath)) {
+                      return;
+                    }
                     for (const node of composedPath) {
                       if (!(node instanceof HTMLElement)) continue;
                       // Header buttons own their clicks; bubbling a chevron click would toggle twice.

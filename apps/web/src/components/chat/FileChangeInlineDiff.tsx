@@ -127,6 +127,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
 
   const ignoreWhitespace = useClientSettings((settings) => settings.diffIgnoreWhitespace);
   const [turnPatch, setTurnPatch] = useState<TurnPatchState>({ kind: "idle" });
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (!needsTurnPatch || !client) {
@@ -201,7 +202,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     return () => {
       cancelled = true;
     };
-  }, [needsTurnPatch, client, threadRef.threadId, runId, ignoreWhitespace, workspaceRoot, pathsKey]);
+  }, [needsTurnPatch, client, threadRef.threadId, runId, ignoreWhitespace, workspaceRoot, pathsKey, retryNonce]);
 
   const scope = `diff-panel:${resolvedTheme}`;
   if (ownPatch !== undefined) {
@@ -239,7 +240,28 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     return <InlineDiffNote>{t("chat.diffWhenFinished")}</InlineDiffNote>;
   }
   if (turnPatch.kind === "error") {
-    return <InlineDiffNote>{turnPatch.message}</InlineDiffNote>;
+    return (
+      <div
+        role="alert"
+        data-inline-diff-error=""
+        className="ms-7 flex flex-wrap items-center gap-2 py-1 text-xs text-muted-foreground"
+      >
+        <span className="text-destructive">{turnPatch.message}</span>
+        <InlineButton
+          onClick={() => {
+            if (hasOwnPatch && inlineWirePatch === undefined && detail.error) {
+              detail.refresh();
+            }
+            setRetryNonce((value) => value + 1);
+          }}
+        >
+          {t("status.action.retry")}
+        </InlineButton>
+        <InlineButton onClick={() => onOpenTurnDiff(runId, paths[0], sourceItem)}>
+          {t("changedFiles.openDiff")}
+        </InlineButton>
+      </div>
+    );
   }
   if (turnPatch.kind !== "ready") {
     return (
