@@ -106,17 +106,10 @@ impl CheckpointService {
             return;
         }
         self.update_reverts(thread, reverts::Reverts::run_started);
-        // Rescue the pre-revert tree for 30 days before expiring Undo.
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        if !cwd.trim().is_empty() {
-            let path = Path::new(cwd);
-            restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
-            restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
-            restore::delete_undo_ref(path, &redo_ref(thread.as_str())).await;
-        }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
         // Reserve now so even an interrupted run owns its turn and cannot show an older one.
         if self
@@ -179,6 +172,21 @@ impl CheckpointService {
             });
             self.finish_seal(thread, &run_id);
             self.count_baseline_timeout(&cwd, true);
+            if !cwd.as_os_str().is_empty()
+                && !self
+                    .not_repositories
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&cwd)
+            {
+                restore::cleanup_thread_revert_refs(
+                    &cwd,
+                    &undo_ref(thread.as_str()),
+                    &restored_ref(thread.as_str()),
+                    &redo_ref(thread.as_str()),
+                )
+                .await;
+            }
             return None;
         }
         let timeouts = *self
@@ -197,6 +205,21 @@ impl CheckpointService {
         {
             Err(_) => {
                 tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "checkpoint baseline timed out; starting without a baseline");
+                if !cwd.as_os_str().is_empty()
+                    && !self
+                        .not_repositories
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&cwd)
+                {
+                    restore::cleanup_thread_revert_refs(
+                        &cwd,
+                        &undo_ref(thread.as_str()),
+                        &restored_ref(thread.as_str()),
+                        &redo_ref(thread.as_str()),
+                    )
+                    .await;
+                }
                 (Some(true), None)
             }
             Ok(done) => done,
@@ -245,9 +268,6 @@ impl CheckpointService {
         let _thread_guard = thread_lock.lock().await;
         let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
-        restore::archive_and_delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &redo_ref(thread.as_str())).await;
         self.live_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -256,8 +276,21 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        // Merge refs under the thread lock before allocating numbers from a possibly stale index.
-        let index = self.index(thread, cwd).await;
+        // Merge refs and any undo/restored/redo refs in a single `for-each-ref` call.
+        let (index, reverts, ref_turns) = self.index_with_reverts(thread, cwd).await;
+        if !reverts.is_empty() {
+            let u = undo_ref(thread.as_str());
+            let r = restored_ref(thread.as_str());
+            let d = redo_ref(thread.as_str());
+            restore::cleanup_present_revert_refs(
+                cwd,
+                &u,
+                reverts.undo.as_deref(),
+                reverts.restored.then_some(r.as_str()),
+                reverts.redo.then_some(d.as_str()),
+            )
+            .await;
+        }
         self.persist_merged(thread, &index);
         let reusable = match previous {
             // Match the run trailer even after index loss. Otherwise capture a fresh baseline.
@@ -274,10 +307,7 @@ impl CheckpointService {
             PreviousRun::Unreadable => None,
         };
         if let Some(turn) = reusable
-            && matches!(
-                capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), turn)).await,
-                Ok(Some(_))
-            )
+            && ref_turns.contains(&turn)
         {
             return (None, Some(turn));
         }
