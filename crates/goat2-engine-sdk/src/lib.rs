@@ -16,7 +16,6 @@ mod terminal;
 mod translator;
 
 pub use attachments::AttachmentResolver;
-pub use goat2_engine_api::WorkspaceTrust;
 pub use muse::MuseFactory;
 pub use pi::{PiFactory, PiProfile};
 

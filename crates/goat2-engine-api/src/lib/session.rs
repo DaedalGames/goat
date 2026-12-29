@@ -555,8 +555,9 @@ pub enum ProgramStatus {
 /// Projects an MCP form-elicitation JSON Schema (`{ properties, required }`) into host-facing
 /// [goat2_contracts::UserInputQuestion] items so engine drivers share one projection contract.
 ///
-/// Fails closed (returns an empty `Vec`) when `schema` lacks an object `properties` map or has
-/// no object-typed property definitions.
+/// Rejects malformed schemas whole (returns an empty `Vec`) when `schema` lacks an object
+/// `properties` map, `properties` is empty, or any property definition is not a JSON object so a
+/// broken schema is never partially projected with silently dropped fields.
 pub fn mcp_elicitation_form_questions(
     schema: &serde_json::Value,
     fallback_message: &str,
@@ -566,7 +567,7 @@ pub fn mcp_elicitation_form_questions(
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return Vec::new();
     };
-    if props.is_empty() {
+    if props.is_empty() || !props.values().all(Value::is_object) {
         return Vec::new();
     }
     let required: std::collections::HashSet<&str> = schema
@@ -577,10 +578,7 @@ pub fn mcp_elicitation_form_questions(
     let prop_count = props.len();
     props
         .iter()
-        .filter_map(|(key, field)| {
-            if !field.is_object() {
-                return None;
-            }
+        .map(|(key, field)| {
             let header = field
                 .get("title")
                 .and_then(Value::as_str)
@@ -653,7 +651,7 @@ pub fn mcp_elicitation_form_questions(
                 Value::Number(n) => Some(n.to_string()),
                 _ => None,
             });
-            Some(goat2_contracts::UserInputQuestion {
+            goat2_contracts::UserInputQuestion {
                 id: key.clone(),
                 header,
                 question,
@@ -662,7 +660,7 @@ pub fn mcp_elicitation_form_questions(
                 allow_custom_answer: Some(allow_custom_answer),
                 initial_answer,
                 required: Some(required.contains(key.as_str())),
-            })
+            }
         })
         .collect()
 }
@@ -744,6 +742,14 @@ mod mcp_elicitation_tests {
         assert!(
             mcp_elicitation_form_questions(&json!({"properties": {"bad": 123}}), "fallback")
                 .is_empty()
+        );
+        // Mixed valid + non-object properties reject the whole schema (no partial projection).
+        assert!(
+            mcp_elicitation_form_questions(
+                &json!({"properties": {"name": {"type": "string"}, "token": 123}, "required": ["name", "token"]}),
+                "fallback"
+            )
+            .is_empty()
         );
 
         let single = json!({

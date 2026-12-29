@@ -1,4 +1,4 @@
-//! Codex rate limits as the host's usage snapshot (src/usage.rs; v1 codexUsageLimits.ts).
+//! Codex rate limits as the host's usage snapshot (`goat2_usage::codex::usage`; v1 codexUsageLimits.ts).
 
 use goat2_contracts::{ProviderInstanceId, UsageWindowKind};
 use goat2_usage::codex::usage::{
