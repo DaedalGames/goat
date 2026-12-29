@@ -19,10 +19,11 @@ use goat2_contracts::{
 };
 use goat2_host_ports::google_disconnect::GoogleDisconnectApi;
 
+use crate::account_http::json_response;
 use crate::api::{Reason, Refusal, WsHost};
 use crate::http_common::{
-    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Refused, check_bearer_auth, error_json, ok_json,
-    preflight, read_bounded_json,
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Refused, check_bearer_auth, error_json,
+    finish_no_store, preflight, read_bounded_json,
 };
 use crate::http_guard::HttpGuard;
 
@@ -79,7 +80,8 @@ async fn preview(
         admit::<GoogleDisconnectPreviewRequest>(&s, query.as_deref(), &headers, body).await?;
     let preview = api.preview(&req.connector_id).await;
     let preview = preview.map_err(|refusal| refused(&s, &headers, &refusal))?;
-    Ok(ok_json(&s, &headers, preview))
+    let answer = json_response(StatusCode::OK, preview);
+    Ok(finish_no_store(&s, &headers, answer))
 }
 
 async fn purge(
@@ -101,7 +103,8 @@ async fn purge(
     }
     let result = api.purge(&req.connector_id).await;
     let result = result.map_err(|refusal| refused(&s, &headers, &refusal))?;
-    Ok(ok_json(&s, &headers, result))
+    let answer = json_response(StatusCode::OK, result);
+    Ok(finish_no_store(&s, &headers, answer))
 }
 
 /// `googleDisconnectPurgeSupported` for the client that sent `query`. Native clients open new Google

@@ -20,11 +20,11 @@ use goat2_host_media_gen::library::MediaLibrary;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::account_http::read_bounded_body;
+use crate::account_http::{json_response, read_bounded_body};
 use crate::api::WsHost;
 use crate::http_common::{
     ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, PeerPolicy, allow_origin, check_bearer_auth,
-    error_json, ok_json, preflight, read_bounded, relay_peer_json,
+    error_json, finish_no_store, preflight, read_bounded, relay_peer_json,
 };
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine, proxy_peer_http};
@@ -272,7 +272,7 @@ fn saved_json(
 ) -> Response {
     let saved =
         json!({ "avatarPath": avatar_path, "mimeType": mime_type, "sizeBytes": size_bytes });
-    ok_json(state, headers, saved)
+    finish_no_store(state, headers, json_response(StatusCode::OK, saved))
 }
 
 async fn handle_upload(
