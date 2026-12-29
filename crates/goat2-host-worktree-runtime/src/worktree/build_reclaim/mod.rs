@@ -431,6 +431,7 @@ async fn find(host: &Host, git: &Git, now: SystemTime, time: Time) -> Result<Vec
     }
     blocking(move || {
         let file = data_dir.join(SIZES_FILE);
+        crate::worktree::disk_usage::watch_reclaim_file(data_dir.clone(), file.clone());
         // A missing or damaged file only costs another walk.
         let mut sizes: Sizes = std::fs::read(&file)
             .ok()
@@ -586,6 +587,9 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
         };
         waiting[at] = match result {
             Ok((bytes, rest)) => {
+                if !ask.dry_run {
+                    crate::worktree::disk_usage::forget(&item.worktree);
+                }
                 report.removed += 1;
                 report.bytes_freed = report.bytes_freed.saturating_add(bytes.unwrap_or(0));
                 let reason = match rest {

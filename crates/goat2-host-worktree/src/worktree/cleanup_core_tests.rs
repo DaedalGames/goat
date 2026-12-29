@@ -1331,3 +1331,110 @@ async fn dirty_or_unpushed_worktrees_never_enter_planned_or_expire_past_72h() {
     assert!(expired.holds(&dirty.entry.path));
     assert!(expired.holds(&lonely.entry.path));
 }
+
+#[tokio::test]
+async fn batched_for_each_ref_checks_avoid_per_worktree_contains_spawns() {
+    use crate::worktree::git::spawn_log;
+    use crate::worktree::inventory_core::{InventoryContext, cleanup_preview, scan_with};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    commit(&repo, "base.txt");
+    let managed_root = dir.path().join("managed");
+    let wts = managed_root.join("proj");
+
+    // 5 independent worktrees with distinct unpushed commits, plus 1 worktree whose commit is
+    // strictly contained inside another branch (`desc`).
+    for i in 0..5 {
+        let wt = add_worktree(
+            &repo,
+            &wts,
+            &format!("lonely-{i}"),
+            &["-b", &format!("lonely-{i}")],
+            None,
+        );
+        commit(&wt, &format!("lonely-{i}.txt"));
+    }
+    let contained = add_worktree(&repo, &wts, "contained", &["-b", "contained"], None);
+    let c_base = commit(&contained, "contained.txt");
+    let c_desc = git_in(
+        &repo,
+        &[
+            "commit-tree",
+            &format!("{c_base}^{{tree}}"),
+            "-p",
+            &c_base,
+            "-m",
+            "descendant",
+        ],
+    );
+    git_in(&repo, &["branch", "desc", &c_desc]);
+
+    let ctx = InventoryContext {
+        threads: vec![],
+        project_roots: vec![repo.clone()],
+        managed_roots: vec![managed_root.clone()],
+        managed_repos_root: None,
+        managed_records: vec![],
+    };
+    let git = Git::default();
+
+    // 1. RepoFacts::read + commits_saved must match saved_by on all 6 worktrees without spawning
+    // 5 separate `for-each-ref --contains` calls for the 5 independent unpushed worktrees.
+    let facts = scan_with(&git, &ctx, None, false).await.unwrap();
+    let linked: Vec<&WorktreeFacts> = facts.iter().filter(|f| !f.entry.main).collect();
+    assert_eq!(linked.len(), 6);
+    let heads: Vec<String> = linked.iter().filter_map(|f| f.head.clone()).collect();
+    let repository = linked[0].entry.repository.clone();
+
+    let before = spawn_log::under_by(dir.path()).len();
+    let shared = RepoFacts::read(&git, &repository, &heads).await;
+    let mut saved_names = Vec::new();
+    for f in &linked {
+        if commits_saved(&git, Some(&shared), f).await.is_some() {
+            saved_names.push(
+                f.entry
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    let after = &spawn_log::under_by(dir.path())[before..];
+    let for_each_ref_calls = after
+        .iter()
+        .filter(|(_, sub)| sub == "for-each-ref")
+        .count();
+    assert_eq!(saved_names, ["contained"]);
+    // 1 tips + 1 remote_tips + 1 batched --contains + 1 fallback --contains for `contained` = 4
+    // (before batching: 1 tips + 1 remote_tips + 6 per-worktree --contains = 8).
+    assert!(
+        for_each_ref_calls <= 4,
+        "expected <= 4 for-each-ref spawns for 6 worktrees, got {for_each_ref_calls}: {after:?}"
+    );
+
+    // 2. cleanup_preview also batches `for-each-ref` checks per repository.
+    let before_preview = spawn_log::under_by(dir.path()).len();
+    let preview = cleanup_preview(&git, &ctx, None).await.unwrap();
+    let preview_spawns = &spawn_log::under_by(dir.path())[before_preview..];
+    let preview_fer_calls = preview_spawns
+        .iter()
+        .filter(|(_, sub)| sub == "for-each-ref")
+        .count();
+    assert_eq!(preview.removed.len(), 1);
+    assert_eq!(preview.kept.len(), 5);
+    assert!(
+        preview.removed[0].path.ends_with("contained"),
+        "{:?}",
+        preview.removed
+    );
+    // 1 tips + 1 batched --contains + 1 fallback --contains for `contained` = 3 (before: 6).
+    assert!(
+        preview_fer_calls <= 3,
+        "expected <= 3 for-each-ref spawns in cleanup_preview for 6 worktrees, got {preview_fer_calls}: {preview_spawns:?}"
+    );
+}

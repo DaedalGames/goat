@@ -152,6 +152,19 @@ async fn list_submodule_paths(
         })
         .flatten()
         .collect::<Vec<_>>();
+    // Top-level submodules are already listed as `160000` gitlinks in `stage`. Only recurse with
+    // `git submodule status --recursive` when `.gitmodules` exists and at least one gitlink can
+    // carry nested submodules (or `stage` had no gitlinks yet `.gitmodules` is present).
+    let has_root_gitmodules = worktree.join(".gitmodules").exists();
+    if gitlinks.is_empty() && !has_root_gitmodules {
+        return Ok(gitlinks);
+    }
+    let has_nested_gitmodules = gitlinks
+        .iter()
+        .any(|relative| worktree.join(relative).join(".gitmodules").exists());
+    if !gitlinks.is_empty() && !has_nested_gitmodules {
+        return Ok(gitlinks);
+    }
     let recursive = read(git, worktree, &["submodule", "status", "--recursive"])
         .await
         .ok_or_else(|| "submodules could not be inspected".to_owned())?;
