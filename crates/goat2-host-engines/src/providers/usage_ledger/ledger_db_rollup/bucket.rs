@@ -94,11 +94,30 @@ impl BucketTable {
     }
 }
 
-/// Column projection matching [`crate::providers::usage_ledger::ledger_db_query::read_event`] for
-/// `rollup_resolved_keys` rows (with `NULL` for `credential_header_id`).
-pub(super) const RESOLVED_KEY_EVENT_COLUMNS: &str = "provider, model, session_id, dedup_key, ts_secs, ts_nanos, \
-     input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens, \
-     cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, NULL";
+/// Compile-time SQL queries against `rollup_resolved_keys` matching
+/// [`crate::providers::usage_ledger::ledger_db_query::read_event`] (with `NULL` for
+/// `credential_header_id`), avoiding per-call `format!` allocations.
+macro_rules! resolved_key_select_sql {
+    ($where_clause:literal) => {
+        concat!(
+            "SELECT provider, model, session_id, dedup_key, ts_secs, ts_nanos, \
+             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens, \
+             cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, NULL \
+             FROM rollup_resolved_keys ",
+            $where_clause
+        )
+    };
+}
+
+pub(super) const SELECT_RESOLVED_KEY_BY_PROVIDER_AND_KEY: &str =
+    resolved_key_select_sql!("WHERE provider = ?1 AND dedup_key = ?2");
+
+pub(super) const SELECT_RESOLVED_KEYS_BY_BUCKET: &str =
+    resolved_key_select_sql!("WHERE bucket_30m = ?1");
+
+pub(super) const SELECT_RESOLVED_KEYS_BY_BUCKET_KEY: &str = resolved_key_select_sql!(
+    "WHERE bucket_30m = ?1 AND provider = ?2 AND session_id = ?3 AND model = ?4"
+);
 
 fn encode_i128(v: i128) -> [u8; 16] {
     v.to_le_bytes()
@@ -523,7 +542,7 @@ mod tests {
         let filled = sample_bucket();
         let empty = StoredBucket::default();
 
-        // Both tables round-trip non-empty rows including 16-byte i128 pico-dollar values.
+        // Both tables round-trip non-empty rows including 16-byte little-endian i128 pico-dollar values.
         upsert_bucket_row(&conn, BucketTable::Live, &key, &filled).unwrap();
         upsert_bucket_row(&conn, BucketTable::Frozen, &key, &filled).unwrap();
         assert_eq!(
@@ -534,6 +553,24 @@ mod tests {
             load_bucket(&conn, BucketTable::Frozen, &key).unwrap(),
             Some(filled.clone())
         );
+
+        // Pin exact on-disk 16-byte little-endian i128 BLOB representation (positive & negative).
+        for table in [BucketTable::Live, BucketTable::Frozen] {
+            let (est, rep, eff): (Vec<u8>, Vec<u8>, Vec<u8>) = conn
+                .query_row(
+                    &format!(
+                        "SELECT estimated_cost_pico, reported_cost_pico, effective_cost_pico \
+                         FROM {} WHERE bucket_30m = ?1",
+                        table.table_name()
+                    ),
+                    [key.0],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(est, filled.estimated_cost_pico.to_le_bytes());
+            assert_eq!(rep, filled.reported_cost_pico.to_le_bytes());
+            assert_eq!(eff, filled.effective_cost_pico.to_le_bytes());
+        }
 
         // Critical invariant: empty Live deletes its row; empty Frozen leaves its row untouched.
         upsert_bucket_row(&conn, BucketTable::Live, &key, &empty).unwrap();

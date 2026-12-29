@@ -1,13 +1,15 @@
 //! Full rebuild and O(delta) incremental maintenance of live materialized rollup tables.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::bucket::{
-    BucketKey, BucketTable, RESOLVED_KEY_EVENT_COLUMNS, StoredBucket, load_bucket,
-    upsert_bucket_row, upsert_resolved_key,
+    BucketKey, BucketTable, SELECT_RESOLVED_KEY_BY_PROVIDER_AND_KEY,
+    SELECT_RESOLVED_KEYS_BY_BUCKET_KEY, StoredBucket, load_bucket, upsert_bucket_row,
+    upsert_resolved_key,
 };
 use super::{META_ROLLUP_PRICING_FP, META_ROLLUP_READY, bucket_bounds_secs, bucket_key_for};
 use crate::providers::usage_ledger::ledger_db::meta_set;
@@ -104,11 +106,7 @@ fn load_resolved_key(
     provider: UsageProvider,
     dedup_key: &str,
 ) -> rusqlite::Result<Option<UsageEvent>> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {RESOLVED_KEY_EVENT_COLUMNS}
-         FROM rollup_resolved_keys
-         WHERE provider = ?1 AND dedup_key = ?2"
-    ))?;
+    let mut stmt = conn.prepare_cached(SELECT_RESOLVED_KEY_BY_PROVIDER_AND_KEY)?;
     stmt.query_row(params![provider.as_str(), dedup_key], |row| {
         read_event(row, 0)
     })
@@ -179,11 +177,7 @@ pub(super) fn recompute_single_bucket(
     }
 
     // 2. Resolved keyed events in this exact (bucket_30m, provider, session_id, model).
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {RESOLVED_KEY_EVENT_COLUMNS}
-         FROM rollup_resolved_keys
-         WHERE bucket_30m = ?1 AND provider = ?2 AND session_id = ?3 AND model = ?4"
-    ))?;
+    let mut stmt = conn.prepare_cached(SELECT_RESOLVED_KEYS_BY_BUCKET_KEY)?;
     let mut rows = stmt.query(params![bucket_30m, provider.as_str(), session_id, model])?;
     while let Some(row) = rows.next()? {
         acc.add_event(&read_event(row, 0)?, catalog);
@@ -195,13 +189,15 @@ pub(super) fn recompute_single_bucket(
 fn dirty_bucket_mut<'a>(
     conn: &Connection,
     dirty: &'a mut HashMap<BucketKey, StoredBucket>,
-    key: &BucketKey,
+    key: BucketKey,
 ) -> rusqlite::Result<&'a mut StoredBucket> {
-    if !dirty.contains_key(key) {
-        let loaded = load_bucket(conn, BucketTable::Live, key)?.unwrap_or_default();
-        dirty.insert(key.clone(), loaded);
+    match dirty.entry(key) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let loaded = load_bucket(conn, BucketTable::Live, entry.key())?.unwrap_or_default();
+            Ok(entry.insert(loaded))
+        }
     }
-    Ok(dirty.entry(key.clone()).or_default())
 }
 
 /// Applies an O(delta) incremental update to `rollup_resolved_keys` and `rollup_session_buckets`
@@ -228,9 +224,8 @@ pub(in crate::providers::usage_ledger) fn apply_cursor_delta(
             touched_keys.insert((ev.provider, dk.to_owned()));
             continue;
         }
-        let key = bucket_key_for(ev);
-        if dirty_bucket_mut(conn, &mut dirty_buckets, &key)?.sub_event(ev, catalog) {
-            recompute_buckets.insert(key);
+        if dirty_bucket_mut(conn, &mut dirty_buckets, bucket_key_for(ev))?.sub_event(ev, catalog) {
+            recompute_buckets.insert(bucket_key_for(ev));
         }
     }
     for ev in added {
@@ -238,8 +233,7 @@ pub(in crate::providers::usage_ledger) fn apply_cursor_delta(
             touched_keys.insert((ev.provider, dk.to_owned()));
             continue;
         }
-        let key = bucket_key_for(ev);
-        dirty_bucket_mut(conn, &mut dirty_buckets, &key)?.add_event(ev, catalog);
+        dirty_bucket_mut(conn, &mut dirty_buckets, bucket_key_for(ev))?.add_event(ev, catalog);
     }
 
     for (provider, dk) in rank_changed_keys {
@@ -257,16 +251,17 @@ pub(in crate::providers::usage_ledger) fn apply_cursor_delta(
             continue;
         }
         if let Some(old_ev) = old_resolved {
-            let key = bucket_key_for(&old_ev);
-            if dirty_bucket_mut(conn, &mut dirty_buckets, &key)?.sub_event(&old_ev, catalog) {
-                recompute_buckets.insert(key);
+            if dirty_bucket_mut(conn, &mut dirty_buckets, bucket_key_for(&old_ev))?
+                .sub_event(&old_ev, catalog)
+            {
+                recompute_buckets.insert(bucket_key_for(&old_ev));
             }
             del_key_stmt.execute(params![provider.as_str(), dk])?;
         }
         if let Some(new_ev) = new_resolved {
             upsert_resolved_key(conn, &new_ev)?;
-            let key = bucket_key_for(&new_ev);
-            dirty_bucket_mut(conn, &mut dirty_buckets, &key)?.add_event(&new_ev, catalog);
+            dirty_bucket_mut(conn, &mut dirty_buckets, bucket_key_for(&new_ev))?
+                .add_event(&new_ev, catalog);
         }
     }
     drop(del_key_stmt);

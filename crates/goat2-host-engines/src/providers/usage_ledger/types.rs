@@ -87,55 +87,45 @@ pub enum UsageProvider {
     Other,
 }
 
-impl UsageProvider {
-    /// All `UsageProvider` variants in declaration order, used to enforce exhaustive
-    /// [`Self::as_str`] <-> [`Self::from_stored`] round-trip coverage when new variants are added.
-    pub const ALL: &'static [Self] = &[
-        Self::Codex,
-        Self::Claude,
-        Self::Gemini,
-        Self::Antigravity,
-        Self::OpenCode,
-        Self::Cursor,
-        Self::Grok,
-        Self::Pi,
-        Self::Omo,
-        Self::Other,
-    ];
+macro_rules! impl_usage_provider_stored {
+    ($( $variant:ident => $stored:literal ),+ $(,)?) => {
+        impl UsageProvider {
+            /// All `UsageProvider` variants in declaration order.
+            pub const ALL: &'static [Self] = &[$( Self::$variant ),+];
 
-    /// Canonical lowercase identifier string used in grouped reports and SQLite storage.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Gemini => "gemini",
-            Self::Antigravity => "antigravity",
-            Self::OpenCode => "opencode",
-            Self::Cursor => "cursor",
-            Self::Grok => "grok",
-            Self::Pi => "pi",
-            Self::Omo => "omo",
-            Self::Other => "other",
-        }
-    }
+            /// Canonical lowercase identifier string used in grouped reports and SQLite storage.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $stored, )+
+                }
+            }
 
-    /// Parses the canonical lowercase string written by [`Self::as_str`] in SQLite ledger tables.
-    pub fn from_stored(raw: &str) -> Option<Self> {
-        match raw {
-            "codex" => Some(Self::Codex),
-            "claude" => Some(Self::Claude),
-            "gemini" => Some(Self::Gemini),
-            "antigravity" => Some(Self::Antigravity),
-            "opencode" => Some(Self::OpenCode),
-            "cursor" => Some(Self::Cursor),
-            "grok" => Some(Self::Grok),
-            "pi" => Some(Self::Pi),
-            "omo" => Some(Self::Omo),
-            "other" => Some(Self::Other),
-            _ => None,
+            /// Parses the canonical lowercase string written by [`Self::as_str`] in SQLite ledger tables.
+            pub fn from_stored(raw: &str) -> Option<Self> {
+                match raw {
+                    $( $stored => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
         }
-    }
+    };
 }
+
+// Single source of truth for `ALL`, `as_str`, and `from_stored`: adding a new `UsageProvider`
+// variant fails to compile inside `as_str`'s exhaustive match until added here, which keeps
+// `ALL`, `as_str`, and `from_stored` synchronized automatically.
+impl_usage_provider_stored!(
+    Codex => "codex",
+    Claude => "claude",
+    Gemini => "gemini",
+    Antigravity => "antigravity",
+    OpenCode => "opencode",
+    Cursor => "cursor",
+    Grok => "grok",
+    Pi => "pi",
+    Omo => "omo",
+    Other => "other",
+);
 
 /// Non-overlapping token counts for a single event or an aggregated total.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -849,27 +839,11 @@ mod tests {
 
     #[test]
     fn usage_provider_stored_round_trip_is_exhaustive() {
-        // Compile-time guard: adding a new `UsageProvider` variant forces updating `ALL`,
-        // `as_str`, and `from_stored` together so SQLite ledger reads can never drift.
-        fn assert_listed(provider: UsageProvider) {
-            match provider {
-                UsageProvider::Codex
-                | UsageProvider::Claude
-                | UsageProvider::Gemini
-                | UsageProvider::Antigravity
-                | UsageProvider::OpenCode
-                | UsageProvider::Cursor
-                | UsageProvider::Grok
-                | UsageProvider::Pi
-                | UsageProvider::Omo
-                | UsageProvider::Other => {}
-            }
-            assert!(UsageProvider::ALL.contains(&provider));
-        }
-
+        // `impl_usage_provider_stored!` generates `ALL`, `as_str`, and `from_stored` from one
+        // list and enforces exhaustiveness via `as_str`'s `match self`, so adding any variant
+        // fails compilation until all three are updated together.
         let mut seen = HashSet::new();
         for &provider in UsageProvider::ALL {
-            assert_listed(provider);
             let stored = provider.as_str();
             assert!(
                 seen.insert(stored),

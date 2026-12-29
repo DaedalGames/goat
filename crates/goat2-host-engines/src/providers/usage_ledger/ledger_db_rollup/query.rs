@@ -3,7 +3,7 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, params};
 
-use super::bucket::{BucketTable, RESOLVED_KEY_EVENT_COLUMNS, read_rollup_row};
+use super::bucket::{BucketTable, SELECT_RESOLVED_KEYS_BY_BUCKET, read_rollup_row};
 use super::{NO_TS_BUCKET, bucket_bounds_secs, bucket_for_ts};
 use crate::providers::usage_ledger::aggregate::{
     RollupBucketRow, SnapshotAccumulator, WindowAccumulator,
@@ -75,11 +75,7 @@ fn visit_exact_bucket_events(
         }
     }
 
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {RESOLVED_KEY_EVENT_COLUMNS}
-         FROM rollup_resolved_keys
-         WHERE bucket_30m = ?1"
-    ))?;
+    let mut stmt = conn.prepare_cached(SELECT_RESOLVED_KEYS_BY_BUCKET)?;
     let mut rows = stmt.query([bucket_30m])?;
     while let Some(row) = rows.next()? {
         f(&read_event(row, 0)?);
