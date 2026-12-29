@@ -271,23 +271,23 @@ impl RemoteAppTransport for PenRemoteAppTransport {
             )
             .await
             .map_err(|_| RemoteAppSendError::Unreachable)?;
-            if !hello
+            let supported = hello
                 .hello
                 .capabilities
                 .iter()
-                .any(|c| c == REMOTE_APP_CAPABILITY)
-            {
-                close_peer_socket_bounded(&mut socket).await;
-                return Err(RemoteAppSendError::Outdated);
-            }
-            Ok(socket)
+                .any(|c| c == REMOTE_APP_CAPABILITY);
+            Ok((socket, supported))
         })
         .await;
-        let mut socket = match opened {
-            Ok(Ok(socket)) => socket,
+        let (mut socket, supported) = match opened {
+            Ok(Ok(pair)) => pair,
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err(RemoteAppSendError::Unreachable),
         };
+        if !supported {
+            close_peer_socket_bounded(&mut socket).await;
+            return Err(RemoteAppSendError::Outdated);
+        }
         let req_id = format!("remote_app_{}", uuid::Uuid::new_v4().simple());
         let request = PeerRpcRequest::new(req_id.clone(), PeerRpcBody::RemoteApp { command });
         let encoded =

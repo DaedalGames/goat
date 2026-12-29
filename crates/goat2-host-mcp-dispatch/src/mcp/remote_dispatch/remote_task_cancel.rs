@@ -43,7 +43,7 @@ pub async fn task_cancel_remote(
         |c| c.supports_remote_cancel,
         |name| format!("Update GOAT 2 on {name} to cancel its threads from another machine"),
         PeerRpcMode::WriteUnmoded,
-        |_, _| async move { Ok((body, None)) },
+        |_| async move { Ok((body, None)) },
     )
     .await
     {

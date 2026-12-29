@@ -644,7 +644,6 @@ async fn relay(
             .iter()
             .any(|c| c == MESH_CAP_UI_THREAD_FIND)
     {
-        close_peer_socket_bounded(&mut socket).await;
         error(
             &tx.unbounded(),
             None,
@@ -655,6 +654,7 @@ async fn relay(
                 hello.machine.name
             ),
         );
+        close_peer_socket_bounded(&mut socket).await;
         return Relayed::Ended;
     }
     if want.expected_reply == Some("history_backfill")
@@ -664,7 +664,6 @@ async fn relay(
             .iter()
             .any(|c| c == MESH_CAP_UI_THREAD_HISTORY_BACKFILL)
     {
-        close_peer_socket_bounded(&mut socket).await;
         error(
             &tx.unbounded(),
             None,
@@ -675,6 +674,7 @@ async fn relay(
                 hello.machine.name
             ),
         );
+        close_peer_socket_bounded(&mut socket).await;
         return Relayed::Ended;
     }
     let lost = |answered, caught_up| Relayed::Lost {

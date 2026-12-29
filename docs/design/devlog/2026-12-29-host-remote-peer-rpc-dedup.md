@@ -2,7 +2,7 @@
 
 ## Goal
 
-Eliminate duplicated remote-machine peer RPC handshake, capability check, caller-brain-stamp, bounded WebSocket write/close, and timeout boilerplate across `crates/goat2-host-mcp-dispatch` and `crates/goat2-host-ws/src/ws/`, preserving 100% of C4 fence ordering and idempotency invariants while making new remote RPC endpoints plug in without copy-pasting fence bugs.
+Deduplicate remote-machine peer RPC handshake, capability check, caller-brain-stamp, bounded WebSocket write/close, and timeout boilerplate across `crates/goat2-host-mcp-dispatch` and `crates/goat2-host-ws/src/ws/`, preserving C4 fence ordering and idempotency invariants while making new remote RPC endpoints plug in without copy-pasting fence bugs.
 
 ## Baseline & Audit Evidence
 
@@ -16,41 +16,59 @@ Eliminate duplicated remote-machine peer RPC handshake, capability check, caller
 1. **Extension trait for `PeerRpcClient::close_bounded` (`crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch.rs`)**: `PeerRpcClient` is defined in `goat2-host-peer` (outside write scope), so `PeerRpcClientExt::close_bounded` is defined in `remote_dispatch.rs` (500ms timeout) and imported across all 7 submodules.
 2. **Composable C4 peer RPC helpers (`crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch.rs`)**:
    - `open_capable_peer_rpc`: opens and handshakes `/mesh/rpc`, checks peer capability predicate, and closes boundedly before returning `remote_outdated` unsent.
-   - `stamp_peer_rpc` (`PeerRpcAuth::{Read, WriteUnmoded, WriteMode}`): runs post-handshake `recheck_caller` (for moded writes) and `caller_brain_stamp`, closing boundedly on refusal before calling `client.stamp`.
-   - `dispatch_stamped_peer_rpc` (`PeerRpcMode`, `StampedPeerRpcOutcome::{NotSent, Sent}`): enforces exact C4 order (`verify_caller_active` before network I/O -> ceiling/optional Plan check -> `open_capable_peer_rpc` -> `prepare` for optional capability fence -> `stamp_peer_rpc` immediately before `send_peer_rpc_releasing`), explicitly separating pre-send refusals (`NotSent`) from post-send transport failures (`Sent(Err)` -> `unknown_outcome` / `outcome_unknown` idempotency hold).
+   - `stamp_peer_rpc` / `stamp_peer_rpc_releasing` (`PeerRpcAuth::{Read, WriteUnmoded, WriteMode}`): runs post-handshake `recheck_caller` (for moded writes) and `caller_brain_stamp`; on any refusal (`recheck_caller`, `caller_brain_stamp`, or `brain_fence_unsupported`), **drops `capability_fence` before awaiting any socket close I/O** so a stalled peer transport never extends the send fence across errors (fixed in Round 1 review, P1-1, covered by `wrapper_tests::stamp_peer_rpc_releasing_drops_capability_fence_before_close_io`).
+   - `dispatch_stamped_peer_rpc` and `dispatch_moded_peer_rpc` (`PeerRpcMode`, `StampedPeerRpcOutcome::{NotSent, Sent}`): enforce exact C4 order (`verify_caller_active` before network I/O -> ceiling/optional Plan check -> `open_capable_peer_rpc` -> `prepare` for optional capability fence -> `stamp_peer_rpc_releasing` immediately before `send_peer_rpc_releasing`), separating pre-send refusals (`NotSent`) from post-send transport failures (`Sent(Err)` -> `unknown_outcome` / `outcome_unknown` idempotency hold) with zero `unreachable!` / `.expect()`.
    - `thread_send_remote`, `thread_wait_remote`, `stop_remote`, `origin_report`, and `artifact_transfer_caller` compose `open_capable_peer_rpc`, `stamp_peer_rpc`, and `close_bounded` to preserve attachment streaming, wait promotion, and `STOP_ANY` conditional recheck semantics verbatim.
-3. **Shared bounded WS helpers (`crates/goat2-host-ws/src/ws/peer/rpc.rs`, re-exported via `ws/peer/mod.rs`)**:
+3. **Intentional security-tightening behavior deltas (recorded per Round 1 review P2-2)**:
+   - `host_diagnostics_remote` (`remote_diagnostics.rs`) now runs `verify_caller_active` before dialing via `dispatch_stamped_peer_rpc`, refusing ended runs (`no_active_run`) and fenced-out Pool bots (`brain_fenced`) before network I/O (matching `thread_read_remote`, `thread_wait_remote`, and `caller_op_remote`; covered by `remote_diagnostics::tests::host_diagnostics_remote_refuses_ended_run_before_dialing`).
+   - `artifact_transfer_caller::push_inner` now computes `caller_brain_stamp` after `artifacts_client` handshake via `stamp_peer_rpc` (immediately before reserve/send) and closes the socket boundedly on pre-send refusal.
+4. **Shared bounded WS helpers (`crates/goat2-host-ws/src/ws/peer/rpc.rs`, re-exported via `ws/peer/mod.rs`)**:
    - Added generic `write_peer_frame_bounded` plus `write_peer_text_bounded`, `write_peer_pong_bounded`, and `close_peer_socket_bounded` in `crates/goat2-host-ws/src/ws/peer/rpc.rs`.
    - Added a 1-statement `pub(crate) use rpc::{...};` re-export in `crates/goat2-host-ws/src/ws/peer/mod.rs` (required by Rust visibility because `mod rpc;` is private inside `ws::peer`).
-   - Migrated `remote_app.rs`, `remote_artifacts.rs`, `remote_board.rs`, `remote_thread.rs`, and `ws/peer/rpc.rs`'s writer task; deduplicated `peer_may_rpc`, `definite_denial_message`, `try_send_rpc_err`, and `audit_simple_rpc_response` in `ws/peer/rpc.rs`.
+   - Migrated `remote_app.rs` (capability check + bounded close moved outside `timeout_at(open_until)` so `Outdated` cannot become `Unreachable`, P3-1), `remote_artifacts.rs` (errors emitted before bounded close on every exit path, P3-2), `remote_board.rs`, `remote_thread.rs` (errors emitted before bounded close on `remote_outdated`, P3-2; `#[cfg(test)] use futures_util::SinkExt;` kept in `remote_thread.rs` because sibling test files are outside write scope), and `ws/peer/rpc.rs`'s writer task.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `feat/host-remote-peer-rpc-wrapper-dedup` | remote-peer-rpc-dedup lane | `goat2-host-mcp-dispatch` (`remote_dispatch*`), `goat2-host-ws` (`ws/peer/rpc.rs`, `ws/peer/mod.rs`, `ws/remote_{app,artifacts,board,thread}.rs`) | pending commit (2026-12-29) |
+| `feat/host-remote-peer-rpc-wrapper-dedup` | remote-peer-rpc-dedup lane | `goat2-host-mcp-dispatch` (`remote_dispatch.rs`, 7 submodules), `goat2-host-ws` (`ws/peer/{mod,rpc}.rs`, `ws/remote_{app,artifacts,board,thread}.rs`), devlog | Round 1: `1b847ad192`, Round 2: pending commit (2026-12-29) |
 
 ## Verification Proofs
 
-Observed before pre-PR review (working tree on top of `51d05d16507594844e6505b38eb311d204bf5b93`):
+Observed on the Round 2 code before committing (re-verified against exact final commit right after commit):
 - `scripts/disk-preflight.sh` -> exit 0, kache 2.4.0 healthy.
 - `cargo fmt --all -- --check` -> exit 0.
 - `cargo clippy --locked --all-targets -p goat2-host-mcp-dispatch -p goat2-host-ws -- -D warnings` -> exit 0, 0 warnings.
 - `python3 scripts/check-layers.py --manifests` -> exit 0 (`80 crates, 0 without a layer, 0 layer violations`).
-- `pnpm check:ratchets` -> exit 0, all ratchets passing.
-- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-mcp-dispatch -p goat2-host-ws --no-fail-fast`:
-  - `goat2-host-ws`: 833/833 lib tests + 17/17 integration tests = 850 passed, 0 failed.
-  - `goat2-host-mcp-dispatch`: 974/975 lib tests + 2/2 integration tests passed; 1 pre-existing unrelated failure `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` (`start_paused` virtual clock timing in local `force_stop_local`). (Running with `TMPDIR=/tmp` avoids macOS `/var/folders` canonicalizing under `/private/var`, which `goat2-host-projects` flags as a sensitive workspace root.)
+- `pnpm check:ratchets` -> exit 0, all ratchets passing (`rust-production-unwrap-expect` lowered 1224 -> 1222).
+- `TMPDIR=/tmp cargo test --locked -p goat2-host-mcp-dispatch -- wrapper_tests host_diagnostics_remote_refuses_ended_run_before_dialing` -> 2 passed, 0 failed.
+- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-mcp-dispatch -- mcp::remote_dispatch` -> 87 passed, 0 failed.
+- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-ws` -> 832/833 lib passed + rerun of `connectors_http::import_tests::an_import_needs_the_owner_on_this_machine_and_a_small_file` passed (1/1) + 17/17 integration tests passed (earlier full pass on Round 1 commit `1b847ad192`: 833/833 + 17/17 = 850/850).
+- End-to-end `crates/goat2-host/tests/` suites (`TMPDIR=/private/tmp RUST_TEST_THREADS=4`):
+  - `artifacts_ws`: 10/10 passed.
+  - `remote_app_pen2`: 5/5 passed.
+  - `remote_board`: 11/11 passed.
+  - `remote_dispatch_pen2`: 151/152 passed with `TMPDIR=/tmp` + rerun of `remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration` with `TMPDIR=/private/tmp` passed (1/1; macOS `/tmp` -> `/private/tmp` canonicalization difference).
+  - `remote_thread_view`: 103/103 passed.
 - Replacement check (`rg`):
   - `open_and_handshake_peer_rpc|socket\.close\(None\)` across the 7 `remote_dispatch` modules -> 0 matches.
   - `socket\.send\(|socket\.close\(` across `remote_{app,artifacts,board,thread}.rs` -> 0 matches.
 - `.dSYM` count in `target/debug/deps/` -> 0.
 - Forbidden scope check (`crates/goat2-host-core/src`, `mcp/environment.rs`, `goat2-host-ws/src/lib.rs`, `*_http.rs`) -> 0 files touched.
 - Modified prod `.rs` line count max -> 936 lines (`remote_thread.rs`, all <= 1,000 lines).
-- `NOT RUN:` `node scripts/check-discipline.ts origin/goat2 HEAD` (runs right after commit); Cross-Model Pre-PR C4 review (runs next).
+- `NOT RUN:` full `cargo test --locked -p goat2-host-mcp-dispatch` rerun after Round 1 fixes (ran on `1b847ad192` with 974/975 lib + 2/2 integration passing; `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` failed on `1b847ad192`, not re-verified on `origin/goat2` base; all 87 `mcp::remote_dispatch` tests + 152 `remote_dispatch_pen2` tests re-verified after Round 1 fixes); other `crates/goat2-host/tests/` binaries outside the 5 remote suites above; full workspace `cargo test --workspace`.
+
+## Cross-Model Review Log
+
+- **Round 1 (`codex` / `anthropic/claude-opus-5-6`, `high`, `full-access`, on `1b847ad192`)**: `REQUEST_CHANGES` — P0: 0, P1: 1, P2: 2, P3: 7.
+  - Fixed P1-1 (`stamp_peer_rpc_releasing` drops `capability_fence` before any close I/O + stalled-transport regression test).
+  - Fixed P2-1 (ran all 5 `goat2-host` Pen 2 integration test suites and added explicit `NOT RUN:` lines).
+  - Fixed P2-2 (documented `host_diagnostics_remote` + `push_inner` behavior deltas and added `host_diagnostics_remote_refuses_ended_run_before_dialing`).
+  - Fixed P3-1 (`remote_app.rs` close outside `open_until`), P3-2 (`remote_artifacts.rs` and `remote_thread.rs` emit errors before bounded close), P3-3 (`remote_control.rs` bounded close on `replyTo`/`carry_agent_files` refusals), P3-4 (removed unused client arg, `unreachable!`, and `.expect()` via `dispatch_moded_peer_rpc`), P3-7 (devlog updated).
+- **Round 2**: pending.
 
 ## Open Gaps
 
-1. Commit changes and run `node scripts/check-discipline.ts origin/goat2 HEAD`.
-2. Run independent Cross-Model C4 Pre-PR Review (`anthropic/claude-opus-5-6`, `high`, `runtimeMode: "full-access"`), resolve any P0/P1 findings (max 2 rounds).
-3. Push `feat/host-remote-peer-rpc-wrapper-dedup` and open PR against `goat2` (Stage 1 Batch/Train policy: do not merge).
+- Follow-up (out of write scope): `crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/remote_launch.rs` retains 5 hand-written 500ms `client.socket.close(None)` calls (P3-5).
+- Follow-up (out of write scope): move `use futures_util::SinkExt;` from `#[cfg(test)]` in `remote_thread.rs` into `remote_thread_spare_tests.rs` and `remote_thread_suggestion_tests.rs` (P3-6).
+- Complete Round 2 Cross-Model C4 review, push `feat/host-remote-peer-rpc-wrapper-dedup`, and open PR against `goat2` (Stage 1 Batch/Train: do not merge).

@@ -64,8 +64,8 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
         machine: None,
     };
     let Ok(encoded) = serde_json::to_string(&request) else {
-        close_peer_socket_bounded(&mut socket).await;
         fail("internal", "Could not encode the artifact subscription");
+        close_peer_socket_bounded(&mut socket).await;
         return;
     };
     if !still_authorized() {
@@ -73,8 +73,8 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
         return;
     }
     if !write_peer_text_bounded(&mut socket, encoded).await {
-        close_peer_socket_bounded(&mut socket).await;
         fail("not_available", "The remote machine is unavailable");
+        close_peer_socket_bounded(&mut socket).await;
         return;
     }
     while let Ok(Some(Ok(message))) =
@@ -91,6 +91,7 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                         "not_available",
                         "The remote artifact feed sent an invalid frame",
                     );
+                    close_peer_socket_bounded(&mut socket).await;
                     return;
                 };
                 match frame {
@@ -113,6 +114,7 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                                 "artifacts_resync",
                                 "Artifact changes were missed; list artifacts and subscribe again",
                             );
+                            close_peer_socket_bounded(&mut socket).await;
                             return;
                         }
                     }
@@ -124,6 +126,7 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                     } if id == sub_id => {
                         tx.wait_drained().await;
                         fail(&code, &message);
+                        close_peer_socket_bounded(&mut socket).await;
                         return;
                     }
                     HostFrame::Ping { at } => {
@@ -132,11 +135,11 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                         }
                     }
                     _ => {
-                        close_peer_socket_bounded(&mut socket).await;
                         fail(
                             "not_available",
                             "The remote artifact feed sent an unexpected frame",
                         );
+                        close_peer_socket_bounded(&mut socket).await;
                         return;
                     }
                 }
@@ -156,6 +159,6 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
             _ => {}
         }
     }
-    close_peer_socket_bounded(&mut socket).await;
     fail("not_available", "The remote artifact feed disconnected");
+    close_peer_socket_bounded(&mut socket).await;
 }

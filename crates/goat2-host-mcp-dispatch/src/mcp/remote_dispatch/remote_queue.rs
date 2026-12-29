@@ -127,7 +127,7 @@ pub(super) async fn caller_op_remote(
             )
         },
         rpc_mode,
-        |_, mode| async move {
+        |mode| async move {
             check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await?;
             let capability_fence = if op.recheck_history {
                 crate::bot::capabilities::remote_cross_thread_write_fence(

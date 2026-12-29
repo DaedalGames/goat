@@ -55,14 +55,13 @@ pub async fn thread_organize_remote(
     // I/O, handshake + supports_remote_organize, history_fence (if Reparent), then recheck_caller
     // + caller_brain_stamp right before send_peer_rpc_releasing. A failure after sending stays
     // host_unavailable so the caller's key replays outcome_unknown.
-    let sent = dispatch_stamped_peer_rpc(
+    let sent = dispatch_moded_peer_rpc(
         host,
         caller,
         peer_host,
         |c| c.supports_remote_organize,
         outdated_msg,
-        PeerRpcMode::WriteModed { plan_changes: None },
-        |_, mode| async move {
+        |caller_runtime_mode| async move {
             let capability_fence = if reparenting {
                 #[cfg(any(test, feature = "test-support"))]
                 host.mesh_state()
@@ -76,7 +75,7 @@ pub async fn thread_organize_remote(
             Ok((
                 PeerRpcBody::OrganizeThread {
                     caller_thread_id: caller.thread_id.clone(),
-                    caller_runtime_mode: mode.expect("moded write captures ceiling"),
+                    caller_runtime_mode,
                     input,
                 },
                 capability_fence,
@@ -120,7 +119,7 @@ pub async fn thread_resend_remote(
     }
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
-    dispatch_stamped_peer_rpc(
+    dispatch_moded_peer_rpc(
         host,
         caller,
         peer_host,
@@ -130,12 +129,11 @@ pub async fn thread_resend_remote(
                 "Update GOAT 2 on {name} to answer its threads' Retry or drop from another machine; nothing was sent there"
             )
         },
-        PeerRpcMode::WriteModed { plan_changes: None },
-        |_, mode| async move {
+        |caller_runtime_mode| async move {
             Ok((
                 PeerRpcBody::ResendThread {
                     caller_thread_id: caller.thread_id.clone(),
-                    caller_runtime_mode: mode.expect("moded write captures ceiling"),
+                    caller_runtime_mode,
                     thread_id: args.thread_id,
                     choice: args.choice,
                     client_request_id: args.client_request_id,
@@ -196,7 +194,7 @@ pub async fn thread_read_remote(
         |_| true,
         |_| String::new(),
         PeerRpcMode::Read,
-        |_, _| async move { Ok((body, history_fence(host, caller).await?)) },
+        |_| async move { Ok((body, history_fence(host, caller).await?)) },
     )
     .await
     .finish_with_host()

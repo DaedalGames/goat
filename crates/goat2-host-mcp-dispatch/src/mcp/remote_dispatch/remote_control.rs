@@ -66,6 +66,7 @@ pub async fn thread_send_remote(
         let Some(outside_client) =
             goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller)
         else {
+            client.close_bounded().await;
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -80,6 +81,7 @@ pub async fn thread_send_remote(
         ) {
             Ok(meta) => Some(meta),
             Err(e) => {
+                client.close_bounded().await;
                 return SurfaceResult::Error {
                     error: e.into_surface_error(),
                 };
@@ -120,7 +122,10 @@ pub async fn thread_send_remote(
             .await
             {
                 Ok(files) => files,
-                Err(refusal) => return refusal,
+                Err(refusal) => {
+                    client.close_bounded().await;
+                    return refusal;
+                }
             }
         }
     };
