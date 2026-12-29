@@ -134,3 +134,16 @@ Left for later:
 - Nothing was added that runs on a timer. The queue sends on a tap, a host's status, a connection, or when a linked machine is back.
 - An earlier version was slower on iOS (one call into Rust for each thread) and was fixed before these runs.
 - Not measured: a phone, scrolling, CPU over time, wakeups while idle.
+
+## Verification
+
+On the merge with `goat2` (`05efcf2afc`):
+
+- Rust client-core, wire and FFI: 1,832 pass. Clippy and rustfmt are clean.
+- Android: 7,199 tests, 37 skipped, 1 failed. `PerfCReactivityQuiesceTest` fails on `AgentApprovalsScreen.kt` from #7723, and both files are the same on `goat2`. Before the merge all 7,061 passed. The read and Priority tests also pass with the real Rust library.
+- iOS on a Simulator: 104 targeted tests pass. The package and its tests also compile without the Rust library, with warnings as errors.
+- Web: 13,618 unit tests pass, and the type check is clean.
+- Ratchets, parity and discipline: clean.
+- The new Android tests for the first review were run on the code before their fixes, and 3 of 4 failed there. The fourth, for Mark unread, passed there because another fault hid the one it covers.
+
+NOT RUN: the full iOS suite (the Simulator timed out before the first test, three times, and eight tests outside this change fail and two hang on the old code too), `swift test`, web browser tests, the Android dev and production variants, a phone or a paired host, scrolling, CPU over time, idle wakeups, screenshots.
