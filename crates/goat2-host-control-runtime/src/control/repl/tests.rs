@@ -158,10 +158,18 @@ async fn repl_route_cors_preflight_enforces_exact_origin_allowlist() {
         Some(allowed_origin.as_str())
     );
     assert_eq!(
+        ok.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+    assert_eq!(
         ok.headers()
             .get("cache-control")
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
+    );
+    assert_eq!(
+        ok.headers().get("pragma").and_then(|v| v.to_str().ok()),
+        Some("no-cache")
     );
     assert_eq!(
         ok.headers()

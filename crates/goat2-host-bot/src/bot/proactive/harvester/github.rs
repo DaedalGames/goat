@@ -129,9 +129,8 @@ pub(super) async fn harvest_github(
             continue;
         }
         let first_run = wm.cursor.is_none();
-        let day_ago = goat2_host_kit::util::rfc3339_from_ms(
-            u64::try_from(now_ms - FIRST_RUN_MS).unwrap_or(0),
-        );
+        let day_ago_ms = u64::try_from(now_ms - FIRST_RUN_MS).unwrap_or(0) / 1_000 * 1_000;
+        let day_ago = goat2_host_kit::util::rfc3339_from_ms(day_ago_ms);
 
         let input = RepoActivityHarvestInput {
             cwd: Some(workspace_root.clone()),
