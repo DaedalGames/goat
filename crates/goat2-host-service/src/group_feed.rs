@@ -68,7 +68,10 @@ impl GroupFeed {
 
     /// The host's engine groups changed (written on a thread).
     pub fn engines(&self, groups: Vec<i32>) {
-        let mut state = self.state.lock().expect("group feed");
+        let Ok(mut state) = self.state.lock() else {
+            tracing::warn!("group feed state mutex is poisoned; skipping engine group snapshot");
+            return;
+        };
         state.0 += 1;
         state.1 = groups;
         let (seq, engines) = (state.0, state.1.clone());
@@ -88,6 +91,36 @@ impl GroupFeed {
         let owned = goat2_engine_api::owned_groups::snapshot();
         self.snapshots
             .write(state.0, records(state.1.clone(), owned))
+    }
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+    use crate::host_process::HostJson;
+
+    #[test]
+    fn poisoned_feed_skips_engine_group_publication_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = Arc::new(HostJsonSnapshots::new(
+            dir.path().join("host.json"),
+            HostJson::default(),
+        ));
+        let feed = GroupFeed {
+            snapshots,
+            state: Mutex::new((0, Vec::new())),
+        };
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = feed.state.lock().unwrap();
+                    panic!("poison group feed");
+                })
+                .join()
+        });
+        feed.engines(vec![1234]);
+        assert!(!feed.publish());
+        assert!(!dir.path().join("host.json").exists());
     }
 }
 
