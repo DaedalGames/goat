@@ -10,8 +10,9 @@
 pub const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 
-/// Removes ANSI CSI and OSC sequences (an OSC 8 hyperlink keeps only its visible text) and other
-/// two-character escapes.
+/// Removes ANSI CSI, OSC (an OSC 8 hyperlink keeps only its visible text), DCS/SOS/PM/APC,
+/// nF charset-designation (e.g. `ESC ( B` from `tput sgr0`), and other two-character escapes.
+/// Unterminated OSC/DCS strings stop before `\n` so subsequent lines are preserved.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -23,7 +24,11 @@ pub fn strip_ansi(input: &str) -> String {
         match chars.peek().copied() {
             Some('[') => {
                 chars.next();
-                for ch in chars.by_ref() {
+                while let Some(&ch) = chars.peek() {
+                    if ch == '\n' {
+                        break;
+                    }
+                    chars.next();
                     if ('@'..='~').contains(&ch) {
                         break;
                     }
@@ -31,7 +36,11 @@ pub fn strip_ansi(input: &str) -> String {
             }
             Some(']') => {
                 chars.next();
-                while let Some(ch) = chars.next() {
+                while let Some(&ch) = chars.peek() {
+                    if ch == '\n' {
+                        break;
+                    }
+                    chars.next();
                     if ch == '\x07' {
                         break;
                     }
@@ -39,6 +48,27 @@ pub fn strip_ansi(input: &str) -> String {
                         chars.next();
                         break;
                     }
+                }
+            }
+            Some('P' | 'X' | '^' | '_') => {
+                chars.next();
+                while let Some(&ch) = chars.peek() {
+                    if ch == '\n' {
+                        break;
+                    }
+                    chars.next();
+                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(ch) if (' '..='/').contains(&ch) => {
+                while chars.peek().is_some_and(|&b| (' '..='/').contains(&b)) {
+                    chars.next();
+                }
+                if chars.peek().is_some_and(|&b| ('0'..='~').contains(&b)) {
+                    chars.next();
                 }
             }
             Some(_) => {
@@ -465,6 +495,20 @@ mod tests {
         assert_eq!(
             parse_cli_version("\x1b]8;;https://example.com/v9.9.9\x1b\\2.1.332\x1b]8;;\x1b\\")
                 .as_deref(),
+            Some("2.1.332")
+        );
+        // `tput sgr0` on xterm-256color emits `ESC ( B` after CSI reset; DCS and unterminated
+        // OSC lines must not swallow or corrupt the version token.
+        assert_eq!(
+            parse_cli_version("\x1b[32m2.1.332\x1b(B\x1b[m").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(
+            parse_cli_version("\x1b]0;bogus 9.9.9\n2.1.332\n").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(
+            parse_cli_version("\x1bP+q544e\x1b\\2.1.332").as_deref(),
             Some("2.1.332")
         );
         assert_eq!(parse_cli_version("Error: Bearer sk-secret-12345\n"), None);

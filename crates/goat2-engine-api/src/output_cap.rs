@@ -261,15 +261,15 @@ where
             if dropping {
                 on_oversized(dropped_bytes);
             } else if !line.is_empty() {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
                 if line.len() > max_line_bytes {
                     let dropped = line.len();
                     line.clear();
                     line.shrink_to(0);
                     on_oversized(dropped);
                 } else {
-                    if line.last() == Some(&b'\r') {
-                        line.pop();
-                    }
                     let text = String::from_utf8_lossy(line);
                     on_line(&text);
                     line.clear();
@@ -470,6 +470,20 @@ mod reader_tests {
 
         assert_eq!(lines, vec!["1234", "a\u{FFFD}b", "end"]);
         assert_eq!(oversized, vec![6]);
+
+        // Exact limit followed by trailing `\r` at EOF strips `\r` and delivers the line.
+        let mut eof_lines = Vec::new();
+        let mut eof_oversized = Vec::new();
+        read_bounded_lines(
+            io::Cursor::new(b"1234\r".as_slice()),
+            4,
+            |line| eof_lines.push(line.to_owned()),
+            |dropped| eof_oversized.push(dropped),
+        )
+        .await
+        .expect("eof cr read succeeds");
+        assert_eq!(eof_lines, vec!["1234"]);
+        assert!(eof_oversized.is_empty());
     }
 
     #[tokio::test]

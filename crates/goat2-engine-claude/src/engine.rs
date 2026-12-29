@@ -59,7 +59,7 @@ use goat2_engine_api::{
     TurnSettings, TurnStartResult, is_send_refused,
 };
 use serde_json::{Map, Value, json};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};

@@ -20,7 +20,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use tokio::io::AsyncBufRead;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use tokio::io::AsyncReadExt;
 
 use crate::launch::LaunchOptions;

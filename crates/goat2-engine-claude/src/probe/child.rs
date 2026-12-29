@@ -188,10 +188,11 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
     Ok((ok, stdout))
 }
 
-/// RAII guard that kills the probe child's entire process group (Unix, via
-/// [goat2_engine_api::GroupGuard]) or Job Object (Windows) on drop (including timeout or cancelled
-/// futures) so a `get_usage` probe can never orphan child processes, while disarming once the
-/// leader is reaped so a reused PGID is never signalled.
+/// RAII guard that kills the probe child's process group (Unix, via
+/// [goat2_engine_api::GroupGuard]) while the leader is still unreaped, or closes its Job Object
+/// (Windows), on `cleanup()` or drop (including timeout or cancelled futures). Once the caller has
+/// already reaped the leader (`child.id().is_none()`), Unix disarms [goat2_engine_api::GroupGuard]
+/// so a reused PGID is never signalled (closing the PGID reuse hazard).
 pub(super) struct ProbeChildGuard {
     pub(super) child: tokio::process::Child,
     tree: goat2_engine_api::spawn_guard::ProcessTree,
@@ -323,9 +324,14 @@ mod guard_tests {
             // after the leader was already reaped.
             let exited = tokio::time::timeout(Duration::from_millis(200), bystander.wait()).await;
 
-            // Always clean up bystander before asserting so no child ever leaks.
-            bystander_cleanup.kill_now();
-            let _ = bystander.wait().await;
+            // Always clean up bystander safely before asserting (disarm if already reaped so
+            // failure cleanup never signals a reaped PGID either).
+            if exited.is_err() {
+                bystander_cleanup.kill_now();
+                let _ = bystander.wait().await;
+            } else {
+                bystander_cleanup.disarm();
+            }
 
             assert!(
                 exited.is_err(),
