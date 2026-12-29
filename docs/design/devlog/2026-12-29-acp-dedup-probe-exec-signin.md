@@ -31,7 +31,7 @@ Extract shared bounded async line-reading primitives into `goat2-engine-api::pro
 - **Bounded line reader contract (`crates/goat2-engine-api/src/process.rs`):** Export `CappedLine { Line(String), TooLong, Eof }`, `read_capped_line`, `discard_until_newline`, and `drain_to_eof`. On `CappedLine::TooLong`, `read_capped_line` always leaves the stream positioned within the oversized line (never consuming its terminating `\n`). `antigravity_sign_in` aborts immediately on `TooLong`, while `grok_sign_in::drain_login_stream` calls `discard_until_newline` on `TooLong` and skips the oversized (>4,096-byte) line rather than forwarding a truncated prefix, avoiding truncated-URL display or line-splitting poisoning while still parsing subsequent lines.
 - **`GuardedChild` drop order (`crates/goat2-engine-acp/src/probe_support/exec.rs`):** Declare fields in order `group: GroupGuard`, `tree: ProcessTree`, `child: tokio::process::Child` so cancellation/drop signals `-pgid` before `child` is dropped/reaped, preventing pgid reuse races.
 - **Module wiring & re-exports:** `probe_support.rs` declares `#[path = "probe_support/exec.rs"] pub(crate) mod exec;` and re-exports all existing `pub` / `pub(crate)` probe execution symbols so out-of-scope callers remain untouched.
-- **Semver parsing unification (`crates/goat2-engine-acp/src/agents/grok_probe_diag.rs`):** `parse_semver_tuple` delegates directly to `probe_support::parse_generic_cli_version`, matching `probe_grok_binary_drift`'s version extraction (supports prerelease/build suffixes and rejects dotted quads / underscore-prefixed tokens).
+- **Semver parsing unification (`crates/goat2-engine-acp/src/agents/grok_probe_diag.rs`):** `parse_semver_tuple` delegates directly to `probe_support::parse_generic_cli_version`, matching `probe_grok_binary_drift`'s version extraction (supports prerelease/build suffixes and rejects dotted quads, underscore/hyphen-prefixed tokens such as `node_1.2.3`/`grok-2.0.6`, and uppercase `V2.0.1`).
 - **Vault fence inventory update (`crates/goat2-host/tests/vault_fence_starts.rs`):** Replaced the 3 consolidated `Command::new` entries (`grok_sign_in.rs`, `probe_grok.rs`, `probe_support.rs`) with `("goat2-engine-acp/src/probe_support/exec.rs", 1, Asks)` (flagged by Round 1 C4 review as P1).
 
 ## Review Rounds
@@ -40,11 +40,12 @@ Extract shared bounded async line-reading primitives into `goat2-engine-api::pro
   - Fixed P2 (`grok_sign_in.rs::tests::grok_login_spawn_drops_inspector_argv_for_node`): raised timeout from 3s to 30s to prevent loaded-machine flakes.
   - Addressed P3 #1–#3 (added prerelease/rejection unit tests in `grok_probe_diag.rs`, documented `drain_login_stream` oversized-line drop decision and accurate `strip_inspector_args` hardening scope, fixed exact `wc -l` numbers).
   - Deferred P3 #4 (`crates/goat2-engine-acp/provenance/probes.md` and `final-review-engine.md` path notes are outside this lane's disjoint write scope).
+- **Round 2 (`codex` / `anthropic/claude-opus-5-6` `high`, on `e63dab4f`):** Verdict **`PASS (0 P0, 0 P1)`**. Confirmed P1 (`vault_fence_starts.rs`: 129 files, 129 entries, 0 mismatches), P2 (30s timeout), and P3 #1–#3 resolved; no third round needed.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/acp-dedup-probe-exec-and-signin` | ACP dedup lane | `goat2-engine-api::process`, `probe_support` + `exec.rs`, `probe_grok`, `probe_antigravity`, `grok_sign_in`, `grok_probe_diag`, `antigravity_sign_in`, `goat2-host/tests/vault_fence_starts.rs` | `af38c95e` (R1), updated after R1 fixes (2026-12-29) |
+| `feat/acp-dedup-probe-exec-and-signin` | ACP dedup lane | `goat2-engine-api::process`, `probe_support` + `exec.rs`, `probe_grok`, `probe_antigravity`, `grok_sign_in`, `grok_probe_diag`, `antigravity_sign_in`, `goat2-host/tests/vault_fence_starts.rs` | `e63dab4f` (R2 PASS, 2026-12-29) |
 
 ## Verification Proofs
 - **Red-first regression (`grok_sign_in` missing `strip_inspector_args`):**
@@ -67,6 +68,5 @@ Extract shared bounded async line-reading primitives into `goat2-engine-api::pro
 - `NOT RUN:` `cargo test --locked -p goat2-host --test vault_fence_starts` via full `goat2-host` link (this cloud VM lacks `libssl-dev` needed by `openssl-sys` in Layer-8 `goat2-host`; the exact `vault_fence_starts.rs` test binary was compiled and passed directly via `rustc --test`), Windows/macOS cross-OS builds (covered by PR Fast CI / coordinator train), full `cargo test --workspace`.
 
 ## Open Gaps
-- Complete Round 2 Opus 5.6 C4 review (verify P1/P2 fixes, 0 P0/P1 remaining).
-- Push branch or deliver verified `git bundle` via `origin.report`.
+- Stage 1 Batch/Train landing via coordinator (`ci:train`, do not direct-merge).
 - Follow-up (P3, out of scope): update path comments in `crates/goat2-engine-acp/provenance/probes.md` and `final-review-engine.md` if desired.
