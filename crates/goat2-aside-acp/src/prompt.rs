@@ -1,13 +1,15 @@
 //! What a session/prompt carries, and how each transport takes its images.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::media::{Image, ImageBudget};
+use crate::turn_id;
 
 const LOOK_AT_FILES: &str =
     "Open the attached files named above with your file reader, then answer.";
@@ -18,6 +20,8 @@ pub(crate) struct ExtractedPrompt {
     pub(crate) images: Vec<Image>,
     /// The person sent files and no words.
     only_attachments: bool,
+    /// The GOAT turn this message belongs to, when Aside is to name it in its GOAT tool calls.
+    goat_turn: Option<String>,
 }
 
 /// The prompt of one aside CLI run. The files lent to it are removed on drop.
@@ -27,9 +31,19 @@ pub(crate) struct CliPrompt {
 }
 
 impl ExtractedPrompt {
+    /// A `session/prompt` for the Aside of `config`. One on another machine reaches the GOAT there, which does not know
+    /// the turns of this one, so it gets no turn id.
+    pub(crate) fn for_aside(params: &Value, config: &AsideAcpConfig) -> Result<Self, AsideError> {
+        let goat_turn = turn_id::of_prompt(params).filter(|_| config.on_this_machine());
+        Ok(Self {
+            goat_turn,
+            ..Self::from_params(params)?
+        })
+    }
+
     /// The text and images of a prompt. An image that cannot be passed on is named in the text, and an
     /// error when nothing else is left.
-    pub(crate) fn from_params(params: &Value) -> Result<Self, AsideError> {
+    fn from_params(params: &Value) -> Result<Self, AsideError> {
         let Some(blocks) = params.get("prompt").and_then(Value::as_array) else {
             let text = params.get("text").and_then(Value::as_str);
             return Self::new(text.into_iter().collect(), Vec::new(), Vec::new());
@@ -79,6 +93,7 @@ impl ExtractedPrompt {
             text,
             images,
             only_attachments,
+            goat_turn: None,
         })
     }
 
@@ -97,6 +112,20 @@ impl ExtractedPrompt {
             only_attachments: self.only_attachments || text.is_empty() || only_notes(&text),
             text,
             images: self.images,
+            goat_turn: self.goat_turn,
+        }
+    }
+
+    /// The text for Remote Control, which takes the images beside it.
+    pub(crate) fn for_remote(&self) -> String {
+        let mut text = self.text.clone();
+        self.name_turn(&mut text);
+        text
+    }
+
+    fn name_turn(&self, text: &mut String) {
+        if let Some(id) = &self.goat_turn {
+            turn_id::append_line(text, id);
         }
     }
 
@@ -132,6 +161,7 @@ impl ExtractedPrompt {
         if lent.is_some() || self.only_attachments {
             append(&mut text, "\n\n", LOOK_AT_FILES);
         }
+        self.name_turn(&mut text);
         Ok(CliPrompt { text, _lent: lent })
     }
 
@@ -203,17 +233,23 @@ fn lend(images: &[&Image]) -> std::io::Result<(TempDir, Vec<PathBuf>)> {
     for (index, image) in images.iter().enumerate() {
         let name = format!("image-{}.{}", index + 1, image.extension());
         let path = folder.path().join(name);
-        write_private(&path, &image.bytes)?;
+        goat2_engine_api::private_fs::create_private_file(&path)?.write_all(&image.bytes)?;
         paths.push(path);
     }
     Ok((folder, paths))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(bytes)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lend_writes_owner_only_private_image_files() {
+        let png = b"\x89PNG\r\n\x1a\n0000IHDR".to_vec();
+        let image = Image::from_bytes(png.clone()).unwrap();
+        let (_folder, paths) = lend(&[&image]).unwrap();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), png);
+        assert!(goat2_engine_api::private_fs::is_private(&paths[0]).unwrap());
+    }
 }

@@ -139,7 +139,6 @@ impl McpHost for McpSurface {
     async fn media_caller_context(&self, c: &Caller) -> Option<MediaCallerContext> {
         <Host as WsHost>::thread_media_context(self, &c.thread_id).await
     }
-
     // Channels & connectors
     fn slack_tool_gate(&self, c: Option<&Caller>) -> SlackToolGate {
         c.map_or_else(Default::default, |caller| slack::gate(self, caller))
@@ -173,7 +172,6 @@ impl McpHost for McpSurface {
     async fn provider_list(&self, c: &Caller, a: ProviderListArgs) -> SurfaceResult {
         self.mcp_provider_list(c, a).await
     }
-
     // Terminals
     async fn authorize_terminal_operate(
         &self,
@@ -204,7 +202,6 @@ impl McpHost for McpSurface {
     async fn terminal_close(&self, c: &Caller, a: TerminalHandleKeyedArgs) -> SurfaceResult {
         mcp_terminal::close(self, c, a).await
     }
-
     // Worktrees, workspaces & projects
     async fn worktree_list(&self, c: &Caller, a: WorktreeListArgs) -> SurfaceResult {
         self.mcp_worktree_list(c, a).await
@@ -277,7 +274,6 @@ impl McpHost for McpSurface {
     async fn project_read(&self, c: &Caller, a: ProjectReadInput) -> SurfaceResult {
         self.mcp_project_read(c, a).await
     }
-
     // Grants, caller context, output spilling & fences
     async fn handoff_read(
         &self,
@@ -307,8 +303,14 @@ impl McpHost for McpSurface {
     fn grant(&self, token: &str) -> Option<McpGrant> {
         self.mcp_grant(token)
     }
-    fn aside_turn_grant(&self, client: &ClientTokenGrant) -> Option<McpGrant> {
-        self.running_aside_grant(client)
+    fn aside_turn_grant(&self, c: &ClientTokenGrant, turn: &str) -> AsideTurnMatch {
+        self.named_aside_turn(c, turn)
+    }
+    fn aside_turn_open_to(&self, c: &ClientTokenGrant) -> bool {
+        self.has_aside_turn_for(c)
+    }
+    fn aside_tool_list(&self, c: &ClientTokenGrant) -> Option<AsideToolList> {
+        self.aside_tools(c)
     }
     async fn caller(&self, g: &McpGrant) -> Result<Caller, SurfaceError> {
         self.mcp_caller(g).await
@@ -331,7 +333,6 @@ impl McpHost for McpSurface {
     async fn screen_run(&self, c: &Caller, a: ScreenRunRequest, cap: bool) -> SurfaceResult {
         self.mcp_screen_run(c, a, cap).await
     }
-
     // Threads, mailboxes & remote dispatch
     async fn thread_start(&self, c: &Caller, a: ThreadStartMcpInput) -> SurfaceResult {
         self.mcp_thread_start(c, a).await
@@ -434,7 +435,6 @@ impl McpHost for McpSurface {
     async fn artifact_push(&self, c: &Caller, a: ArtifactPushArgs) -> SurfaceResult {
         remote_dispatch::artifact_transfer::push(self, c, a).await
     }
-
     // Memory (default_project keeps the single allowlisted `engine.cwd` read in `mcp_ops.rs`)
     async fn memory_search(&self, c: &Caller, a: MemorySearchArgs) -> SurfaceResult {
         self.mcp_memory_search(c, a).await
@@ -466,7 +466,6 @@ impl McpHost for McpSurface {
     async fn memory_status(&self, c: &Caller, a: MemoryStatusArgs) -> SurfaceResult {
         self.mcp_memory_status(c, a).await
     }
-
     // Schedules
     async fn authorize_schedule_write(
         &self,
@@ -508,7 +507,6 @@ impl McpHost for McpSurface {
     async fn scheduler_status(&self, _: &Caller, a: SchedulerStatusArgs) -> SurfaceResult {
         crate::mcp::schedule::execute_scheduler_status(self, a).await
     }
-
     // Thread mutations, HTML & user requests
     async fn user_send(&self, c: &Caller, a: UserSendArgs) -> SurfaceResult {
         self.mcp_user_send(c, a).await
@@ -566,7 +564,6 @@ impl McpHost for McpSurface {
     async fn request_ask(&self, c: &Caller, a: RequestAskArgs) -> SurfaceResult {
         self.mcp_request_ask(c, a).await
     }
-
     // Bots, attachments, queued runs & handoffs
     async fn bot_notes_read(&self, c: &Caller, a: BotNotesReadArgs) -> SurfaceResult {
         self.mcp_bot_notes_read(c, a).await
@@ -660,7 +657,6 @@ impl McpHost for McpSurface {
     async fn handoff_withdraw(&self, c: &Caller, a: HandoffWithdrawArgs) -> SurfaceResult {
         self.mcp_handoff_withdraw(c, a).await
     }
-
     // Decisions, control plane & code-mode runtime
     async fn decision_list(&self, c: &Caller, a: DecisionListArgs) -> SurfaceResult {
         crate::bot::decisions::list(self, c, a).await
@@ -796,7 +792,6 @@ impl McpHost for McpSurface {
         self.mcp_finish_code_run_progress(c, id, t, calls, total)
             .await
     }
-
     // Providers, machines, tasks, search, extra & appearance
     async fn provider_set_default(&self, c: &Caller, a: ProviderSetDefaultArgs) -> SurfaceResult {
         provider::set_default(self, c, a).await
