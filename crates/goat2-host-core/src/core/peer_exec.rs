@@ -14,7 +14,7 @@ use crate::screen::supervisor::DisabledScreenSurfaces;
 mod thread_ops;
 mod waits;
 
-pub(super) fn refusal_to_surface(r: crate::core::actor::Refusal) -> SurfaceResult {
+fn refusal_to_surface(r: crate::core::actor::Refusal) -> SurfaceResult {
     let e = crate::api::command_error(r.code, r.message);
     SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
 }
