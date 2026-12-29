@@ -281,25 +281,20 @@ impl Runtime {
         let lease_seq = seq(params, "leaseSeq")?;
         let (ctx, entry) = self.leased(params)?;
         let file = super::download::download_file(&ctx, &url, max_bytes).await?;
-        let partial = format!("{dest}.part-{}", uuid::Uuid::new_v4());
-        let written = write_private(&partial, &file.bytes).await;
-        let published = match written {
-            Ok(()) => match entry.sidecar.assert_active_lease(lease_seq) {
-                // The lease may have been lost while the body streamed: publish nothing then.
-                Err(error) => Err(IpcError::from(error)),
-                Ok(()) => tokio::fs::rename(&partial, &dest)
-                    .await
-                    .map_err(|e| write_error(&e)),
-            },
-            Err(error) => Err(write_error(&error)),
-        };
-        if let Err(error) = published {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error);
-        }
+        // The lease may have been lost while the body streamed: publish nothing then.
+        entry.sidecar.assert_active_lease(lease_seq)?;
+        let size_bytes = file.bytes.len();
+        let dest_path = dest.clone();
+        let bytes = file.bytes;
+        tokio::task::spawn_blocking(move || {
+            goat2_host_kit::durable_fs::write_file_atomic_private(Path::new(&dest_path), &bytes)
+        })
+        .await
+        .map_err(|e| IpcError::new(IpcCode::Transport, format!("could not write the file: {e}")))?
+        .map_err(|e| write_error(&e))?;
         Ok(json!({
             "path": dest,
-            "sizeBytes": file.bytes.len(),
+            "sizeBytes": size_bytes,
             "contentType": file.content_type,
         }))
     }
@@ -310,18 +305,6 @@ fn write_error(error: &std::io::Error) -> IpcError {
         IpcCode::Transport,
         format!("could not write the file: {error}"),
     )
-}
-
-/// Writes `bytes` to a new file readable only by its owner.
-async fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path).await?;
-    file.write_all(bytes).await?;
-    file.flush().await
 }
 
 /// The app manifest for the setup screen: JSON, YAML and the create-app deep link.
