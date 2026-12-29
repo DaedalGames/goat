@@ -1,22 +1,12 @@
-//! Model-unpinned 3-Tier Dreaming policy, explicit fail-closed egress consent store, provider
-//! pool resolution, and sandboxed read-only semantic consolidation proposal contract.
-//!
-//! - **Tier 0 (`Tier0Deterministic`)**: Zero-LLM deterministic compaction, deduplication,
-//!   prompt-budget-aligned demotion, and claim-level diff gating. Always completes offline and
-//!   with zero providers.
-//! - **Tier 1 (`Tier1AutoProvider`)**: Default `Auto` mode when at least one authenticated, ready,
-//!   tool-isolated provider has explicit persistent memory-egress consent. Prefers a lightweight
-//!   model on the active provider (or across the authorized pool). Agentic execution failures
-//!   leave the batch for retry.
-//! - **Tier 2 (`Tier2PinnedOverride`)**: Explicit user-pinned `(provider_instance_id, model_id)`
-//!   requiring the same auth, readiness, tool-isolation, and egress consent checks.
+//! Dreaming policy and memory egress controls. Tier 0 compacts and gates claims offline. Tier 1
+//! chooses an eligible model automatically and Tier 2 uses a pinned provider and model. Both
+//! require authorization, authentication, readiness and isolation. Agentic failures leave the
+//! batch for retry.
 
 mod consent;
 mod inventory;
 mod resolve;
 mod semantic;
-#[cfg(test)]
-mod semantic_test_harness;
 
 use super::*;
 
@@ -39,9 +29,7 @@ pub use self::semantic::{
     execute_dream_text_generation, normalize_dream_semantic_json, parse_dream_semantic_response,
 };
 #[cfg(test)]
-pub(super) use self::semantic_test_harness::{
-    run_optional_semantic_tier, validate_semantic_file_proposal,
-};
+pub(super) use self::semantic::{run_optional_semantic_tier, validate_semantic_file_proposal};
 
 /// User/host model selection policy for Dreaming consolidation.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -61,9 +49,7 @@ pub enum DreamModelPolicy {
 }
 
 impl DreamModelPolicy {
-    /// Converts the wire/settings [`goat2_contracts::MemoryDreamModelConfig`] into a
-    /// [`DreamModelPolicy`]. A `Pinned` config missing a non-empty provider/model degrades safely
-    /// to `Auto`.
+    /// A pin with a missing or blank provider or model falls back to `Auto`.
     pub fn from_contract(cfg: &goat2_contracts::MemoryDreamModelConfig) -> Self {
         match cfg.mode {
             goat2_contracts::MemoryDreamModelMode::Auto => Self::Auto,

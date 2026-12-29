@@ -1,5 +1,3 @@
-//! Provider driver isolation allowlists, live catalog freshness checks, and candidate mapping.
-
 use super::super::*;
 use super::{DreamModelDescriptor, DreamProviderCandidate};
 
@@ -79,24 +77,16 @@ fn provider_catalog_pending(r: &goat2_contracts::ServerProviderEntry) -> bool {
             || r.probe.catalog_freshness == Some(goat2_contracts::CatalogFreshness::Cached))
 }
 
-/// Antigravity returns before its disposable catalog check ends. Wait on the
-/// existing publications without dropping pending Antigravity catalogs when another fast
-/// provider (e.g. `codex`) is already fresh.
+/// Wait for pending Antigravity catalogs even if another provider has fresh results.
 pub async fn await_memory_inventory(
     rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
 ) {
     await_memory_inventory_for(rx, None).await;
 }
 
-/// Waits for provider catalog publications relevant to `pinned_instance_id` (or all pending
-/// providers when `None`):
-/// - When `pinned_instance_id` is `Some(pid)`: waits up to 20s until `pid` is `fresh_memory_probe`
-///   or no longer `provider_catalog_pending` (e.g. failed/unauthenticated/disabled), never
-///   short-circuiting early because another provider is already fresh.
-/// - When `pinned_instance_id` is `None`: waits until no enabled provider is
-///   `provider_catalog_pending`, dynamically capping remaining wait to 5s as soon as any other
-///   provider publishes `fresh_memory_probe` so a broken `Warning` provider never stalls Auto
-///   mode for 20s.
+/// Wait up to 20s for the pinned provider to become fresh or stop pending, regardless of other
+/// providers. Auto waits for all pending catalogs but caps the remaining wait at 5s once any
+/// provider is fresh.
 pub async fn await_memory_inventory_for(
     mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
     pinned_instance_id: Option<&str>,

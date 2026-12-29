@@ -1,5 +1,3 @@
-//! Routing index built from `TAXONOMY.md` hints and existing taxonomy pages.
-
 use std::fs;
 use std::path::Path;
 

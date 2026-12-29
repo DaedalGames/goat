@@ -1,18 +1,12 @@
-//! Persistent memory-egress consent configuration and symlink-safe atomic store.
-
 use super::super::*;
 use super::DreamModelPolicy;
 
 const DREAM_MODEL_POLICY_REL_PATH: &str = ".dream/model_policy.json";
 const MODEL_POLICY_SCHEMA_VERSION: u32 = 2;
 
-/// Persistent memory-egress consent and model policy stored at
-/// `<memory_root>/.dream/model_policy.json`.
-///
-/// Connected (authenticated, ready, sandboxed) providers are authorized for Dreaming by default
-/// (opt-out model): `revoked_providers` is empty by default so picking any connected provider/model
-/// works in 1 click. A person can explicitly opt out specific providers (or all providers via `"*"`
-/// in `revoked_providers`, keeping only explicit `authorized_providers` grants).
+/// Egress policy in `<memory_root>/.dream/model_policy.json`. Connected, authenticated, ready
+/// and sandboxed providers are eligible by default. Revoke individual providers or use `"*"` to
+/// permit only explicit `authorized_providers` grants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamModelConsentConfig {
@@ -145,11 +139,8 @@ impl DreamModelConsentStore {
                 parsed.version
             )));
         }
-        // Migrate legacy v1 files safely:
-        // - v1 with explicit non-empty allowlist stays allowlist (`revoked_providers: {"*"}`) so
-        //   no person silently starts sending memory to previously unconsented providers.
-        // - v1 with empty allowlist (commonly written by `set_policy` when picking a model before
-        //   visiting Configure) upgrades to v2 default-ON for connected providers.
+        // Preserve a nonempty v1 allowlist with `"*"` to avoid broadening consent. An empty
+        // list (e.g. only a model was set) adopts the v2 connected-provider default.
         if parsed.version <= 1 {
             parsed.version = MODEL_POLICY_SCHEMA_VERSION;
             if !parsed.authorized_providers.is_empty() {
@@ -194,12 +185,9 @@ impl DreamModelConsentStore {
         Ok(cfg)
     }
 
-    /// Replaces the provider consent rules in `.dream/model_policy.json` atomically.
-    ///
-    /// Supports opt-out syntax from `HostSettings::memory_dream_authorized_providers`:
-    /// - `[]` -> default-ON for all connected, authenticated, ready providers (`revoked_providers` empty).
-    /// - entries with `"!<id>"` / `"!*"` -> explicit opt-out / wildcard allowlist rules (`"!<id>"` wins on conflict).
-    /// - legacy positive-only non-empty lists (no `"!"` entries) -> explicit allowlist (`revoked_providers: {"*"}`).
+    /// Atomically replace `.dream/model_policy.json` consent rules from
+    /// `HostSettings::memory_dream_authorized_providers`. Empty enables connected providers.
+    /// Positive-only lists and `!*` require explicit grants. `!<id>` overrides a grant.
     pub fn set_authorized_providers<I, S>(
         &self,
         providers: I,

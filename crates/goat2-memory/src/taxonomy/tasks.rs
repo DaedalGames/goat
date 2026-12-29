@@ -1,5 +1,3 @@
-//! Task bullet formatting, parsing, fact deduplication keys, and resolved-task archiving.
-
 use std::sync::LazyLock;
 
 use chrono::NaiveDate;

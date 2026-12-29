@@ -1,5 +1,3 @@
-//! Project, attachment, host status, environment, and provider MCP arguments.
-
 use goat2_contracts::ThreadId;
 use serde::{Deserialize, Serialize};
 

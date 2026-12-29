@@ -1,5 +1,3 @@
-//! Entity, work-project, and proper-name phrase extraction for English and Korean text.
-
 use std::sync::LazyLock;
 
 use regex::Regex;

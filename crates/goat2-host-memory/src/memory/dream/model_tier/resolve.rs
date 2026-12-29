@@ -1,5 +1,3 @@
-//! Tier 0 / Tier 1 / Tier 2 Dreaming model selection and agentic retry resolution.
-
 use goat2_host_kit::lightweight_model::{AutoChoice, pick_auto};
 
 use super::super::*;
@@ -81,12 +79,8 @@ fn filter_authorized_candidates<'a>(
     Ok(authorized)
 }
 
-/// Resolves the Dreaming execution tier without hardcoding any vendor or forcing a pinned model.
-///
-/// Enforces fail-closed checks on every provider:
-/// - `authenticated && ready`
-/// - `supports_tool_disabled_isolation`
-/// - explicit persistent consent in `consent.authorized_providers`
+/// Select a tier. Only authenticated, ready providers with tool isolation and permission under
+/// the stored egress policy can receive memory.
 pub fn resolve_dream_model(
     policy: &DreamModelPolicy,
     consent: &DreamModelConsentConfig,
@@ -163,8 +157,7 @@ pub fn resolve_dream_model(
                 }
             }
 
-            // Otherwise rank every authorized provider's eligible models together; ties keep the
-            // pool order.
+            // Pool order breaks ties across authorized providers.
             let best = authorized
                 .iter()
                 .enumerate()
@@ -191,19 +184,10 @@ pub fn resolve_dream_model(
     }
 }
 
-/// Resolves the model/tier for true multi-turn **Agentic Dreaming**:
-///
-/// - `DeterministicOnly`: strictly Tier 0 (zero LLM/agent calls).
-/// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
-///   Memory tab model picker when the provider is authorized, authenticated, ready, and sandboxed.
-/// - `Auto` (default): resolves in strict priority order, by the Auto ranker background text
-///   generation shares (goat2-host-kit `lightweight_model`):
-///   1. `codex` / `gpt-6-luna`
-///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
-///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
-///   4. The lowest-tier eligible chat model across authorized, ready/authenticated sandbox-capable
-///      providers (lowest input price -> lightweight keyword -> cost rank -> id)
-///   5. A Tier 0 resolution signals unavailability. Auto and Pinned fail without local writes.
+/// Resolve multi-turn Agentic Dreaming. Both pinned and automatic picks require authorization,
+/// authentication, readiness and sandbox support. Auto uses the shared `lightweight_model`
+/// ranking. Deterministic mode makes no agent calls. For Auto and Pinned, Tier 0 means
+/// unavailable and the run fails without local writes.
 pub fn resolve_agentic_dream_model(
     policy: &DreamModelPolicy,
     consent: &DreamModelConsentConfig,
@@ -250,9 +234,7 @@ fn auto_agentic(
         Err(fallback) => return fallback,
     };
 
-    // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
-    // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
-    // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
+    // The shared Auto ranker preserves pool order on ties.
     let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = authorized
         .iter()
         .flat_map(|cand| {

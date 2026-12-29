@@ -1,5 +1,3 @@
-//! Deterministic task and playbook subject detectors for taxonomy classification.
-
 use chrono::NaiveDate;
 use unicode_normalization::UnicodeNormalization;
 

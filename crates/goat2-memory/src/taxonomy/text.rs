@@ -1,5 +1,3 @@
-//! Text normalization, ISO date extraction, and entity-mention boundary matching.
-
 use std::sync::LazyLock;
 
 use chrono::NaiveDate;

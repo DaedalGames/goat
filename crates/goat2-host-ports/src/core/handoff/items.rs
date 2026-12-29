@@ -1,5 +1,3 @@
-//! Handoff turn-item constructors and bounded summary clamping.
-
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{

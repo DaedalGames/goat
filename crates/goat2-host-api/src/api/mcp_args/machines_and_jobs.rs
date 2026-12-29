@@ -1,5 +1,3 @@
-//! Machine lifecycle, placement, decommission, and external job MCP arguments.
-
 use serde::{Deserialize, Serialize};
 
 /// `machine.status` (`goat_machine_status`) arguments.

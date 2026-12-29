@@ -1,5 +1,3 @@
-//! Coverage header rendering and intact-item budget selection for provider handoffs.
-
 use std::fmt::Write;
 
 use goat2_contracts::{CoveredRunOrdinals, ThreadId};

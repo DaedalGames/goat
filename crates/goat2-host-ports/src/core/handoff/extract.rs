@@ -1,5 +1,3 @@
-//! Durable history extraction and redaction for provider handoff entries.
-
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{

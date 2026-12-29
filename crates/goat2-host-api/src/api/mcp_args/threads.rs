@@ -1,5 +1,3 @@
-//! Thread lifecycle, messaging, interrupt, search, and artifact transfer MCP arguments.
-
 use goat2_contracts::{RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 

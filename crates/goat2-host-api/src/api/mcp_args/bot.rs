@@ -1,5 +1,3 @@
-//! Bot notes, waits, proposals, and proactive update MCP arguments.
-
 use goat2_contracts::ThreadId;
 use serde::{Deserialize, Serialize};
 

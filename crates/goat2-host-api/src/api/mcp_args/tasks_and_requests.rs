@@ -1,5 +1,3 @@
-//! Task delegation, origin reporting, user/decision/ask, HTML, and handoff MCP arguments.
-
 use goat2_contracts::ThreadId;
 use serde::{Deserialize, Serialize};
 
