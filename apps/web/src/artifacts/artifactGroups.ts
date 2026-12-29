@@ -1,7 +1,7 @@
 // GOAT Artifacts P1-D: lookups over the artifacts feed (one artifact on a machine some view lists) and
 // a plain list's search and "3 min ago" text.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
+import { artifactsScopeKey, type ArtifactsFeed } from "@goat2/client";
 
 export function matchesArtifactQuery(artifact: ArtifactRecord, query: string): boolean {
   const q = query.trim().toLocaleLowerCase();

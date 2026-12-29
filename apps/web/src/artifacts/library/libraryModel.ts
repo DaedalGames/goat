@@ -1,7 +1,7 @@
 // The Artifacts page over several machines: one ordered list out of each machine's pages, one set of counts, and which
 // request each machine gets for what the person chose. No React here.
 import type { ArtifactFacetCount, ArtifactFacetsValue, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "../../host/artifacts.ts";
+import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "@goat2/client";
 
 /** A project as the page names it: the same title on several machines is one choice. */
 export interface LibraryProject {

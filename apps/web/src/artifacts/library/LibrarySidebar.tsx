@@ -2,7 +2,7 @@
 // machine, each with the number of artifacts it would show.
 import { useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { ARTIFACT_LIBRARY_VIEWS } from "../../host/artifacts.ts";
+import { ARTIFACT_LIBRARY_VIEWS } from "@goat2/client";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon, ArtifactStarIcon } from "../ArtifactIcons.tsx";
 import { LibraryArchiveIcon, LibraryClockIcon, LibraryGridIcon } from "./LibraryIcons.tsx";
