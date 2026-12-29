@@ -544,3 +544,46 @@ fn a_filter_key_decides_before_the_name() {
     });
     assert!(row_ids(&layout).is_empty());
 }
+
+#[test]
+fn a_hosts_own_counts_lift_a_coordinator_without_naming_an_approval() {
+    let lead = |needs_you, unread| PartitionThreadInput {
+        host_group_counts: Some(GroupCounts {
+            total: 5,
+            running: 0,
+            needs_you,
+            unread,
+        }),
+        ..thread("lead")
+    };
+    let first_row = |threads| {
+        build(threads)
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                PartitionListItem::Row(row) => Some((row.section, row.effective_status)),
+                _ => None,
+            })
+    };
+    // None of the threads it started is loaded.
+    assert_eq!(
+        first_row(vec![lead(1, 0)]),
+        Some((PartitionSectionKind::Priority, PartitionThreadStatus::Input))
+    );
+    assert_eq!(
+        first_row(vec![lead(0, 2)]),
+        Some((PartitionSectionKind::Priority, PartitionThreadStatus::Ready))
+    );
+    // A loaded child that waits for an approval still says so.
+    let child = PartitionThreadInput {
+        status: PartitionThreadStatus::Approval,
+        ..thread("child")
+    };
+    assert_eq!(
+        first_row(vec![lead(1, 0), started_by("lead", child)]),
+        Some((
+            PartitionSectionKind::Priority,
+            PartitionThreadStatus::Approval
+        ))
+    );
+}
