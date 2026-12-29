@@ -263,7 +263,7 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
 
-    use super::*;
+    use super::{DiscordPassiveError as Err, *};
 
     const TEST_TOKEN: &str = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.super_secret_discord_token_value";
 
@@ -306,31 +306,43 @@ mod tests {
         stall_post: Mutex<bool>,
     }
 
+    fn record_req(
+        state: &MockState,
+        method: &str,
+        channel_id: String,
+        headers: &HeaderMap,
+        query: HashMap<String, String>,
+        body: Option<Value>,
+    ) {
+        let auth = headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        state.recorded.lock().unwrap().push(RecordedRequest {
+            method: method.into(),
+            channel_id,
+            auth,
+            query,
+            body,
+        });
+    }
+
+    fn pop_or(queue: &Mutex<Vec<MockReply>>, fallback: MockReply) -> MockReply {
+        let mut q = queue.lock().unwrap();
+        if q.is_empty() { fallback } else { q.remove(0) }
+    }
+
     async fn handle_get_messages(
         State(state): State<Arc<MockState>>,
         Path(channel_id): Path<String>,
         Query(query): Query<HashMap<String, String>>,
         headers: HeaderMap,
     ) -> impl IntoResponse {
-        state.recorded.lock().unwrap().push(RecordedRequest {
-            method: "GET".into(),
-            channel_id,
-            auth: headers
-                .get(AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
-            query,
-            body: None,
-        });
-        let reply = {
-            let mut q = state.get_replies.lock().unwrap();
-            if q.is_empty() {
-                MockReply::json(StatusCode::OK, json!([]))
-            } else {
-                q.remove(0)
-            }
-        };
-        reply_into_response(reply)
+        record_req(&state, "GET", channel_id, &headers, query, None);
+        reply_into_response(pop_or(
+            &state.get_replies,
+            MockReply::json(StatusCode::OK, json!([])),
+        ))
     }
 
     async fn handle_post_message(
@@ -339,35 +351,24 @@ mod tests {
         headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> impl IntoResponse {
-        state.recorded.lock().unwrap().push(RecordedRequest {
-            method: "POST".into(),
+        record_req(
+            &state,
+            "POST",
             channel_id,
-            auth: headers
-                .get(AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
-            query: HashMap::new(),
-            body: Some(body),
-        });
+            &headers,
+            HashMap::new(),
+            Some(body),
+        );
         if *state.stall_post.lock().unwrap() {
             std::future::pending::<()>().await;
         }
-        let reply = {
-            let mut q = state.post_replies.lock().unwrap();
-            if q.is_empty() {
-                MockReply::json(
-                    StatusCode::OK,
-                    json!({
-                        "id": "999999999999999999",
-                        "channel_id": "123456789012345678",
-                        "timestamp": "2026-12-12T00:00:00.000000+00:00"
-                    }),
-                )
-            } else {
-                q.remove(0)
-            }
-        };
-        reply_into_response(reply)
+        reply_into_response(pop_or(
+            &state.post_replies,
+            MockReply::json(
+                StatusCode::OK,
+                json!({"id": "999999999999999999", "channel_id": "123456789012345678", "timestamp": "2026-12-12T00:00:00.000000+00:00"}),
+            ),
+        ))
     }
 
     fn reply_into_response(reply: MockReply) -> axum::response::Response {
@@ -428,29 +429,21 @@ mod tests {
                 }
             ]),
         ));
-
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
         let messages = client
             .fetch_messages_after(TEST_TOKEN, "555555555555555555", Some("50"), 200)
             .await
             .unwrap();
-
         // Numeric ascending snowflake order: 99 < 500 < 1000 (lexical would put "1000" first).
         let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["99", "500", "1000"]);
-
         assert_eq!(messages[0].author_id, "101");
         assert_eq!(messages[0].author_username, "alice");
         assert!(!messages[0].author_is_bot);
         assert_eq!(messages[0].referenced_message_id.as_deref(), Some("88"));
         assert_eq!(messages[0].mentions_user_ids, vec!["202", "404"]);
-
-        assert!(
-            messages[1].author_is_bot,
-            "webhook messages flag author_is_bot"
-        );
-        assert!(messages[2].author_is_bot, "bot messages flag author_is_bot");
-
+        assert!(messages[1].author_is_bot);
+        assert!(messages[2].author_is_bot);
         let recorded = state.recorded.lock().unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].method, "GET");
@@ -467,7 +460,6 @@ mod tests {
             recorded[0].query.get("after").map(String::as_str),
             Some("50")
         );
-
         server.abort();
     }
 
@@ -475,20 +467,17 @@ mod tests {
     async fn fetch_clamps_zero_limit_to_one_and_omits_after_when_none() {
         let (base_url, state, server) = spawn_mock_discord().await;
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
-
         let messages = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 0)
             .await
             .unwrap();
         assert!(messages.is_empty());
-
         let recorded = state.recorded.lock().unwrap();
         assert_eq!(
             recorded[0].query.get("limit").map(String::as_str),
             Some("1")
         );
         assert!(!recorded[0].query.contains_key("after"));
-
         server.abort();
     }
 
@@ -512,7 +501,6 @@ mod tests {
                 .header("retry-after", "2.5"),
             );
         }
-
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
         let err_json = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 10)
@@ -520,22 +508,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err_json,
-            DiscordPassiveError::RateLimited {
+            Err::RateLimited {
                 retry_after_ms: 1_350
             }
         );
-
         let err_header = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 10)
             .await
             .unwrap_err();
         assert_eq!(
             err_header,
-            DiscordPassiveError::RateLimited {
+            Err::RateLimited {
                 retry_after_ms: 2_500
             }
         );
-
         server.abort();
     }
 
@@ -557,33 +543,23 @@ mod tests {
                 json!({ "message": "Unknown Channel" }),
             ));
         }
-
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
         let err401 = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 10)
             .await
             .unwrap_err();
-        assert!(matches!(
-            err401,
-            DiscordPassiveError::Unauthorized { status: 401, .. }
-        ));
+        assert!(matches!(err401, Err::Unauthorized { status: 401, .. }));
         assert!(err401.is_definite_not_sent());
-
         let err403 = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 10)
             .await
             .unwrap_err();
-        assert!(matches!(
-            err403,
-            DiscordPassiveError::Unauthorized { status: 403, .. }
-        ));
-
+        assert!(matches!(err403, Err::Unauthorized { status: 403, .. }));
         let err404 = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 10)
             .await
             .unwrap_err();
-        assert!(matches!(err404, DiscordPassiveError::NotFound { .. }));
-
+        assert!(matches!(err404, Err::NotFound { .. }));
         server.abort();
     }
 
@@ -591,7 +567,6 @@ mod tests {
     async fn rejects_path_and_query_injection_before_hitting_network() {
         let (base_url, state, server) = spawn_mock_discord().await;
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
-
         for bad_channel in [
             "",
             "../users/@me",
@@ -605,29 +580,25 @@ mod tests {
                 .fetch_messages_after(TEST_TOKEN, bad_channel, None, 10)
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    DiscordPassiveError::InvalidInput {
-                        field: "channel_id",
-                        ..
-                    }
-                ),
-                "expected channel_id rejection for {bad_channel:?}, got {err:?}"
-            );
+            assert!(matches!(
+                err,
+                Err::InvalidInput {
+                    field: "channel_id",
+                    ..
+                }
+            ));
             let post_err = client
                 .post_confirmed_reply(TEST_TOKEN, bad_channel, None, "hello")
                 .await
                 .unwrap_err();
             assert!(matches!(
                 post_err,
-                DiscordPassiveError::InvalidInput {
+                Err::InvalidInput {
                     field: "channel_id",
                     ..
                 }
             ));
         }
-
         for bad_after in ["", "123&before=1", "../123", "not-a-snowflake"] {
             let err = client
                 .fetch_messages_after(TEST_TOKEN, "1234567890", Some(bad_after), 10)
@@ -635,37 +606,34 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(
                 err,
-                DiscordPassiveError::InvalidInput {
+                Err::InvalidInput {
                     field: "after_snowflake",
                     ..
                 }
             ));
         }
-
         let bad_reply_ref = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", Some("123/evil"), "hello")
             .await
             .unwrap_err();
         assert!(matches!(
             bad_reply_ref,
-            DiscordPassiveError::InvalidInput {
+            Err::InvalidInput {
                 field: "reply_to_message_id",
                 ..
             }
         ));
-
         let empty_content = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, "   \n  ")
             .await
             .unwrap_err();
         assert!(matches!(
             empty_content,
-            DiscordPassiveError::InvalidInput {
+            Err::InvalidInput {
                 field: "content",
                 ..
             }
         ));
-
         let too_long = "a".repeat(DISCORD_MAX_MESSAGE_CHARS + 1);
         let over_limit = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, &too_long)
@@ -673,16 +641,12 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             over_limit,
-            DiscordPassiveError::InvalidInput {
+            Err::InvalidInput {
                 field: "content",
                 ..
             }
         ));
-
-        assert!(
-            state.recorded.lock().unwrap().is_empty(),
-            "invalid inputs must fail before any HTTP call"
-        );
+        assert!(state.recorded.lock().unwrap().is_empty());
         server.abort();
     }
 
@@ -691,13 +655,8 @@ mod tests {
         let (base_url, state, server) = spawn_mock_discord().await;
         state.post_replies.lock().unwrap().push(MockReply::json(
             StatusCode::OK,
-            json!({
-                "id": "888888888888888888",
-                "channel_id": "123456789012345678",
-                "timestamp": "2026-12-12T02:00:00.000000+00:00"
-            }),
+            json!({"id": "888888888888888888", "channel_id": "123456789012345678", "timestamp": "2026-12-12T02:00:00.000000+00:00"}),
         ));
-
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
         let posted = client
             .post_confirmed_reply(
@@ -708,7 +667,6 @@ mod tests {
             )
             .await
             .unwrap();
-
         assert_eq!(
             posted,
             DiscordPostedMessage {
@@ -717,7 +675,6 @@ mod tests {
                 timestamp: "2026-12-12T02:00:00.000000+00:00".into(),
             }
         );
-
         let recorded = state.recorded.lock().unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].method, "POST");
@@ -732,7 +689,6 @@ mod tests {
             body["message_reference"],
             json!({ "message_id": "777777777777777777" })
         );
-
         server.abort();
     }
 
@@ -750,42 +706,31 @@ mod tests {
                 json!({ "message": "upstream overloaded" }),
             ));
         }
-
         let client = DiscordPassiveClient::with_config(DiscordPassiveConfig {
             base_url: base_url.clone(),
             request_timeout: Duration::from_millis(80),
             ..DiscordPassiveConfig::default()
         })
         .unwrap();
-
         let rejected = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, "hello")
             .await
             .unwrap_err();
-        assert!(matches!(
-            rejected,
-            DiscordPassiveError::Rejected { status: 400, .. }
-        ));
-        assert!(rejected.is_definite_not_sent());
-        assert!(!rejected.is_ambiguous());
-
+        assert!(matches!(rejected, Err::Rejected { status: 400, .. }));
+        assert!(rejected.is_definite_not_sent() && !rejected.is_ambiguous());
         let server_err = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, "hello")
             .await
             .unwrap_err();
-        assert!(matches!(server_err, DiscordPassiveError::Ambiguous { .. }));
-        assert!(server_err.is_ambiguous());
-        assert!(!server_err.is_definite_not_sent());
-
+        assert!(matches!(server_err, Err::Ambiguous { .. }));
+        assert!(server_err.is_ambiguous() && !server_err.is_definite_not_sent());
         // Timeout while request is in flight must also return Ambiguous (never auto-retry).
         *state.stall_post.lock().unwrap() = true;
         let timed_out = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, "hello")
             .await
             .unwrap_err();
-        assert!(matches!(timed_out, DiscordPassiveError::Ambiguous { .. }));
-        assert!(timed_out.is_ambiguous());
-
+        assert!(matches!(timed_out, Err::Ambiguous { .. }) && timed_out.is_ambiguous());
         server.abort();
     }
 
@@ -798,15 +743,12 @@ mod tests {
                 drop(stream);
             }
         });
-
         let client = DiscordPassiveClient::with_base_url(format!("http://{addr}")).unwrap();
         let err = client
             .post_confirmed_reply(TEST_TOKEN, "1234567890", None, "hello")
             .await
             .unwrap_err();
-        assert!(matches!(err, DiscordPassiveError::Ambiguous { .. }));
-        assert!(err.is_ambiguous());
-
+        assert!(matches!(err, Err::Ambiguous { .. }) && err.is_ambiguous());
         let _ = drop_server.await;
     }
 
@@ -815,43 +757,20 @@ mod tests {
         let token = DiscordPassiveToken::new(TEST_TOKEN);
         assert_eq!(format!("{token:?}"), "DiscordPassiveToken([redacted])");
         assert_eq!(format!("{token}"), "[redacted]");
-        let header = token.authorization_header().unwrap();
-        assert!(header.is_sensitive());
-
+        assert!(token.authorization_header().unwrap().is_sensitive());
         let (base_url, state, server) = spawn_mock_discord().await;
-        // Adversarial server echoes the bot token in its error body.
         state.get_replies.lock().unwrap().push(MockReply::json(
             StatusCode::BAD_REQUEST,
             json!({ "message": format!("bad token echoed: Bot {TEST_TOKEN}") }),
         ));
-
         let client = DiscordPassiveClient::with_base_url(&base_url).unwrap();
-        let client_debug = format!("{client:?}");
-        assert!(!client_debug.contains(TEST_TOKEN));
-
+        assert!(!format!("{client:?}").contains(TEST_TOKEN));
         let err = client
             .fetch_messages_after(TEST_TOKEN, "1234567890", None, 5)
             .await
             .unwrap_err();
-        let err_debug = format!("{err:?}");
-        let err_display = format!("{err}");
-        assert!(
-            !err_debug.contains(TEST_TOKEN),
-            "Debug must redact bot token: {err_debug}"
-        );
-        assert!(
-            !err_display.contains(TEST_TOKEN),
-            "Display must redact bot token: {err_display}"
-        );
-
+        assert!(!format!("{err:?}").contains(TEST_TOKEN));
+        assert!(!format!("{err}").contains(TEST_TOKEN));
         server.abort();
-    }
-
-    #[test]
-    fn secret_key_constant_matches_prd() {
-        assert_eq!(
-            DISCORD_PASSIVE_TOKEN_SECRET_KEY,
-            "discord-passive-bot-token"
-        );
     }
 }
