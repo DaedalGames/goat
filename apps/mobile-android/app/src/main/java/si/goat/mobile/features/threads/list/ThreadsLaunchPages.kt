@@ -5,7 +5,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /**
- * Pure Kotlin port of RN `apps/mobile/src/features/threads/launchPages.ts` from PR #6838. The shared core makes the counts from it.
+ * What a computer holds back of the threads that a coordinator started. The shared core makes the counts from it.
  */
 data class LaunchPageSnapshot(
     val parentThreadId: String?,

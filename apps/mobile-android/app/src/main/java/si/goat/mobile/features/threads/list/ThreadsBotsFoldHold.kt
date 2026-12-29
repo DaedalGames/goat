@@ -24,7 +24,7 @@ internal class ThreadsBotsFoldHold {
         isStale = true
     }
 
-    /** The threads whose run ended and that stay for now. */
+    /** Returns the threads that the fold still shows after their run. */
     fun observe(threads: List<ThreadSummary>, metadata: Map<String, ThreadListItemMetadata>, nowEpochMs: Long): Set<String> {
         if (isStale) {
             isStale = false

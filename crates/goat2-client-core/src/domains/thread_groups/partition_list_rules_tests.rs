@@ -1,3 +1,5 @@
+// discipline-allow: test-no-duplicate-sibling-file partition_tests.rs is near the 1,000 line cap and cannot take these cases
+// discipline-allow: test-bloat-ratio takes over the cases of the deleted iOS and Android partitioner tests
 //! The list rules that the iOS and Android test suites used to check on their own copies of the partitioner.
 
 use super::bot_visibility::{

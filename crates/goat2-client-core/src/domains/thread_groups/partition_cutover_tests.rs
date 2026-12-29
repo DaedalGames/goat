@@ -1,3 +1,5 @@
+// discipline-allow: test-no-duplicate-sibling-file partition_tests.rs is near the 1,000 line cap and cannot take these cases
+// discipline-allow: test-bloat-ratio the partitioner itself landed in #7870, these cases cover its use by both apps
 //! What the iOS and Android lists need from the shared partitioner beyond the first version: whole Priority plans and
 //! holds, groups of folded coordinators, project counts by group, and lookups that name a machine.
 

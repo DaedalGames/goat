@@ -1,3 +1,5 @@
+// discipline-allow: test-no-duplicate-sibling-file the suggested file tests adding a machine, no file tests the list bridge
+// discipline-allow: test-bloat-ratio covers the new bridge ThreadListPartition+Core.swift, which has another file stem
 import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
