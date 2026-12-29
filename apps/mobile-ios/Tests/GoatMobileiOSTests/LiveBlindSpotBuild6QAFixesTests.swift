@@ -172,7 +172,8 @@ final class LiveBlindSpotBuild6QAFixesTests: XCTestCase {
         input.lifecycle = ThreadListLifecycleSnapshot(
             lifecycles: byThread,
             capabilities: [envID: [.settlement, .snooze]],
-            calls: [.markRead]
+            calls: [.markRead],
+            pinOrderKeys: frames.allPinOrderKeysByScopedID()
         )
         let layout = ThreadListPartition.build(input)
         let rawPriorityOrder = layout.priorityThreadIDs.map { HostScopedThreadID.rawThreadID(from: $0) }

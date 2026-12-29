@@ -86,6 +86,14 @@ extension UniFFINativeClientBridge {
         private weak var bridge: UniFFINativeClientBridge?
         init(bridge: UniFFINativeClientBridge) { self.bridge = bridge }
 
+        private static func name(of path: PenPathKind) -> String {
+            switch path {
+            case .direct: "DIRECT"
+            case .relay: "RELAY"
+            case .unknown: "UNKNOWN"
+            }
+        }
+
         func onOpen(event: FfiManagedSocketOpenEvent) throws {
             autoreleasepool {
                 guard let bridge else { return }
@@ -93,7 +101,7 @@ extension UniFFINativeClientBridge {
                 ObservedSocketOpenPathAssociation.tracker(for: bridge).record(
                     environmentID: event.environmentId,
                     socketID: event.socketId,
-                    path: event.path
+                    path: Self.name(of: event.path)
                 )
                 bridge.ffiLifecycleLock.withLock {
                     bridge.recordAttachmentEpoch(
