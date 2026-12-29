@@ -74,9 +74,20 @@ impl MemoryStore {
         Ok(self.index_result(refreshed))
     }
 
+    /// The searchable documents that may be copied into an index. Exact search reads every file.
+    fn load_indexable_docs(&self) -> Result<Vec<SearchableDoc>, MemoryError> {
+        let mut docs = self.load_searchable_docs()?;
+        let tombstones = read_tombstones(&self.root)?;
+        self.index_guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain_indexable(&tombstones, &mut docs);
+        Ok(docs)
+    }
+
     fn load_index_docs(&self) -> Result<Vec<IndexDoc>, MemoryError> {
-        let searchable = self.load_searchable_docs()?;
-        Ok(searchable
+        Ok(self
+            .load_indexable_docs()?
             .into_iter()
             .map(|d| IndexDoc {
                 bytes: d.content.len() as u64,
@@ -102,7 +113,7 @@ impl MemoryStore {
 
     /// Snapshots all searchable Markdown chunks for unlocked out-of-band semantic embedding.
     pub fn collect_vector_chunks(&self) -> Result<Vec<crate::chunker::MemoryChunk>, MemoryError> {
-        let searchable = self.load_searchable_docs()?;
+        let searchable = self.load_indexable_docs()?;
         let mut all_chunks = Vec::new();
         for doc in &searchable {
             all_chunks.extend(chunk_markdown_doc(&doc.path, doc.kind, &doc.content));
@@ -453,7 +464,9 @@ impl MemoryStore {
         let Ok((info, abs)) = resolve_logical_path(&self.root, logical_path) else {
             return Ok(());
         };
-        if let Some(content) = safe_read_to_string(&self.root, Path::new(&info.path))? {
+        let content = safe_read_to_string(&self.root, Path::new(&info.path))?;
+        let tombstones = read_tombstones(&self.root)?;
+        if let Some(content) = content.filter(|c| may_index(&tombstones, &info.path, c)) {
             self.index.upsert_doc(&IndexDoc {
                 path: info.path,
                 kind: kind_to_str(info.kind).to_owned(),
@@ -492,7 +505,9 @@ impl MemoryStore {
 
     pub(super) fn reindex_episodic_date(&mut self, date: &str) -> Result<(), MemoryError> {
         let vpath = episodic::virtual_logical_path(date)?;
-        if let Some(merged) = render_merged_date(&self.root, date)? {
+        let merged = render_merged_date(&self.root, date)?;
+        let tombstones = read_tombstones(&self.root)?;
+        if let Some(merged) = merged.filter(|m| may_index(&tombstones, &m.path, &m.content)) {
             self.index.upsert_doc(&IndexDoc {
                 path: merged.path,
                 kind: kind_to_str(MemoryFileKind::Episodic).to_owned(),
