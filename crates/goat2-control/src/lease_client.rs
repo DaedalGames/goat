@@ -544,6 +544,31 @@ mod tests {
     }
 
     #[test]
+    fn a_live_token_is_useless_to_another_holder() {
+        let (a, b) = two_machines();
+        let held = a.acquire("c", "mac-a", 1_000).unwrap();
+        let seq = held.lease_seq;
+        assert_eq!(
+            b.verify_fence("c", "mac-b", seq, 1_001),
+            Err(LeaseError::WrongHolder {
+                label: Probe::LABEL,
+                expected: "mac-b".to_owned(),
+                actual: "mac-a".to_owned(),
+            })
+        );
+        assert_eq!(
+            b.renew("c", "mac-b", seq, 1_001),
+            Err(stale(seq, Some(seq)))
+        );
+        assert_eq!(
+            b.release("c", "mac-b", seq, 1_001),
+            Err(stale(seq, Some(seq)))
+        );
+        // Neither attempt moved the expiry or ended the lease.
+        assert_eq!(a.current_state("c", 1_001), Ok(Some(held)));
+    }
+
+    #[test]
     fn fence_zero_is_refused_whatever_is_held() {
         let (a, _) = two_machines();
         assert_eq!(a.verify_fence("c", "mac-a", 0, 1), Err(stale(0, None)));
