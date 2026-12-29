@@ -236,7 +236,7 @@ export function V1FilesSurface({
   const treeAsideRef = useRef<HTMLElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [choice, setChoice] = useState(() => readChoice(surfaceId));
-  const storedSelectionEntry = useFilesSurfaceSelectionEntry(rootScopeKey);
+  const storedSelectionEntry = useFilesSurfaceSelectionEntry(client, rootScopeKey);
   const incomingRevealKey = filesRevealKey(initialPath, initialLine, initialRevealId);
   const selected = resolveFilesSurfaceSelection(
     storedSelectionEntry,
@@ -248,7 +248,7 @@ export function V1FilesSurface({
     next: FilesSurfaceSelection | null | ((previous: FilesSurfaceSelection | null) => FilesSurfaceSelection | null),
   ) => {
     const resolved = typeof next === "function" ? next(selected) : next;
-    setFilesSurfaceSelection(rootScopeKey, resolved, incomingRevealKey);
+    setFilesSurfaceSelection(client, rootScopeKey, resolved, incomingRevealKey);
   };
   const [choiceSurfaceId, setChoiceSurfaceId] = useState(surfaceId);
   if (choiceSurfaceId !== surfaceId) {

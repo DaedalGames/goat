@@ -303,18 +303,31 @@ export interface StoredSurfaceSelection {
 }
 
 const MAX_SURFACE_SELECTIONS = 128;
-const surfaceSelections = new Map<string, StoredSurfaceSelection>();
-const selectionListeners = new Set<() => void>();
+const surfaceSelectionsByClient = new WeakMap<object, Map<string, StoredSurfaceSelection>>();
+const selectionListenersByClient = new WeakMap<object, Set<() => void>>();
 
-function emitSelectionsChanged(): void {
-  for (const listener of [...selectionListeners]) listener();
+function selectionMapFor(client: object): Map<string, StoredSurfaceSelection> {
+  let map = surfaceSelectionsByClient.get(client);
+  if (!map) {
+    map = new Map();
+    surfaceSelectionsByClient.set(client, map);
+  }
+  return map;
 }
 
-function subscribeSelections(listener: () => void): () => void {
-  selectionListeners.add(listener);
-  return () => {
-    selectionListeners.delete(listener);
-  };
+function selectionListenersFor(client: object): Set<() => void> {
+  let listeners = selectionListenersByClient.get(client);
+  if (!listeners) {
+    listeners = new Set();
+    selectionListenersByClient.set(client, listeners);
+  }
+  return listeners;
+}
+
+function emitSelectionsChanged(client: object): void {
+  const listeners = selectionListenersByClient.get(client);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener();
 }
 
 export function filesRevealKey(
@@ -325,10 +338,19 @@ export function filesRevealKey(
   return initialPath ? `${initialPath}\0${initialLine ?? ""}\0${initialRevealId ?? 1}` : null;
 }
 
-export function useFilesSurfaceSelectionEntry(scopeKey: string): StoredSurfaceSelection | undefined {
+export function useFilesSurfaceSelectionEntry(
+  client: object,
+  scopeKey: string,
+): StoredSurfaceSelection | undefined {
   return useSyncExternalStore(
-    subscribeSelections,
-    () => surfaceSelections.get(scopeKey),
+    (listener) => {
+      const listeners = selectionListenersFor(client);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    () => surfaceSelectionsByClient.get(client)?.get(scopeKey),
     () => undefined,
   );
 }
@@ -352,17 +374,19 @@ export function resolveFilesSurfaceSelection(
 }
 
 export function setFilesSurfaceSelection(
+  client: object,
   scopeKey: string,
   selection: FilesSurfaceSelection | null,
   handledRevealKey?: string | null,
 ): void {
+  const surfaceSelections = selectionMapFor(client);
   const existing = surfaceSelections.get(scopeKey);
   const nextRevealKey =
     handledRevealKey !== undefined ? handledRevealKey : (existing?.lastHandledRevealKey ?? null);
   if (selection === null && nextRevealKey === null) {
     if (!existing) return;
     surfaceSelections.delete(scopeKey);
-    emitSelectionsChanged();
+    emitSelectionsChanged(client);
     return;
   }
   surfaceSelections.delete(scopeKey);
@@ -372,7 +396,7 @@ export function setFilesSurfaceSelection(
     if (oldest === undefined) break;
     surfaceSelections.delete(oldest);
   }
-  emitSelectionsChanged();
+  emitSelectionsChanged(client);
 }
 
 // ---------------------------------------------------------------------------
