@@ -428,7 +428,7 @@ val agentApprovalsRequiredUniFfiExports = listOf(
     "func_project_agent_approvals_json",
     "func_project_human_approval_card_json",
 )
-// Reads that wait for their computers, and the rows of Priority (thread_reads_ffi).
+// Reads that wait for their computers (thread_reads_ffi).
 val threadReadsRequiredUniFfiExports = listOf(
     "constructor_readqueuehandle_new",
     "method_readqueuehandle_finish",
@@ -443,15 +443,22 @@ val threadReadsRequiredUniFfiExports = listOf(
     "method_readqueuehandle_routes",
     "method_readqueuehandle_save",
     "method_readqueuehandle_waiting",
-    "func_place_priority_rows",
     "func_threads_show_unread",
+)
+// The Threads list (partition_ffi, bot_visibility_ffi). Its rules are only in Rust.
+val threadListRequiredUniFfiExports = listOf(
+    "func_thread_list_v2_partition",
+    "func_bot_visibility_hidden_thread_ids",
+    "func_bot_visibility_known_session_keys",
+    "func_bot_visibility_running_coding_threads",
+    "func_bots_fold_hold_note",
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

@@ -23,7 +23,9 @@ class ThreadsPriorityReadsTest {
         val local = MutableStateFlow(ThreadsPartitionLocalState(priorityReleaseVersions = mapOf("other" to 7L)))
         val reported = mutableListOf<CoreActionResult>()
         val threads = listOf("a", "b", "c").map { launchedThread(it, unread = true, sequence = 4L) }
-        val plan = buildMarkAllReadPlan(threads.map { it.thread }, emptyMap(), threads.associate { it.thread.id to it.metadata!! })
+        val plan = buildThreadListV2Partition(
+            ThreadListV2Input(threads = threads.map { it.thread }, metadataByThreadId = threads.associate { it.thread.id to it.metadata!! }),
+        ).priorityMarkAllPlan
         ThreadsPriorityReads(backgroundScope, { computers }, local, { 5L }) { reported += it }.run(plan)
         assertEquals(setOf("other", "$HOST:$HOST::a", "$HOST:$HOST::c"), local.value.priorityReleaseVersions.keys)
         assertEquals(listOf<CoreActionResult>(CoreActionResult.Rejected("The computer said no.")), reported)
@@ -35,11 +37,14 @@ class ThreadsPriorityReadsTest {
     fun aCoordinatorWithUnreadThreadsThatAreNotLoadedIsReadAsAGroup() = runTest(UnconfinedTestDispatcher()) {
         val computers = FakeComputers().apply { refuseGroup = true }
         val local = MutableStateFlow(ThreadsPartitionLocalState())
-        val lead = launchedThread("lead")
+        val lead = launchedThread("lead", unread = true)
         val counts = RustGroupCounts(total = 1475, unread = 42)
-        val plan = buildMarkAllReadPlan(
-            listOf(lead.thread), emptyMap(), mapOf(lead.thread.id to lead.metadata!!), mapOf(lead.thread.id to CoordinatorCounts(counts, listOf(countedGroup(counts)))),
-        )
+        val plan = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = listOf(lead.thread), metadataByThreadId = mapOf(lead.thread.id to lead.metadata!!),
+                launched = LaunchedSlice(groupCounts = mapOf(lead.thread.id to CoordinatorCounts(counts, listOf(countedGroup(counts))))),
+            ),
+        ).priorityMarkAllPlan
         val reported = mutableListOf<CoreActionResult>()
         ThreadsPriorityReads(backgroundScope, { computers }, local, { 5L }) { reported += it }.run(plan)
         assertEquals("Up to the counts on screen", listOf(7L), computers.plans.single().groups.getValue(lead.thread.id).groups.map { it.group.latestSeq })

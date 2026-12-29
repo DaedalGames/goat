@@ -16,9 +16,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.CompositionLocalProvider
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.threads.list.ProjectSectionsSource
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
-import si.goat.mobile.features.threads.list.ThreadsProjectViewTest
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -43,7 +41,7 @@ class Beta38ThreadsRenderTest {
         repeat(52) { n -> thread("t$n", project = listOf("p1", "p2", "p3", null)[n % 4], minute = 900 - n) { put("title", titles[n % titles.size] + if (n < 6) "" else " (" + n + ")") } }
     }
 
-    private fun TestScope.show(look: String, language: String, sections: ProjectSectionsSource? = null, act: (Beta25TestScreen, ThreadsViewModel, ZeroIdleHost) -> Unit) {
+    private fun TestScope.show(look: String, language: String, act: (Beta25TestScreen, ThreadsViewModel, ZeroIdleHost) -> Unit) {
         RuntimeEnvironment.setQualifiers("+$language-$look")
         val host = host()
         val projects = listOf("p1" to "goat", "p2" to "website", "p3" to "notes")
@@ -53,7 +51,7 @@ class Beta38ThreadsRenderTest {
             ),
         )
         host.answer()
-        val list = host.list(sections = sections)
+        val list = host.list()
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
         val screen = Beta25TestScreen {
             GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) { ThreadsScreen(host.computer.client, null, {}, list) } }
@@ -96,7 +94,7 @@ class Beta38ThreadsRenderTest {
 
     @Test
     fun theProjectViewAndItsMenu() = each { look, language, name ->
-        show(look, language, ThreadsProjectViewTest.SCRIPTED) { screen, list, _ ->
+        show(look, language) { screen, list, _ ->
             val korean = language == "ko"
             screen.click(if (korean) "보기 및 정렬" else "View and sort")
             assertTrue("$name ${screen.texts()}", (if (korean) listOf("그룹화", "GOAT 기본", "프로젝트") else listOf("Group By", "GOAT default", "Project")).all(screen::has))

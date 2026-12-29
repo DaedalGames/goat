@@ -210,7 +210,8 @@ pub fn bots_fold_hold_note(
         let until = entry
             .hold_until_ms
             .unwrap_or_else(|| now_ms.saturating_add(duration));
-        if until > now_ms {
+        // More than the whole time left means that the clock was set back.
+        if until > now_ms && until.saturating_sub(now_ms) <= duration {
             out.push(BotsFoldHoldEntry {
                 thread_id: entry.thread_id.clone(),
                 hold_until_ms: Some(until),

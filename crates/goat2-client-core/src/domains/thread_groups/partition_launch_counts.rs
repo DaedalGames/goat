@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use super::partition_launch_fold::is_thread_unread;
 use super::partition_models::{
     LaunchPageMetadata, LauncherCountRollup, PartitionJobPlacement, PartitionThreadInput,
-    ResolvedLauncherChildCounts,
+    PartitionThreadStatus, ResolvedLauncherChildCounts,
 };
 use super::summary::GroupCounts;
 use crate::composer_subagent::{LaunchChildState, LaunchLift, LaunchUnfoldedSummary};
@@ -157,11 +157,17 @@ pub fn summarize_launcher_group_counts(
         if is_thread_unread(child) {
             unread_loaded = unread_loaded.saturating_add(1);
         }
-        match state_by_id
+        let state = state_by_id
             .get(&child.id)
             .copied()
-            .unwrap_or(LaunchChildState::Finished)
-        {
+            .unwrap_or(LaunchChildState::Finished);
+        // An open request is something the person has to answer, although it does not lift the coordinator.
+        let state = if child.status == PartitionThreadStatus::Request {
+            LaunchChildState::Attention
+        } else {
+            state
+        };
+        match state {
             LaunchChildState::Attention => {
                 loaded_attention = loaded_attention.saturating_add(1);
             }
@@ -226,9 +232,11 @@ pub fn summarize_launcher_group_counts(
     });
     let attention = loaded_attention
         .max(rollup_attention)
+        .max(parent.host_children_needs_you)
         .min(resolved.total_count);
     let running = loaded_running
         .max(rollup_running)
+        .max(parent.host_children_running)
         .min(resolved.total_count.saturating_sub(attention));
 
     GroupCounts {
