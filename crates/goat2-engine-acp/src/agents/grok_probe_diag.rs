@@ -107,22 +107,13 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 
 /// Extract the first `MAJOR.MINOR.PATCH` semver tuple from a CLI `--version` string.
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    for token in raw.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
-        let candidate = token.trim_start_matches(['v', 'V']);
-        let mut parts = candidate.split('.');
-        let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if parts.next().is_some() {
-            continue;
-        }
-        if let (Ok(major), Ok(minor), Ok(patch)) =
-            (a.parse::<u64>(), b.parse::<u64>(), c.parse::<u64>())
-        {
-            return Some((major, minor, patch));
-        }
-    }
-    None
+    let version = crate::probe::support::parse_generic_cli_version(raw)?;
+    let core = version.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    Some((major, minor, patch))
 }
 
 fn clean_version_line(raw: Option<&str>) -> Option<String> {
