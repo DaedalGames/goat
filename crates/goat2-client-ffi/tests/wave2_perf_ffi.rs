@@ -451,7 +451,7 @@ fn default_frame_batcher_does_not_stack_48ms_window_on_session_coalescer() {
     let config = default_frame_batcher_config();
     assert!(
         config.window_ms <= 16,
-        "default frame batcher active window must not stack a second 48ms delay (got {}ms)",
+        "default frame batcher active window must not stack a second 48ms delay: got {}ms",
         config.window_ms
     );
     assert!(config.idle_fast_path);

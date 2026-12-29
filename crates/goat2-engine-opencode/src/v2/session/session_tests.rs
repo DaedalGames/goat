@@ -418,13 +418,18 @@ async fn question_tool_completion_does_not_break_session() {
 
 #[tokio::test]
 async fn open_parallelizes_independent_resume_and_create_setup_calls() {
+    use crate::v2::timing::delay as session_timing;
+
     // 1. Fresh session without explicit variant overlaps model.list + session.create.
     let fake_create = Fake::new().await;
     let gate_models = fake_create.hold("model_list");
     let gate_create = fake_create.hold("session_create");
     let opening = tokio::spawn({
         let fake = fake_create.clone();
-        async move { fake.start(params(), RecordingSink::new(), delay()).await }
+        async move {
+            fake.start(params(), RecordingSink::new(), session_timing())
+                .await
+        }
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         gate_models.reached().await;
@@ -439,8 +444,8 @@ async fn open_parallelizes_independent_resume_and_create_setup_calls() {
     let created = opening.await.unwrap().expect("create succeeds");
     created.shutdown().await;
 
-    // 2. Resume overlaps Wave 1 (model.list + session.get + session.active) and Wave 2
-    //    (permission.list + form.list + inbox.list).
+    // 2. Resume overlaps the first batch (model.list, session.get, session.active) and the
+    //    second batch (permission.list, form.list, inbox.list).
     let fake_resume = Fake::new().await;
     let g_models = fake_resume.hold("model_list");
     let g_get = fake_resume.hold("session_get");
@@ -457,7 +462,7 @@ async fn open_parallelizes_independent_resume_and_create_setup_calls() {
                     ..params()
                 },
                 RecordingSink::new(),
-                delay(),
+                session_timing(),
             )
             .await
         }
@@ -468,7 +473,7 @@ async fn open_parallelizes_independent_resume_and_create_setup_calls() {
         g_active.reached().await;
     })
     .await
-    .expect("resume Wave 1 (model.list, session.get, session.active) must run concurrently");
+    .expect("resume first batch (model.list, session.get, session.active) must run concurrently");
     g_models.release();
     g_get.release();
     g_active.release();
@@ -479,7 +484,7 @@ async fn open_parallelizes_independent_resume_and_create_setup_calls() {
         g_inbox.reached().await;
     })
     .await
-    .expect("resume Wave 2 (permission.list, form.list, inbox.list) must run concurrently");
+    .expect("resume second batch (permission.list, form.list, inbox.list) must run concurrently");
     g_perm.release();
     g_form.release();
     g_inbox.release();

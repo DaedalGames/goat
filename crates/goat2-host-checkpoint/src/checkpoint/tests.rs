@@ -10,7 +10,7 @@ use super::*;
 #[path = "shared_lists_tests.rs"]
 mod shared_lists;
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
             "-c",
@@ -34,22 +34,22 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn write(cwd: &Path, path: &str, text: &str) {
+pub(super) fn write(cwd: &Path, path: &str, text: &str) {
     let path = cwd.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
     data: PathBuf,
-    repo: PathBuf,
-    thread: ThreadId,
-    svc: Arc<CheckpointService>,
+    pub(super) repo: PathBuf,
+    pub(super) thread: ThreadId,
+    pub(super) svc: Arc<CheckpointService>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let repo = dir.path().join("repo");
@@ -73,12 +73,12 @@ impl Fixture {
         }
     }
 
-    fn cwd(&self) -> &str {
+    pub(super) fn cwd(&self) -> &str {
         self.repo.to_str().unwrap()
     }
 
     /// Waits for a turn-end capture that after_run queued.
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         self.svc.settled(&self.thread).await;
     }
 
@@ -3938,125 +3938,4 @@ async fn pending_reservation_for_active_run_answers_waiting_for_checkpoint() {
         .await;
     assert_eq!(list.state, DiffListState::WaitingForCheckpoint, "{list:?}");
     assert_eq!(list.run_id, Some(run2));
-}
-
-#[tokio::test]
-async fn before_run_eliminates_duplicate_and_unnecessary_undo_git_spawns() {
-    let fx = Fixture::new();
-
-    // Turn 0 on a clean repo: should not spawn undo/restored/redo deletes or full temp-index staging.
-    let before_t0 = git_probe::started(&fx.repo).len();
-    fx.svc
-        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
-        .await;
-    let t0_spawns = &git_probe::started(&fx.repo)[before_t0..];
-    assert!(
-        !t0_spawns.iter().any(|s| s.contains("update-ref -d")),
-        "clean Turn 0 must not spawn unconditional undo/restored/redo deletes: {t0_spawns:?}"
-    );
-    assert!(
-        t0_spawns.len() <= 10,
-        "clean Turn 0 spawned too many git processes ({}): {t0_spawns:?}",
-        t0_spawns.len()
-    );
-    write(&fx.repo, "a.txt", "turn1\n");
-    fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
-    fx.settle().await;
-
-    // Turn 2 (reusable previous checkpoint, no revert): must not spawn duplicate undo/restored/redo
-    // probes or redundant resolve_commit after for-each-ref.
-    let before_t2 = git_probe::started(&fx.repo).len();
-    fx.svc
-        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
-        .await;
-    let t2_spawns = &git_probe::started(&fx.repo)[before_t2..];
-    assert!(
-        !t2_spawns.iter().any(|s| s.contains("update-ref -d")),
-        "Turn 2 without revert must not spawn undo/restored/redo deletes: {t2_spawns:?}"
-    );
-    assert!(
-        t2_spawns.len() <= 2,
-        "Turn 2 with reusable checkpoint must use at most 2 git spawns (got {}): {t2_spawns:?}",
-        t2_spawns.len()
-    );
-
-    // Verify Turn 0 baseline is still valid and restorable.
-    write(&fx.repo, "a.txt", "turn2\n");
-    fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
-    fx.settle().await;
-    let restored = fx
-        .svc
-        .restore_checkpoint(&fx.thread, fx.cwd(), 0)
-        .await
-        .expect("restore turn 0");
-    assert!(restored.undo_available);
-    assert_eq!(
-        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
-        "one\ntwo\nthree\n"
-    );
-}
-
-#[tokio::test]
-async fn clean_turn_zero_fast_path_detects_submodule_gitlink_changes_when_ignored() {
-    let dir = tempfile::tempdir().unwrap();
-    let sub_origin = dir.path().join("sub-origin");
-    let repo = dir.path().join("repo");
-    std::fs::create_dir_all(&sub_origin).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-
-    git(&sub_origin, &["init", "-q"]);
-    git(&sub_origin, &["config", "user.name", "Test"]);
-    git(&sub_origin, &["config", "user.email", "test@example.com"]);
-    write(&sub_origin, "s.txt", "v1\n");
-    git(&sub_origin, &["add", "s.txt"]);
-    git(&sub_origin, &["commit", "-q", "-m", "sub v1"]);
-
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            sub_origin.to_str().unwrap(),
-            "sub",
-        ],
-    );
-    git(&repo, &["commit", "-q", "-m", "add submodule"]);
-    // Configure diff.ignoreSubmodules=all so plain `git status` would hide submodule changes.
-    git(&repo, &["config", "diff.ignoreSubmodules", "all"]);
-
-    // Advance the submodule HEAD in place (uncommitted gitlink change in superproject).
-    let sub = repo.join("sub");
-    git(&sub, &["config", "user.name", "Test"]);
-    git(&sub, &["config", "user.email", "test@example.com"]);
-    write(&sub, "s.txt", "v2\n");
-    git(&sub, &["add", "s.txt"]);
-    git(&sub, &["commit", "-q", "-m", "sub v2"]);
-    let sub_v2 = git(&sub, &["rev-parse", "HEAD"]);
-
-    let data = dir.path().join("data");
-    let thread = ThreadId::new("thread-sub");
-    std::fs::create_dir_all(data.join("threads").join(thread.as_str())).unwrap();
-    let svc = CheckpointService::new(data);
-    svc.before_run(&thread, repo.to_str().unwrap(), &RunId::new("run-1"))
-        .await;
-
-    // Turn 0 baseline must record the new submodule gitlink (sub_v2), NOT reuse HEAD^{tree}!
-    let turn0_sub_oid = git(
-        &repo,
-        &[
-            "rev-parse",
-            &format!("{}:sub", checkpoint_ref("thread-sub", 0)),
-        ],
-    );
-    assert_eq!(
-        turn0_sub_oid.trim(),
-        sub_v2.trim(),
-        "Turn-0 baseline must not skip submodule gitlink changes when diff.ignoreSubmodules=all"
-    );
 }

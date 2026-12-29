@@ -828,6 +828,20 @@ fn idle_fast_path_eliminates_stacked_double_48ms_delay_while_preserving_backpres
     use crate::CoalescedFrameBatcher;
     use crate::activity::TaggedDeltaInput;
 
+    let mk = |thread_id: &str, item_id: &str, offset_utf16: u64, text: &str, is_final: bool| {
+        TaggedDeltaInput {
+            environment_id: "env-1".into(),
+            thread_id: thread_id.into(),
+            item_id: item_id.into(),
+            offset_utf16,
+            text: text.into(),
+            stream_kind: Some("assistant_text".into()),
+            stream_epoch: 1,
+            is_final,
+            replace: false,
+        }
+    };
+
     let mut batcher = CoalescedFrameBatcher::with_idle_fast_path(
         64,
         256 * 1024,
@@ -844,68 +858,30 @@ fn idle_fast_path_eliminates_stacked_double_48ms_delay_while_preserving_backpres
 
     // 1. First foreground token at t=0: delivered at t=0 across BOTH stages (0 ms TTFT).
     let f0 = serde_json::json!({
-        "type": "text_append",
-        "subId": "s1",
-        "threadId": "t-fg",
-        "itemId": "i1",
-        "offset": 0,
-        "text": "Hello"
+        "type": "text_append", "subId": "s1", "threadId": "t-fg",
+        "itemId": "i1", "offset": 0, "text": "Hello"
     })
     .to_string();
-    let b0 = batcher.push_raw("sock", 1, f0, 0);
-    assert_eq!(b0.len(), 1);
+    assert_eq!(batcher.push_raw("sock", 1, f0, 0).len(), 1);
     let o0 = coalescer
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "i1".into(),
-                offset_utf16: 0,
-                text: "Hello".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            0,
-        )
+        .enqueue_tagged_delta(mk("t-fg", "i1", 0, "Hello", false), 0)
         .unwrap();
     assert_eq!(
         o0.flushed.as_ref().map(|p| p.packet.deltas.concat()),
         Some("Hello".to_owned())
     );
 
-    // 2. Burst tokens at t=5..20: batcher folds and delivers at t=21 (16 ms window).
-    //    Coalescer anchors its deadline to last_flushed(0) + 48 = 48 (NOT 21 + 48 = 69!),
-    //    so worst-case total latency stays bounded within a single 48 ms window.
+    // 2. Burst at t=5..20: batcher flushes at t=21 (16 ms); coalescer anchors to last_flushed(0)+48=48.
     let f1 = serde_json::json!({
-        "type": "text_append",
-        "subId": "s1",
-        "threadId": "t-fg",
-        "itemId": "i1",
-        "offset": 5,
-        "text": " world"
+        "type": "text_append", "subId": "s1", "threadId": "t-fg",
+        "itemId": "i1", "offset": 5, "text": " world"
     })
     .to_string();
     assert!(batcher.push_raw("sock", 1, f1, 5).is_empty());
     assert_eq!(batcher.next_deadline_ms(), Some(21));
-    let b1 = batcher.flush_due(21);
-    assert_eq!(b1.len(), 1);
+    assert_eq!(batcher.flush_due(21).len(), 1);
     let o1 = coalescer
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "i1".into(),
-                offset_utf16: 5,
-                text: " world".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            21,
-        )
+        .enqueue_tagged_delta(mk("t-fg", "i1", 5, " world", false), 21)
         .unwrap();
     assert!(o1.flushed.is_none());
     assert_eq!(coalescer.next_deadline_ms(), Some(48));
@@ -915,26 +891,12 @@ fn idle_fast_path_eliminates_stacked_double_48ms_delay_while_preserving_backpres
 
     // 3. Offscreen thread still applies full 250 ms backpressure.
     let bg = coalescer
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-bg".into(),
-                item_id: "i2".into(),
-                offset_utf16: 0,
-                text: "bg".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            50,
-        )
+        .enqueue_tagged_delta(mk("t-bg", "i2", 0, "bg", false), 50)
         .unwrap();
     assert!(bg.flushed.is_none());
     assert_eq!(coalescer.next_deadline_ms(), Some(300));
 
-    // 4. Configured 16 ms streaming foreground window bounds tagged deltas without breaking
-    //    untagged legacy `enqueue_delta` (48 ms) or offscreen backpressure (250 ms).
+    // 4. Configured 16 ms streaming foreground window bounds tagged deltas.
     let mut streamed = ThreadSessionCoalescer::new()
         .with_streaming_window_ms(ThreadSessionCoalescer::STREAMING_FOREGROUND_WINDOW_MS);
     streamed.set_active_surface(ClientSurface::Thread {
@@ -942,20 +904,7 @@ fn idle_fast_path_eliminates_stacked_double_48ms_delay_while_preserving_backpres
         thread_id: "t-fg".into(),
     });
     let s0 = streamed
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "i1".into(),
-                offset_utf16: 0,
-                text: "stream".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            100,
-        )
+        .enqueue_tagged_delta(mk("t-fg", "i1", 0, "stream", false), 100)
         .unwrap();
     assert!(s0.flushed.is_none());
     assert_eq!(streamed.next_deadline_ms(), Some(116));
@@ -964,109 +913,47 @@ fn idle_fast_path_eliminates_stacked_double_48ms_delay_while_preserving_backpres
     assert_eq!(flushed_16.len(), 1);
     assert_eq!(flushed_16[0].packet.deltas.concat(), "stream");
 
-    // 5. Under idle_fast_path, switched_out and empty/duplicate is_final flushes must update
-    //    last_flushed_at_ms so an immediately following delta within window_ms stays buffered.
+    // 5. Under idle_fast_path, switched_out and empty is_final flushes advance last_flushed_at_ms.
     let mut paced = ThreadSessionCoalescer::with_idle_fast_path();
     paced.set_active_surface(ClientSurface::Thread {
         environment_id: "env-1".into(),
         thread_id: "t-fg".into(),
     });
-    // First flush at t=0 (idle fast path).
-    let p0 = paced
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "item-a".into(),
-                offset_utf16: 0,
-                text: "a0".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            0,
-        )
-        .unwrap();
-    assert!(p0.flushed.is_some());
-    // Buffer second chunk at t=10 (within 48ms window).
-    let p1 = paced
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "item-a".into(),
-                offset_utf16: 2,
-                text: "a1".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            10,
-        )
-        .unwrap();
-    assert!(p1.flushed.is_none());
-    // Switch to item-b at t=100 (after window elapsed): item-a flushes via switched_out at t=100,
-    // updating last_flushed_at_ms = 100 so item-b's chunk at t=100 must NOT double-flush.
+    assert!(
+        paced
+            .enqueue_tagged_delta(mk("t-fg", "item-a", 0, "a0", false), 0)
+            .unwrap()
+            .flushed
+            .is_some()
+    );
+    assert!(
+        paced
+            .enqueue_tagged_delta(mk("t-fg", "item-a", 2, "a1", false), 10)
+            .unwrap()
+            .flushed
+            .is_none()
+    );
     let p2 = paced
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "item-b".into(),
-                offset_utf16: 0,
-                text: "b0".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            100,
-        )
+        .enqueue_tagged_delta(mk("t-fg", "item-b", 0, "b0", false), 100)
         .unwrap();
     assert!(p2.switched_out.is_some());
     assert!(
         p2.flushed.is_none(),
         "new item chunk at same timestamp as switched_out must respect window pacing"
     );
-    // Flush item-b via empty is_final at t=110 -> updates last_flushed_at_ms = 110.
-    let p3 = paced
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "item-b".into(),
-                offset_utf16: 2,
-                text: String::new(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: true,
-                replace: false,
-            },
-            110,
-        )
-        .unwrap();
-    assert!(p3.flushed.is_some());
-    // Next item-c arriving at t=120 (< 110 + 48) must stay buffered.
-    let p4 = paced
-        .enqueue_tagged_delta(
-            TaggedDeltaInput {
-                environment_id: "env-1".into(),
-                thread_id: "t-fg".into(),
-                item_id: "item-c".into(),
-                offset_utf16: 0,
-                text: "c0".into(),
-                stream_kind: Some("assistant_text".into()),
-                stream_epoch: 1,
-                is_final: false,
-                replace: false,
-            },
-            120,
-        )
-        .unwrap();
     assert!(
-        p4.flushed.is_none(),
+        paced
+            .enqueue_tagged_delta(mk("t-fg", "item-b", 2, "", true), 110)
+            .unwrap()
+            .flushed
+            .is_some()
+    );
+    assert!(
+        paced
+            .enqueue_tagged_delta(mk("t-fg", "item-c", 0, "c0", false), 120)
+            .unwrap()
+            .flushed
+            .is_none(),
         "chunk within window_ms of empty is_final flush must stay buffered"
     );
 }

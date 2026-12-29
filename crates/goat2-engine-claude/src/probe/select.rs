@@ -374,22 +374,6 @@ pub(crate) fn terminal_program(options: &mut LaunchOptions) -> Result<(), String
 mod tests {
     use super::*;
 
-    fn write_fake(path: &std::path::Path, body: &str) {
-        crate::test_script::write_script(path, body);
-        let until = Instant::now() + Duration::from_secs(10);
-        loop {
-            let ok = std::process::Command::new(path).arg("--version").output();
-            if ok.is_ok() {
-                return;
-            }
-            assert!(
-                Instant::now() < until,
-                "fake script never became executable"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     #[tokio::test]
     async fn select_version_caches_resolved_candidate_and_invalidates_on_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -402,20 +386,17 @@ mod tests {
 
         let bad_bin = bad_dir.join("claude");
         let good_bin = good_dir.join("claude");
-        write_fake(
+        crate::test_script::write_script(
             &bad_bin,
             &format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", bad_log.display()),
         );
-        write_fake(
+        crate::test_script::write_script(
             &good_bin,
             &format!(
                 "#!/bin/sh\necho x >> '{}'\necho '2.1.332 (Claude Code)'\n",
                 good_log.display()
             ),
         );
-        // Reset logs written by the executability warm-up check above.
-        let _ = std::fs::remove_file(&bad_log);
-        let _ = std::fs::remove_file(&good_log);
 
         let path_env = format!("{}:{}", bad_dir.display(), good_dir.display());
         let make_opts = || LaunchOptions {
@@ -455,7 +436,7 @@ mod tests {
         );
 
         // 3. Updating good binary invalidates cache and picks up the new version.
-        write_fake(
+        crate::test_script::write_script(
             &good_bin,
             &format!(
                 "#!/bin/sh\necho x >> '{}'\necho '2.1.400 (Claude Code)'\n",

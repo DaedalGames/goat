@@ -376,3 +376,61 @@ impl CheckpointService {
         (Some(timed_out), start)
     }
 }
+
+#[cfg(test)]
+mod before_run_perf_tests {
+    use super::*;
+    use crate::checkpoint::tests::{Fixture, write};
+
+    #[tokio::test]
+    async fn before_run_eliminates_duplicate_and_unnecessary_undo_git_spawns() {
+        let fx = Fixture::new();
+
+        let before_t0 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+            .await;
+        let t0_spawns = &git_probe::started(&fx.repo)[before_t0..];
+        assert!(
+            !t0_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "clean Turn 0 must not spawn unconditional undo/restored/redo deletes: {t0_spawns:?}"
+        );
+        assert!(
+            t0_spawns.len() <= 10,
+            "clean Turn 0 spawned too many git processes ({}): {t0_spawns:?}",
+            t0_spawns.len()
+        );
+        write(&fx.repo, "a.txt", "turn1\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+        fx.settle().await;
+
+        let before_t2 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+            .await;
+        let t2_spawns = &git_probe::started(&fx.repo)[before_t2..];
+        assert!(
+            !t2_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "Turn 2 without revert must not spawn undo/restored/redo deletes: {t2_spawns:?}"
+        );
+        assert!(
+            t2_spawns.len() <= 2,
+            "Turn 2 with reusable checkpoint must use at most 2 git spawns (got {}): {t2_spawns:?}",
+            t2_spawns.len()
+        );
+
+        write(&fx.repo, "a.txt", "turn2\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+        fx.settle().await;
+        let restored = fx
+            .svc
+            .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+            .await
+            .expect("restore turn 0");
+        assert!(restored.undo_available);
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
+    }
+}
