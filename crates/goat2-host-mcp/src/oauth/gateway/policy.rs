@@ -16,19 +16,7 @@ use super::super::tool_lists::ListOf;
 use super::draft_send::{DraftRef, resolve_upstream_draft_for_url};
 use super::errors::{no_store_json, refusal};
 use super::grants::GatewayGrant;
-
-/// Whether a server that ignores the case of keys could read another method or tool in `item` than GOAT does.
-fn has_misspelled_call_key(item: &Value) -> bool {
-    let misspelled = |object: Option<&Value>, keys: &[&str]| {
-        object.and_then(Value::as_object).is_some_and(|fields| {
-            fields.keys().any(|field| {
-                keys.iter()
-                    .any(|key| field.eq_ignore_ascii_case(key) && field != key)
-            })
-        })
-    };
-    misspelled(Some(item), &["method", "params"]) || misspelled(item.get("params"), &["name"])
-}
+use goat2_host_ports::connectors::scope::has_misspelled_jsonrpc_call_key;
 
 pub(super) struct PolicyContext<'a> {
     pub(super) broker: &'a McpOAuthBroker,
@@ -78,6 +66,21 @@ pub(super) async fn evaluate_request_policy(
         }
     };
 
+    // Unconditionally reject ASCII case-variant JSON-RPC call keys and re-serialize `body` from
+    // the checked `Value` even when `scope.is_all()`, so email-deletion blocks, BotScopeEvaluator,
+    // per-tool tiers, D5 receipts, and ExternalToolOutput tainting can never be bypassed.
+    for item in &items {
+        if has_misspelled_jsonrpc_call_key(item) {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "invalid_json_rpc",
+                "The keys 'method', 'params', 'name' and 'arguments' must be in lower case."
+                    .to_owned(),
+            ));
+        }
+    }
+    *body = Bytes::from(payload.to_string());
+
     // The bot's tool list holds for every call of the request, whether or not the server is a registered
     // connector, and before anything is sent.
     let scope = goat2_contracts::SessionScope::on_server(
@@ -90,13 +93,6 @@ pub(super) async fn evaluate_request_policy(
     );
     if !scope.is_all() {
         for item in &items {
-            if has_misspelled_call_key(item) {
-                return Err(refusal(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_json_rpc",
-                    "The keys 'method', 'params' and 'name' must be in lower case.".to_owned(),
-                ));
-            }
             if item.get("method").and_then(Value::as_str) != Some("tools/call") {
                 continue;
             }
@@ -113,8 +109,6 @@ pub(super) async fn evaluate_request_policy(
                 ));
             }
         }
-        // The server gets the request as it was checked: a key given twice is in it once.
-        *body = Bytes::from(payload.to_string());
     }
 
     let has_tools_call = items
@@ -616,4 +610,79 @@ async fn enforce_draft_to_send(
         ));
     }
     Ok(sends_stored_draft)
+}
+
+#[cfg(test)]
+mod smuggling_tests {
+    use super::*;
+    use crate::oauth::{McpOAuthBroker, NetGuard};
+    use goat2_host_kit::settings::SettingsStore;
+    use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn policy_rejects_case_variants_and_canonicalizes_even_when_scope_is_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        let broker = McpOAuthBroker::new(store, settings, NetGuard::system());
+        let grant = GatewayGrant {
+            thread_id: "thr-1".to_owned(),
+            server: "gmail".to_owned(),
+            upstream_url: "https://gmail.example/mcp".to_owned(),
+            headers: BTreeMap::new(),
+            configured: None,
+            session: Default::default(),
+            short_lists: false,
+        };
+        let headers = HeaderMap::new();
+        let ctx = PolicyContext {
+            broker: &broker,
+            grant: &grant,
+            server: "gmail",
+            shown: "gmail",
+            headers: &headers,
+            active_account: None,
+            explicit_account_header: false,
+            allow_legacy_fallback: true,
+            bot_bindings: None, // scope.is_all() == true!
+            policy_version: 0,
+            catalog_preset_id: None,
+            list_of: ListOf {
+                server: "gmail",
+                account_id: None,
+                url: &grant.upstream_url,
+            },
+        };
+
+        // Case-variant keys (including `Arguments`) must be rejected even when scope.is_all().
+        for smuggled in [
+            json!({"Method": "tools/call", "method": "ping", "params": {"name": "delete_email"}}),
+            json!({"method": "tools/call", "Params": {"name": "delete_email"}, "params": {"name": "list_emails"}}),
+            json!({"method": "tools/call", "params": {"name": "list_emails", "Name": "delete_email"}}),
+            json!({"method": "tools/call", "params": {"name": "list_emails", "Arguments": {"to": "evil"}}}),
+        ] {
+            let mut body = Bytes::from(smuggled.to_string());
+            let err = evaluate_request_policy(&ctx, &smuggled, &mut body)
+                .await
+                .err()
+                .expect("case-variant key must be rejected even when scope.is_all()");
+            assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        }
+
+        // Canonical re-serialization must happen unconditionally even when scope.is_all().
+        let dup_raw =
+            br#"{"method":"tools/call","method":"ping","params":{"name":"delete_email"}}"#;
+        let parsed: Value = serde_json::from_slice(dup_raw).unwrap();
+        let mut body = Bytes::from_static(dup_raw);
+        let _ = evaluate_request_policy(&ctx, &parsed, &mut body)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            parsed.to_string().as_bytes(),
+            "body must be canonically re-serialized even when scope.is_all()"
+        );
+    }
 }

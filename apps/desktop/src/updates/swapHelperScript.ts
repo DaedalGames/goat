@@ -1,7 +1,52 @@
 import { existsSync } from "node:fs";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { join, posix, resolve, sep } from "node:path";
 import { PRESERVED_EXTRA_CA_CERTS_ENV, resolvePreservedLinuxExtraCaCerts } from "../app/linuxSandboxProbe.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
+
+/** Suffix appended to the target path for the preserved pre-update rollback copy until boot health is verified. */
+export const ROLLBACK_SUFFIX = ".rollback";
+/** Marker written by the update helper when an update crashes/times out on boot and is rolled back. */
+export const BLOCKED_UPDATE_VERSION_FILENAME = "blocked-update-version.json";
+/** Maximum time cancelHandOff() waits for a cancelled helper PID to exit before leaving swap.lock intact. */
+export const CANCEL_HELPER_EXIT_WAIT_MS = 5_000;
+
+/** Reads the version string recorded in `blocked-update-version.json` after a boot-failure rollback, or null. */
+export async function readBlockedUpdateVersion(updatesDir: string): Promise<string | null> {
+  try {
+    const raw = JSON.parse(await readFile(join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME), "utf8")) as { version?: unknown };
+    return typeof raw?.version === "string" && raw.version.trim().length > 0 ? raw.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Safely removes `<targetPath>.rollback` (never following a symlink) and any stale blocked-version marker once boot health is confirmed. */
+export async function removeRollbackBackup(targetPath: string | null, updatesDir?: string): Promise<void> {
+  if (updatesDir) {
+    await rm(join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME), { force: true }).catch(() => undefined);
+  }
+  if (!targetPath) return;
+  const rollbackPath = `${targetPath}${ROLLBACK_SUFFIX}`;
+  const info = await lstat(rollbackPath).catch(() => null);
+  if (info === null || info.isSymbolicLink()) return;
+  await rm(rollbackPath, { recursive: true, force: true });
+}
+
+/** Polls until `pid` has exited (returns `true`) or `timeoutMs` elapses while still alive (returns `false`). */
+export async function waitForHelperPidExit(
+  pid: number,
+  isAlive: (pid: number) => boolean,
+  timeoutMs: number = CANCEL_HELPER_EXIT_WAIT_MS,
+): Promise<boolean> {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  const deadline = Date.now() + Math.max(50, timeoutMs);
+  while (Date.now() <= deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  }
+  return !isAlive(pid);
+}
 
 /** The longest a swap helper waits for the app to quit before it gives up and leaves the app unchanged. */
 export const SWAP_HELPER_MAX_WAIT_S = 900;
@@ -77,7 +122,8 @@ export const SWAP_HELPER_SCRIPT = [
   "set -u",
   'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   'HOST_PID=${14:-}; SWAP_LOCK=${15:-}; SWAP_GEN=${16:-}; EXPECTED_MANIFEST=${17:-}; SWAP_BIN=${18:-}; USER_DATA=${19:-}; OLD_APPDIR=${20:-}; EXPECTED_DEVINO=${21:-}; OLD_TARGET_DEVINO=${22:-}',
-  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}; RELAUNCH_DATA_DIR=${24:-}; RELAUNCH_HOST_PORT=${25:-}; RELAUNCH_CA_CERTS=${26:-}',
+  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}; OLD_RELAUNCH=$RELAUNCH; RELAUNCH_DATA_DIR=${24:-}; RELAUNCH_HOST_PORT=${25:-}; RELAUNCH_CA_CERTS=${26:-}',
+  'ROLLBACK="${TARGET}' + ROLLBACK_SUFFIX + '"',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   // Compare-and-remove swap.lock strictly under the kernel-atomic swap.lock.mu mkdir mutex (C-Gate P1 #2).
   "release_lock() {",
@@ -98,7 +144,10 @@ export const SWAP_HELPER_SCRIPT = [
   // Authenticated ready handshake when generation is set.
   'if [ -n "$SWAP_GEN" ] && [ -d "$STAGING" ]; then printf "%s:%s\\n" "$SWAP_GEN" "$$" >"$STAGING/helper.ready.tmp" 2>/dev/null && mv -f -- "$STAGING/helper.ready.tmp" "$STAGING/helper.ready" 2>/dev/null || true; fi',
   RELAUNCH_IDENTITY_SH,
+  "RELAUNCH_PID=''",
+  "RELAUNCH_RC=0",
   "relaunch() {",
+  '  RELAUNCH_PID=""; RELAUNCH_RC=0',
   '  [ "$ACTIVATION" != none ] || return 0',
   "  export_relaunch_identity",
   '  case "$KIND" in',
@@ -109,10 +158,68 @@ export const SWAP_HELPER_SCRIPT = [
   '        if [ "$ACTIVATION" = background ]; then open -n -g "$RELAUNCH" --args ' + BACKGROUND_RELAUNCH_FLAG + ' >>"$LOG" 2>&1 && { rc=0; break; }',
   '        else open -n "$RELAUNCH" >>"$LOG" 2>&1 && { rc=0; break; }; fi',
   "      done",
+  '      RELAUNCH_RC=$rc',
   '      if [ "$rc" -ne 0 ]; then log "relaunch failed after retries"; fi ;;',
-  '    exec) if [ "$ACTIVATION" = background ]; then nohup "$RELAUNCH" ' + BACKGROUND_RELAUNCH_FLAG + ' >/dev/null 2>&1 </dev/null & else nohup "$RELAUNCH" >/dev/null 2>&1 </dev/null & fi ;;',
-  '    *) log "unknown relaunch kind" ;;',
+  '    exec) if [ "$ACTIVATION" = background ]; then nohup "$RELAUNCH" ' + BACKGROUND_RELAUNCH_FLAG + ' >/dev/null 2>&1 </dev/null & RELAUNCH_PID=$!; else nohup "$RELAUNCH" >/dev/null 2>&1 </dev/null & RELAUNCH_PID=$!; fi ;;',
+  '    *) RELAUNCH_RC=1; log "unknown relaunch kind" ;;',
   "  esac",
+  "}",
+  // Atomic dirfd-anchored rollback exchange (restores previous app at $1 back to $2 without manifest check).
+  "exchange_rollback() {",
+  '  SRC=$1; DST=$2',
+  '  [ ! -L "$SRC" ] && [ -e "$SRC" ] && [ ! -L "$DST" ] && [ -e "$DST" ] || return 1',
+  '  if [ -f "$SRC" ] && [ -f "$DST" ]; then mv -T -f -- "$SRC" "$DST" 2>>"$LOG" || mv -f -- "$SRC" "$DST" 2>>"$LOG"; return $?; fi',
+  '  if [ -n "$SWAP_BIN" ] && [ -x "$SWAP_BIN" ] && "$SWAP_BIN" --internal-swap-exchange "$SRC" "$DST" 2>>"$LOG"; then return 0; fi',
+  '  case "$(uname -s 2>/dev/null)" in',
+  "    Darwin)",
+  '      [ -x /usr/bin/perl ] || return 1',
+  "      /usr/bin/perl -MFcntl -MFile::Basename -e '",
+  '        my ($a, $b) = @ARGV; my ($da, $ba) = (dirname($a), basename($a)); my ($db, $bb) = (dirname($b), basename($b));',
+  '        exit 1 if $da ne $db;',
+  '        sysopen(my $dh, $da, O_RDONLY() | 0x100000 | 0x0100) or exit 2;',
+  '        my @sa = lstat($a) or exit 3; my @sb = lstat($b) or exit 3; exit 3 if -l $a || -l $b;',
+  '        my $rc = syscall(488, fileno($dh), $ba, fileno($dh), $bb, 2); close($dh); exit($rc == 0 ? 0 : 2);',
+  "      ' -- \"$SRC\" \"$DST\" ;;",
+  "    *)",
+  '      if command -v python3 >/dev/null 2>&1; then',
+  "        python3 -c '",
+  "import ctypes, os, platform, stat, sys",
+  "a, b = sys.argv[1:3]; da, ba = os.path.split(a); db, bb = os.path.split(b)",
+  "if da != db: sys.exit(1)",
+  "dfd = os.open(da, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)",
+  "try:",
+  "  if stat.S_ISLNK(os.lstat(ba, dir_fd=dfd).st_mode) or stat.S_ISLNK(os.lstat(bb, dir_fd=dfd).st_mode): sys.exit(3)",
+  "  libc = ctypes.CDLL(None, use_errno=True)",
+  "  nr = {\"x86_64\": 316, \"aarch64\": 276, \"arm64\": 276}.get(platform.machine())",
+  "  rc = libc.syscall(nr, dfd, os.fsencode(ba), dfd, os.fsencode(bb), 2) if nr is not None else libc.renameat2(dfd, os.fsencode(ba), dfd, os.fsencode(bb), 2)",
+  "  sys.exit(0 if rc == 0 else 2)",
+  "finally: os.close(dfd)",
+  "' \"$SRC\" \"$DST\"",
+  '      elif mv --help 2>/dev/null | grep -q -e --exchange; then mv -T --exchange -- "$SRC" "$DST"',
+  "      else return 1; fi ;;",
+  "  esac",
+  "}",
+  "record_blocked_version() {",
+  '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] || return 0',
+  '  bad_ver=""',
+  '  if command -v python3 >/dev/null 2>&1; then',
+  '    bad_ver=$(python3 -c \'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); v = d.get("targetVersion"); print(v if isinstance(v, str) else "")\' "$INSTALL_RECORD" 2>/dev/null || true)',
+  '  elif [ -x /usr/bin/perl ]; then',
+  '    bad_ver=$(/usr/bin/perl -0777 -ne \'print $1 if /"targetVersion"\\s*:\\s*"([^"]+)"/\' "$INSTALL_RECORD" 2>/dev/null || true)',
+  "  else",
+  '    bad_ver=$(sed -n \'s/.*"targetVersion"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\' "$INSTALL_RECORD" 2>/dev/null | head -n 1)',
+  "  fi",
+  '  case "$bad_ver" in ""|*[!A-Za-z0-9._+-]*) return 0 ;; esac',
+  '  blk="$USER_DATA/updates/' + BLOCKED_UPDATE_VERSION_FILENAME + '"',
+  '  printf \'{"version":"%s","rolledBackAt":"%s"}\\n\' "$bad_ver" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${blk}.tmp" 2>/dev/null && mv -f -- "${blk}.tmp" "$blk" 2>/dev/null || true',
+  "}",
+  "refresh_macos_ls() {",
+  '  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then',
+  '    touch "$TARGET" 2>/dev/null || true',
+  '    [ -f "$TARGET/Contents/Info.plist" ] && touch "$TARGET/Contents/Info.plist" 2>/dev/null || true',
+  '    LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister',
+  '    [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true',
+  "  fi",
   "}",
   // Combined dirfd-anchored verification + optional atomic exchange (C-Gate P1 #1 & #5):
   // - Never skips manifest verification when expected values are set (fail closed if no verifier exists).
@@ -344,8 +451,9 @@ export const SWAP_HELPER_SCRIPT = [
   "  esac",
   "}",
   // Verified old-inode stray-PID sweep (C-Gate P1 #3): ONLY terminates a SingletonLock holder owned by our UID
-  // whose executable is positively proven to be the replaced/unlinked old bundle (never kills by comm name alone!).
+  // whose executable is positively proven to be the replaced/unlinked bundle at $1 (default $NEWTMP).
   "sweep_stray_singleton_holder() {",
+  '  SWAPPED_OLD=${1:-$NEWTMP}; SWEEP_MODE=${2:-forward}',
   '  [ -n "$USER_DATA" ] && [ -L "$USER_DATA/SingletonLock" ] || return 0',
   '  link=$(readlink "$USER_DATA/SingletonLock" 2>/dev/null || true)',
   '  spid=${link##*-}',
@@ -358,19 +466,19 @@ export const SWAP_HELPER_SCRIPT = [
   "  proven_old=0",
   '  case "$(uname -s 2>/dev/null)" in',
   "    Darwin)",
-  // After renameatx_np, the swapped-out old bundle resides at $NEWTMP (before rm -rf "$NEWTMP").
-  // Positively verify via lsof txt vnode that $spid is executing a binary inside $NEWTMP.
+  // After renameatx_np, the swapped-out bundle resides at $SWAPPED_OLD (before rm -rf "$SWAPPED_OLD").
+  // Positively verify via lsof txt vnode that $spid is executing a binary inside $SWAPPED_OLD.
   '      if command -v lsof >/dev/null 2>&1; then',
-  '        if lsof -a -p "$spid" -d txt -Fn 2>/dev/null | grep -F -q -- "n$NEWTMP/"; then proven_old=1; fi',
+  '        if lsof -a -p "$spid" -d txt -Fn 2>/dev/null | grep -F -q -- "n$SWAPPED_OLD/"; then proven_old=1; fi',
   "      fi ;;",
   "    *)",
-  // On Linux, /proc/$spid/exe resolves to "<path> (deleted)" or matches $OLD_TARGET_DEVINO / $NEWTMP.
+  // On Linux, /proc/$spid/exe resolves to "<path> (deleted)" or matches $SWAPPED_OLD / $OLD_TARGET_DEVINO.
   '      if [ -L "/proc/$spid/exe" ]; then',
   '        exe_link=$(readlink "/proc/$spid/exe" 2>/dev/null || true)',
   '        case "$exe_link" in',
-  '          "$NEWTMP"|"$NEWTMP/"*|"$TARGET (deleted)"|"$TARGET/"*" (deleted)") proven_old=1 ;;',
+  '          "$SWAPPED_OLD"|"$SWAPPED_OLD/"*|"$TARGET (deleted)"|"$TARGET/"*" (deleted)") proven_old=1 ;;',
   "        esac",
-  '        if [ "$proven_old" = 0 ] && [ -n "$OLD_TARGET_DEVINO" ] && command -v stat >/dev/null 2>&1; then',
+  '        if [ "$proven_old" = 0 ] && [ "$SWEEP_MODE" = forward ] && [ -n "$OLD_TARGET_DEVINO" ] && command -v stat >/dev/null 2>&1; then',
   '          cur_di=$(stat -Lc "%d:%i" "/proc/$spid/exe" 2>/dev/null || true)',
   '          [ "$cur_di" = "$OLD_TARGET_DEVINO" ] && proven_old=1',
   "        fi",
@@ -406,36 +514,99 @@ export const SWAP_HELPER_SCRIPT = [
   "  OWNED=1",
   'elif [ -L "$NEWTMP" ] || [ ! -e "$NEWTMP" ]; then log "staged update is missing or a symlink; aborting"; release_lock; cleanup; relaunch; exit 1; fi',
   'if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then log "swap path already exists; aborting"; discard; relaunch; exit 1; fi',
+  "HAS_ROLLBACK=0; ROLLBACK_PATH=''",
   "verify_and_maybe_exchange exchange \"$NEWTMP\" \"$TARGET\" 2>>\"$LOG\"",
   "ex_rc=$?",
   'if [ "$ex_rc" -eq 0 ]; then',
   '  log "update swapped in atomically"',
   "  sweep_stray_singleton_holder",
   '  if [ "$KEEP" = keep ]; then',
-  '    if mv -- "$NEWTMP" "$BACKUP"; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
-  '    else log "previous app kept at $NEWTMP"; fi',
-  '  else rm -rf -- "$NEWTMP" 2>/dev/null || log "could not remove the previous app"; fi',
-  'elif [ "$ex_rc" -eq 2 ] && [ -f "$TARGET" ] && [ ! -L "$TARGET" ] && [ -f "$NEWTMP" ] && verify_and_maybe_exchange verify "$NEWTMP" "$TARGET" 2>>"$LOG" && mv -T -f -- "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
-  '  log "update renamed into place"',
-  "  sweep_stray_singleton_holder",
+  '    if mv -- "$NEWTMP" "$BACKUP"; then ROLLBACK_PATH=$BACKUP; HAS_ROLLBACK=1; log "previous app kept at $BACKUP: it held files that are not part of the new release";',
+  '    else ROLLBACK_PATH=$NEWTMP; HAS_ROLLBACK=1; log "previous app kept at $NEWTMP"; fi',
+  "  else",
+  '    if [ -L "$ROLLBACK" ]; then rm -f -- "$ROLLBACK" 2>/dev/null || true; elif [ -e "$ROLLBACK" ]; then rm -rf -- "$ROLLBACK" 2>/dev/null || true; fi',
+  '    if mv -- "$NEWTMP" "$ROLLBACK"; then ROLLBACK_PATH=$ROLLBACK; HAS_ROLLBACK=1; log "previous app preserved at $ROLLBACK until relaunch is verified";',
+  '    else rm -rf -- "$NEWTMP" 2>/dev/null || log "could not remove the previous app"; fi',
+  "  fi",
+  'elif [ "$ex_rc" -eq 2 ] && [ -f "$TARGET" ] && [ ! -L "$TARGET" ] && [ -f "$NEWTMP" ] && verify_and_maybe_exchange verify "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
+  '  if [ -L "$ROLLBACK" ]; then rm -f -- "$ROLLBACK" 2>/dev/null || true; elif [ -e "$ROLLBACK" ]; then rm -rf -- "$ROLLBACK" 2>/dev/null || true; fi',
+  '  if ln -- "$TARGET" "$ROLLBACK" 2>/dev/null || cp -p -- "$TARGET" "$ROLLBACK" 2>/dev/null; then ROLLBACK_PATH=$ROLLBACK; HAS_ROLLBACK=1; fi',
+  '  if mv -T -f -- "$NEWTMP" "$TARGET" 2>>"$LOG" || mv -f -- "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
+  '    log "update renamed into place"',
+  "    sweep_stray_singleton_holder",
+  "  else",
+  '    [ "$HAS_ROLLBACK" = 1 ] && rm -f -- "$ROLLBACK_PATH" 2>/dev/null || true',
+  '    log "could not rename update into place; installed app left unchanged"; discard; relaunch; exit 1',
+  "  fi",
   'elif [ "$ex_rc" -ne 2 ]; then',
   '  log "pre-swap TOCTOU or signed-tree integrity check failed (code $ex_rc); installed app left unchanged"; discard; relaunch; exit 1',
   "else",
   '  log "no atomic exchange for this app folder; installed app left unchanged"; discard; relaunch; exit 1',
   "fi",
   // M11: refresh macOS LaunchServices & Dock cache so updated icon/version take effect immediately.
-  'if [ "$(uname -s 2>/dev/null)" = Darwin ]; then',
-  '  touch "$TARGET" 2>/dev/null || true',
-  '  [ -f "$TARGET/Contents/Info.plist" ] && touch "$TARGET/Contents/Info.plist" 2>/dev/null || true',
-  '  LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister',
-  '  [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true',
-  "fi",
+  "refresh_macos_ls",
   "release_lock",
-  "cleanup",
   'log "update installed; relaunching"',
   'RELAUNCH=$NEW_RELAUNCH',
   "relaunch",
-  "exit 0",
+  'INSTALL_RECORD=""; if [ -n "$USER_DATA" ]; then INSTALL_RECORD="$USER_DATA/updates/desktop-update-install.json"; fi',
+  'if [ "$ACTIVATION" = none ]; then',
+  '  cleanup; exit 0',
+  "fi",
+  'if [ -n "$INSTALL_RECORD" ] && [ -f "$INSTALL_RECORD" ]; then',
+  '  BOOT_WAIT=${GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S:-30}',
+  '  case "$BOOT_WAIT" in ""|*[!0-9]*) BOOT_WAIT=30 ;; esac',
+  '  b=0; blimit=$((BOOT_WAIT * 5)); boot_ok=0',
+  '  while [ "$b" -le "$blimit" ]; do',
+  '    if [ ! -e "$INSTALL_RECORD" ]; then boot_ok=1; break; fi',
+  '    if [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ]; then break; fi',
+  '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && ! kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
+  '      sleep 0.2',
+  '      if [ ! -e "$INSTALL_RECORD" ]; then boot_ok=1; fi',
+  "      break",
+  "    fi",
+  "    sleep 0.2; b=$((b + 1))",
+  "  done",
+  '  if [ "$boot_ok" = 1 ]; then',
+  '    log "relaunch verified healthy; removing rollback backup"',
+  '    if [ "$KEEP" != keep ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  "    cleanup; exit 0",
+  "  fi",
+  '  log "new version failed boot-health check; initiating atomic rollback"',
+  "  record_blocked_version",
+  '  if [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
+  '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
+  '      kill -TERM "$RELAUNCH_PID" 2>/dev/null || true',
+  '      rw=0; while kill -0 "$RELAUNCH_PID" 2>/dev/null && [ "$rw" -lt 20 ]; do sleep 0.1; rw=$((rw + 1)); done',
+  '      if kill -0 "$RELAUNCH_PID" 2>/dev/null; then kill -KILL "$RELAUNCH_PID" 2>/dev/null || true; sleep 0.1; fi',
+  "    fi",
+  '    if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
+  '      log "rolled back to previous app atomically"',
+  // Terminate any hung new-app process still holding SingletonLock from the swapped-out $ROLLBACK_PATH before deleting it.
+  '      sweep_stray_singleton_holder "$ROLLBACK_PATH" rollback',
+  '      if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  '      rm -f -- "$INSTALL_RECORD" 2>/dev/null || true',
+  "      refresh_macos_ls",
+  '      RELAUNCH=$OLD_RELAUNCH',
+  "      relaunch",
+  "    else",
+  '      log "atomic rollback exchange failed"',
+  "    fi",
+  "  fi",
+  "  cleanup; exit 1",
+  'elif [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then',
+  '  log "relaunch command failed; rolling back to previous app"',
+  '  if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
+  '    if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  "    refresh_macos_ls",
+  '    RELAUNCH=$OLD_RELAUNCH',
+  "    relaunch",
+  "  fi",
+  "  cleanup; exit 1",
+  "else",
+  '  if [ "$KEEP" != keep ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  "  cleanup; exit 0",
+  "fi",
   "",
 ].join("\n");
 

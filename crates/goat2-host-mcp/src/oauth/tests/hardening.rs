@@ -829,10 +829,10 @@ async fn a_call_cannot_hide_behind_a_second_key() {
         assert!(matches!(status, 400 | 403), "{status}: {hidden}");
     }
     assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty());
+    // Duplicate JSON object keys are rejected fail-closed (never forwarded upstream).
     let twice = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/list"}"#;
-    assert_eq!(post(twice).await.unwrap().status().as_u16(), 200);
-    let seen = e.fake.last_mcp_body.lock().unwrap().clone();
-    assert_eq!(seen.matches("method").count(), 1, "{seen}");
+    assert_eq!(post(twice).await.unwrap().status().as_u16(), 400);
+    assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty());
 }
 
 /// A long request id goes back as it came, and the rest of the answer keeps its limit.

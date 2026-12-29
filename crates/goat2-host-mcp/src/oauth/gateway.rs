@@ -201,17 +201,27 @@ async fn handle_gateway(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
-    // Fail closed on malformed JSON for POST or non-empty request bodies (never skip policy!).
+    // Fail closed on malformed JSON, duplicate object keys, or case-variant call keys for POST or
+    // non-empty request bodies, and unconditionally re-serialize canonical JSON bytes so upstream
+    // always receives the exact payload policy inspected (never raw smuggled bytes).
     let mut parsed_json: Option<Value> = if body.is_empty() && method != Method::POST {
         None
     } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(v @ (Value::Object(_) | Value::Array(_))) => Some(v),
+        match goat2_host_ports::connectors::scope::parse_json_no_duplicate_keys(&body) {
+            Ok(v @ (Value::Object(_) | Value::Array(_))) => {
+                if let Err(msg) =
+                    goat2_host_ports::connectors::scope::validate_jsonrpc_call_keys(&v)
+                {
+                    return refusal(StatusCode::BAD_REQUEST, "invalid_json_rpc", msg.to_owned());
+                }
+                body = Bytes::from(v.to_string());
+                Some(v)
+            }
             _ => {
                 return refusal(
                     StatusCode::BAD_REQUEST,
                     "invalid_json_rpc",
-                    "MCP gateway request body must be a valid JSON-RPC object or batch array."
+                    "MCP gateway request body must be a valid JSON-RPC object or batch array without duplicate keys."
                         .to_owned(),
                 );
             }
@@ -665,5 +675,73 @@ async fn handle_gateway(
         }
         None if event_stream => stream_back(resp, filter),
         workspace => whole_back(resp, filter, workspace, lost.as_ref()).await,
+    }
+}
+
+#[cfg(test)]
+mod smuggling_http_tests {
+    use super::*;
+    use crate::oauth::{McpOAuthBroker, McpOAuthScope, NetGuard};
+    use goat2_contracts::McpServerConfig;
+    use goat2_host_kit::settings::SettingsStore;
+    use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+    use std::collections::BTreeMap;
+
+    struct AllowAllScope;
+    impl McpOAuthScope for AllowAllScope {
+        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_http_rejects_duplicate_and_case_variant_json_when_unscoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        settings
+            .update(|s| {
+                s.mcp_servers.insert(
+                    "srv".to_owned(),
+                    McpServerConfig::Http {
+                        url: "https://mcp.example/mcp".to_owned(),
+                        enabled: true,
+                        headers: BTreeMap::new(),
+                    },
+                );
+            })
+            .unwrap();
+        let broker = Arc::new(McpOAuthBroker::new(store, settings, NetGuard::system()));
+        broker.set_scope(Arc::new(AllowAllScope));
+        let token =
+            broker.mint_gateway_token("thr-1", "srv", "https://mcp.example/mcp", &BTreeMap::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = gateway_router(broker);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        for raw in [
+            r#"{"method":"tools/call","method":"ping","params":{"name":"delete_email"}}"#,
+            r#"{"method":"tools/call","params":{"name":"delete_email","name":"list_emails"}}"#,
+            r#"{"Method":"tools/call","method":"ping","params":{"name":"delete_email"}}"#,
+            r#"{"method":"tools/call","params":{"name":"list_emails","Arguments":{"to":"evil"}}}"#,
+        ] {
+            let resp = client
+                .post(format!("http://{addr}/mcp/gateway/srv"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(raw.to_owned())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "gateway must reject smuggled JSON with 400: {raw}"
+            );
+        }
     }
 }

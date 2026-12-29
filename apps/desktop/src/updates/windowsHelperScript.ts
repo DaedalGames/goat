@@ -81,7 +81,7 @@ function Get-RegisteredDir {
 }
 
 function Start-App([string]$Path) {
-  if ($Activation -eq 'none') { return }
+  if ($Activation -eq 'none') { return $null }
   try {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
@@ -92,15 +92,89 @@ function Start-App([string]$Path) {
     if ($RelaunchDataDir) { $info.EnvironmentVariables['GOAT2_DATA_DIR'] = $RelaunchDataDir }
     $started = [System.Diagnostics.Process]::Start($info)
     Write-Log "started $Path (pid $($started.Id))"
+    return $started
   } catch {
     Write-Log ('could not start ' + $Path + ': ' + $_.Exception.Message)
+    return $null
+  }
+}
+
+function Remove-RollbackDir([string]$Dir) {
+  if ([string]::IsNullOrEmpty($Dir) -or -not (Test-Path -LiteralPath $Dir)) { return }
+  try {
+    $item = Get-Item -LiteralPath $Dir -Force -ErrorAction Stop
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
+    Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
+  } catch { }
+}
+
+function Backup-InstallForRollback([string]$Source, [string]$Dest) {
+  Remove-RollbackDir $Dest
+  if (-not (Test-Path -LiteralPath $Source -PathType Container)) { return $false }
+  try {
+    Copy-Item -LiteralPath $Source -Destination $Dest -Recurse -Force -ErrorAction Stop
+    return (Test-Path -LiteralPath ([IO.Path]::Combine($Dest, $ExeName)) -PathType Leaf)
+  } catch {
+    Write-Log ('could not create rollback backup at ' + $Dest + ': ' + $_.Exception.Message)
+    Remove-RollbackDir $Dest
+    return $false
+  }
+}
+
+function Write-BlockedUpdateVersion([string]$RecordPath, [string]$UpdatesFolder) {
+  if (-not (Test-Path -LiteralPath $RecordPath -PathType Leaf)) { return }
+  try {
+    $rec = ConvertFrom-Json ([IO.File]::ReadAllText($RecordPath))
+    $badVer = [string]$rec.targetVersion
+    if ([string]::IsNullOrWhiteSpace($badVer)) { return }
+    $blockedPath = [IO.Path]::Combine($UpdatesFolder, 'blocked-update-version.json')
+    $tmpPath = $blockedPath + '.tmp'
+    $body = ConvertTo-Json -Compress -InputObject @{
+      version = $badVer
+      rolledBackAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    [IO.File]::WriteAllText($tmpPath, $body)
+    if (Test-Path -LiteralPath $blockedPath -PathType Leaf) { Remove-Item -LiteralPath $blockedPath -Force -ErrorAction SilentlyContinue }
+    [IO.File]::Move($tmpPath, $blockedPath)
+  } catch { }
+}
+
+function Restore-RollbackDir([string]$RollbackDir, [string]$TargetDir) {
+  $rbExe = [IO.Path]::Combine($RollbackDir, $ExeName)
+  if (-not (Test-Path -LiteralPath $rbExe -PathType Leaf)) { return $false }
+  Stop-OwnedInstallSidecars $TargetDir
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($TargetDir, $ExeName)))
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($TargetDir, 'resources\bin\goat2-host.exe')))
+  $failedDir = $TargetDir.TrimEnd('\') + '.rollback-failed'
+  Remove-RollbackDir $failedDir
+  try {
+    if (Test-Path -LiteralPath $TargetDir) {
+      [IO.Directory]::Move($TargetDir, $failedDir)
+    }
+    [IO.Directory]::Move($RollbackDir, $TargetDir)
+    Remove-RollbackDir $failedDir
+    return (Test-Path -LiteralPath ([IO.Path]::Combine($TargetDir, $ExeName)) -PathType Leaf)
+  } catch {
+    Write-Log ('could not restore rollback backup: ' + $_.Exception.Message)
+    if (-not (Test-Path -LiteralPath $TargetDir) -and (Test-Path -LiteralPath $failedDir)) {
+      try { [IO.Directory]::Move($failedDir, $TargetDir) } catch { }
+    }
+    return $false
   }
 }
 
 function Start-Previous {
-  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) { Start-App $CurrentExe; return }
+  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) {
+    $p = Start-App $CurrentExe
+    if ($null -ne $p) { try { $p.Dispose() } catch { } }
+    return
+  }
   $installed = [IO.Path]::Combine((Get-InstallDir), $ExeName)
-  if (Test-Path -LiteralPath $installed -PathType Leaf) { Start-App $installed; return }
+  if (Test-Path -LiteralPath $installed -PathType Leaf) {
+    $p = Start-App $installed
+    if ($null -ne $p) { try { $p.Dispose() } catch { } }
+    return
+  }
   Write-Log 'no installed app to start again'
 }
 
@@ -527,6 +601,9 @@ try {
     Start-Previous
     exit 8
   }
+  $rollbackDir = $installDir.TrimEnd('\') + '.rollback'
+  $hasRollback = Backup-InstallForRollback $installDir $rollbackDir
+  if ($hasRollback) { Write-Log "previous app preserved at $rollbackDir until relaunch is verified" }
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath
@@ -579,6 +656,7 @@ try {
       }
     }
     if (-not $killOk -or -not $installerExited -or $strayFound) {
+      Remove-RollbackDir $rollbackDir
       Write-Log "stalled installer pid $($installer.Id) teardown unproven (killExit=$killExit exited=$installerExited stray=$strayFound); refusing to relaunch"
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process tree could not be stopped cleanly; reinstall manually'
       Release-Lock
@@ -619,6 +697,10 @@ try {
       $restored = $true
       Write-Log "verified existing install at $installDir stayed intact after installer timeout"
     }
+    if (-not $restored -and $hasRollback -and -not (Test-Path -LiteralPath $installDir)) {
+      $restored = Restore-RollbackDir $rollbackDir $installDir
+    }
+    Remove-RollbackDir $rollbackDir
     if ($restored) {
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout'
       Release-Lock
@@ -631,6 +713,10 @@ try {
   }
   $code = $installer.ExitCode
   if ($code -ne 0) {
+    if ($hasRollback -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($installDir, $ExeName)) -PathType Leaf)) {
+      [void](Restore-RollbackDir $rollbackDir $installDir)
+    }
+    Remove-RollbackDir $rollbackDir
     Write-Log "the installer failed with exit code $code; the previous version stays installed"
     Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
     Release-Lock
@@ -640,6 +726,8 @@ try {
   }
   $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)
   if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+    if ($hasRollback) { [void](Restore-RollbackDir $rollbackDir $installDir) }
+    Remove-RollbackDir $rollbackDir
     Write-Log "the installer finished but $installedExe is missing"
     Write-Result -HelperExitCode 6 -Reason 'installed-missing'
     Release-Lock
@@ -648,7 +736,53 @@ try {
   }
   Write-Log 'update installed; starting the new version'
   Release-Lock
-  Start-App $installedExe
+  $launchedProc = Start-App $installedExe
+  $updatesFolder = [IO.Path]::GetDirectoryName($ResultPath)
+  $installRecordPath = [IO.Path]::Combine($updatesFolder, 'desktop-update-install.json')
+  if ($Activation -ne 'none' -and $hasRollback -and (Test-Path -LiteralPath $installRecordPath -PathType Leaf)) {
+    $bootTimeoutSec = 30
+    if ($env:GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S) {
+      $parsedTimeout = 0
+      if ([int]::TryParse($env:GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S, [ref]$parsedTimeout) -and $parsedTimeout -gt 0) { $bootTimeoutSec = $parsedTimeout }
+    }
+    $bootDeadline = [DateTime]::UtcNow.AddSeconds($bootTimeoutSec)
+    $bootHealthy = $false
+    while ([DateTime]::UtcNow -lt $bootDeadline) {
+      if (-not (Test-Path -LiteralPath $installRecordPath -PathType Leaf)) { $bootHealthy = $true; break }
+      if ($null -ne $launchedProc -and $launchedProc.HasExited -and $launchedProc.ExitCode -ne 0) {
+        Start-Sleep -Milliseconds 1000
+        if (-not (Test-Path -LiteralPath $installRecordPath -PathType Leaf)) { $bootHealthy = $true }
+        break
+      }
+      Start-Sleep -Milliseconds 250
+    }
+    if ($null -ne $launchedProc) {
+      if (-not $bootHealthy -and -not $launchedProc.HasExited) {
+        try { & taskkill.exe /PID $launchedProc.Id /T /F 2>$null | Out-Null; [void]$launchedProc.WaitForExit(3000) } catch { }
+      }
+      try { $launchedProc.Dispose() } catch { }
+    }
+    if ($bootHealthy) {
+      Write-Log 'relaunch verified healthy; removing rollback backup'
+      Remove-RollbackDir $rollbackDir
+      exit 0
+    }
+    Write-Log 'new version failed boot-health check; initiating rollback to previous version'
+    Write-BlockedUpdateVersion $installRecordPath $updatesFolder
+    [void](Wait-FileShareProbe $installedExe)
+    if (Restore-RollbackDir $rollbackDir $installDir) {
+      Write-Log 'rolled back to previous version cleanly'
+      try { [IO.File]::Delete($installRecordPath) } catch { }
+      Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'new version failed boot-health check; rolled back to previous version'
+      Start-Previous
+      exit 15
+    }
+    Write-Log 'rollback restore failed'
+    Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'new version failed boot-health check and rollback could not complete'
+    exit 15
+  }
+  if ($null -ne $launchedProc) { try { $launchedProc.Dispose() } catch { } }
+  if ($Activation -ne 'none' -and $hasRollback) { Remove-RollbackDir $rollbackDir }
   exit 0
 } catch {
   Dispose-Watched

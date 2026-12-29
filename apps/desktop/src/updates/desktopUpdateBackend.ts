@@ -30,6 +30,7 @@ import {
 import { deltasDisabled } from "./deltaOta.ts";
 import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
 import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
+import { readBlockedUpdateVersion, removeRollbackBackup, waitForHelperPidExit } from "./swapHelperScript.ts";
 import type { RestartHostResult, StagingSubPhase } from "./updateMachine.ts";
 import { liveHandoffArtifacts, writeHandoffRecord } from "./updateCache.ts";
 import {
@@ -401,6 +402,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   let handedOff = false;
   let handOffCancelPath: string | null = null;
   let handOffSwapGeneration: string | null = null;
+  let handOffHelperPid: number | null = null;
+  let cancelHandOffInFlight: Promise<void> | null = null;
   let leftoverSweep: Promise<UpdateLeftoverSweep> | null = null;
 
   // Serialized, generation-bound owner for background pre-staged update handles (A-Gate P1 #3 & C-Gate P1 #7).
@@ -581,6 +584,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       options.log?.(`updates: the automatic install of ${info.version} waits: this computer is in use`);
       return "deferred";
     };
+    const blockedVersion = await readBlockedUpdateVersion(updatesDir);
+    if (blockedVersion !== null && blockedVersion === info.version) {
+      options.log?.(`updates: blocking reinstall of rolled-back version ${info.version}`);
+      if (automatic) return deferred();
+      throw new UpdateDiagnostic("updateDiagnostic77", { v1: `version ${info.version} previously failed to start and was rolled back` });
+    }
     if (!personAway()) return deferred();
     try {
       const {
@@ -656,6 +665,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         handedOff = true;
         handOffCancelPath = applied.cancelPath ?? null;
         handOffSwapGeneration = applied.swapGeneration ?? null;
+        handOffHelperPid = applied.helperPid ?? null;
         // Wait until the helper is armed. A failed stage must never stop or release a healthy host.
         await prepareWindows(); // Includes any new app window opened while the helper started.
         if (retain) {
@@ -760,30 +770,50 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     if (outcome === "timeout") options.log?.("updates: the update still stages after the quit waited for it; quitting anyway");
   }
 
-  async function cancelHandOff(): Promise<void> {
-    options.quitLimit?.disarm();
-    quittingForUpdate = false;
-    preservedHost = null;
-    await options.rendererRestart?.cancel().catch(() => undefined);
-    await options.hostHandoff?.resume().catch(() => undefined);
-    const cancelPath = handOffCancelPath;
-    const swapGen = handOffSwapGeneration;
-    if (!handedOff || cancelPath === null) return;
-    try {
-      await writeFile(cancelPath, "", { flag: "w" });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
-        return;
+  function cancelHandOff(): Promise<void> {
+    if (cancelHandOffInFlight !== null) return cancelHandOffInFlight;
+    const run = (async () => {
+      options.quitLimit?.disarm();
+      quittingForUpdate = false;
+      preservedHost = null;
+      await options.rendererRestart?.cancel().catch(() => undefined);
+      await options.hostHandoff?.resume().catch(() => undefined);
+      const cancelPath = handOffCancelPath;
+      const swapGen = handOffSwapGeneration;
+      const helperPid = handOffHelperPid;
+      if (!handedOff || cancelPath === null) return;
+      handedOff = false;
+      handOffCancelPath = null;
+      handOffSwapGeneration = null;
+      handOffHelperPid = null;
+      try {
+        await writeFile(cancelPath, "", { flag: "w" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
+          return;
+        }
       }
-    }
-    if (swapGen !== null) await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
-    handOffSwapGeneration = null;
-    handedOff = false;
-    handOffCancelPath = null;
-    await storage.removeInstallRecord().catch(() => undefined);
-    updates.noteCancelledHandoff();
-    options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
+      let helperExited = true;
+      if (helperPid !== null) {
+        const isAlive = options.inPlaceUpdateDeps?.isProcessAlive ?? ((pid: number) => {
+          try { process.kill(pid, 0); return true; }
+          catch (err) { return (err as NodeJS.ErrnoException)?.code === "EPERM"; }
+        });
+        helperExited = await waitForHelperPidExit(helperPid, isAlive);
+        if (!helperExited) {
+          options.log?.(`updates: waiting update helper (pid ${helperPid}) did not exit in time; keeping swap.lock until it exits`);
+        }
+      }
+      if (helperExited && swapGen !== null) await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
+      await storage.removeInstallRecord().catch(() => undefined);
+      updates.noteCancelledHandoff();
+      options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
+    })().finally(() => {
+      if (cancelHandOffInFlight === run) cancelHandOffInFlight = null;
+    });
+    cancelHandOffInFlight = run;
+    return run;
   }
 
   // Forward all UpdaterPort calls to `adapter` directly so `this` stays bound to `adapter`
@@ -884,7 +914,16 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       : {}),
     onChannelChanged: (channel) => storage.writeSavedChannel(channel),
     onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
-    confirmWorkspaceMounted: () => storage.confirmWorkspaceMounted(),
+    confirmWorkspaceMounted: async () => {
+      const result = await storage.confirmWorkspaceMounted();
+      if (result.confirmed) {
+        const rollbackTarget = platform === "darwin" ? macAppBundlePath
+          : platform === "linux" ? (env["APPIMAGE"] ?? (basename(options.execPath).startsWith("goat2-desktop") ? dirname(options.execPath) : null))
+          : platform === "win32" ? dirname(options.execPath) : null;
+        await removeRollbackBackup(rollbackTarget, updatesDir).catch(() => undefined);
+      }
+      return result;
+    },
     openUpdateLog: async () => {
       if (options.openUpdateLog !== undefined) return options.openUpdateLog(updateLogPath);
       const err = await options.openVerifiedArtifact(updateLogPath).catch(() => "failed");
