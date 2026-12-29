@@ -17,7 +17,7 @@ import {
 } from "./themePalette";
 import { splitsSurrogatePair } from "@goat2/client/linear-text";
 import { isRecord } from "./lib/records.ts";
-import { contrastRatio, relativeLuminance } from "./terminal/ghostty/terminalColorBlend.ts";
+import { contrastRatio, relativeLuminance } from "./lib/colorLuminance.ts";
 
 type VsCodeRgba = { r: number; g: number; b: number; a: number };
 type VsCodeRgb = { r: number; g: number; b: number };

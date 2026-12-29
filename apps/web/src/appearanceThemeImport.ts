@@ -3,7 +3,7 @@
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { clamp01, contrastRatio, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./lib/cssColorParse.ts";
 import { isRecord } from "./lib/records.ts";
-import { relativeLuminanceUnit } from "./terminal/ghostty/terminalColorBlend.ts";
+import { relativeLuminanceUnit } from "./lib/colorLuminance.ts";
 import { getDarkBrightness } from "./hooks/useDarkBrightness.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";

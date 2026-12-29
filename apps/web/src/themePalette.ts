@@ -24,7 +24,7 @@ import { isRecord } from "./lib/records.ts";
 import {
   contrastRatio as themeContrastRatio,
   relativeLuminance as themeRelativeLuminance,
-} from "./terminal/ghostty/terminalColorBlend.ts";
+} from "./lib/colorLuminance.ts";
 import { themeIdFromName } from "./themeIdFromName.ts";
 
 export { themeIdFromName };
