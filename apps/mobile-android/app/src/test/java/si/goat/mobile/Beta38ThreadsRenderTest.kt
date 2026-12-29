@@ -65,17 +65,22 @@ class Beta38ThreadsRenderTest {
         }
     }
 
+    private fun priorityOf(list: ThreadsViewModel) =
+        list.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.PriorityHeader>().single().rowThreadIds.map { it.substringAfter("::") }
+
     @Test
     fun theThreadsShelfClosedAndOpen() = each { look, language, name ->
         show(look, language) { screen, list, _ ->
-            val header = (if (language == "ko") "스레드" else "Threads") + " 53"
+            // Rule 17 of the shared list: the computer counts unread threads under "lead", so "lead" is in Priority before they load.
+            assertTrue("$name ${list.uiState.value.listItems}", "lead" in priorityOf(list))
+            val header = (if (language == "ko") "스레드" else "Threads") + " 52"
             assertTrue("$name ${screen.texts()}", screen.has(header))
             screen.save("b38-shelf-closed-$name")
             list.toggleSettledShelf()
             screen.settle()
-            assertTrue("$name ${list.uiState.value.paging}", list.uiState.value.paging.left == 43)
+            assertTrue("$name ${list.uiState.value.paging}", list.uiState.value.paging.left == 42)
             screen.scrollBy(4_000f)
-            val last = if (language == "ko") listOf("20개 더 보기", "43개 남음") else listOf("Show 20 more", "43 left")
+            val last = if (language == "ko") listOf("20개 더 보기", "42개 남음") else listOf("Show 20 more", "42 left")
             assertTrue("$name ${screen.texts()}", last.all(screen::has))
             screen.save("b38-shelf-open-$name")
         }

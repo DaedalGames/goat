@@ -41,7 +41,6 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.voice.AndroidPcmVoiceCaptureBackend
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
 import si.goat.mobile.features.voice.VoicePermission
-import si.goat.mobile.features.threads.list.threadScopeKey
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
@@ -190,7 +189,7 @@ class AndroidBeta5IntegratorInvariantsTest {
                 workingShelfEnabled = false,
             ),
         )
-        assertEquals(setOf(approval, workingEarlierPrompt, workingNewerPrompt).map { threadScopeKey(it) }.toSet(), afterReading.priorityRootKeys.keys)
+        assertEquals(setOf("env-a:t-approval", "env-a:t-work-old", "env-a:t-work-new"), afterReading.priorityRootKeys.keys)
     }
 
     @Test

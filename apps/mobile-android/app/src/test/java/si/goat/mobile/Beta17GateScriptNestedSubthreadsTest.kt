@@ -512,8 +512,10 @@ class Beta17GateScriptNestedSubthreadsTest {
             ),
         )
         val rowIds = cycResult.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().map { it.thread.id }
-        assertEquals("One of them stands in the list", 1, rowIds.size)
-        assertEquals("The others are reached through the sheets", 3, (rowIds + rowIds.flatMap(cycResult::startedBy).let { it + it.flatMap(cycResult::startedBy) }).toSet().size)
+        // Rule 10 of the shared list: every thread of a loop keeps its own row, and none is folded under another.
+        assertEquals(setOf("env-1::cyc_1", "env-1::cyc_2", "env-1::cyc_3"), rowIds.toSet())
+        assertEquals("Each has one row", 3, rowIds.size)
+        assertEquals(emptyList<String>(), rowIds.flatMap(cycResult::startedBy))
     }
 
     @Test

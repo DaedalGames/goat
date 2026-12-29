@@ -38,9 +38,9 @@ class ThreadsViewModelTest {
         vm.resetThreadFilters()
         assertEquals(3, vm.uiState.value.flatThreads.size)
 
+        // Rule 12 of the shared list: a thread of another project that waits for the person stays listed. The idle one leaves.
         vm.selectProject("goat-docs")
-        assertEquals(1, vm.uiState.value.flatThreads.size)
-        assertEquals("thread-fleet-sync", vm.uiState.value.flatThreads.first().id)
+        assertEquals(listOf("thread-m3b", "thread-fleet-sync"), vm.uiState.value.flatThreads.map { it.id })
 
         vm.resetThreadFilters()
         vm.openSearch()
