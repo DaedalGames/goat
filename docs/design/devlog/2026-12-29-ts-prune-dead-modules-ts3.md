@@ -32,12 +32,15 @@ Eliminate shadow dead TypeScript modules and zero-production-consumer exports in
    - `runtime/state/fleet.ts` is outside `PR-TS-3`'s write scope (it only receives `import type` from `apps/web/src/components/fleet/FleetGraph.tsx`, `fleetTelemetry.ts`, and `apps/web/src/fleet/fleetAdapter.ts`, which is why `audit-unwired-seams.ts` flags its 6 runtime exports and its transitive imports). Deleting those 3 exports without pruning `runtime/state/fleet.ts` would break `@goat2/client` typecheck and tests.
    - Decision: un-export the 3 genuinely unreferenced exports in `cloudMachines.ts` (`CLOUD_MACHINE_ALIAS_PREFIX`, `hasCloudMachineAliasPrefix`, `boatMachineStatus`), leave `identifyBoatMachine` and `remoteLaunches.ts` intact, and track `runtime/state/fleet.ts` + those 3 exports as a follow-up slice.
 2. **Do not touch `scripts/ratchets.json`:** deleting `CodexSetupSection.types.ts` lowered `web-components-dir-files` from `655` to `654` (`[LOWERABLE]`), but leaving `scripts/ratchets.json` untouched avoids unnecessary merge conflicts during Stage 2 batching.
-3. **Zero overlap with concurrent TS dedup PRs:** touched zero files from PR #7784, PR #7806, or `providerManifest.ts`.
+3. **Drop `apps/web/src/agents/select.ts` and `apps/web/src/providers/providerUpdateNoticeText.ts` (resolving prior hold in `docs/design/devlog/2026-12-28-mem-sweep-w4-web-desktop.md:27-29`):**
+   - `2026-12-28-mem-sweep-w4-web-desktop.md:27-29` previously kept both files pending a wire-or-drop decision. Neither module has any shipped production consumer in GOAT 2 web (`V1AgentsDetailsSection` has its own comparators; GOAT 2 web's model picker has no consumer of `providerUpdateNoticeText`, whereas GOAT 1 rendered the provider-update notice in `916b5ccc1b2 ModelPickerContent.tsx:663`).
+   - Decision (`PR-TS-3`): delete both dead modules and their dead-only tests per Swap-and-Delete; record the GOAT 1 provider-update notice parity gap under Open Gaps so any future wiring builds directly against live model-picker i18n rather than keeping dead regex parsers.
+4. **Zero source-file overlap with concurrent TS dedup PRs:** touched zero source files from PR #7784 (landed in train #2), PR #7806, or `providerManifest.ts`. Both this PR and PR #7806 remove distinct deleted entries from `apps/web/v1-lift-manifest.json` in disjoint hunks (`git merge-tree` clean).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/ts-prune-dead-modules-and-exports` | `PR-TS-3` lane | Dead TS modules, 0-prod-consumer exports, baseline tightening (`450 -> 418`) | Pending commit/PR (2026-12-29) |
+| `feat/ts-prune-dead-modules-and-exports` | `PR-TS-3` lane | Dead TS modules, 0-prod-consumer exports, baseline tightening (`450 -> 418`) | Code commit `5ba1acc8cb` + devlog polish tip (2026-12-29) |
 
 ## Verification Proofs
 All checks run locally with ZERO Cargo builds:
@@ -54,8 +57,17 @@ All checks run locally with ZERO Cargo builds:
 - `pnpm check:ratchets` -> PASS (`ts-unreached-modules 418 / 418`, `0` failures).
 - `python3 scripts/check-layers.py --manifests` -> PASS (`80` crates, `0` violations).
 - `pnpm lint:oxlint` -> PASS (`0` warnings, `0` errors across `10651` files).
-- `node scripts/check-discipline.ts origin/goat2 HEAD` -> Pending commit verification.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (`discipline: 0 finding(s)` on `5ba1acc8cb` and final tip).
+- Independent cross-model pre-PR review R1 (`codex` / `anthropic/claude-opus-5-6` `high`, `runtimeMode: "full-access"`, reviewing `5ba1acc8cb` vs `4bc33b8cce`) -> **APPROVED** (`0` P0, `0` P1; both P2 devlog documentation items addressed before opening PR; P3 follow-ups logged below).
 - `NOT RUN:` Cargo builds/tests (Rust untouched; zero-Cargo host constraint), full `@goat2/web` Vitest suite, Playwright/browser E2E suites (non-visual TS dead-code prune), native iOS/Android builds.
 
 ## Open Gaps
 - P2 follow-up: `packages/goat2-client/runtime/state/fleet.ts` (6 unreached runtime exports; web only uses `import type` from it) still imports `identifyBoatMachine` (`cloudMachines.ts`) and `findRemoteShell` / `presentRemoteLaunches` (`remoteLaunches.ts`). Once `runtime/state/fleet.ts` runtime code is pruned or split into types-only, those remaining 3 exports can be deleted cleanly.
+- P2 parity note: GOAT 1 showed the localized provider-update notice in its model picker (`916b5ccc1b2 ModelPickerContent.tsx:663`); GOAT 2 web currently has no shipped caller for it (deleted dead parser `providerUpdateNoticeText.ts`).
+- P3 fix-forward polish (from R1 review):
+  - 4 now-unreferenced i18n keys across 9 locales (`appError.chooseFolderNeedsApp`, `composerView.updateBlocked`, `composerView.updateHomebrew`, `composerView.updateToUse`).
+  - `apps/web/src/lib/threadState.ts:44` (`subagentRequest` has 0 remaining importers, still in baseline).
+  - `packages/goat2-client/runtime/state/models.ts:411` (`resolveThreadWorkingStartedAt` now used only by `cardShell.test.ts`).
+  - `apps/web/src/surfaces.ts` + `surfaces.screens.types.ts` (`reloadPersonHoldsForTests` re-export has 0 remaining importers after `agentCursor.test.ts` switched to direct import).
+  - `apps/web/src/browserHistoryStore.test.ts` (add a seeded persisted-title revisit assertion for `upsertHistoryEntry`).
+  - `docs/PROVENANCE.md:975,2827` (stale references to removed `resolveSideChatOpen` / `addProject`).
