@@ -6,10 +6,8 @@ mod turn_dispatch;
 use super::*;
 
 impl Actor {
-    /// Hand the host the account's limits when they changed and the session's route allows them
-    /// ([read_usage]): native OpenAI sessions report as `ProviderUsage`; routed sessions report
-    /// live post-turn `account/rateLimits/updated` readings from the routed endpoint's own
-    /// response headers as `ProviderUsageRouted` (with `account_id: None`).
+    /// Report native limits as `ProviderUsage` and routed response headers as `ProviderUsageRouted`
+    /// without an account ID.
     pub(super) fn report_usage(&mut self) {
         let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
         match self.usage_route {
@@ -61,11 +59,8 @@ impl Actor {
                 self.report_usage();
             }
             Some(crate::probe::UsageRoute::Routed(named)) => {
-                // Discard any pre-route sign-in reading (from `account/rateLimits/read` or
-                // startup updates) before advertising the routed state; live post-turn
-                // `account/rateLimits/updated` notifications from the routed endpoint's own
-                // response headers can then populate windows cleanly without leaking the
-                // local sign-in's limits.
+                // Drop pre-route limits before publishing routed usage so only the endpoint's
+                // live response headers populate its windows.
                 self.usage.clear();
                 self.usage_route = UsageRouteState::Routed;
                 let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
@@ -97,8 +92,6 @@ impl Actor {
             }
         }
     }
-
-    // ---- internal completions ----
 
     pub(super) async fn on_internal(&mut self, internal: Internal) {
         match internal {
@@ -200,7 +193,6 @@ impl Actor {
                 if self.usage_route == UsageRouteState::Routed {
                     return;
                 }
-                // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
                 if let Some(read) = read {
                     self.usage.on_read(generation, *read);
                     self.report_usage();

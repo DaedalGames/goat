@@ -397,10 +397,8 @@ impl Actor {
                             self.goal_active = false;
                             self.held_goal = Some(goal.clone());
                             self.flush_goal();
-                            // As on the active answer above: an unstarted hold goes
-                            // silently, but a goal turn Codex started in the drain was
-                            // announced (TurnStarted), so it finishes (TurnFinished) and is
-                            // reported, or, still running, is reported (E-RACE).
+                            // An unstarted hold ends silently. A goal turn announced during
+                            // drain still needs a report and, if finished, TurnFinished.
                             if self.owned.as_ref().is_some_and(|o| {
                                 host_turn.as_deref() == Some(o.host_turn.as_str())
                                     && o.hold.is_some()

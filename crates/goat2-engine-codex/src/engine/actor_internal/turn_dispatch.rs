@@ -56,10 +56,8 @@ impl Actor {
             // The schema requires every turn's status; one without it cannot be judged.
             .filter(|list| list.data.iter().all(|turn| turn.status.is_some()));
         if status_gen != self.status_gen {
-            // A status or turn notification came after the list was asked for (so after
-            // the open answer too): the live status is current and settles a busy
-            // resume. As v1 re-checks after the list (CodexTurnStartGuard.ts:78-86), the
-            // listed turn counts only while the thread is still working.
+            // A newer notification supersedes the list. Trust a listed busy turn only while
+            // the thread is still working (CodexTurnStartGuard.ts:78-86).
             self.resume_busy = false;
             if self.thread_active
                 && self.native_running.is_none()
@@ -229,9 +227,8 @@ impl Actor {
             self.advance_dispatch().await;
             return;
         }
-        // A read that failed or did not answer counts; one that answered resets the count.
-        // Codex that cannot report its thread at all for that long gets the start
-        // declined: nothing was sent, so the input waits for the person (review r2 P1).
+        // A successful read resets the failure count. On exhaustion, decline without sending
+        // and leave the input with the user.
         let mut give_up = false;
         if let Some(Dispatch {
             phase: DispatchPhase::Guarding { failed_reads, .. },

@@ -1,10 +1,5 @@
-//! Official `codex app-server` WebRTC V3 realtime bridge (BYOS).
-//!
-//! Communicates exclusively over the official `codex app-server` JSON-RPC 2.0
-//! stdio protocol (`schema/codex-0.180.0/v2/ThreadRealtime*.json`). GOAT never
-//! reads, forwards, or proxies consumer OAuth tokens; `codex app-server` owns
-//! its own official session authentication and returns only the WebRTC SDP
-//! answer and realtime notifications.
+//! WebRTC V3 bridge over app-server JSON-RPC stdio. Codex owns authentication. GOAT receives SDP
+//! answers and realtime notifications without handling consumer OAuth tokens.
 
 mod bridge;
 pub(crate) mod items;

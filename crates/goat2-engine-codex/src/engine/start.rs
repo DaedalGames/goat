@@ -39,8 +39,7 @@ pub(super) async fn start_codex_session(
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
     let (mut launch, redact) = launch_for(&options, &spec, Purpose::Session)?;
     let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
-    // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
-    // one was started without them).
+    // A warm server lacks the startup flags that disable out-of-scope skills.
     let mut warm = warm;
     if !matches!(mode, CodexOpenMode::StrictMcp(_)) && !spec.skills.skill_scope.is_all() {
         let off = super::skill_scope::disallowed_paths(&options, &spec, &launch)
@@ -116,13 +115,10 @@ pub(super) async fn start_launched_codex(
     EngineError,
 > {
     let (strict_mcp_only_tools, bot_api_confined) = mode.parts();
-    // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
-    // The zone this Codex process prints its reset times in: from the launch it really gets
-    // (instance environment included), not the factory's options.
+    // Use the actual launch environment for reset times, including instance overrides.
     let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
     let route_env = launch_openai_base_url(&launch);
-    // The provider instance the session runs as (its target, else the thread's instance).
     let instance_key = spec
         .instance
         .as_ref()
@@ -135,7 +131,6 @@ pub(super) async fn start_launched_codex(
     let (_, settings) = crate::launch_control::split(&instance.extra_args, cwd);
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let mut warm = warm;
-    // The same program once more, after its damaged database was repaired.
     let mut again: Option<Launch> = None;
     let mut repaired = false;
     let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode), program) = loop {
@@ -311,7 +306,7 @@ pub(super) async fn start_launched_codex(
             );
     let mut subagents = crate::subagents::Subagents::default();
     subagents.set_default_model(&spec.engine.model_selection.model);
-    // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
+    // Host reclaim reads the driver's [Actor::is_quiet] state.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let child: SharedChild = Arc::new(tokio::sync::Mutex::new(Some(child)));
