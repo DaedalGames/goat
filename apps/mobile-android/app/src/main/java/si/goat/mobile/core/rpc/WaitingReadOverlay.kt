@@ -28,14 +28,14 @@ internal class WaitingReadOverlay(
         cards: List<ThreadSummary>, metadata: Map<String, ThreadListItemMetadata>?,
     ): Pair<List<ThreadSummary>, Map<String, ThreadListItemMetadata>?> {
         val waiting = readHere()
-        val read = readOf(waiting.keys, waiting)
+        val read = readOf(waiting.keys.toList(), waiting)
         if (read.isEmpty()) return cards to metadata
         return cards.map { if (it.id in read) asRead(it) else it } to
             metadata?.mapValuesTo(LinkedHashMap(metadata.size)) { (id, own) -> if (id in read) asRead(own) else own }
     }
 
     /** Those of [ids] whose waiting read reaches the end of their card. */
-    private fun readOf(ids: Collection<String>, waiting: Map<String, Long>): Set<String> {
+    private fun readOf(ids: List<String>, waiting: Map<String, Long>): Set<String> {
         if (ids.isEmpty()) return emptySet()
         val shown = rules.showUnread(ids.map { RustThreadNews(cardUnread = true, appliedSeq = latestSeqByThread[it] ?: 0L, readHere = waiting[it]) })
         return ids.filterIndexedTo(HashSet()) { index, _ -> !shown[index] }

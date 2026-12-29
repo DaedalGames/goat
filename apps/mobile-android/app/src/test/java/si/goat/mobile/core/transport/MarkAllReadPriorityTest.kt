@@ -92,7 +92,28 @@ class MarkAllReadPriorityTest {
         val read = async { computer.client.markThreadRead("$REMOTE::a", 1L) }
         computer.pump()
         assertEquals(CoreActionResult.Accepted, read.await())
+        assertEquals("an older host would take it for a thread of its own", 0, computer.sent("mark_read").size)
+        assertEquals(emptyList<String>(), computer.unread())
+        computer.hostStatus { put("remoteMarkRead", true) }
+        computer.pump()
         assertEquals(listOf(REMOTE), computer.sent("mark_read").map { it.getJSONObject("machine").getString("nodeId") })
+    }
+
+    /** Its own threads need no status. */
+    @Test
+    fun aHostThatDoesNotForwardReadsNeverGetsOneOfALinkedMachine() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.cards("a", isLinked = true)
+        computer.cards("b")
+        for (id in listOf("$REMOTE::a", "$ENV::b")) {
+            val read = async { computer.client.markThreadRead(id, 1L) }
+            computer.pump()
+            assertEquals(CoreActionResult.Accepted, read.await())
+        }
+        computer.emit(JSONObject().put("type", "cards_caught_up").put("subId", "sub-cards"))
+        computer.hostStatus {}
+        computer.pump()
+        assertEquals(listOf("b"), computer.sent("mark_read").map { it.getString("threadId") })
     }
 
     /** A status that came before the hello of the same connection still counts, and so does the next one. */
@@ -107,6 +128,19 @@ class MarkAllReadPriorityTest {
         assertEquals(true, reads.canForward(ENV))
         frame("host_status", "s2")
         assertEquals(false, reads.canForward(ENV))
+    }
+
+    /** Both connections are open for a moment when one replaces the other. */
+    @Test
+    fun aLateFrameOfTheOldConnectionDoesNotUndoTheStatusOfTheNewOne() {
+        val reads = WaitingReads({ 1L })
+        fun frame(type: String, socket: String, change: JSONObject.() -> Unit = {}) =
+            reads.onFrame(ENV, socket, type, JSONObject().put("type", type).apply(change)) { true }
+        reads.note(listOf("a", "b").map { RustReadMark("$REMOTE::$it", RustReadRoute(ENV, REMOTE), "macmini", it, 7L) })
+        frame("host_status", "s2") { put("markReadMany", true); put("remoteMarkRead", true) }
+        frame("cards_caught_up", "s1")
+        reads.readyUnlessKnown(ENV, "s1", takesBatches = false)
+        assertEquals("mark_read_many", reads.next().single().method)
     }
 
     /** The app closes before the computer is back. */

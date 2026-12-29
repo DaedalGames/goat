@@ -2,7 +2,6 @@ package si.goat.mobile.core.transport
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadReadsUniFfi
 import si.goat.mobile.core.ffi.RustReadCommand
@@ -18,9 +17,14 @@ import si.goat.mobile.core.ffi.ThreadReadsFfi
 internal class WaitingReads(private val clockMs: () -> Long, private val rules: ThreadReadsFfi = DirectThreadReadsUniFfi) {
     private var core = rules.readQueue(null)
     private var saved: SharedPreferences? = null
-    private val connections = ConcurrentHashMap<String, String>()
-    /** Hosts whose status on this connection does not name reads of linked machines. */
-    private val cannotForward = ConcurrentHashMap.newKeySet<String>()
+    /** Frames, taps and the end of a connection come on threads of their own. Guards what is known of the hosts, here and in [core]. */
+    private val hostLock = Any()
+    /** The connection of each host that [core] knows. */
+    private val connections = HashMap<String, String>()
+    /** The connection that each host sent its status on. */
+    private val statusFrom = HashMap<String, String>()
+    /** Hosts whose status does not name reads of linked machines. */
+    private val cannotForward = HashSet<String>()
     /** Linked machines with waiting reads that were offline when their host last spoke of them. */
     private val offline = HashSet<RustReadRoute>()
 
@@ -51,11 +55,14 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
         if (scopedIds.any { it in sequences }) change { core.forget(scopedIds) }
     }
 
-    fun canForward(environmentId: String): Boolean = environmentId !in cannotForward
+    fun canForward(environmentId: String): Boolean = synchronized(hostLock) { environmentId !in cannotForward }
 
     fun forgetHost(environmentId: String) {
-        connections.remove(environmentId)
-        cannotForward.remove(environmentId)
+        synchronized(hostLock) {
+            connections.remove(environmentId)
+            statusFrom.remove(environmentId)
+            cannotForward.remove(environmentId)
+        }
         change { core.forgetHost(environmentId) }
     }
 
@@ -75,8 +82,9 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
         return outcome
     }
 
-    fun hostGone(environmentId: String) {
+    fun hostGone(environmentId: String): Unit = synchronized(hostLock) {
         connections.remove(environmentId)
+        statusFrom.remove(environmentId)
         core.hostGone(environmentId)
     }
 
@@ -84,26 +92,36 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     fun onFrame(environmentId: String, socketId: String, type: String, root: JSONObject, isOnline: (nodeId: String) -> Boolean) {
         when (type) {
             // It can have been updated meanwhile. The status that follows says what it takes now.
-            "phone_hello" -> if (root.isNull("machine") && connections[environmentId] != socketId) cannotForward.remove(environmentId)
+            "phone_hello" -> if (root.isNull("machine")) synchronized(hostLock) {
+                if (statusFrom[environmentId] != socketId) cannotForward.remove(environmentId)
+            }
             "host_status" -> if (root.isNull("machine")) {
                 val forwardsReads = root.optBoolean("remoteMarkRead")
-                if (forwardsReads) cannotForward.remove(environmentId) else cannotForward.add(environmentId)
-                ready(environmentId, socketId, root.optBoolean("markReadMany"), forwardsReads)
+                synchronized(hostLock) {
+                    if (forwardsReads) cannotForward.remove(environmentId) else cannotForward.add(environmentId)
+                    statusFrom[environmentId] = socketId
+                    connect(environmentId, socketId, root.optBoolean("markReadMany"), forwardsReads)
+                }
+                if (sequences.isNotEmpty()) onDue()
             }
-            // An old host may never send its status.
-            "cards_caught_up" -> if (root.isNull("machine") && connections[environmentId] != socketId) ready(environmentId, socketId, false, false)
+            // An old host may never send its status. One that did said more than this.
+            "cards_caught_up" -> if (root.isNull("machine") && connectWithoutStatus(environmentId, socketId, takesBatches = false)) {
+                if (sequences.isNotEmpty()) onDue()
+            }
             "fleet", "fleet_summary", "fleet_delta", "card_changed", "cards_changed" -> if (hostSpoke(environmentId, isOnline)) onDue()
         }
     }
 
-    /** For a read that is about to be sent, so nothing else is sent for it. */
+    /** For a read that is about to be sent, so nothing else is sent for it. One of a linked machine waits for the status. */
     fun readyUnlessKnown(environmentId: String, socketId: String, takesBatches: Boolean) {
-        if (connections[environmentId] != socketId) connect(environmentId, socketId, takesBatches, forwardsReads = true)
+        connectWithoutStatus(environmentId, socketId, takesBatches)
     }
 
-    private fun ready(environmentId: String, socketId: String, takesBatches: Boolean, forwardsReads: Boolean) {
-        connect(environmentId, socketId, takesBatches, forwardsReads)
-        if (sequences.isNotEmpty()) onDue()
+    /** False when the connection is known, or another one has told more. A host that does not forward reads would take one for its own thread. */
+    private fun connectWithoutStatus(environmentId: String, socketId: String, takesBatches: Boolean): Boolean = synchronized(hostLock) {
+        if (connections[environmentId] == socketId || environmentId in statusFrom) return false
+        connect(environmentId, socketId, takesBatches, forwardsReads = false)
+        true
     }
 
     private fun connect(environmentId: String, socketId: String, takesBatches: Boolean, forwardsReads: Boolean) {

@@ -731,7 +731,7 @@ internal class LiveGoatCoreClientCardsStore(
                 catchupGuard.onPublishStarted(snapshotGen)
                 if (doCards || doMeta) {
                     val (deduped, meta) = LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata(cardsByEnv, metadataByEnv, doMeta)
-                    waitingReads.over(deduped, meta).let { (cards, metadata) -> rawCards = cards; allMeta = metadata }
+                    waitingReads.over(if (doCards) deduped else emptyList(), meta).let { (cards, metadata) -> rawCards = cards; allMeta = metadata }
                 }
                 if (doPagination) nextPage = cardPagesByEnv.values.firstNotNullOfOrNull { l -> l.firstOrNull { it.remaining > 0 && !it.before.isNullOrBlank() } }
             }

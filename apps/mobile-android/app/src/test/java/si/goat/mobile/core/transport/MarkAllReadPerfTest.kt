@@ -3,12 +3,12 @@ package si.goat.mobile.core.transport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,11 +45,9 @@ class MarkAllReadPerfTest {
         repeat(20) { buildThreadListV2Partition(input) }
         val layout = median(25) { buildThreadListV2Partition(input) }
         var seq = 8
-        /** One card of the computer changes, up to the list that shows it. While no screen shows the list, it is published once a second. */
+        /** One card of the computer changes, up to the list that shows it. */
         fun oneCardChanges() = median(25) {
             emit(listOf(card(1, ++seq)))
-            advanceTimeBy(1_001L)
-            runCurrent()
             assertEquals("t1 at $seq", computer.client.workspace.value.threads.first { it.id == "$ENV::t1" }.title)
         }
         val oneCard = oneCardChanges()
@@ -66,13 +64,12 @@ class MarkAllReadPerfTest {
         val asked = lists(computer) - before
         // The same threads have news again, and the computer does not answer the next tap yet.
         (0 until 2_000 step 4).map { card(it, 9) }.chunked(200).forEach(::emit)
-        advanceTimeBy(1_001L)
-        runCurrent()
         computer.hold("mark_read_many")
         val waiting = async { computer.client.markThreadsRead(unread, 1L) }
         runCurrent()
         val shown = computer.client.workspace.value.threads.count { it.unreadCount > 0 }
         val oneCardWhileReadsWait = oneCardChanges()
+        assertTrue("the reads still wait", waiting.isActive)
         computer.release("mark_read_many")
         waiting.getCompleted()
         println("PERF load=%.2f layout=%.2f oneCard=%.2f oneCardWhileReadsWait=%.2f tap=%.2f commands=%d stillUnread=%d listRequests=%d"
