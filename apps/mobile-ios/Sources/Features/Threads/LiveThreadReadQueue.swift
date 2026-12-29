@@ -19,10 +19,12 @@ final class LiveThreadReadQueue: @unchecked Sendable {
     /// When threads that were snoozed were last read, in host milliseconds. Without it they count as woken again after a restart.
     private var _wakesSeen: [String: Int64] = [:]
     private static let mostWakesSeen = 500
+    /// Writes the file away from the main thread, in order.
+    private static let writer = DispatchQueue(label: "si.goat.mobile.waiting-reads", qos: .userInitiated)
 
     init(fileURL: URL?) {
         self.fileURL = fileURL
-        core = ReadQueueHandle(saved: fileURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) })
+        core = ReadQueueHandle(saved: fileURL.flatMap { url in Self.writer.sync { try? String(contentsOf: url, encoding: .utf8) } })
         _sequences = Self.sequences(of: core)
         routes = Set(core.routes())
         if let data = wakesFileURL.flatMap({ try? Data(contentsOf: $0) }) {
@@ -34,7 +36,8 @@ final class LiveThreadReadQueue: @unchecked Sendable {
 
     /// Whether a waiting read reaches the end of a card.
     static func covers(_ appliedSeq: UInt64, readHere: UInt64?) -> Bool {
-        !threadShowsUnread(cardUnread: true, appliedSeq: appliedSeq, readHere: readHere)
+        // Asked for every thread of a list, and most lists have no waiting read.
+        readHere != nil && !threadShowsUnread(cardUnread: true, appliedSeq: appliedSeq, readHere: readHere)
     }
 
     static func live(bundleIdentifier: String) -> LiveThreadReadQueue {
@@ -93,16 +96,17 @@ final class LiveThreadReadQueue: @unchecked Sendable {
         let mine = lock.withLock { routes.filter { $0.hostId == environmentID } }
         guard !mine.isEmpty else { return false }
         let now = Self.nowMs
+        var isDue = false
         for route in mine {
             if let nodeID = route.nodeId, !isOnline(nodeID) {
                 lock.withLock { _ = offline.insert(route) }
             } else if lock.withLock({ offline.remove(route) }) != nil {
-                core.machineBack(route: route)
+                if core.machineBack(route: route) { isDue = true }
             } else {
-                core.machineHeard(route: route, nowMs: now)
+                if core.machineHeard(route: route, nowMs: now) { isDue = true }
             }
         }
-        return true
+        return isDue
     }
 
     func setVisit(_ date: Date?, of scopedIDs: some Sequence<String>) {
@@ -116,9 +120,14 @@ final class LiveThreadReadQueue: @unchecked Sendable {
 
     /// `marking` changes the cards while the reads still cover them, so no thread shows as unread in between.
     func finish(
-        _ command: FfiReadCommand, answer: String?, errorCode: String?, marking: (_ read: [FfiReadMark]) -> Void = { _ in }
+        _ command: FfiReadCommand, answer: String?, errorCode: String?, isOnline: (_ nodeID: String) -> Bool,
+        marking: (_ read: [FfiReadMark]) -> Void = { _ in }
     ) -> FfiReadOutcome {
         let outcome = core.finish(token: command.token, isBatch: command.isBatch, answerJson: answer, errorCode: errorCode, nowMs: Self.nowMs)
+        // Its return is news even when its host said that it is away before this read.
+        if answer == nil, let route = command.marks.first?.route, let nodeID = route.nodeId, !isOnline(nodeID) {
+            lock.withLock { _ = offline.insert(route) }
+        }
         marking(outcome.read)
         change {}
         return outcome
@@ -127,12 +136,17 @@ final class LiveThreadReadQueue: @unchecked Sendable {
     private func change<Result>(_ body: () -> Result) -> Result {
         lock.withLock {
             let result = body()
+            let before = _sequences
             _sequences = Self.sequences(of: core)
+            guard before != _sequences else { return result }
             routes = Set(core.routes())
             offline.formIntersection(routes)
             if let fileURL {
-                do { try Data(core.save().utf8).write(to: fileURL, options: .atomic) }
-                catch { GoatCoreLog.warning("Waiting reads were not saved: \(error)") }
+                let saved = Data(core.save().utf8)
+                Self.writer.async {
+                    do { try saved.write(to: fileURL, options: .atomic) }
+                    catch { GoatCoreLog.warning("Waiting reads were not saved: \(error)") }
+                }
             }
             return result
         }

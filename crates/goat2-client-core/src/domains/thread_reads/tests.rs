@@ -101,13 +101,14 @@ fn a_machine_that_is_away_waits_alone_until_it_is_back() {
         ReadOutcome::default()
     );
     let route = route("h", Some("m"));
-    queue.machine_heard(&route, 30_999);
+    assert!(!queue.machine_heard(&route, 30_999));
     assert!(queue.next_commands().is_empty(), "too early");
-    queue.machine_heard(&route, 31_000);
+    assert!(queue.machine_heard(&route, 31_000));
     let again = queue.next_commands().remove(0);
     assert_eq!(again.marks.len(), 2);
     queue.finish(again.token, &ReadAnswer::NotReached, 40_000);
-    queue.machine_back(&route);
+    assert!(queue.machine_back(&route));
+    assert!(!queue.machine_back(&route), "it was not away any more");
     assert_eq!(queue.next_commands().len(), 1);
 }
 

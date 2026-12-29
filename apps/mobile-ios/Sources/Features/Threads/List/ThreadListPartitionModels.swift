@@ -165,6 +165,8 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let foldedUnseenByParentID: [String: [String]]
     /// Priority with the rows behind Show more. Mark all as read and Clear read threads cover these too.
     var everyPriorityThreadID: [String] = []
+    /// Whether each of those rows is settled, which holds it next time. Nil when the list shows no Priority, as in a search.
+    var settledByPriorityID: [String: Bool]?
     /// What each of those rows shows of the threads it started.
     var liftByPriorityID: [String: LaunchLift] = [:]
     /// The coordinators with unread threads under each Priority row, the row itself included.

@@ -45,7 +45,7 @@ class ThreadReadsVectorsTest {
                 }
                 val shown = DirectThreadReadsUniFfi.placePriorityRows(rows).map { rows[it.row] }
                 assertEquals(case.getString("name") + ", step " + index, step.getJSONArray("shown").strings(), shown.map { it.key })
-                held = shown.associate { it.key to (held[it.key] ?: it.isSettled) }
+                held = shown.associate { it.key to it.isSettled }
             }
         }
     }

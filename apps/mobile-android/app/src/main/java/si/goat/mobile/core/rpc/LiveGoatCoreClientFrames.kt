@@ -349,6 +349,9 @@ internal class LiveGoatCoreClientFrames(
         for ((_, entry) in previewFrameListeners) if (entry.first == null || entry.first == environmentId) runCatching { entry.second(event) }
     }
 
+    /** False only when a host says that the machine is away. */
+    fun isMachineOnline(nodeId: String): Boolean = fleetState.allMachines().firstOrNull { it.nodeId == nodeId }?.isOnline ?: true
+
     fun clearEnvironment(environmentId: String) {
         waitingReads.forgetHost(environmentId)
         cardsStore.clearEnvironment(environmentId); groupsAndJobs.clearEnvironment(environmentId); firstCards?.clearEnvironment(environmentId)
@@ -574,7 +577,7 @@ internal class LiveGoatCoreClientFrames(
                 GoatCoreLog.w("Host error frame env=$environmentId code=$errCode reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg")
             }
         }
-        waitingReads.onFrame(environmentId, socketId, type, root) { node -> fleetState.allMachines().firstOrNull { it.nodeId == node }?.isOnline ?: true }
+        waitingReads.onFrame(environmentId, socketId, type, root, ::isMachineOnline)
         return type
     }
 

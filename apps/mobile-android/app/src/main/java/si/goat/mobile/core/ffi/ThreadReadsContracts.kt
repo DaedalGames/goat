@@ -33,6 +33,10 @@ data class RustPriorityRow(
     val promptedAtMs: Long = 0L,
 )
 
+/** Whether anything can give the row a place. The core is asked about these only, so a long list stays cheap. */
+internal val RustPriorityRow.hasReason: Boolean
+    get() = needsPerson || isRunning || isUnread || launchLift != null || heldSettled != null
+
 /** The place of a row in the list that was asked about, and its rank: 0 needs the person, 1 works, 2 has news or is held. */
 data class RustPriorityPlace(val row: Int, val rank: Int)
 
@@ -50,11 +54,16 @@ interface RustReadQueue {
 
     /** Gives back the threads that could not be kept. */
     fun note(marks: List<RustReadMark>): List<String>
+
+    /** The person marked these unread. */
+    fun forget(keys: List<String>)
     fun forgetHost(hostId: String)
     fun hostReady(hostId: String, connection: String, takesBatches: Boolean, forwardsReads: Boolean)
     fun hostGone(hostId: String)
-    fun machineBack(route: RustReadRoute)
-    fun machineHeard(route: RustReadRoute, nowMs: Long)
+
+    /** News of a linked machine. True when reads can go out that could not before. */
+    fun machineBack(route: RustReadRoute): Boolean
+    fun machineHeard(route: RustReadRoute, nowMs: Long): Boolean
     fun nextCommands(): List<RustReadCommand>
 
     /** The answer of a command as its host gave it, or the code of its failure. Neither when no answer came. */

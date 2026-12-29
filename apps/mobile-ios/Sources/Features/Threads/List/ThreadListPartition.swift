@@ -35,7 +35,12 @@ public enum ThreadListPartition {
 
     /// The rows that Priority shows, in order: 0 needs the person, 1 works, 2 has news or is held.
     static func placeInPriority(_ rows: [FfiPriorityRow]) -> [(row: Int, rank: Int)] {
-        rows.isEmpty ? [] : placePriorityRows(rows: rows).map { (Int($0.row), Int($0.rank)) }
+        // Only these can have a place, so a long list stays cheap.
+        let asked = rows.indices.filter { index in
+            let row = rows[index]
+            return row.needsPerson || row.isRunning || row.isUnread || row.launchLift != nil || row.heldSettled != nil
+        }
+        return asked.isEmpty ? [] : placePriorityRows(rows: asked.map { rows[$0] }).map { (asked[Int($0.row)], Int($0.rank)) }
     }
 
     enum Section { case snoozed, priority(Int), settled, pinned, active, working }
@@ -372,7 +377,10 @@ public enum ThreadListPartition {
             foldedUnseenByParentID: foldedUnseenByParentID,
             runningBotThreads: runningBotThreads
         )
-        if projects == nil { layout.everyPriorityThreadID = orderedPriority.map(\.id) }
+        if projects == nil {
+            layout.everyPriorityThreadID = orderedPriority.map(\.id)
+            layout.settledByPriorityID = Dictionary(orderedPriority.map { ($0.id, state($0).settled) }, uniquingKeysWith: { first, _ in first })
+        }
         for thread in orderedPriority {
             layout.liftByPriorityID[thread.id] = effectiveLift(for: thread.id)
             let groups = unreadGroups(under: thread, fold: fold)

@@ -28,6 +28,7 @@ private class NativeReadQueue(private val handle: ReadQueueHandle) : RustReadQue
     override fun save() = handle.save()
     override fun note(marks: List<RustReadMark>) =
         handle.note(marks.map { FfiReadMark(it.key, toFfi(it.route), it.machineName, it.threadId, it.seq.coerceAtLeast(0L).toULong()) })
+    override fun forget(keys: List<String>) = handle.forget(keys)
     override fun forgetHost(hostId: String) = handle.forgetHost(hostId)
     override fun hostReady(hostId: String, connection: String, takesBatches: Boolean, forwardsReads: Boolean) =
         handle.hostReady(hostId, connection, takesBatches, forwardsReads)

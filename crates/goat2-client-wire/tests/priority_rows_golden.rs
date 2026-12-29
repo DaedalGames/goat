@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use goat2_client_wire::priority::{PriorityRow, place_priority_rows};
+use goat2_client_wire::priority_rows::{PriorityRow, place_priority_rows};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

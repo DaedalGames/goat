@@ -54,7 +54,7 @@ final class MarkAllReadPriorityTests: XCTestCase {
         viewModel.noteWorkspaceThreads(threads)
         await viewModel.loadLifecycle(threads: threads, client: host.client)
         let layout = viewModel.layout(threads: threads, selectedThreadID: nil)
-        viewModel.notePriorityRows(layout.everyPriorityThreadID)
+        viewModel.notePriorityRows(layout.settledByPriorityID)
         return (threads, layout.priorityThreadIDs)
     }
 
@@ -130,6 +130,32 @@ final class MarkAllReadPriorityTests: XCTestCase {
         XCTAssertEqual(drawn.priority, [])
     }
 
+    /// It settles while it is still unread, and is read after that. Web keeps such a row until it is let go.
+    func testAThreadThatSettledWhileUnreadKeepsItsPlaceWhenItIsRead() async throws {
+        let (host, _) = try await connect([Host.card("a", unread: true, seq: 7)])
+        let viewModel = ThreadListFixtures.viewModel()
+        await draw(viewModel, host)
+        for isUnread in [true, false] {
+            let card = Host.card("a", unread: isUnread, seq: 8).merging(["settledOverride": "settled"]) { $1 }
+            await host.emit(["type": "card_changed", "card": card])
+            let shown = await draw(viewModel, host).priority
+            XCTAssertEqual(shown, [Host.scoped("a")], "unread \(isUnread)")
+        }
+    }
+
+    func testASearchKeepsThePlacesInPriority() async throws {
+        let (host, _) = try await connect([Host.card("a", unread: true, seq: 7)])
+        let viewModel = ThreadListFixtures.viewModel()
+        await draw(viewModel, host)
+        await host.emit(["type": "card_changed", "card": Host.card("a", seq: 8)])
+        viewModel.openSearch(entryOffset: nil)
+        viewModel.searchQuery = "a"
+        await draw(viewModel, host)
+        viewModel.cancelSearch()
+        let after = await draw(viewModel, host).priority
+        XCTAssertEqual(after, [Host.scoped("a")])
+    }
+
     // MARK: A computer that is away
 
     func testAReadMadeWhileTheComputerIsAwayIsSentWhenItIsBack() async throws {
@@ -163,11 +189,24 @@ final class MarkAllReadPriorityTests: XCTestCase {
         after.hostReady(Host.env, socketID: "s", status: LiveHostStatusCapabilities(markReadMany: true))
         let command = try XCTUnwrap(after.nextCommands().first)
         XCTAssertEqual(command.method, "mark_read_many")
-        _ = after.finish(command, answer: #"{"markReadMany":{"failed":[]}}"#, errorCode: nil) { read in
+        _ = after.finish(command, answer: #"{"markReadMany":{"failed":[]}}"#, errorCode: nil, isOnline: { _ in true }) { read in
             XCTAssertEqual(read.count, 2)
             XCTAssertEqual(after.sequences.count, 2, "the cards change while the reads still cover them")
         }
         XCTAssertTrue(LiveThreadReadQueue(fileURL: file).isEmpty)
+    }
+
+    /// It comes back sooner than a machine that failed is asked again.
+    func testALinkedMachineThatWasKnownToBeAwayIsAskedAsSoonAsItIsBack() throws {
+        let queue = LiveThreadReadQueue(fileURL: nil)
+        let machine = ThreadReadTarget.Machine(nodeID: "node", name: "Mini")
+        _ = queue.note([ThreadReadTarget(scopedID: "node::a", environmentID: Host.env, rawThreadID: "a", machine: machine, sequence: 7, hostTimeMs: nil)])
+        queue.hostReady(Host.env, socketID: "s", status: LiveHostStatusCapabilities(remoteMarkRead: true))
+        let command = try XCTUnwrap(queue.nextCommands().first)
+        _ = queue.finish(command, answer: nil, errorCode: "unavailable", isOnline: { _ in false })
+        XCTAssertTrue(queue.nextCommands().isEmpty)
+        XCTAssertTrue(queue.hostSpoke(Host.env, isOnline: { _ in true }))
+        XCTAssertEqual(queue.nextCommands().count, 1)
     }
 
     /// The host reads a whole project at once, and pinned threads are left out of Mark all as read.

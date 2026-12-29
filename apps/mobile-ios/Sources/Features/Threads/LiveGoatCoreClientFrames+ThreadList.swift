@@ -547,9 +547,12 @@ extension LiveGoatCoreClientFrames {
 
     /// News of a linked machine can mean that it is back.
     func wakeWaitingReads(environmentID: String) {
-        guard !waitingReads.isEmpty, waitingReads.hostSpoke(environmentID, isOnline: { catalog.fleetPeer(nodeID: $0)?.isOnline ?? true }) else { return }
+        guard !waitingReads.isEmpty, waitingReads.hostSpoke(environmentID, isOnline: isMachineOnline) else { return }
         onWaitingReadsDue?()
     }
+
+    /// False only when a host says that the machine is away.
+    func isMachineOnline(_ nodeID: String) -> Bool { catalog.fleetPeer(nodeID: nodeID)?.isOnline ?? true }
 
     func markCardLocallyRead(scopedID: String, visitedAtMs: Int64) {
         threadList.markLocallyVisited(scopedID: scopedID, visitedAtMs: visitedAtMs)

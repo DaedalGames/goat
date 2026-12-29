@@ -243,20 +243,17 @@ impl ReadQueue {
         }
     }
 
-    /// A linked machine came back.
-    pub fn machine_back(&mut self, route: &ReadRoute) {
-        self.away.remove(route);
+    /// A linked machine came back. True when its reads can go out that could not before.
+    pub fn machine_back(&mut self, route: &ReadRoute) -> bool {
+        self.away.remove(route).is_some()
     }
 
-    /// News of a machine arrived. It is tried again when the last failure is old enough.
-    pub fn machine_heard(&mut self, route: &ReadRoute, now_ms: u64) {
-        if self
-            .away
+    /// News of a machine arrived. It is tried again, and this is true, when the last failure is old enough.
+    pub fn machine_heard(&mut self, route: &ReadRoute, now_ms: u64) -> bool {
+        self.away
             .get(route)
             .is_some_and(|since| now_ms.saturating_sub(*since) >= RETRY_AFTER_MS)
-        {
-            self.away.remove(route);
-        }
+            && self.machine_back(route)
     }
 
     /// The commands to send now.

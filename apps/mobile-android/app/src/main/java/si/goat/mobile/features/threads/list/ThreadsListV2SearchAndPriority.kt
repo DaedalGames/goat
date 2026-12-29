@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.core.ffi.RustPriorityRow
+import si.goat.mobile.core.ffi.hasReason
 import si.goat.mobile.core.ffi.RustPriorityLift
 import si.goat.mobile.core.ffi.DirectThreadReadsUniFfi
 import si.goat.mobile.core.ffi.DirectThreadListUniFfi
@@ -248,7 +249,9 @@ internal fun placeInPriority(
             promptedAtMs = resolvePromptTimestampMs(thread, meta),
         )
     }
-    return DirectThreadReadsUniFfi.placePriorityRows(rows).map { it.rank to threads[it.row] }
+    val asked = rows.indices.filter { rows[it].hasReason }
+    if (asked.isEmpty()) return emptyList()
+    return DirectThreadReadsUniFfi.placePriorityRows(asked.map(rows::get)).map { it.rank to threads[asked[it.row]] }
 }
 
 internal fun computeLaunchLifts(

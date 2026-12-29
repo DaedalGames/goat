@@ -44,6 +44,11 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     /** Gives back the threads that could not be kept. */
     fun note(marks: List<RustReadMark>): List<String> = change { core.note(marks) }
 
+    /** The person marked these unread. */
+    fun forget(scopedIds: List<String>) {
+        if (scopedIds.any { it in sequences }) change { core.forget(scopedIds) }
+    }
+
     fun forgetHost(environmentId: String) {
         connections.remove(environmentId)
         change { core.forgetHost(environmentId) }
@@ -52,8 +57,14 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     fun next(): List<RustReadCommand> = core.nextCommands()
 
     /** [marking] changes the cards while the reads still cover them, so no thread shows as unread in between. */
-    fun finish(command: RustReadCommand, answer: String?, errorCode: String?, marking: (read: List<RustReadMark>) -> Unit): RustReadOutcome {
+    fun finish(
+        command: RustReadCommand, answer: String?, errorCode: String?, isOnline: (nodeId: String) -> Boolean = { true },
+        marking: (read: List<RustReadMark>) -> Unit,
+    ): RustReadOutcome {
         val outcome = core.finish(command.token, command.isBatch, answer, errorCode, clockMs())
+        // Its return is news even when its host said that it is away before this read.
+        val nodeId = if (answer == null) JSONObject(command.paramsJson).optJSONObject("machine")?.optString("nodeId") else null
+        if (nodeId != null && !isOnline(nodeId)) synchronized(offline) { offline += RustReadRoute(command.hostId, nodeId) }
         marking(outcome.read)
         change(isShown = outcome.refused.isNotEmpty()) {}
         return outcome
@@ -86,16 +97,17 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
 
     private fun hostSpoke(environmentId: String, isOnline: (nodeId: String) -> Boolean): Boolean {
         if (sequences.isEmpty()) return false
-        val mine = core.routes().filter { it.hostId == environmentId }
-        for (route in mine) {
+        var isDue = false
+        for (route in core.routes().filter { it.hostId == environmentId }) {
             val isAway = route.nodeId?.let { !isOnline(it) } == true
-            when {
-                isAway -> synchronized(offline) { offline += route }
+            val canGoOut = when {
+                isAway -> { synchronized(offline) { offline += route }; false }
                 synchronized(offline) { offline.remove(route) } -> core.machineBack(route)
                 else -> core.machineHeard(route, clockMs())
             }
+            isDue = isDue || canGoOut
         }
-        return mine.isNotEmpty()
+        return isDue
     }
 
     private fun <T> change(isShown: Boolean = true, body: () -> T): T {
@@ -106,7 +118,7 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
             body().also {
                 after = core.waiting()
                 sequences = after
-                if (before != after) saved?.edit()?.putString(KEY, core.save())?.commit()
+                if (before != after) saved?.edit()?.putString(KEY, core.save())?.apply()
             }
         }
         if (isShown && before != after) onChanged()

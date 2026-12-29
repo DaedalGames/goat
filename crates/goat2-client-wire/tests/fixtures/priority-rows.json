@@ -96,6 +96,57 @@
       ]
     },
     {
+      "name": "a hold takes the settled state its row had last",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true,
+              "isSettled": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isSettled": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        }
+      ]
+    },
+    {
       "name": "a hold ends when its row leaves, also when the thread is unsettled later",
       "steps": [
         {

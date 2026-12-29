@@ -491,11 +491,10 @@ public final class ThreadsViewModel {
 
     /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
     /// observing only once the page is no longer pending (`useThreadListV2.ts:292-296`).
-    public func notePriorityRows(_ ids: [String]) {
-        guard !pager.isPending else { return }
+    func notePriorityRows(_ settledByID: [String: Bool]?) {
+        guard !pager.isPending, let settledByID else { return }
         // Made again from the rows that are shown, as on the web (sidebarPartitionCache.ts), so a hold ends when its row leaves.
-        let next = Dictionary(ids.map { ($0, priorityHolds[$0] ?? lifecycle.lifecycle(for: $0).settled) }, uniquingKeysWith: { first, _ in first })
-        if next != priorityHolds { priorityHolds = next }
+        if settledByID != priorityHolds { priorityHolds = settledByID }
     }
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a

@@ -3,6 +3,7 @@ package si.goat.mobile.core.transport
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -17,6 +18,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.Beta26Computer
 import si.goat.mobile.Beta26Computer.Companion.ENV
+import si.goat.mobile.Beta26Computer.Companion.REMOTE
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustReadMark
@@ -91,5 +94,93 @@ class MarkAllReadPriorityTest {
         val threads = (1..25).map { launchedThread("t$it", unread = true, sequence = 7L) }
         val plan = buildMarkAllReadPlan(threads.map { it.thread }, emptyMap(), threads.associate { it.thread.id to it.metadata!! })
         assertEquals(25, plan.reads.threads.size)
+    }
+
+    private fun Beta26Computer.relays(state: String) = emit(
+        JSONObject().put("type", "fleet_summary")
+            .put("machines", JSONArray().put(JSONObject().put("nodeId", REMOTE).put("name", "macmini").put("state", state).put("path", "relay"))),
+    )
+
+    private fun Beta26Computer.cards(vararg ids: String, isLinked: Boolean = false, seq: Int = 7) = emit(
+        JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put(
+            "cards",
+            JSONArray(
+                ids.map { id ->
+                    JSONObject().put("id", id).put("title", id).put("status", "idle").put("unread", true).put("appliedSeq", seq)
+                        .apply { if (isLinked) put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")) }
+                },
+            ),
+        ),
+    )
+
+    private fun Beta26Computer.unread() = client.workspace.value.threads.filter { it.unreadCount > 0 }.map { it.title }
+
+    /** The action of one row, with the linked machine back sooner than a machine that failed is asked again. */
+    @Test
+    fun readingOneThreadOfALinkedMachineThatIsAwayIsSentWhenItIsBack() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.hostStatus { put("remoteMarkRead", true) }
+        computer.relays("offline")
+        computer.cards("a", isLinked = true)
+        computer.refuse("mark_read", "unavailable")
+        val read = async { computer.client.markThreadRead("$REMOTE::a", 1L) }
+        computer.pump()
+        assertEquals(CoreActionResult.Accepted, read.await())
+        assertEquals(emptyList<String>(), computer.unread())
+        computer.accept("mark_read")
+        computer.relays("online")
+        computer.pump()
+        val sent = computer.sent("mark_read")
+        assertEquals(listOf(7L, 7L), sent.map { it.getLong("seq") })
+        assertEquals(REMOTE, sent.last().getJSONObject("machine").getString("nodeId"))
+    }
+
+    @Test
+    fun aHostThatCannotForwardAReadSaysSo() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.hostStatus {}
+        computer.cards("a", isLinked = true)
+        val read = async { computer.client.markThreadRead("$REMOTE::a", 1L) }
+        computer.pump()
+        assertTrue("${read.await()}", read.await() is CoreActionResult.Rejected)
+        assertEquals(0, computer.sent("mark_read").size)
+        assertEquals("it stays unread, as on the other devices", listOf("a"), computer.unread())
+    }
+
+    @Test
+    fun aScreenThatClosesDoesNotHoldBackTheNextReads() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.answers["mark_read_many"] = { """{"markReadMany":{"failed":[]}}""" }
+        computer.hostStatus { put("markReadMany", true) }
+        computer.cards("a", "b", "c", "d")
+        computer.hold("mark_read_many")
+        val closed = launch { computer.client.markThreadsRead(listOf("$ENV::a", "$ENV::b"), 1L) }
+        runCurrent()
+        closed.cancel()
+        runCurrent()
+        computer.release("mark_read_many")
+        val read = async { computer.client.markThreadsRead(listOf("$ENV::c", "$ENV::d"), 1L) }
+        computer.pump()
+        assertEquals(CoreActionResult.Accepted, read.await())
+        assertEquals(2, computer.sent("mark_read_many").size)
+        assertEquals(emptyList<String>(), computer.unread())
+    }
+
+    @Test
+    fun aThreadMarkedUnreadLosesTheReadThatWaited() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.hostStatus { put("remoteMarkRead", true) }
+        computer.relays("offline")
+        computer.cards("a", isLinked = true)
+        computer.refuse("mark_read", "unavailable")
+        for (change in listOf(suspend { computer.client.markThreadsRead(listOf("$REMOTE::a"), 1L) }, suspend { computer.client.markThreadUnread("$REMOTE::a") })) {
+            val done = async { change() }
+            computer.pump()
+            done.await()
+        }
+        computer.accept("mark_read")
+        computer.relays("online")
+        computer.pump()
+        assertEquals("nothing goes out after the mark", listOf(7L, 0L), computer.sent("mark_read").map { it.getLong("seq") })
     }
 }

@@ -1,10 +1,11 @@
 //! Reads that wait for their computers, and the rows of Priority, for the native apps
-//! (`goat2_client_core::domains::thread_reads`, `goat2_client_wire::priority`).
+//! (`goat2_client_core::domains::thread_reads`, `goat2_client_wire::priority_rows`).
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use goat2_client_core::domains::thread_reads as core;
-use goat2_client_wire::priority::{self, LaunchLift, ThreadPriorityRank};
+use goat2_client_wire::priority::{LaunchLift, ThreadPriorityRank};
+use goat2_client_wire::priority_rows as priority;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct FfiReadRoute {
@@ -170,12 +171,14 @@ impl ReadQueueHandle {
         self.lock().host_gone(&host_id);
     }
 
-    pub fn machine_back(&self, route: FfiReadRoute) {
-        self.lock().machine_back(&route.into());
+    /// True when reads can go out that could not before.
+    pub fn machine_back(&self, route: FfiReadRoute) -> bool {
+        self.lock().machine_back(&route.into())
     }
 
-    pub fn machine_heard(&self, route: FfiReadRoute, now_ms: u64) {
-        self.lock().machine_heard(&route.into(), now_ms);
+    /// True when reads can go out that could not before.
+    pub fn machine_heard(&self, route: FfiReadRoute, now_ms: u64) -> bool {
+        self.lock().machine_heard(&route.into(), now_ms)
     }
 
     pub fn next_commands(&self) -> Vec<FfiReadCommand> {

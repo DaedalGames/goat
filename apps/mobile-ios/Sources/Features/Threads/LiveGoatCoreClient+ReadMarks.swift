@@ -24,7 +24,8 @@ extension LiveGoatCoreClient {
         return ThreadReadRequest(threadIDs: targets.map { threadIDs[$0.scopedID] ?? $0.scopedID }) { [weak self] visitedAt in
             guard let self else { return }
             self.frames.waitingReads.setVisit(visitedAt, of: threadIDs.keys)
-            var refused: [String: any Error] = await self.sendWaitingReads()
+            // The screen can close meanwhile. The answers must still arrive.
+            var refused = await Task { await self.sendWaitingReads() }.value
             for id in left { refused[id] = GoatCoreError.rpcFailure(message: Self.notMarked) }
             self.notifyWorkspaceChanged()
             let mine = refused.filter { threadIDs[$0.key] != nil }
@@ -71,7 +72,7 @@ extension LiveGoatCoreClient {
             code = (error as? LiveStructuredRPCError)?.reason
             if code != nil { cause = error }
         }
-        let outcome = frames.waitingReads.finish(command, answer: answer, errorCode: code) { read in
+        let outcome = frames.waitingReads.finish(command, answer: answer, errorCode: code, isOnline: frames.isMachineOnline) { read in
             for mark in read {
                 noteAcceptedRead(ThreadReadTarget(
                     scopedID: mark.key, environmentID: mark.route.hostId, rawThreadID: mark.threadId, machine: nil, sequence: mark.seq,

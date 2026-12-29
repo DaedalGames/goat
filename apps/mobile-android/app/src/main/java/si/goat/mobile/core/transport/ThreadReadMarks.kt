@@ -2,6 +2,7 @@ package si.goat.mobile.core.transport
 
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -37,20 +38,33 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
                 requests += ThreadReadRequest(listOf(id)) { CoreActionResult.Unavailable(LiveLaunchedThreads.NOT_LOADED) }
                 continue
             }
+            // It would show as read here and never reach the other devices.
+            if (machine != null && ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.remoteMarkRead == false) {
+                requests += ThreadReadRequest(listOf(id)) { CoreActionResult.Rejected(OLD_HOST) }
+                continue
+            }
             val route = RustReadRoute(host, machine?.optString("nodeId")?.ifEmpty { null })
             marks += RustReadMark(scoped.compositeId, route, machine?.optString("name")?.ifEmpty { null }, scoped.threadId, sequence)
             names[scoped.compositeId] = id
         }
-        if (marks.isEmpty()) return requests
+        return if (marks.isEmpty()) requests else requests + keep(marks, names)
+    }
+
+    /** One read whose computer the caller knows. */
+    suspend fun mark(mark: RustReadMark, visitedAtEpochMs: Long): CoreActionResult = keep(listOf(mark), mapOf(mark.key to mark.key)).send(visitedAtEpochMs)
+
+    /** [names] are the caller's names by scoped id. */
+    private fun keep(marks: List<RustReadMark>, names: Map<String, String>): ThreadReadRequest {
         val left = reads.note(marks)
         // Said hello, and its status is still on the way or never comes.
         for (host in marks.mapTo(HashSet()) { it.route.hostId }) {
             val socket = runtime.attachedSockets[host]?.socketId ?: continue
             if (runtime.firstCards.hasHello(host)) reads.readyUnlessKnown(host, socket, ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.markReadMany == true)
         }
-        return requests + ThreadReadRequest(names.values.toList()) { visitedAt ->
+        return ThreadReadRequest(names.values.toList()) { visitedAt ->
             names.keys.forEach { visits[it] = visitedAt }
-            val refused = send() + left.associateWith { CoreActionResult.Rejected(NOT_MARKED) }
+            // The screen can close meanwhile. The answer must still arrive, or the computer counts as busy.
+            val refused = runtime.scope.async { send() }.await() + left.associateWith { CoreActionResult.Rejected(NOT_MARKED) }
             val mine = refused.filterKeys { it in names }
             val last = mine.values.lastOrNull()
             if (last == null) CoreActionResult.Accepted else last.copy(failedThreadIds = mine.keys.mapNotNullTo(HashSet()) { names[it] })
@@ -94,7 +108,7 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
         val answer = runtime.performRoutedRpc(command.hostId, command.method, JSONObject(command.paramsJson), UUID.randomUUID().toString())
         val failure = answer as? CoreValueResult.Failure
         val code = failure?.let { if (it.isUnavailable) null else it.errorCode ?: UNNAMED_REFUSAL }
-        val outcome = reads.finish(command, (answer as? CoreValueResult.Success<String>)?.value, code) { read ->
+        val outcome = reads.finish(command, (answer as? CoreValueResult.Success<String>)?.value, code, runtime.frames::isMachineOnline) { read ->
             // A thread with newer activity than the person saw stays unread.
             read.filter { sequenceOf(it.key) <= it.seq }.groupBy { visits.remove(it.key) ?: runtime.clockMs() }
                 .forEach { (visitedAt, seen) -> runtime.frames.markThreadsVisitedLocally(seen.map { it.key }, visitedAt) }
@@ -106,6 +120,7 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
     private companion object {
         const val NOT_MARKED = "Some threads could not be marked as read."
         const val NO_RESULT = "The computer did not say which threads it marked. Try again."
+        const val OLD_HOST = "Update the paired GOAT 2 host to perform this action on threads running on another machine."
         const val UNNAMED_REFUSAL = "rejected"
     }
 }

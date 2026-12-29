@@ -52,7 +52,7 @@ final class ThreadReadVectorTests: XCTestCase {
                 }
                 let shown = ThreadListPartition.placeInPriority(rows).map { rows[$0.row] }
                 XCTAssertEqual(shown.map(\.key), step.shown, "\(vector.name), step \(index)")
-                held = Dictionary(uniqueKeysWithValues: shown.map { ($0.key, held[$0.key] ?? $0.isSettled) })
+                held = Dictionary(uniqueKeysWithValues: shown.map { ($0.key, $0.isSettled) })
             }
         }
     }

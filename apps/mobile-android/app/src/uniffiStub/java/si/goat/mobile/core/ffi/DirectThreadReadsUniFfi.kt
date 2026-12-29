@@ -43,13 +43,16 @@ private class ReadQueueStandIn(saved: String?) : RustReadQueue {
     private var lastToken = 0L
 
     init {
-        val reads = saved?.let { runCatching { JSONObject(it).getJSONArray("reads") }.getOrNull() }
-        if (reads != null) note(
-            (0 until reads.length()).map(reads::getJSONObject).map {
-                val route = RustReadRoute(it.getString("host_id"), it.standInText("node_id"))
-                RustReadMark(it.getString("key"), route, it.standInText("machine_name"), it.getString("thread_id"), it.getLong("seq"))
-            },
-        )
+        val marks = saved?.let {
+            runCatching {
+                val reads = JSONObject(it).getJSONArray("reads")
+                (0 until reads.length()).map(reads::getJSONObject).map { read ->
+                    val route = RustReadRoute(read.getString("host_id"), read.standInText("node_id"))
+                    RustReadMark(read.getString("key"), route, read.standInText("machine_name"), read.getString("thread_id"), read.getLong("seq"))
+                }
+            }.getOrNull()
+        }
+        if (marks != null) note(marks)
     }
 
     @Synchronized
@@ -75,6 +78,8 @@ private class ReadQueueStandIn(saved: String?) : RustReadQueue {
         }
     }
 
+    @Synchronized override fun forget(keys: List<String>) { keys.forEach(waiting::remove) }
+
     @Synchronized
     override fun forgetHost(hostId: String) {
         hostGone(hostId)
@@ -99,10 +104,9 @@ private class ReadQueueStandIn(saved: String?) : RustReadQueue {
         waiting.values.filter { it.mark.route.hostId == hostId }.forEach { it.token = null }
     }
 
-    @Synchronized override fun machineBack(route: RustReadRoute) { away.remove(route) }
-    @Synchronized override fun machineHeard(route: RustReadRoute, nowMs: Long) {
-        if (away[route]?.let { nowMs - it >= RETRY_AFTER_MS } == true) away.remove(route)
-    }
+    @Synchronized override fun machineBack(route: RustReadRoute): Boolean = away.remove(route) != null
+    @Synchronized override fun machineHeard(route: RustReadRoute, nowMs: Long): Boolean =
+        away[route]?.let { nowMs - it >= RETRY_AFTER_MS } == true && machineBack(route)
 
     @Synchronized
     override fun nextCommands(): List<RustReadCommand> = waiting.values.groupBy { it.mark.route }.flatMap { (route, all) ->
