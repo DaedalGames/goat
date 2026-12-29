@@ -732,3 +732,19 @@ pub(super) fn write_tokens_file_atomic(
     validate_file_metadata(&meta, path)?;
     Ok(file_stamp(&meta))
 }
+
+#[cfg(test)]
+mod hmac_vector_tests {
+    use super::{hash_token, verify_token_hash};
+
+    #[test]
+    fn hash_and_verify_match_rfc2104_hmac_sha256_vector() {
+        let salt = b"0123456789abcdef";
+        let token = "goat_mcp_known_answer_token_0123456789abcdef";
+        let expected = "0e9fee70932ea702e072af370b39b2a2aa9ec9db663ab1c1c177a5e2910bc514";
+        assert_eq!(hash_token(salt, token), expected);
+        assert!(verify_token_hash(salt, token, expected));
+        assert!(!verify_token_hash(salt, token, &expected.replace('0', "1")));
+        assert!(!verify_token_hash(salt, "wrong", expected));
+    }
+}

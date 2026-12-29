@@ -550,29 +550,29 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 .holder_mismatch_until
                 .as_ref()
                 .is_some_and(|path| !path.exists());
-        let tui_run = if method == "terminal.run"
+        let tui_run: Result<Option<TuiRun>, String> = if method == "terminal.run"
             && !refused_holder
             && let Some(path) = params["env"][super::tui::LAUNCH_SOCKET].as_str()
         {
             match tokio::net::UnixStream::connect(path).await {
                 Ok(mut stream) => {
                     let mut bytes = Vec::new();
-                    if stream.read_to_end(&mut bytes).await.is_ok()
-                        && let Ok(payload) = serde_json::from_slice::<super::tui::Payload>(&bytes)
-                    {
-                        Some(TuiRun {
-                            params: params.clone(),
-                            args: payload.args,
-                            env: payload.env.into_iter().collect(),
-                        })
-                    } else {
-                        None
+                    match stream.read_to_end(&mut bytes).await {
+                        Ok(_) => match serde_json::from_slice::<super::tui::Payload>(&bytes) {
+                            Ok(payload) => Ok(Some(TuiRun {
+                                params: params.clone(),
+                                args: payload.args,
+                                env: payload.env.into_iter().collect(),
+                            })),
+                            Err(err) => Err(format!("invalid tui launch payload: {err}")),
+                        },
+                        Err(err) => Err(format!("read tui launch socket failed: {err}")),
                     }
                 }
-                Err(_) => None,
+                Err(err) => Err(format!("connect tui launch socket failed: {err}")),
             }
         } else {
-            None
+            Ok(None)
         };
         let mut after: Option<Vec<u8>> = None;
         let reply = {
@@ -595,35 +595,41 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                             .into(),
                     )
                 }
-                "terminal.run" => {
-                    st.tui_runs.extend(tui_run);
-                    st.run_envs.push(params["env"].clone());
-                    let address = format!("t{}", st.next);
-                    st.next += 1;
-                    st.log.push(format!("run {address}"));
-                    let mut r = record(&address, params["labels"].clone(), "live");
-                    if params["argv"]
-                        .as_array()
-                        .is_some_and(|argv| !argv.is_empty())
-                    {
-                        r["argv"] = params["argv"].clone();
+                "terminal.run" => match tui_run {
+                    Err(msg) => {
+                        st.log.push(format!("run failed: {msg}"));
+                        error(&id, "internal", msg)
                     }
-                    r["cwd"] = params["cwd"].clone();
-                    r["cols"] = params["size"]["cols"].clone();
-                    r["rows"] = params["size"]["rows"].clone();
-                    if let Some(dir) = st.programs.clone() {
-                        match programs::start(&state, &dir, &address, params) {
-                            Ok(pid) => r["pid"] = json!(pid),
-                            Err(error) => r["reason"] = json!(error.to_string()),
+                    Ok(tui_run) => {
+                        st.tui_runs.extend(tui_run);
+                        st.run_envs.push(params["env"].clone());
+                        let address = format!("t{}", st.next);
+                        st.next += 1;
+                        st.log.push(format!("run {address}"));
+                        let mut r = record(&address, params["labels"].clone(), "live");
+                        if params["argv"]
+                            .as_array()
+                            .is_some_and(|argv| !argv.is_empty())
+                        {
+                            r["argv"] = params["argv"].clone();
+                        }
+                        r["cwd"] = params["cwd"].clone();
+                        r["cols"] = params["size"]["cols"].clone();
+                        r["rows"] = params["size"]["rows"].clone();
+                        if let Some(dir) = st.programs.clone() {
+                            match programs::start(&state, &dir, &address, params) {
+                                Ok(pid) => r["pid"] = json!(pid),
+                                Err(error) => r["reason"] = json!(error.to_string()),
+                            }
+                        }
+                        st.terminals.push(r.clone());
+                        if st.lose_runs {
+                            error(&id, "internal", "the answer was lost".into())
+                        } else {
+                            json!({"jsonrpc": "2.0", "id": id, "result": r})
                         }
                     }
-                    st.terminals.push(r.clone());
-                    if st.lose_runs {
-                        error(&id, "internal", "the answer was lost".into())
-                    } else {
-                        json!({"jsonrpc": "2.0", "id": id, "result": r})
-                    }
-                }
+                },
                 "terminal.list" if st.list_result.is_some() => {
                     json!({"jsonrpc": "2.0", "id": id, "result": st.list_result.clone()})
                 }

@@ -253,7 +253,10 @@ pub fn redact_remote_mcp_tokens(text: &str) -> String {
         let start = cursor + rel;
         let id_start = start + prefix_len;
         let mut id_end = id_start;
-        while id_end < bytes.len() && is_remote_mcp_token_byte(bytes[id_end]) {
+        while id_end < bytes.len()
+            && id_end - id_start <= 64
+            && is_remote_mcp_token_byte(bytes[id_end])
+        {
             id_end += 1;
         }
         let id_len = id_end - id_start;
@@ -399,5 +402,11 @@ mod tests {
             redact_remote_mcp_tokens("g2mcp_bad.short g2mcp_ok-1.secret_99"),
             "g2mcp_bad.short [REDACTED_G2MCP_TOKEN]"
         );
+
+        // Regression test (C4 P1): repeated `g2mcp_` prefixes must scan in linear time
+        // (ID scan capped at 65 bytes) while still redacting a valid token at the tail.
+        let repeated = format!("{} g2mcp_tail.secret1234", "g2mcp_".repeat(16_384));
+        let expected = format!("{} [REDACTED_G2MCP_TOKEN]", "g2mcp_".repeat(16_384));
+        assert_eq!(redact_remote_mcp_tokens(&repeated), expected);
     }
 }
