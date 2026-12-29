@@ -72,6 +72,22 @@ Unify the duplicated iOS (~2,200L across `Thread*.swift`) and Android (~1,060L a
   - Round 1 on `3e2f60ba742b259ce1857b439ae3b0f482bb40fb` -> `REQUEST_CHANGES` (0 P0, 4 P1, 5 P2, 3 P3). All 4 P1 + 5 P2 + 3 P3 resolved with regression tests in `9e22f4cc9d1bc82f7f2119e6c4a33876cf1d8370`.
   - Round 2 on `9e22f4cc9d1bc82f7f2119e6c4a33876cf1d8370` -> `APPROVE` (0 P0, 0 P1, 2 P2, 2 P3). Both remaining P2s (order `without_job_threads` before cross-machine joined-descendant filtering; use raw classification for unlisted hidden subagent bridges) and P3 (`repo:` identity normalization) resolved with regression tests in `f274ce0bacca21931f685a89c9934b187821f89a`.
 
+## Android cutover, verified on Linux (2026-12-30)
+The Android list takes its layout from Rust, and the Kotlin copies are deleted. What running it against the library showed:
+- **Host group counts say Input.** A coordinator that its host counts as needing the person was shown as Approval. The host does not say what it waits for, so it is Input, as on iOS. A loaded child that waits for an approval still shows Approval. Regression test: `a_hosts_own_counts_lift_a_coordinator_without_naming_an_approval`.
+- **Rule 17 in practice.** The host's own counts lift a top-level coordinator into Priority before the threads it started are loaded, as on iOS. Android used to do this only for loaded threads.
+- **Expectations that changed on purpose:**
+
+  | Test | Rule |
+  |---|---|
+  | `Beta17GateScriptNestedSubthreadsTest` (threads in a loop) | 10: every thread of a loop keeps its own row |
+  | `ThreadsViewModelTest`, `HomeTabsParityTest` (project filter) | 12: active work of other projects stays |
+  | `ThreadsPriorityReadsTest`, `AndroidBeta5IntegratorInvariantsTest` (Priority keys) | 14: a key is the computer and the raw id |
+  | `Beta38ThreadsRenderTest` (52 threads on the shelf, the coordinator in Priority) | 17 |
+
+- **Unit tests in two runs.** `rustListTestPatterns` in `apps/mobile-android/app/build.gradle.kts` names the tests that make a list. The run without the library leaves them out, and `:app:testPreviewDebugRustListUnitTest` runs exactly them with it. The list comes from a run of every test without the library compared with the base, plus the classes that called the missing list without failing.
+- **The library is an input of the unit tests.** Gradle did not see it, so a change that was only in Rust could reuse old results.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
@@ -90,4 +106,4 @@ All observed fresh on code tip `f274ce0bacca21931f685a89c9934b187821f89a` (base 
 - `NOT RUN:` Full workspace `cargo test --workspace`, iOS Swift build/tests, Android Kotlin build/tests (out of scope for PR 1 pure Rust SSOT; Swift/Kotlin migration follows in PR 2).
 
 ## Open Gaps
-- PR 2 (separate follow-up lane): replace Swift (`apps/mobile-ios/Sources/Features/Threads/List/Thread*.swift`) and Kotlin (`apps/mobile-android/.../ThreadsBotVisibility.kt`, `ThreadsListV2Partition.kt`, etc.) implementations with thin adapters calling the new UniFFI exports after Swift/Kotlin bindings regeneration.
+- PR 2, the iOS half (Android is done, see above): replace the Swift implementations (`apps/mobile-ios/Sources/Features/Threads/List/Thread*.swift`) with a thin adapter that calls the new UniFFI exports.
