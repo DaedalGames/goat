@@ -1,5 +1,3 @@
-//! Outcome classification, refusal constructors, and plan helpers for [`super::RoutingTabPort`].
-
 use super::super::routing;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{

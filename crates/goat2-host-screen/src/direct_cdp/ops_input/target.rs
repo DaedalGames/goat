@@ -1,5 +1,3 @@
-//! Target parsing, role-selector matching, and element resolution for direct-CDP input ops.
-
 use super::super::outcome::refused;
 use super::super::scripts;
 use super::super::tab::{OpError, TabHandle};

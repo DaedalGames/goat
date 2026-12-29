@@ -1,5 +1,3 @@
-//! Server and runtime update application for [`LiveFleetBackend`].
-
 use super::super::live_backend_fence::FencedUpdate;
 use super::super::*;
 
@@ -257,7 +255,7 @@ impl LiveFleetBackend {
                 fenced.as_ref(),
             )
             .await?;
-        // #4748: Claude Code's own settings may hold a proxy that no longer runs.
+        // Claude Code's own settings may hold a proxy that no longer runs.
         if out.code != Some(0)
             && let Some(address) =
                 runtime_install::loopback_refused(&format!("{}\n{}", out.stderr, out.stdout))

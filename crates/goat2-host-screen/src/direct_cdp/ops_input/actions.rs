@@ -1,6 +1,3 @@
-//! High-level input op handlers (`click`, `hover`, `type_text`, `press_key`, `scroll`,
-//! `set_value`, `select`, `select_text`).
-
 use super::super::ops_keys::key_def;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::scripts;

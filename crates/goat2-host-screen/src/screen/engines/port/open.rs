@@ -1,5 +1,3 @@
-//! Tab listing, opening, external claiming, and route settling for [`RoutingTabPort`].
-
 use super::super::chrome_authorizer::ChromeAction;
 use super::super::routing::{self, EngineSelection};
 use super::RoutingTabPort;

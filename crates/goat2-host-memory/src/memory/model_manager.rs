@@ -1,14 +1,10 @@
-//! Local semantic embedding model manager for `hotchpotch/bekko-embedding-v1-a8m` (MIT, ONNX int8).
+//! Local `hotchpotch/bekko-embedding-v1-a8m` (MIT, ONNX int8), modeled on the speech model
+//! manager. Require unique safe paths, HTTPS, 64-digit hex SHA-256 and nonzero sizes. Reject
+//! symlinks, resume `.part` files with HTTP Range, verify hashes in constant time and
+//! `sync_all` before atomic rename.
 //!
-//! Modeled on [`crate::speech::models`]:
-//! - Strict manifest validation (path traversal refusal, HTTPS-only URLs, 64-char hex SHA-256,
-//!   non-zero sizes, unique filenames).
-//! - Per-artifact resumable `.part` downloads over HTTP `Range`, constant-time SHA-256
-//!   verification, symlink rejection, and atomic `sync_all` + rename promotion.
-//! - Live status broadcasting (`watch::Receiver<MemorySemanticStatus>`) with aggregate progress
-//!   across all manifest artifacts, proxy/offline error classification, metered-network deferral,
-//!   and idle auto-unload a fixed time after the last embedding call, whether or not engine
-//!   sessions are active (PERF-P0-01: a busy host always has one, so the model never unloaded).
+//! Status includes aggregate progress, metered deferral and proxy/offline errors. Only
+//! embedding activity delays unload, since busy hosts may always have active sessions.
 
 pub use goat2_memory::semantic::BEKKO_MODEL_ID;
 use std::path::{Path, PathBuf};
@@ -39,8 +35,7 @@ use self::types::{
     STREAM_BUFFER_BYTES,
 };
 
-/// Manages download, SHA-256 verification, prewarm, status broadcasting, and idle
-/// auto-unload for `hotchpotch/bekko-embedding-v1-a8m`.
+/// Manages verified Bekko downloads, prewarming, status and idle unload.
 pub struct BekkoModelManager {
     model_dir: PathBuf,
     manifest: BekkoModelManifest,
@@ -64,8 +59,7 @@ pub struct BekkoModelManager {
     pub vector_build_lock: Mutex<()>,
     /// Attached ONNX inference backend, if configured via [`Self::set_inference_backend`].
     backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
-    /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
-    /// is attached with [`Self::set_inference_backend`] and loads the verified artifacts.
+    /// `ReadyWarm` requires an attached backend and loaded, verified artifacts.
     embedder: Mutex<BekkoOnnxEmbedder>,
     /// Searches waiting in [`Self::with_ready_embedder_within`]; other users yield to them briefly.
     search_waiters: AtomicUsize,
@@ -92,8 +86,7 @@ fn build_embedder_config(
 }
 
 impl BekkoModelManager {
-    /// Creates a new model manager using the default Bekko `a8m` manifest, `reqwest` byte source,
-    /// and the idle auto-unload timeout (`MEMORY_SEMANTIC_IDLE_UNLOAD_SECS` after the last embedding).
+    /// Use the default Bekko manifest, reqwest source and embedding idle timeout.
     pub fn new(data_dir: PathBuf, enabled: bool) -> Arc<Self> {
         Self::with_idle_unload(
             data_dir,
@@ -187,9 +180,8 @@ impl BekkoModelManager {
         })
     }
 
-    /// Attaches the ONNX inference backend (`ort` + `tokenizers` session) that turns the verified
-    /// Bekko artifacts into embeddings. Without one, [`Self::prewarm`] reports `FallbackFtsOnly`
-    /// and search runs the Exact + FTS5 lanes only.
+    /// Attach the ONNX backend. Without it, [`Self::prewarm`] reports `FallbackFtsOnly` and
+    /// search uses Exact and FTS5.
     pub fn set_inference_backend(&self, backend: Arc<dyn BekkoInferenceBackend>) {
         *self.backend.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&backend));
         let config = build_embedder_config(&self.model_dir, &self.manifest, self.is_enabled());
@@ -204,8 +196,7 @@ impl BekkoModelManager {
         self.embedder.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Unloads the model and publishes the state that is left. The caller holds the embedder lock, so no
-    /// load can finish between the two.
+    /// Hold the embedder lock through publication so a load cannot intervene.
     fn unload_locked(&self, embedder: &mut BekkoOnnxEmbedder) -> MemorySemanticStatus {
         self.loaded.store(false, Ordering::SeqCst);
         embedder.unload();
@@ -216,9 +207,8 @@ impl BekkoModelManager {
         })
     }
 
-    /// The state the switch, the files and the loaded model give. Writers that do not hold the embedder
-    /// lock call it inside [Self::update_status]: both flags change before their state is published, so
-    /// the last writer always publishes the current one.
+    /// Flags change before publication. Without the embedder lock, compute state inside
+    /// [Self::update_status] so the last writer publishes current flags.
     fn state_from_flags(
         &self,
         installed: bool,
@@ -265,7 +255,6 @@ impl BekkoModelManager {
         &self.model_dir
     }
 
-    /// Returns the configured model manifest.
     pub fn manifest(&self) -> &BekkoModelManifest {
         &self.manifest
     }
@@ -309,7 +298,6 @@ impl BekkoModelManager {
         });
     }
 
-    /// Returns whether semantic search is currently enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
@@ -356,8 +344,7 @@ impl BekkoModelManager {
         detect_os_metered_network().await
     }
 
-    /// Records that an engine session became active. Sessions do not keep the model loaded or load it:
-    /// only embedding use does.
+    /// Track active sessions. Only embedding use keeps the model loaded.
     pub fn on_session_started(&self) {
         self.active_sessions.fetch_add(1, Ordering::SeqCst);
     }
@@ -392,8 +379,7 @@ impl BekkoModelManager {
         check_manifest_installed_sync(&self.model_dir, &self.manifest)
     }
 
-    /// Transitions status to `Downloading` immediately (if enabled and not already installed on
-    /// disk) and broadcasts via `status_tx` before a background download starts fetching bytes.
+    /// Publish `Downloading` before fetching bytes if enabled and missing on disk.
     pub fn mark_download_starting(&self) -> MemorySemanticStatus {
         if self.is_installed_on_disk() {
             return self.status();
@@ -407,8 +393,7 @@ impl BekkoModelManager {
         })
     }
 
-    /// Resets the cancellation watch channel and returns a fresh receiver so background download
-    /// launchers can arm cancellation synchronously before spawning the download task.
+    /// Reset cancellation and arm the receiver before spawning the download task.
     pub fn prepare_cancel_receiver(&self) -> watch::Receiver<bool> {
         self.reset_cancel_channel()
     }
@@ -435,8 +420,7 @@ impl BekkoModelManager {
         self.update_status(|st| st.vector_build = Some(build));
     }
 
-    /// Increments the stale-file counter when markdown memory files change on disk without a
-    /// matching vector index refresh yet.
+    /// Count Markdown files awaiting vector refresh.
     pub fn mark_files_stale(&self, delta: u32) {
         if delta == 0 {
             return;

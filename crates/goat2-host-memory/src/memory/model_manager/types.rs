@@ -1,5 +1,3 @@
-//! Constants, error types, install outcomes, and model identity for [`super::BekkoModelManager`].
-
 use std::path::PathBuf;
 
 use goat2_contracts::MemorySemanticStatus;
@@ -8,12 +6,10 @@ use goat2_contracts::MemorySemanticStatus;
 /// under `<data_dir>/models/bekko-embedding-v1-a8m/`.
 pub const BEKKO_DEFAULT_REVISION: &str = "c721113d59a1d91b447450324f51c4b3332c924a";
 
-/// SHA-256 of an empty 0-byte input — explicitly rejected by manifest validation so placeholder
-/// digests can never slip into production manifests.
+/// Reject the empty input digest to catch placeholder manifests.
 pub(super) const EMPTY_INPUT_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// Local MIT attribution notice written beside installed Bekko artifacts (`NOTICE.txt`).
 pub(super) const BEKKO_NOTICE_TEXT: &str = "\
 Model: hotchpotch/bekko-embedding-v1-a8m\n\
 Revision: c721113d59a1d91b447450324f51c4b3332c924a\n\
@@ -23,16 +19,12 @@ Source: https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m\n";
 /// Estimated resident set size (~89 MiB) when `bekko-embedding-v1-a8m` ONNX int8 is loaded.
 pub const BEKKO_ESTIMATED_RAM_BYTES: u64 = 89 * 1024 * 1024;
 
-/// Upstream license string for `hotchpotch/bekko-embedding-v1-a8m`.
 pub const BEKKO_LICENSE: &str = "MIT";
 
-/// Storage folder name under `<data_dir>/models/`.
 pub(super) const BEKKO_MODELS_SUBDIR: &str = "bekko-embedding-v1-a8m";
 
-/// Read/hash streaming buffer size.
 pub(super) const STREAM_BUFFER_BYTES: usize = 16 * 1024;
 
-/// Duplex pipe capacity used to bridge `reqwest::Response::chunk()` into `AsyncRead`.
 pub(super) const DUPLEX_BRIDGE_CAPACITY_BYTES: usize = 64 * 1024;
 
 /// Errors returned while validating, downloading, resuming, or verifying Bekko model artifacts.

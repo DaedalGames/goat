@@ -1,5 +1,3 @@
-//! [`TabPort`] implementation for [`RoutingTabPort`].
-
 use super::super::chrome_authorizer::ChromeAction;
 use super::RoutingTabPort;
 use super::helpers::{chrome_refused, is_ok, missing_engine, refused};

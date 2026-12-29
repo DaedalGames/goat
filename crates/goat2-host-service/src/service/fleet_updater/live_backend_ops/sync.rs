@@ -1,5 +1,3 @@
-//! OpenCodex sync, home-link status, and bound child sync operations for [`LiveFleetBackend`].
-
 use super::super::*;
 
 fn find_ocx_install(

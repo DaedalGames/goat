@@ -1,6 +1,3 @@
-//! Path normalization, filesystem-aware comparison, broad-root rejection, and sensitive-path
-//! classification for browser `tab_upload` containment.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

@@ -1,5 +1,3 @@
-//! Target discovery, server probing, and runtime probing for [`LiveFleetBackend`].
-
 use super::super::*;
 
 fn server_update_selectability(

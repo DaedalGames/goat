@@ -1,5 +1,3 @@
-//! Symlink-free (`O_NOFOLLOW` / Win32 handle-bound) upload file verification and private staging.
-
 use super::directory::{self, StagedUploadDir, new_staging_dir};
 use super::policy::{
     canonicalize_clean, has_valid_root_syntax, is_raw_temp_root, is_sensitive_upload_path,

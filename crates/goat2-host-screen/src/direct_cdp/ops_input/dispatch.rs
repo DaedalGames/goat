@@ -1,5 +1,3 @@
-//! Low-level CDP input event dispatch, keyboard/mouse primitives, and rich-text insertion.
-
 use super::super::ops_keys::{editing_command, key_def, modifier_key, modifier_mask};
 use super::super::tab::{OpError, TabHandle};
 use serde_json::{Value, json};

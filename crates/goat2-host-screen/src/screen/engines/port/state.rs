@@ -1,5 +1,3 @@
-//! Per-tab and per-thread engine affinity tracking for [`super::RoutingTabPort`].
-
 use super::super::chrome_authorizer::ChromeAuthContext;
 use goat2_contracts::{BrowserEngine, EngineChoice};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

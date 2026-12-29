@@ -1,5 +1,3 @@
-//! Authorized upload-root provisioning, boundary evaluation, and thread root resolution.
-
 use super::policy::{
     canonicalize_clean, has_valid_root_syntax, is_sensitive_upload_path, is_too_broad_root,
     path_eq_fs, path_inside_fs, verify_non_symlink_dir,
