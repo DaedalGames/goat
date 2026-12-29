@@ -41,6 +41,8 @@ final class LiveThreadReadQueue: @unchecked Sendable {
     }
 
     static func live(bundleIdentifier: String) -> LiveThreadReadQueue {
+        // Tests share one folder of this Mac, so a read of one run would still count in the next.
+        guard NSClassFromString("XCTestCase") == nil else { return LiveThreadReadQueue(fileURL: nil) }
         // The system may empty the caches folder, and a read that was not sent must stay.
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         let folder = base.appendingPathComponent("goat-reads-\(bundleIdentifier.isEmpty ? "si.goat.mobile" : bundleIdentifier)", isDirectory: true)

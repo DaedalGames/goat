@@ -223,6 +223,16 @@ final class MarkAllReadPriorityTests: XCTestCase {
         XCTAssertTrue(LiveThreadReadQueue(fileURL: file).isEmpty)
     }
 
+    /// Otherwise the second test run on a Mac starts with the reads of the first.
+    func testTheQueueOfTheAppIsNotSavedDuringTests() {
+        func live() -> LiveThreadReadQueue { .live(bundleIdentifier: "si.goat.mobile.waiting-reads-test") }
+        let queue = live()
+        _ = queue.note([ThreadReadTarget(scopedID: Host.scoped("a"), environmentID: Host.env, rawThreadID: "a", machine: nil, sequence: 7, hostTimeMs: nil)])
+        queue.noteWakeSeen(Host.scoped("a"), atMs: 1)
+        XCTAssertTrue(live().isEmpty)
+        XCTAssertEqual(live().wakesSeen, [:])
+    }
+
     /// It comes back sooner than a machine that failed is asked again.
     func testALinkedMachineThatWasKnownToBeAwayIsAskedAsSoonAsItIsBack() throws {
         let queue = LiveThreadReadQueue(fileURL: nil)
