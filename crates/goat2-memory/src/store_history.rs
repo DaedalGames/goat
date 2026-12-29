@@ -57,12 +57,10 @@ impl MemoryStore {
                 // Guard: never sync, index, or archive externally-written secrets, tombstoned
                 // text, or files exceeding per-file caps.
                 let tombstones = read_tombstones(&self.root)?;
-                if !may_index(&tombstones, &info.path, &normalized) {
+                if !may_index(&self.root, &tombstones, &info.path, raw_c) {
                     // The page may be indexed from before this edit.
                     self.index.remove_doc(&info.path)?;
-                    if self.vector_index.is_available() {
-                        let _ = self.vector_index.remove_path(&info.path);
-                    }
+                    self.vector_index.forget_path(&info.path)?;
                     return Ok(None);
                 }
                 if normalized.len() > self.file_cap_for(&info) {

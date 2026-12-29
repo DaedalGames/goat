@@ -5,7 +5,7 @@ use std::path::Path;
 
 use goat2_memory::episodic::{EpisodicRecord, render_markdown_shard};
 use goat2_memory::search::HybridSearchV2Request;
-use goat2_memory::semantic::DeterministicHashEmbedder;
+use goat2_memory::semantic::{DeterministicHashEmbedder, VectorIndex};
 use goat2_memory::{ForgetRequest, MemoryStore};
 use tempfile::TempDir;
 
@@ -263,4 +263,120 @@ fn exact_search_still_reads_the_files() {
     );
     store.refresh_index().unwrap();
     assert_eq!(exact_hits(&mut store, "staging login"), ["projects/key.md"]);
+}
+
+fn forget_by(store: &mut MemoryStore, by: &str, value: &str) {
+    let pick = |name: &str| (by == name).then(|| value.to_owned());
+    store
+        .forget(ForgetRequest {
+            memory_id: pick("id"),
+            sentence: pick("sentence"),
+            source_id: pick("source"),
+            path: pick("path"),
+            actor: "tester".to_owned(),
+            caller_thread_id: None,
+        })
+        .unwrap();
+}
+
+/// A daily log restored from a backup brings a forgotten note back in the file only.
+#[test]
+fn a_restored_daily_log_does_not_index_a_note_forgotten_by_id_source_or_path() {
+    for (file, listed) in [
+        ("episodic/2026-12-20/dev-b.md", "episodic/2026-12-20.md"),
+        (
+            "bots/helper/episodic/2026-12-20/dev-b.md",
+            "bots/helper/episodic/2026-12-20/dev-b.md",
+        ),
+    ] {
+        for (by, value) in [
+            ("id", "note-1"),
+            ("source", "thread-7:msg-3"),
+            ("sentence", FORGOTTEN),
+            ("path", file),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            let mut store = MemoryStore::open(root, "dev-a").unwrap();
+            let mut note = record("note-1", FORGOTTEN);
+            note.source_id = Some("thread-7:msg-3".to_owned());
+            note.path = Some("projects/lighthouse.md".to_owned());
+            let log = render_markdown_shard("2026-12-20", "dev-b", &[note]);
+            put(root, file, &log);
+            store.refresh_index().unwrap();
+            assert_eq!(text_paths(root), [listed], "{by}: before the forget");
+
+            forget_by(&mut store, by, value);
+            put(root, file, &log);
+            store.refresh_index().unwrap();
+            assert!(text_paths(root).is_empty(), "{by}: {listed} is indexed");
+            assert!(vector_paths(&store).is_empty(), "{by}: {listed} vectors");
+        }
+    }
+}
+
+#[test]
+fn a_forgotten_page_with_windows_line_endings_stays_out_when_it_returns() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let mut store = MemoryStore::open(root, "dev-a").unwrap();
+    let page = "# Page\r\n- first line\r\n- second line\r\n";
+    put(root, "projects/a.md", page);
+    store.rebuild_index().unwrap();
+    forget_by(&mut store, "path", "projects/a.md");
+    put(root, "projects/a.md", page);
+
+    let run = store
+        .record_external_change("projects/a.md", Some(page), "external")
+        .unwrap();
+    assert!(run.is_none());
+    store.refresh_index().unwrap();
+    assert!(text_paths(root).is_empty());
+    assert!(vector_paths(&store).is_empty());
+}
+
+/// Vectors are cleared even when no vector build follows, as with semantic search turned off.
+#[test]
+fn a_refresh_alone_removes_the_vectors_of_a_refused_page() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let mut store = MemoryStore::open(root, "dev-a").unwrap();
+    put(root, "projects/a.md", "# A\n- plain note\n");
+    put(root, "projects/b.md", "# B\n- other note\n");
+    store
+        .rebuild_all_indexes(Some(&DeterministicHashEmbedder::default()))
+        .unwrap();
+    put(root, "projects/a.md", &format!("# A\n- {}\n", secret()));
+    store.refresh_index().unwrap();
+    let left: Vec<&str> = store
+        .vector_index()
+        .meta()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .collect();
+    assert!(left.iter().all(|p| *p == "projects/b.md"), "{left:?}");
+    assert!(!left.is_empty());
+}
+
+#[test]
+fn a_vector_build_started_before_a_refused_edit_is_not_installed() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let mut store = MemoryStore::open(root, "dev-a").unwrap();
+    put(root, "projects/a.md", "# A\n- plain note\n");
+    let started = store.mutation_epoch();
+    let edited = format!("# A\n- {}\n", secret());
+    put(root, "projects/a.md", &edited);
+    store
+        .record_external_change("projects/a.md", Some(&edited), "external")
+        .unwrap();
+    let built = VectorIndex::open(root);
+    assert!(
+        store
+            .commit_rebuilt_vector_index(started, built)
+            .unwrap()
+            .is_none()
+    );
 }

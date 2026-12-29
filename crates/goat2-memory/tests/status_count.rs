@@ -70,3 +70,22 @@ fn a_symlinked_page_is_refused_by_the_count_like_by_the_list() {
         store.list_files(None, false).unwrap_err().to_string()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_daily_log_is_refused_by_the_count_like_by_the_list() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let store = MemoryStore::open(root, "dev-a").unwrap();
+    put(root, "MEMORY.md", "# Memory\n");
+    fs::create_dir_all(root.join("episodic/2026-12-20")).unwrap();
+    std::os::unix::fs::symlink(
+        root.join("MEMORY.md"),
+        root.join("episodic/2026-12-20/dev-a.md"),
+    )
+    .unwrap();
+    assert_eq!(
+        store.status_snapshot(true, false).unwrap_err().to_string(),
+        store.list_files(None, false).unwrap_err().to_string()
+    );
+}

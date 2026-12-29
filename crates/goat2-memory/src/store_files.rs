@@ -74,7 +74,13 @@ impl MemoryStore {
 
     /// How many files [Self::list_files] shows without a prefix or conflicts, without reading them.
     pub(super) fn count_files(&self) -> Result<u32, MemoryError> {
-        let mut count = list_dates(&self.root)?.len();
+        let mut count = 0;
+        for date in list_dates(&self.root)? {
+            for shard in episodic::shard_paths(&self.root, &date)? {
+                resolve_no_symlinks(&self.root, Path::new(&shard))?;
+            }
+            count += 1;
+        }
         for page in self.page_paths()? {
             let (_, abs) = resolve_logical_path(&self.root, &page)?;
             match fs::metadata(&abs) {

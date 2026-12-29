@@ -61,33 +61,44 @@ impl MemoryStore {
     /// Rebuilds `.index/fts.sqlite` from scratch from all Markdown files and virtual episodic views. The
     /// Rebuild action; everything else uses [Self::refresh_index].
     pub fn rebuild_index(&mut self) -> Result<MemoryRebuildIndexResult, MemoryError> {
-        let docs = self.load_index_docs()?;
+        let (docs, refused) = self.load_index_docs()?;
         let built = self.index.rebuild(&docs)?;
+        self.forget_vectors(&refused)?;
         Ok(self.index_result(built))
     }
 
     /// Brings `.index/fts.sqlite` in line with the files, writing only what differs. Ends with the same
     /// content as [Self::rebuild_index], and rebuilds when the index is missing or damaged.
     pub fn refresh_index(&mut self) -> Result<MemoryRebuildIndexResult, MemoryError> {
-        let docs = self.load_index_docs()?;
+        let (docs, refused) = self.load_index_docs()?;
         let refreshed = self.index.refresh(&docs)?;
+        self.forget_vectors(&refused)?;
         Ok(self.index_result(refreshed))
     }
 
-    /// The searchable documents that may be copied into an index. Exact search reads every file.
-    fn load_indexable_docs(&self) -> Result<Vec<SearchableDoc>, MemoryError> {
-        let mut docs = self.load_searchable_docs()?;
-        let tombstones = read_tombstones(&self.root)?;
-        self.index_guard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain_indexable(&tombstones, &mut docs);
-        Ok(docs)
+    /// Removes the vectors of pages that may not be indexed; a vector build may not follow.
+    fn forget_vectors(&mut self, paths: &[String]) -> Result<(), MemoryError> {
+        paths
+            .iter()
+            .try_for_each(|path| self.vector_index.forget_path(path))
     }
 
-    fn load_index_docs(&self) -> Result<Vec<IndexDoc>, MemoryError> {
-        Ok(self
-            .load_indexable_docs()?
+    /// The searchable documents that may be copied into an index, and the paths of the others.
+    /// Exact search reads every file.
+    fn load_indexable_docs(&self) -> Result<(Vec<SearchableDoc>, Vec<String>), MemoryError> {
+        let mut docs = self.load_searchable_docs()?;
+        let tombstones = read_tombstones(&self.root)?;
+        let refused = self
+            .index_guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain_indexable(&self.root, &tombstones, &mut docs);
+        Ok((docs, refused))
+    }
+
+    fn load_index_docs(&self) -> Result<(Vec<IndexDoc>, Vec<String>), MemoryError> {
+        let (docs, refused) = self.load_indexable_docs()?;
+        let docs = docs
             .into_iter()
             .map(|d| IndexDoc {
                 bytes: d.content.len() as u64,
@@ -97,7 +108,8 @@ impl MemoryStore {
                 updated_at: d.updated_at,
                 content: d.content,
             })
-            .collect())
+            .collect();
+        Ok((docs, refused))
     }
 
     fn index_result(
@@ -113,7 +125,7 @@ impl MemoryStore {
 
     /// Snapshots all searchable Markdown chunks for unlocked out-of-band semantic embedding.
     pub fn collect_vector_chunks(&self) -> Result<Vec<crate::chunker::MemoryChunk>, MemoryError> {
-        let searchable = self.load_indexable_docs()?;
+        let (searchable, _) = self.load_indexable_docs()?;
         let mut all_chunks = Vec::new();
         for doc in &searchable {
             all_chunks.extend(chunk_markdown_doc(&doc.path, doc.kind, &doc.content));
@@ -466,7 +478,8 @@ impl MemoryStore {
         };
         let content = safe_read_to_string(&self.root, Path::new(&info.path))?;
         let tombstones = read_tombstones(&self.root)?;
-        if let Some(content) = content.filter(|c| may_index(&tombstones, &info.path, c)) {
+        if let Some(content) = content.filter(|c| may_index(&self.root, &tombstones, &info.path, c))
+        {
             self.index.upsert_doc(&IndexDoc {
                 path: info.path,
                 kind: kind_to_str(info.kind).to_owned(),
@@ -507,7 +520,9 @@ impl MemoryStore {
         let vpath = episodic::virtual_logical_path(date)?;
         let merged = render_merged_date(&self.root, date)?;
         let tombstones = read_tombstones(&self.root)?;
-        if let Some(merged) = merged.filter(|m| may_index(&tombstones, &m.path, &m.content)) {
+        if let Some(merged) =
+            merged.filter(|m| may_index(&self.root, &tombstones, &m.path, &m.content))
+        {
             self.index.upsert_doc(&IndexDoc {
                 path: merged.path,
                 kind: kind_to_str(MemoryFileKind::Episodic).to_owned(),

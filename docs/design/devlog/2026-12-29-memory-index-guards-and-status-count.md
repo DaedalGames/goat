@@ -13,44 +13,57 @@ Follow-up to `2026-12-29` Wave 4 memory work merged as `6106c3b4856d` (#7743). S
 ## Decisions
 
 - `index_guard.rs` applies the rules of a write through GOAT (`scan_for_secrets`, `check_anti_resurrection`)
-  to everything copied into either index. A refused page is left out whole; for daily logs that is the day.
-- A refused outside edit also drops the page's existing text rows and vectors at once.
+  to every page copied into either index. Notes in daily logs are also checked one by one by their own path,
+  id and source, as the purge does. A refused page is left out whole; for shared daily logs that is the day.
+- A refused outside edit of a page drops its text rows and vectors at once. Daily logs cannot be edited that
+  way, so theirs go with the next refresh. A refresh or rebuild also removes the vectors of refused pages itself.
 - **Exact search is unchanged.** It reads the person's own files, so it still finds a page the indexes leave out.
 - Pages over the size cap are still indexed by a refresh, as before. That was not part of this change.
-- A sentence forgotten by one bot or thread keeps matching pages of the others out of the indexes. Writes
-  already followed that rule.
+- A sentence forgotten without a path keeps every matching page out of the indexes, also pages of other
+  threads that the forget itself did not touch. Writes already followed that rule.
 - Verdicts are remembered in memory per page revision. A refresh checks changed pages, and newly forgotten
-  items on the rest. They are not stored on disk: a stored verdict would outlive a change of the secret rules.
+  items on the rest. Removing or changing a forgotten item checks every page again. Verdicts are not stored on
+  disk: a stored one would outlive a change of the secret rules.
 - The sentence matcher splits a page once and compares raw digests. A test compares it with the first version.
   For several stored hashes it checks 3-word windows only, the only kind `compute_salted_shingles` produces then.
-- `list_files` and the count share one walk (`page_paths`). The count no longer fails on a page that exists but
-  cannot be read; a symlinked page is still refused.
+- `list_files` and the count share one walk (`page_paths`), and both refuse symlinks. The count differs only for
+  a page or daily log that exists but cannot be read, or a directory named like one: the list fails, the count does not.
 - The daily-log sample in `tests/index_refresh.rs` was not parsed as an entry, so those cases compared empty
   days. It now uses the real log writer.
 
 ## Measurements
 
 `index_guard_bench`, opt-level 2, pages of 8 KB, 10 forgotten sentences, on a shared 4-core Linux host. Before
-and after ran in turns: three runs each with 1,000 pages (median shown), one run each with 124 pages.
+and after ran in turns, three runs each; medians.
 
 | Step | 1,000 before | 1,000 after | 124 before | 124 after |
 |---|---|---|---|---|
-| status snapshot | 72 ms, 8 MB read | 12 ms, 7 KB read | 16 ms, 1 MB read | 2 ms, 7 KB read |
-| refresh, 1 page edited | 915 ms | 1,018 ms | 1,318 ms | 150 ms |
-| refresh, nothing edited | 760 ms | 983 ms | 565 ms | 96 ms |
-| collect vector chunks | 206 ms | 320 ms | 71 ms | 26 ms |
-| first build | 3,248 ms | 7,604 ms | 874 ms | 887 ms |
-| first refresh after a restart | 732 ms | 4,632 ms | 476 ms | 532 ms |
-| refresh after one more forgotten sentence | 790 ms | 1,478 ms | 156 ms | 185 ms |
+| status snapshot | 56 ms, 8 MB read | 11 ms, 7 KB read | 6 ms, 1 MB read | 2 ms, 7 KB read |
+| refresh, 1 page edited | 921 ms | 927 ms | 178 ms | 169 ms |
+| refresh, nothing edited | 884 ms | 1,017 ms | 100 ms | 97 ms |
+| collect vector chunks | 216 ms | 252 ms | 24 ms | 24 ms |
+| refresh after one more forgotten sentence | 789 ms | 1,659 ms | 134 ms | 179 ms |
+| first build | 2,733 ms | 6,640 ms | 364 ms | 889 ms |
+| first refresh after a restart | 723 ms | 4,508 ms | 91 ms | 581 ms |
 
-The host is noisy: single refresh runs ranged from 734 to 1,998 ms before and 840 to 1,440 ms after, so a
-normal refresh is unchanged within noise. The status gain and the one-time check are far outside it. That
-check runs once per start and holds the store lock, and it grows with pages times forgotten sentences.
-Checking every page on every refresh with the old matcher would have cost about 77 s for 1,000 pages.
+The last two rows are the price of the guard: the first pass after a start checks every page, under the store
+lock, and grows with pages times forgotten sentences. Checking every page on every refresh with the old matcher
+would have cost about 77 s for 1,000 pages.
+
+## Review
+
+Independent review of `80cd6bd2`: pass, no P0 or P1, five P2, four P3. Fixed after it, each with a test that failed first:
+forgotten daily-log notes, forgotten pages with Windows line endings, vectors left behind when no vector build
+follows, and symlinked daily logs in the count. The fixes themselves had no second review.
+
+Open, in `goat2-host-memory` or the status contract:
+
+- No text refresh runs at host start, so rows indexed before this change stay until the next outside edit or rebuild.
+- The first pass holds the store lock. Checking outside the lock would keep turn recall working meanwhile.
+- Nothing tells the person that a page was left out of the indexes.
 
 ## Checks
 
 - `cargo test -p goat2-memory`: all passed. `cargo test -p goat2-host-memory`: 471 passed, 1 ignored.
-- 5 of the 6 tests in `tests/index_guards.rs` fail on the source before this change. The sixth pins exact search.
 - Clippy with `-D warnings` on both crates, `cargo fmt --check`, layer check and ratchets: passed.
 - NOT RUN: macOS and Windows, the workspace test suite, a live host with the real embedding model.

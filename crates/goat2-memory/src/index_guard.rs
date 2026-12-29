@@ -4,17 +4,68 @@
 //! file stays as it is and exact search still reads it; the derived indexes never copy it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
+use crate::episodic::{parse_shard_records, shard_paths};
 use crate::forget::{ForgetTombstone, check_anti_resurrection};
-use crate::io::{normalize_lf, sha256_hex};
+use crate::io::{normalize_lf, safe_read_bytes, sha256_hex};
+use crate::paths::{episodic_date_from_path, is_shared_episodic_path};
 use crate::search::SearchableDoc;
 use crate::secrets::scan_for_secrets;
 
-/// Whether `content` at `path` may be indexed, by the same rules as a write through GOAT.
-pub(crate) fn may_index(tombstones: &[ForgetTombstone], path: &str, content: &str) -> bool {
-    let text = normalize_lf(content);
-    scan_for_secrets(&text).is_ok()
-        && check_anti_resurrection(tombstones, Some(path), None, None, &text).is_none()
+/// Whether `content` of the page at `path` may be indexed, by the same rules as a write through GOAT.
+pub(crate) fn may_index(
+    root: &Path,
+    tombstones: &[ForgetTombstone],
+    path: &str,
+    content: &str,
+) -> bool {
+    scan_for_secrets(&normalize_lf(content)).is_ok()
+        && !is_forgotten(root, tombstones, path, content)
+}
+
+fn is_forgotten(root: &Path, tombstones: &[ForgetTombstone], path: &str, content: &str) -> bool {
+    if tombstones.is_empty() {
+        return false;
+    }
+    let forgotten = |path: &str, text: &str| {
+        check_anti_resurrection(tombstones, Some(path), None, None, text).is_some()
+    };
+    // A forgotten page is known by the hash of its bytes, which may have had Windows line endings.
+    if forgotten(path, content) || content.contains('\r') && forgotten(path, &normalize_lf(content))
+    {
+        return true;
+    }
+    let Some(date) = episodic_date_from_path(path) else {
+        return false;
+    };
+    // A daily log: each note is forgotten by its own path, id and source, as in the purge, and a
+    // whole log by the hash of its file. The indexed text does not show all of these.
+    let shards = if is_shared_episodic_path(path) {
+        shard_paths(root, date)
+    } else {
+        Ok(vec![path.to_owned()])
+    };
+    let Ok(shards) = shards else { return true };
+    shards.iter().any(|shard| {
+        let raw = match safe_read_bytes(root, Path::new(shard)) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return false,
+            Err(_) => return true,
+        };
+        let raw = String::from_utf8_lossy(&raw);
+        forgotten(shard, &raw)
+            || parse_shard_records(&raw, shard).iter().any(|note| {
+                check_anti_resurrection(
+                    tombstones,
+                    note.path.as_deref().or(Some(shard)),
+                    Some(&note.id),
+                    note.source_id.as_deref(),
+                    &note.text,
+                )
+                .is_some()
+            })
+    })
 }
 
 struct Verdict {
@@ -33,11 +84,13 @@ pub(crate) struct IndexGuard {
 }
 
 impl IndexGuard {
+    /// Drops the documents that may not be indexed and returns their paths.
     pub(crate) fn retain_indexable(
         &mut self,
+        root: &Path,
         tombstones: &[ForgetTombstone],
         docs: &mut Vec<SearchableDoc>,
-    ) {
+    ) -> Vec<String> {
         let selectors: Vec<String> = tombstones.iter().map(selector_key).collect();
         let current: HashSet<String> = selectors.iter().cloned().collect();
         if !self.selectors.is_subset(&current) {
@@ -51,6 +104,7 @@ impl IndexGuard {
             .map(|(tombstone, _)| tombstone.clone())
             .collect();
         let mut pages = HashMap::with_capacity(docs.len());
+        let mut refused = Vec::new();
         docs.retain(|doc| {
             let known = self
                 .pages
@@ -58,16 +112,13 @@ impl IndexGuard {
                 .filter(|v| v.revision == doc.revision);
             let allowed = match known {
                 Some(v) if !v.allowed || added.is_empty() => v.allowed,
-                Some(_) => {
-                    let text = normalize_lf(&doc.content);
-                    check_anti_resurrection(&added, Some(&doc.path), None, None, &text).is_none()
-                }
+                Some(_) => !is_forgotten(root, &added, &doc.path, &doc.content),
                 None => {
                     #[cfg(test)]
                     {
                         self.full_checks += 1;
                     }
-                    may_index(tombstones, &doc.path, &doc.content)
+                    may_index(root, tombstones, &doc.path, &doc.content)
                 }
             };
             pages.insert(
@@ -77,10 +128,14 @@ impl IndexGuard {
                     allowed,
                 },
             );
+            if !allowed {
+                refused.push(doc.path.clone());
+            }
             allowed
         });
         self.pages = pages;
         self.selectors = current;
+        refused
     }
 }
 
@@ -140,7 +195,7 @@ mod tests {
 
     fn pass(guard: &mut IndexGuard, list: &[ForgetTombstone], texts: &[&str]) -> usize {
         let mut docs = docs(texts);
-        guard.retain_indexable(list, &mut docs);
+        guard.retain_indexable(Path::new("unused"), list, &mut docs);
         docs.len()
     }
 
