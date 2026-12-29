@@ -362,6 +362,7 @@ impl MegazordInner {
             }
             guard.runtime.set_active_surface(surface.into());
         }
+        self.report_turns();
 
         if let Some(fence) = fence_epoch {
             if active_key.is_none() {
@@ -396,9 +397,31 @@ impl MegazordInner {
         &self,
         foreground: bool,
     ) -> Result<(), FfiNativeClientError> {
-        let mut guard = self.lock_runtime()?;
-        guard.runtime.set_foreground(foreground);
+        self.lock_runtime()?.runtime.set_foreground(foreground);
+        self.report_turns();
         Ok(())
+    }
+
+    /// Tells every open socket whether it carries the turn on the screen: its direct link is watched closely then.
+    pub(crate) fn report_turns(&self) {
+        let Ok(snapshot) = self.rpc.snapshot() else {
+            return;
+        };
+        let Ok(guard) = self.lock_runtime() else {
+            return;
+        };
+        // Held to the end: what a frame or another change of the screen says must come before or after all of this.
+        let machine = guard.runtime.visible_turn_machine().map(str::to_owned);
+        let sockets = snapshot.attached_sockets;
+        // The thread of a machine without a socket of its own comes over a hub, and any of them can be the one.
+        let is_relayed = machine
+            .as_ref()
+            .is_some_and(|m| sockets.iter().all(|s| s.environment_id != *m));
+        for socket in sockets {
+            let runs = is_relayed || machine.as_ref() == Some(&socket.environment_id);
+            // A socket that just closed has no link to tell.
+            let _ = self.pen.set_socket_turn(&socket.socket_id, runs);
+        }
     }
 
     pub(crate) fn current_surface_ffi(&self) -> Result<FfiClientSurface, FfiNativeClientError> {

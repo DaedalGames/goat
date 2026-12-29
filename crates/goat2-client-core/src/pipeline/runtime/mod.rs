@@ -181,6 +181,16 @@ impl NativeClientRuntime {
         }
     }
 
+    /// The machine of the thread on the screen while a turn runs in it.
+    pub fn visible_turn_machine(&self) -> Option<&str> {
+        self.threads
+            .iter()
+            .find(|((env, thread_id), state)| {
+                state.meta.is_running && self.is_thread_visible(env, thread_id)
+            })
+            .map(|((env, _), _)| env.as_str())
+    }
+
     pub fn thread_meta(
         &self,
         environment_id: &str,

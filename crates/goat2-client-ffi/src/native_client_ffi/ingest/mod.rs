@@ -283,6 +283,21 @@ impl MegazordInner {
             }
         }
 
+        // The frames of the thread on the screen name the socket that carries it, also when that is the socket of a hub.
+        if decision.is_visible_thread
+            && let Some(meta) = &decision.thread_meta
+        {
+            if meta.is_running {
+                // The person may have left while this frame was on its way.
+                let guard = self.lock_runtime()?;
+                let runs = guard.runtime.visible_turn_machine().is_some();
+                let _ = self.pen.set_socket_turn(socket_id, runs);
+            } else {
+                // Any socket can have been marked for the turn of a relayed thread.
+                self.report_turns();
+            }
+        }
+
         // Step 6c & 7: Single unified flow for active visible thread:
         // Engine -> OPT-7 ThreadSessionCoalescer -> VisibleThreadDelta + StreamingMarkdownSession.
         if let Some(ref vd) = decision.visible_delta {
