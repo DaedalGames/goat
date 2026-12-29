@@ -34,35 +34,12 @@ pub(super) struct ServiceGoatCallPort {
 }
 
 impl ServiceGoatCallPort {
-    fn sanitize_single_line(&self, raw: &str, max_chars: usize) -> Option<String> {
-        let redacted = self.redact_text(raw);
-        let collapsed: String = redacted
-            .chars()
-            .map(|c| {
-                if matches!(
-                    c,
-                    '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-                ) {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let trimmed = collapsed.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let clipped: String = trimmed.chars().take(max_chars).collect();
-        (!clipped.is_empty()).then_some(clipped)
-    }
-
     fn format_inner_args_summary(&self, args: &Value) -> Option<String> {
         let raw = canonical_json(args);
         if raw == "{}" || raw == "null" || raw.trim().is_empty() {
             return None;
         }
-        self.sanitize_single_line(&raw, 160)
+        goat2_host_kit::util::sanitize_single_line(&self.redact_text(&raw), 160)
             .filter(|s| s != "{}" && s != "null")
     }
 
@@ -110,7 +87,7 @@ impl ServiceGoatCallPort {
             }
             _ => None,
         }?;
-        self.sanitize_single_line(&hint, 160)
+        goat2_host_kit::util::sanitize_single_line(&self.redact_text(&hint), 160)
     }
 
     pub(super) async fn flush_progress(&self) {
@@ -393,7 +370,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             GoatCallOutcome::Error { code, message, .. } => (
                 "failed",
                 Some(code.clone()),
-                self.sanitize_single_line(message, 160),
+                goat2_host_kit::util::sanitize_single_line(&self.redact_text(message), 160),
             ),
         };
         let (done_snapshot, done_total) = {

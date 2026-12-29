@@ -849,9 +849,7 @@ fn now_unix_ms() -> i64 {
 }
 
 fn sanitize_short_field(raw: &str, max_bytes: usize) -> String {
-    let redacted = crate::auth::redact_remote_mcp_tokens(&crate::auth::redact_client_tokens(
-        &goat2_host_secrets::redact::redact_text(raw),
-    ));
+    let redacted = redact_string_all(raw);
     let cleaned: String = redacted.chars().filter(|c| !c.is_control()).collect();
     let trimmed = cleaned.trim();
     if trimmed.len() <= max_bytes {
@@ -870,30 +868,8 @@ fn redact_string_all(s: &str) -> String {
     ))
 }
 
-fn redact_value_in_place(val: &mut Value) {
-    match val {
-        Value::String(s) => {
-            *s = redact_string_all(s);
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_value_in_place(item);
-            }
-        }
-        Value::Object(map) => {
-            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
-            for (k, mut v) in entries {
-                let safe_k = redact_string_all(&k);
-                redact_value_in_place(&mut v);
-                map.insert(safe_k, v);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn sanitize_and_cap_payload(mut payload: Value) -> Value {
-    redact_value_in_place(&mut payload);
+    goat2_host_secrets::redact::redact_value_with(&mut payload, redact_string_all);
     let serialized = serde_json::to_vec(&payload).unwrap_or_default();
     if serialized.len() <= MAX_EVENT_PAYLOAD_BYTES {
         return payload;
