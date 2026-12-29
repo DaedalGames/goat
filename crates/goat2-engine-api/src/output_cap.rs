@@ -264,18 +264,11 @@ where
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                if line.len() > max_line_bytes {
-                    let dropped = line.len();
-                    line.clear();
-                    line.shrink_to(0);
-                    on_oversized(dropped);
-                } else {
-                    let text = String::from_utf8_lossy(line);
-                    on_line(&text);
-                    line.clear();
-                    if line.capacity() > READER_BUF_CAPACITY {
-                        line.shrink_to(READER_BUF_CAPACITY);
-                    }
+                let text = String::from_utf8_lossy(line);
+                on_line(&text);
+                line.clear();
+                if line.capacity() > READER_BUF_CAPACITY {
+                    line.shrink_to(READER_BUF_CAPACITY);
                 }
             }
             return Ok(());

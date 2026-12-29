@@ -10,9 +10,82 @@
 pub const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 
+/// Advance `chars` past the body of an escape sequence whose leading `\x1b` was already consumed.
+/// Handles CSI, OSC, DCS/SOS/PM/APC, ECMA-48 nF charset designations (`ESC ( B`), and other
+/// two-character escapes, leaving `\n` and a following `\x1b` unconsumed so unterminated or
+/// doubled escapes never swallow subsequent lines or valid sequences.
+fn skip_escape<I>(chars: &mut std::iter::Peekable<I>, next_char: impl Fn(&I::Item) -> char)
+where
+    I: Iterator,
+{
+    match chars.peek().map(&next_char) {
+        Some('[') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ('@'..='~').contains(&ch) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ch == '\x07' {
+                    break;
+                }
+                if ch == '\x1b' && chars.peek().map(&next_char) == Some('\\') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        Some('P' | 'X' | '^' | '_') => {
+            chars.next();
+            while let Some(ch) = chars.peek().map(&next_char) {
+                if ch == '\n' {
+                    break;
+                }
+                chars.next();
+                if ch == '\x1b' && chars.peek().map(&next_char) == Some('\\') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        Some(ch) if (' '..='/').contains(&ch) => {
+            while chars
+                .peek()
+                .map(&next_char)
+                .is_some_and(|b| (' '..='/').contains(&b))
+            {
+                chars.next();
+            }
+            if chars
+                .peek()
+                .map(&next_char)
+                .is_some_and(|b| ('0'..='~').contains(&b))
+            {
+                chars.next();
+            }
+        }
+        Some('\n' | '\x1b') | None => {}
+        Some(_) => {
+            chars.next();
+        }
+    }
+}
+
 /// Removes ANSI CSI, OSC (an OSC 8 hyperlink keeps only its visible text), DCS/SOS/PM/APC,
 /// nF charset-designation (e.g. `ESC ( B` from `tput sgr0`), and other two-character escapes.
-/// Unterminated OSC/DCS strings stop before `\n` so subsequent lines are preserved.
+/// Unterminated OSC/DCS/CSI strings stop before `\n` so subsequent lines are preserved.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -21,61 +94,7 @@ pub fn strip_ansi(input: &str) -> String {
             out.push(c);
             continue;
         }
-        match chars.peek().copied() {
-            Some('[') => {
-                chars.next();
-                while let Some(&ch) = chars.peek() {
-                    if ch == '\n' {
-                        break;
-                    }
-                    chars.next();
-                    if ('@'..='~').contains(&ch) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                chars.next();
-                while let Some(&ch) = chars.peek() {
-                    if ch == '\n' {
-                        break;
-                    }
-                    chars.next();
-                    if ch == '\x07' {
-                        break;
-                    }
-                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            Some('P' | 'X' | '^' | '_') => {
-                chars.next();
-                while let Some(&ch) = chars.peek() {
-                    if ch == '\n' {
-                        break;
-                    }
-                    chars.next();
-                    if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            Some(ch) if (' '..='/').contains(&ch) => {
-                while chars.peek().is_some_and(|&b| (' '..='/').contains(&b)) {
-                    chars.next();
-                }
-                if chars.peek().is_some_and(|&b| ('0'..='~').contains(&b)) {
-                    chars.next();
-                }
-            }
-            Some(_) => {
-                chars.next();
-            }
-            None => {}
-        }
+        skip_escape(&mut chars, |&ch| ch);
     }
     out
 }
@@ -325,39 +344,14 @@ impl TypedInput {
     }
 }
 
-/// The printable characters of terminal output with their byte indexes: escape sequences (CSI, OSC
-/// and two-character escapes) and control characters (line breaks included) left out.
+/// The printable characters of terminal output with their byte indexes: escape sequences
+/// (matching [strip_ansi]) and control characters (line breaks included) left out.
 fn printable(text: &str) -> Vec<(usize, char)> {
     let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c == '\x1b' {
-            match chars.peek().map(|(_, n)| *n) {
-                Some('[') => {
-                    chars.next();
-                    for (_, ch) in chars.by_ref() {
-                        if ('@'..='~').contains(&ch) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some((_, ch)) = chars.next() {
-                        if ch == '\x07' {
-                            break;
-                        }
-                        if ch == '\x1b' && chars.peek().map(|(_, n)| *n) == Some('\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
+            skip_escape(&mut chars, |&(_, ch)| ch);
             continue;
         }
         if !c.is_control() {
@@ -511,6 +505,15 @@ mod tests {
             parse_cli_version("\x1bP+q544e\x1b\\2.1.332").as_deref(),
             Some("2.1.332")
         );
+        // Bare ESC before newline or another ESC must not swallow the next line or sequence.
+        assert_eq!(
+            parse_cli_version("foo\x1b\n2.1.332").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(
+            parse_cli_version("\x1b\x1b[32m2.1.332").as_deref(),
+            Some("2.1.332")
+        );
         assert_eq!(parse_cli_version("Error: Bearer sk-secret-12345\n"), None);
         assert_eq!(parse_cli_version("1.2.3.4"), None);
         assert_eq!(parse_cli_version("node_1.2.3"), None);
@@ -521,5 +524,24 @@ mod tests {
         let mut beyond = "한".repeat(MAX_VERSION_SCAN_BYTES / 3 + 1);
         beyond.push_str(" 1.2.3");
         assert_eq!(parse_cli_version(&beyond), None);
+    }
+
+    #[test]
+    fn typed_mask_and_strip_ansi_share_escape_rules() {
+        let mut typed = TypedInput::default();
+        typed.push("hunter42\r", 0);
+        for output in [
+            "hun\x1b(Bter42 ok",
+            "\x1b]0;title\nhunter42 ok",
+            "\x1b[12\nhunter42 ok",
+        ] {
+            let masked = typed.mask(output, units(output));
+            let stripped = strip_ansi(&masked);
+            assert!(
+                !stripped.contains("hunter42"),
+                "secret leaked after mask+strip for {output:?}: {stripped:?}"
+            );
+            assert!(stripped.contains("******** ok"), "{stripped:?}");
+        }
     }
 }
