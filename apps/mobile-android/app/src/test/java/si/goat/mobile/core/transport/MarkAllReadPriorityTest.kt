@@ -26,7 +26,6 @@ import si.goat.mobile.core.ffi.RustReadMark
 import si.goat.mobile.core.ffi.RustReadRoute
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadsListActionsClient
-import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.launched.launchedThread
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
@@ -184,7 +183,12 @@ class MarkAllReadPriorityTest {
         val read = async { computer.client.markThreadsRead(listOf("$REMOTE::a"), 1L) }
         computer.pump()
         read.await()
-        val listed = buildThreadListV2Partition(ThreadListV2Input(threads = computer.client.workspace.value.threads, metadataByThreadId = emptyMap(), nowEpochMs = 1L))
+        val listed = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = computer.client.workspace.value.threads, metadataByThreadId = computer.client.runtime.frames.threadsListMetadata.value,
+                nowEpochMs = Beta26Computer.NOW_MS, settledShelfExpanded = true,
+            ),
+        )
         val row = listed.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().single()
         ThreadsRowActionsController(computer.client as ThreadsListActionsClient, backgroundScope) { 0L }.performAction(ThreadRowAction.MarkUnread, row, null)
         computer.accept("mark_read")
@@ -199,7 +203,7 @@ class MarkAllReadPriorityTest {
         val computer = Beta26Computer.start(this)
         computer.hostStatus {}
         computer.cards("a")
-        (computer.client as LaunchedThreadsClient).noteReads(ThreadReadPlan(mapOf("$ENV::a" to 7L)))
+        checkNotNull(computer.client.launchedThreads.value).noteReads(ThreadReadPlan(mapOf("$ENV::a" to 7L)))
         computer.pump()
         assertEquals(1, computer.sent("mark_read").size)
         assertEquals(emptyList<String>(), computer.unread())
