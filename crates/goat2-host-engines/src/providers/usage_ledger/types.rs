@@ -88,7 +88,22 @@ pub enum UsageProvider {
 }
 
 impl UsageProvider {
-    /// Canonical lowercase identifier string used in grouped reports.
+    /// All `UsageProvider` variants in declaration order, used to enforce exhaustive
+    /// [`Self::as_str`] <-> [`Self::from_stored`] round-trip coverage when new variants are added.
+    pub const ALL: &'static [Self] = &[
+        Self::Codex,
+        Self::Claude,
+        Self::Gemini,
+        Self::Antigravity,
+        Self::OpenCode,
+        Self::Cursor,
+        Self::Grok,
+        Self::Pi,
+        Self::Omo,
+        Self::Other,
+    ];
+
+    /// Canonical lowercase identifier string used in grouped reports and SQLite storage.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -101,6 +116,23 @@ impl UsageProvider {
             Self::Pi => "pi",
             Self::Omo => "omo",
             Self::Other => "other",
+        }
+    }
+
+    /// Parses the canonical lowercase string written by [`Self::as_str`] in SQLite ledger tables.
+    pub fn from_stored(raw: &str) -> Option<Self> {
+        match raw {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "gemini" => Some(Self::Gemini),
+            "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
+            "cursor" => Some(Self::Cursor),
+            "grok" => Some(Self::Grok),
+            "pi" => Some(Self::Pi),
+            "omo" => Some(Self::Omo),
+            "other" => Some(Self::Other),
+            _ => None,
         }
     }
 }
@@ -807,4 +839,51 @@ fn omo_settings_session_dir(agent_dir: &std::path::Path) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::UsageProvider;
+
+    #[test]
+    fn usage_provider_stored_round_trip_is_exhaustive() {
+        // Compile-time guard: adding a new `UsageProvider` variant forces updating `ALL`,
+        // `as_str`, and `from_stored` together so SQLite ledger reads can never drift.
+        fn assert_listed(provider: UsageProvider) {
+            match provider {
+                UsageProvider::Codex
+                | UsageProvider::Claude
+                | UsageProvider::Gemini
+                | UsageProvider::Antigravity
+                | UsageProvider::OpenCode
+                | UsageProvider::Cursor
+                | UsageProvider::Grok
+                | UsageProvider::Pi
+                | UsageProvider::Omo
+                | UsageProvider::Other => {}
+            }
+            assert!(UsageProvider::ALL.contains(&provider));
+        }
+
+        let mut seen = HashSet::new();
+        for &provider in UsageProvider::ALL {
+            assert_listed(provider);
+            let stored = provider.as_str();
+            assert!(
+                seen.insert(stored),
+                "duplicate UsageProvider::as_str() value: {stored}"
+            );
+            assert_eq!(
+                UsageProvider::from_stored(stored),
+                Some(provider),
+                "UsageProvider::from_stored({stored:?}) did not round-trip"
+            );
+        }
+        assert_eq!(UsageProvider::from_stored(""), None);
+        assert_eq!(UsageProvider::from_stored("unknown"), None);
+        assert_eq!(UsageProvider::from_stored("Codex"), None);
+        assert_eq!(UsageProvider::from_stored("openCode"), None);
+    }
 }
