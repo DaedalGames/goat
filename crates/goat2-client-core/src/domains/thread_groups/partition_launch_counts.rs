@@ -154,7 +154,8 @@ pub fn summarize_launcher_group_counts(
         if child.machine_id == parent.machine_id {
             same_machine_loaded = same_machine_loaded.saturating_add(1);
         }
-        if is_thread_unread(child) {
+        // A thread that needs the person and has news counts in both numbers, as in the counts of the host.
+        if is_thread_unread(child) || child.is_woke {
             unread_loaded = unread_loaded.saturating_add(1);
         }
         let state = state_by_id

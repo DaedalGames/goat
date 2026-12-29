@@ -109,6 +109,7 @@ pub struct FfiThreadListBotsFoldRow {
     pub thread_id: String,
     pub exact_bot_id: Option<String>,
     pub resolved_bot_id: Option<String>,
+    pub resolved_bot_machine_id: Option<String>,
     pub bot_name: String,
 }
 
@@ -236,6 +237,7 @@ fn to_ffi_item(item: core::PartitionListItem) -> FfiThreadListItem {
                 thread_id: r.thread_id,
                 exact_bot_id: r.exact_bot_id,
                 resolved_bot_id: r.resolved_bot_id,
+                resolved_bot_machine_id: r.resolved_bot_machine_id,
                 bot_name: r.bot_name,
             },
         },

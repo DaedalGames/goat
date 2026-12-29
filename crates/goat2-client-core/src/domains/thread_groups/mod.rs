@@ -16,6 +16,8 @@ mod partition_cutover_tests;
 mod partition_launch_counts;
 mod partition_launch_fold;
 mod partition_launch_joins;
+#[cfg(test)]
+mod partition_list_rules_tests;
 mod partition_models;
 mod partition_projects;
 mod partition_rank;

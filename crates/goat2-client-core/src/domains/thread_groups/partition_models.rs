@@ -616,6 +616,7 @@ pub struct PartitionBotsFoldRow {
     pub thread_id: String,
     pub exact_bot_id: Option<String>,
     pub resolved_bot_id: Option<String>,
+    pub resolved_bot_machine_id: Option<String>,
     pub bot_name: String,
 }
 

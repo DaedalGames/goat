@@ -527,6 +527,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
                     thread_id: bot_thread_id.clone(),
                     exact_bot_id: resolved.exact_bot_id,
                     resolved_bot_id: resolved.resolved_bot_id,
+                    resolved_bot_machine_id: resolved.resolved_bot_machine_id,
                     bot_name: resolved.bot_name,
                 }));
             }
