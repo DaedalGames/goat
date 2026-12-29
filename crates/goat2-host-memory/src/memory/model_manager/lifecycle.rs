@@ -209,7 +209,7 @@ impl BekkoModelManager {
     }
 
     /// Moves a failed state (`Error` / `FallbackFtsOnly`) back to `ReadyUnloaded` when the attached
-    /// backend says its failure may be retried now ([`BekkoInferenceBackend::can_retry_load`]), so the
+    /// backend says its failure may be retried now ([`goat2_memory::semantic::BekkoInferenceBackend::can_retry_load`]), so the
     /// next search rewarms the model. Returns `true` when it re-armed. The idle reaper calls it.
     pub fn maybe_rearm_after_backend_failure(&self) -> bool {
         if !self.is_enabled() || self.loaded.load(Ordering::SeqCst) {

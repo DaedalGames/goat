@@ -1,5 +1,5 @@
 //! [RoutingTabPort]: the [TabPort] screen cells use. It sends each `openTab` to the first ready
-//! engine in the [routing::plan] order, keeps every later call on the engine that opened the tab
+//! engine in the [super::routing::plan] order, keeps every later call on the engine that opened the tab
 //! and records the [EngineChoice] the cell reports.
 //!
 //! No tab ever moves between engines. When an external engine stops answering, calls on its tabs
