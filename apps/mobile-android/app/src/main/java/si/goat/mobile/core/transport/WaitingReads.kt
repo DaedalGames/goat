@@ -19,6 +19,8 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     private var core = rules.readQueue(null)
     private var saved: SharedPreferences? = null
     private val connections = ConcurrentHashMap<String, String>()
+    /** Hosts whose last status does not name reads of linked machines. */
+    private val cannotForward = ConcurrentHashMap.newKeySet<String>()
     /** Linked machines with waiting reads that were offline when their host last spoke of them. */
     private val offline = HashSet<RustReadRoute>()
 
@@ -49,8 +51,11 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
         if (scopedIds.any { it in sequences }) change { core.forget(scopedIds) }
     }
 
+    fun canForward(environmentId: String): Boolean = environmentId !in cannotForward
+
     fun forgetHost(environmentId: String) {
         connections.remove(environmentId)
+        cannotForward.remove(environmentId)
         change { core.forgetHost(environmentId) }
     }
 
@@ -78,7 +83,11 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
     /** News of a host: it is ready, or a linked machine can be back. */
     fun onFrame(environmentId: String, socketId: String, type: String, root: JSONObject, isOnline: (nodeId: String) -> Boolean) {
         when (type) {
-            "host_status" -> if (root.isNull("machine")) ready(environmentId, socketId, root.optBoolean("markReadMany"), root.optBoolean("remoteMarkRead"))
+            "host_status" -> if (root.isNull("machine")) {
+                val forwardsReads = root.optBoolean("remoteMarkRead")
+                if (forwardsReads) cannotForward.remove(environmentId) else cannotForward.add(environmentId)
+                ready(environmentId, socketId, root.optBoolean("markReadMany"), forwardsReads)
+            }
             // An old host may never send its status.
             "cards_caught_up" -> if (root.isNull("machine") && connections[environmentId] != socketId) ready(environmentId, socketId, false, false)
             "fleet", "fleet_summary", "fleet_delta", "card_changed", "cards_changed" -> if (hostSpoke(environmentId, isOnline)) onDue()

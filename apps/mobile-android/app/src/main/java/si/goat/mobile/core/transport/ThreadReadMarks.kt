@@ -39,7 +39,7 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
                 continue
             }
             // It would show as read here and never reach the other devices.
-            if (machine != null && cannotForward(host)) {
+            if (machine != null && !reads.canForward(host)) {
                 requests += ThreadReadRequest(listOf(id)) { CoreActionResult.Rejected(OLD_HOST) }
                 continue
             }
@@ -52,11 +52,8 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
 
     /** One read whose computer the caller knows. */
     suspend fun mark(mark: RustReadMark, visitedAtEpochMs: Long): CoreActionResult =
-        if (mark.route.nodeId != null && cannotForward(mark.route.hostId)) CoreActionResult.Rejected(OLD_HOST)
+        if (mark.route.nodeId != null && !reads.canForward(mark.route.hostId)) CoreActionResult.Rejected(OLD_HOST)
         else keep(listOf(mark), mapOf(mark.key to mark.key)).send(visitedAtEpochMs)
-
-    /** Its status arrived and does not name the call. */
-    private fun cannotForward(host: String) = ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.remoteMarkRead == false
 
     /** [names] are the caller's names by scoped id. */
     private fun keep(marks: List<RustReadMark>, names: Map<String, String>): ThreadReadRequest {

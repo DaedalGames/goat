@@ -21,7 +21,6 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  *   rename to the machine that owns a thread (RN `remoteThreadCommandsCapability`).
  * - [runsCloudAgents]: the host starts cloud agents with its own accounts, as the shared core reads `host_status`.
  * - [markReadMany]: `host_status.markReadMany`. One command marks many threads of one machine read.
- * - [remoteMarkRead]: `host_status.remoteMarkRead`. The host forwards reads there too. Null until its status arrives.
  * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
  */
 internal data class ThreadHostAccess(
@@ -31,7 +30,6 @@ internal data class ThreadHostAccess(
     val remoteDeleteArchive: Boolean = false,
     val runsCloudAgents: Boolean = false,
     val markReadMany: Boolean = false,
-    val remoteMarkRead: Boolean? = null,
     /** `phone_hello.hello.capabilities`: the host moves threads between projects for a phone, here and on computers behind it. */
     val movesToProject: Boolean = false,
     /** `phone_hello.hello`: set when this app and the host speak no common version of the phone wire. */
@@ -97,7 +95,6 @@ internal object ThreadHostAccessStore {
                     remoteThreadCommands = frame.opt("remoteThreadCommands") == true,
                     remoteDeleteArchive = frame.opt("remoteDeleteArchive") == true,
                     markReadMany = frame.opt("markReadMany") == true,
-                    remoteMarkRead = frame.opt("remoteMarkRead") == true,
                     runsCloudAgents = CloudAgentsRules.core.isAvailable(frame.toString()),
                 )
             }
