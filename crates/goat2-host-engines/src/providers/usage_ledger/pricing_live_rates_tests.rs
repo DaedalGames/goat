@@ -177,6 +177,10 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
     assert_claude("claude-fable-5-0", "claude-fable-5", 10.00, 1.00, 50.00);
     assert_claude("claude-fable-5-1", "claude-fable-5-1", 10.00, 0.25, 50.00);
     assert_claude("claude-fable-5.1", "claude-fable-5-1", 10.00, 0.25, 50.00);
+    assert_claude("claude-opus-4-0", "claude-opus-4", 15.00, 1.50, 75.00);
+    assert_claude("claude-opus-4.0", "claude-opus-4", 15.00, 1.50, 75.00);
+    assert_claude("claude-sonnet-4-0", "claude-sonnet-4", 3.00, 0.30, 15.00);
+    assert_claude("claude-sonnet-4.0", "claude-sonnet-4", 3.00, 0.30, 15.00);
 
     // xAI Grok 4.6, 4.5, 4.3
     assert_standard(
@@ -214,6 +218,40 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
         0.20,
         1.25,
         2.50,
+    );
+    for grok420 in [
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning",
+        "grok-4.20-multi-agent-0309",
+    ] {
+        assert_standard(
+            grok420,
+            grok420,
+            UsageProvider::Grok,
+            1.25,
+            0.20,
+            1.25,
+            2.50,
+        );
+    }
+    // Pinning grok-4.20-* dated/tiered IDs must not hijack grok-4.8 / grok-5 fallback from grok-4.7.
+    assert_standard(
+        "grok-4.8",
+        "grok-4.7",
+        UsageProvider::Grok,
+        2.00,
+        0.50,
+        2.00,
+        6.00,
+    );
+    assert_standard(
+        "grok-5",
+        "grok-4.7",
+        UsageProvider::Grok,
+        2.00,
+        0.50,
+        2.00,
+        6.00,
     );
 
     // OpenAI GPT-5.5, GPT-5.6 family, GPT-6.1-sol
@@ -309,6 +347,15 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
         0.30,
         2.50,
     );
+    assert_standard(
+        "gemini-4-argon-contributor",
+        "gemini-4-argon-contributor",
+        UsageProvider::Gemini,
+        4.00,
+        0.20,
+        4.00,
+        20.00,
+    );
 
     // Meta / Muse models (bare and meta/-prefixed)
     for model in [
@@ -389,10 +436,11 @@ fn distinct_tier_suffixes_contributor_free_and_cyber_never_misprice() {
         0.20,
     );
 
-    // Free, cyber, unlisted contributor, and unlisted tier suffixes must stay None.
+    // Free, cyber, unlisted contributor, and compound/unlisted tier suffixes must stay None.
     for unpriced in [
         "muse-spark-1.2-contributor-free",
         "muse-spark-1.3-contributor-free",
+        "muse-spark-1.3-preview-free",
         "muse-ember-1.1-free",
         "muse-spark-1.1-contributor",
         "gpt-5.5-cyber",
@@ -473,6 +521,12 @@ fn pricing_catalog_fingerprint_changes_with_pinned_table_and_reprices_stale_db()
     let initial_wire = super::super::to_wire_snapshot(&initial);
     ledger.save_cached_wire_snapshot(&initial_wire);
     drop(ledger);
+
+    // Positive control: cached wire snapshot is readable under current_fp before tampering.
+    assert!(
+        UsageLedger::read_cached_wire_snapshot_fast(&cfg).is_some(),
+        "cached wire snapshot must be readable when fingerprint matches"
+    );
 
     // Tamper the SQLite DB to mimic pre-fix state: stale 25x cost ($17.50) + legacy v1 fingerprint
     // on both materialized rollups and the persisted wire snapshot cache.

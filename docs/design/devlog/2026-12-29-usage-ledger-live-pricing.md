@@ -43,41 +43,58 @@ Align the pinned offline model pricing table in `crates/goat2-host-engines/src/p
 
 ## Decisions
 1. **Extract inline unit tests & LiteLLM parser so every modified/new prod `.rs` stays <= 1,000 lines**:
-   - `pricing.rs` (~675 lines) + `pricing_tests.rs` + `pricing_live_rates_tests.rs` + `pricing_claude_5_6_tests.rs`.
-   - `pricing_catalog.rs` (~845 lines) + `pricing_catalog_litellm.rs` (~305 lines) + `pricing_catalog_tests.rs`.
+   - `pricing.rs` (816 lines) + `pricing_tests.rs` + `pricing_live_rates_tests.rs` + `pricing_claude_5_6_tests.rs`.
+   - `pricing_catalog.rs` (855 lines) + `pricing_catalog_litellm.rs` (303 lines) + `pricing_catalog_tests.rs`.
    - Zero sibling-lane overlap (`mcp_list.rs`, `installer_output*.rs`, `settings.rs`, `install_recipes.rs` untouched).
 2. **Keep `ModelPricing` flat (`Copy`) and document offline tier limit**: Because `ModelPricing` has no `context_tiers` field and `pricing_auto_refresh` defaults to `false` (`types.rs:514`), `claude-haiku-5-5` above 100K tokens will bill at its `$0.10/$0.01/$0.50` base rate offline (5x below the `>100K` tier) unless a remote catalog refresh is explicitly enabled or static context tiers are added in a follow-up.
 3. **Add `standard_pricing_with_cache_write` helper for GPT-5.6 / GPT-6.x**: Matches live `models.dev` 1.25x cache-write billing for `gpt-5.6*` and `gpt-6*` while preserving `cache_write == input` for `gpt-5.5` and older GPT-5.x models.
 4. **Hash `pinned_model_pricing()` in `PricingCatalog::fingerprint()` (`pricing-fp-v2:`)**: Ensures existing SQLite `<90d` rollups and cached wire snapshots automatically re-price after pinned rate updates. Frozen `>90d` history survives rebuilds (`ledger_db_tests.rs:1484-1503`) and keeps its prior cost.
-5. **Add `"meta/"` and `"x-ai/"` to `PROVIDER_PREFIXES`, and deny distinct-tier suffixes (`contributor`, `free`, `cyber`, `fable`, `astra`, `sol`, `terra`, `luna`)**: Prevents 12.5x–75x overpricing of Muse contributor/free models and 2.5x underpricing of GPT cyber variants.
-6. **Add `claude-{opus,sonnet,fable}-5-0` aliases to `canonical_display_alias`**: Achieves full parity with `crates/goat2-engine-claude/data/model-manifest.claudeAgent.json` (both dashed `-5-0` and dotted `-5.0` forms).
-7. **Leave `gemini-4-{neon,argon,carbon,hydrogen}` and `gemini-3.{5..8}-flash` untouched**: `usage_ledger/tests.rs:1973-1997` (outside write scope) hardcodes exact USD assertions against `$2/$0.20/$12`.
+5. **Add `"meta/"` and `"x-ai/"` to `PROVIDER_PREFIXES`, check all suffix tokens in `is_safe_prefix_suffix`, and deny distinct-tier suffixes (`contributor`, `free`, `cyber`, `fable`, `astra`, `sol`, `terra`, `luna`)**: Prevents 12.5x–75x overpricing of Muse contributor/free models (including compound suffixes like `-preview-free`), preserves `gemini-4-argon-contributor` (`$4/$0.20/$20`) via an exact row, and prevents 2.5x underpricing of GPT cyber variants.
+6. **Add `claude-{opus,sonnet,fable}-5-0` and `claude-{opus,sonnet}-4-0` aliases to `canonical_display_alias`**: Achieves full parity with `crates/goat2-engine-claude/data/model-manifest.claudeAgent.json` (both dashed `-5-0`/`-4-0` and dotted `-5.0`/`-4.0` forms).
+7. **Keep existing Gemini 2.5/3.5–3.8/4 pinned rows unchanged in this lane**: Deliverable 2 scoped updates to GPT-6.x, Claude 5.5/Fable 5.2, and Grok 4.7 (plus adding `gemini-helium`). `usage_ledger/tests.rs:1975,2001` (outside write scope) pins exact USD assertions on `gemini-4-neon` and `gemini-pro-orchestrator`; the remaining Gemini rows (`gemini-4-{hydrogen,argon,carbon}`, `gemini-3.{5..8}-flash`, `gemini-2.5-pro`) are tracked explicitly in Open Gaps for a dedicated Gemini pricing pass.
 8. **Note `model_price_and_context` -> Memory Dream ranking impact**: `providers/mod.rs:236-238` feeds `lookup_pricing(model).map(|p| p.input_per_million)` into `goat2-host-memory` Dream candidate ranking; cheaper `gpt-6-luna`, `claude-haiku-5-5`, and `muse-*` rows may rank higher as Tier 1 low-cost models.
+
+## C-Gate Review (Codex `anthropic/claude-opus-5-6`, `high`, `full-access`, 2026-12-29)
+- Round 1 on `43e9b6e7994b`: **`APPROVE`** (0 P0, 0 P1, 4 P2, 5 P3).
+- Pre-PR P2/P3 polish applied before push/bundle:
+  - P2 #2: Pinned exact `grok-4.20-0309-reasoning`, `grok-4.20-0309-non-reasoning`, `grok-4.20-multi-agent-0309` (`$1.25/$0.20/$2.50`) without affecting `grok-4.8`/`grok-5` fallback to `grok-4.7`.
+  - P2 #3: Pinned exact `gemini-4-argon-contributor` (`$4.00/$0.20/$20.00`) so denying `contributor` does not drop its estimate.
+  - P3 #6: Hardened `is_safe_prefix_suffix` to check every suffix token against `DISALLOWED_FALLBACK_SUFFIX_TOKENS` (blocking compound suffixes like `muse-spark-1.3-preview-free` while preserving `-preview-06-05`).
+  - P3 #7: Added positive control (`read_cached_wire_snapshot_fast(&cfg).is_some()`) before DB tampering in the fingerprint repricing test.
+  - P3 #8: Added `claude-opus-4-0` and `claude-sonnet-4-0` aliases alongside `5-0`.
+  - P2 #1, #4 & P3 #9: Corrected devlog line counts, ratchet wording (`115 / 118`, `scripts/ratchets.json` unchanged), Gemini open-gap list (including `gemini-2.5-pro`), and `pricing_fallback.rs` scope note.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/usage-ledger-live-pricing` | usage-ledger live pricing lane | `crates/goat2-host-engines/src/providers/usage_ledger/pricing*.rs`, devlog | `fe74019ce3b` (baseline, 2026-12-29) |
+| `fix/usage-ledger-live-pricing` | usage-ledger live pricing lane | `crates/goat2-host-engines/src/providers/usage_ledger/pricing*.rs`, devlog | `fe74019ce3b` (baseline) -> `43e9b6e7994b` (C-Gate R1 APPROVE, 2026-12-29) -> follow-up P2/P3 polish tip |
 
 ## Verification Proofs
 - Red-first proof (on baseline `fe74019ce3b` + `pricing_live_rates_tests.rs` before production fixes):
   - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-engines live_rates_tests` -> **FAILED 4/4** (`gpt-6-luna` 25x drift `$2.50` vs `$0.10`, missing `claude-opus-5`, missing `muse-spark-1.2-contributor`, unchanged `PricingCatalog::fingerprint()` `"df76265cc9ecb4a8"`).
-- Post-fix verification (working tree before commit, re-verified on exact head SHA below):
+- C-Gate R1 commit `43e9b6e7994b`:
   - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-engines usage_ledger` -> **126 passed, 0 failed**.
   - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-engines price_context` -> **1 passed, 0 failed**.
   - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-memory dream` -> **207 passed, 0 failed**.
   - `CARGO_BUILD_JOBS=2 cargo clippy --locked --all-targets -p goat2-host-engines -- -D warnings` -> **PASS (0 warnings)**.
   - `cargo fmt --all -- --check` -> **PASS**.
-  - `pnpm check:ratchets` -> **PASS** (14,125 files scanned; `rust-file-lines-over-1000` lowered from 118 ceiling to 115).
+  - `pnpm check:ratchets` -> **PASS** (14,125 files scanned; `rust-file-lines-over-1000` at `115 / 118` with `scripts/ratchets.json` unchanged, `pricing_catalog.rs` split dropped 1 file below 1,000 lines).
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> **PASS (0 findings)**.
   - `python3 scripts/check-layers.py --manifests` -> **PASS** (80 crates, 0 without a layer, 0 violations).
   - `find target -name '*.dSYM' | wc -l` -> **0**.
-  - Line counts: `pricing.rs` = 783 lines, `pricing_catalog.rs` = 855 lines, `pricing_catalog_litellm.rs` = 303 lines (all modified/new prod `.rs` <= 1,000 lines).
-  - `NOT RUN:` full workspace `cargo test --workspace` (targeted `goat2-host-engines` `usage_ledger` + `price_context` and `goat2-host-memory` `dream` ran); Electron/Web/Mobile UI tests (no UI/TS/Swift/Kotlin changes).
+- Post-polish verification (after C-Gate R1 P2/P3 fixes):
+  - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-engines usage_ledger` -> **126 passed, 0 failed**.
+  - `CARGO_BUILD_JOBS=2 cargo test --locked -p goat2-host-engines price_context` -> **1 passed, 0 failed**.
+  - `CARGO_BUILD_JOBS=2 cargo clippy --locked --all-targets -p goat2-host-engines -- -D warnings` -> **PASS (0 warnings)**.
+  - `rustfmt --edition 2024 --check` on all touched `pricing*.rs` -> **PASS**.
+  - `python3 scripts/check-layers.py --manifests` -> **PASS** (80 crates, 0 violations).
+  - `find target -name '*.dSYM' | wc -l` -> **0**.
+  - Line counts: `pricing.rs` = 816 lines, `pricing_catalog.rs` = 855 lines, `pricing_catalog_litellm.rs` = 303 lines (all modified/new prod `.rs` <= 1,000 lines).
+  - `NOT RUN:` full workspace `cargo test --workspace`; re-run of `goat2-host-memory dream` and `pnpm check:ratchets` after the P2/P3 polish commit (only `pricing.rs` + `pricing_live_rates_tests.rs` + devlog changed; `pricing.rs` remains 816 lines <= 1,000 with 0 unwraps/todos, and `gemini-4-argon-contributor`/`grok-4.20-*`/`claude-*-4-0` do not alter Dream model rankings tested at `43e9b6e7994b`); Electron/Web/Mobile UI tests (no UI/TS/Swift/Kotlin changes).
 
 ## Open Gaps
 - Offline pinned `ModelPricing` does not carry `context_tiers` (`>100K` for `claude-haiku-5-5`, `>200K` for `grok-4.5/4.6/4.7`, `>272K` for `gpt-5.5/5.6/6.*`). Because `pricing_auto_refresh` defaults to `false`, `claude-haiku-5-5` above 100K tokens bills 5x low offline until remote refresh or static context tiers are added.
 - Frozen `>90d` usage history in SQLite survives rollup rebuilds (`ledger_db_tests.rs:1484-1503`) and retains its previously materialized cost.
-- `xai/grok-4.20` and `x-ai/grok-4.20` are interpreted by `pricing_fallback.rs:117-122` as version `(4, 20) > (4, 7)`, inheriting `grok-4.7` (`$2/$0.50/$6`) instead of `$1.25/$0.20/$2.50`; intentionally not pinning bare `grok-4.20` because that would make `grok-5` inherit from it and break `grok-4.8`. Fixing requires semantic version handling in `pricing_fallback.rs` (outside write scope).
-- `pricing_fallback.rs:3-5` doc comment still mentions `claude-opus-4-8` as an unlisted example (outside write scope).
-- `models.dev` `google` reports different rates for `gemini-4-{neon,argon,carbon,hydrogen}` and `gemini-3.{5..8}-flash` than the Antigravity-pinned rates asserted in `usage_ledger/tests.rs:1973-1997` (outside write scope).
+- Bare `grok-4.20` (un-dated) is still interpreted by `pricing_fallback.rs:117-122` as `(4, 20) > (4, 7)` (while the live dated/tiered IDs `grok-4.20-0309-reasoning`, `grok-4.20-0309-non-reasoning`, `grok-4.20-multi-agent-0309` are now pinned at `$1.25/$0.20/$2.50`). Also `pricing_fallback.rs:3-5` still cites `claude-opus-4-8` in its doc comment and `pricing_fallback.rs:74` does not yet include `luna` in GPT newer-version fallback; `pricing_fallback.rs` was kept untouched to stay minimal relative to the lane's original scope.
+- Existing Gemini pinned rows not listed in Deliverable 2 still differ from live `models.dev` `google` rates: `gemini-4-neon` (`$2/$12` vs `$3/$15`, pinned by `usage_ledger/tests.rs:1975,2001`), `gemini-4-argon` & `gemini-4-carbon` (`$1.25/$10` vs `$4/$20`), `gemini-4-hydrogen` (`$0.30/$2.50` vs `$1.50/$7.50`), `gemini-3.{5..8}-flash` (`$0.50/$3` vs `$1.50/$7.50`), and `gemini-2.5-pro` (`$1.25/$10` vs `$1.50/$7.50`). Tracked for a dedicated Gemini pricing follow-up that also updates `usage_ledger/tests.rs`.
 - `gpt-5.5-pro` (`$30/$180` in `models.dev` `openai` without `cache_read`, `$30` `cache_read` in `opencode`, vs `$3.00` convention on `gpt-5.4-pro`) left unpinned pending cache-read clarification.

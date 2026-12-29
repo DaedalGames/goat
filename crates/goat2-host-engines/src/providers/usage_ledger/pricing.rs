@@ -273,6 +273,13 @@ static MODEL_PRICING: &[ModelPricing] = &[
     // Google Gemini / Antigravity
     standard_pricing("gemini-4-neon", UsageProvider::Gemini, 2.00, 0.20, 12.00),
     standard_pricing("gemini-4-argon", UsageProvider::Gemini, 1.25, 0.125, 10.00),
+    standard_pricing(
+        "gemini-4-argon-contributor",
+        UsageProvider::Gemini,
+        4.00,
+        0.20,
+        20.00,
+    ),
     standard_pricing("gemini-4-carbon", UsageProvider::Gemini, 1.25, 0.125, 10.00),
     standard_pricing("gemini-4-hydrogen", UsageProvider::Gemini, 0.30, 0.03, 2.50),
     standard_pricing("gemini-helium", UsageProvider::Gemini, 1.50, 0.075, 7.50),
@@ -355,6 +362,27 @@ static MODEL_PRICING: &[ModelPricing] = &[
     standard_pricing("grok-4.6", UsageProvider::Grok, 2.00, 0.50, 6.00),
     standard_pricing("grok-4.5", UsageProvider::Grok, 2.00, 0.30, 6.00),
     standard_pricing("grok-4.3", UsageProvider::Grok, 1.25, 0.20, 2.50),
+    standard_pricing(
+        "grok-4.20-0309-reasoning",
+        UsageProvider::Grok,
+        1.25,
+        0.20,
+        2.50,
+    ),
+    standard_pricing(
+        "grok-4.20-0309-non-reasoning",
+        UsageProvider::Grok,
+        1.25,
+        0.20,
+        2.50,
+    ),
+    standard_pricing(
+        "grok-4.20-multi-agent-0309",
+        UsageProvider::Grok,
+        1.25,
+        0.20,
+        2.50,
+    ),
     standard_pricing("grok-4", UsageProvider::Grok, 3.00, 0.75, 15.00),
     standard_pricing("grok-4-fast", UsageProvider::Grok, 0.20, 0.05, 0.50),
     standard_pricing("grok-4-heavy", UsageProvider::Grok, 10.00, 2.50, 50.00),
@@ -455,6 +483,8 @@ pub fn canonical_display_alias(slug: &str) -> Option<&'static str> {
         "claude-opus-5-0" => Some("claude-opus-5"),
         "claude-sonnet-5-0" => Some("claude-sonnet-5"),
         "claude-fable-5-0" => Some("claude-fable-5"),
+        "claude-opus-4-0" => Some("claude-opus-4"),
+        "claude-sonnet-4-0" => Some("claude-sonnet-4"),
         _ => None,
     }
 }
@@ -602,7 +632,10 @@ pub fn is_safe_prefix_suffix(rest: &str) -> bool {
     if first_token.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    !DISALLOWED_FALLBACK_SUFFIX_TOKENS.contains(&first_token)
+    after_sep
+        .split(['-', '.', '_'])
+        .filter(|tok| !tok.is_empty())
+        .all(|tok| !DISALLOWED_FALLBACK_SUFFIX_TOKENS.contains(&tok))
 }
 
 fn lookup_longest_prefix(slug: &str) -> Option<&'static ModelPricing> {
