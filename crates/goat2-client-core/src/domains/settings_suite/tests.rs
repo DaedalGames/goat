@@ -762,7 +762,11 @@ fn provider_accounts_hydration_preserves_aside_share_active_thread_mcp() {
     });
 
     store
-        .hydrate_section_json("env-aside", SettingsSection::ProviderAccounts, &payload.to_string())
+        .hydrate_section_json(
+            "env-aside",
+            SettingsSection::ProviderAccounts,
+            &payload.to_string(),
+        )
         .expect("hydrate provider accounts");
 
     let (_, json_str) = store
