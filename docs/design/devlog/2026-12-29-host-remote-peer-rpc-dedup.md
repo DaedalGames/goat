@@ -31,24 +31,25 @@ Deduplicate remote-machine peer RPC handshake, capability check, caller-brain-st
 
 | Branch | Owner | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `feat/host-remote-peer-rpc-wrapper-dedup` | remote-peer-rpc-dedup lane | `goat2-host-mcp-dispatch` (`remote_dispatch.rs`, 7 submodules), `goat2-host-ws` (`ws/peer/{mod,rpc}.rs`, `ws/remote_{app,artifacts,board,thread}.rs`), devlog | Round 1: `1b847ad192`, Round 2: pending commit (2026-12-29) |
+| `feat/host-remote-peer-rpc-wrapper-dedup` | remote-peer-rpc-dedup lane | `goat2-host-mcp-dispatch` (`remote_dispatch.rs`, 7 submodules), `goat2-host-ws` (`ws/peer/{mod,rpc}.rs`, `ws/remote_{app,artifacts,board,thread}.rs`), devlog | Round 1: `1b847ad192`, Round 2 (code): `674c316a8f` (2026-12-29) |
 
 ## Verification Proofs
 
-Observed on the Round 2 code before committing (re-verified against exact final commit right after commit):
+Observed on code commit `674c316a8f4c5f3fb2065d62fccc7a89c709c412` (re-verified independently by Round 2 reviewer using built binaries with `TMPDIR=/private/tmp`):
 - `scripts/disk-preflight.sh` -> exit 0, kache 2.4.0 healthy.
 - `cargo fmt --all -- --check` -> exit 0.
 - `cargo clippy --locked --all-targets -p goat2-host-mcp-dispatch -p goat2-host-ws -- -D warnings` -> exit 0, 0 warnings.
 - `python3 scripts/check-layers.py --manifests` -> exit 0 (`80 crates, 0 without a layer, 0 layer violations`).
 - `pnpm check:ratchets` -> exit 0, all ratchets passing (`rust-production-unwrap-expect` lowered 1224 -> 1222).
+- `node scripts/check-discipline.ts 51d05d16507594844e6505b38eb311d204bf5b93 HEAD` -> `0 finding(s)`.
 - `TMPDIR=/tmp cargo test --locked -p goat2-host-mcp-dispatch -- wrapper_tests host_diagnostics_remote_refuses_ended_run_before_dialing` -> 2 passed, 0 failed.
-- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-mcp-dispatch -- mcp::remote_dispatch` -> 87 passed, 0 failed.
-- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-ws` -> 832/833 lib passed + rerun of `connectors_http::import_tests::an_import_needs_the_owner_on_this_machine_and_a_small_file` passed (1/1) + 17/17 integration tests passed (earlier full pass on Round 1 commit `1b847ad192`: 833/833 + 17/17 = 850/850).
+- `TMPDIR=/private/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-mcp-dispatch -- mcp::remote_dispatch` -> 87 passed, 0 failed.
+- `TMPDIR=/tmp RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-ws` -> 832/833 lib passed + rerun of `connectors_http::import_tests::an_import_needs_the_owner_on_this_machine_and_a_small_file` passed (1/1) + 17/17 integration tests passed (plus Round 2 reviewer ran `goat2-host-ws ws::`: 627 passed, 0 failed, 1 ignored).
 - End-to-end `crates/goat2-host/tests/` suites (`TMPDIR=/private/tmp RUST_TEST_THREADS=4`):
   - `artifacts_ws`: 10/10 passed.
   - `remote_app_pen2`: 5/5 passed.
   - `remote_board`: 11/11 passed.
-  - `remote_dispatch_pen2`: 151/152 passed with `TMPDIR=/tmp` + rerun of `remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration` with `TMPDIR=/private/tmp` passed (1/1; macOS `/tmp` -> `/private/tmp` canonicalization difference).
+  - `remote_dispatch_pen2`: 152/152 passed in one run (`TMPDIR=/private/tmp`).
   - `remote_thread_view`: 103/103 passed.
 - Replacement check (`rg`):
   - `open_and_handshake_peer_rpc|socket\.close\(None\)` across the 7 `remote_dispatch` modules -> 0 matches.
@@ -56,7 +57,7 @@ Observed on the Round 2 code before committing (re-verified against exact final 
 - `.dSYM` count in `target/debug/deps/` -> 0.
 - Forbidden scope check (`crates/goat2-host-core/src`, `mcp/environment.rs`, `goat2-host-ws/src/lib.rs`, `*_http.rs`) -> 0 files touched.
 - Modified prod `.rs` line count max -> 936 lines (`remote_thread.rs`, all <= 1,000 lines).
-- `NOT RUN:` full `cargo test --locked -p goat2-host-mcp-dispatch` rerun after Round 1 fixes (ran on `1b847ad192` with 974/975 lib + 2/2 integration passing; `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` failed on `1b847ad192`, not re-verified on `origin/goat2` base; all 87 `mcp::remote_dispatch` tests + 152 `remote_dispatch_pen2` tests re-verified after Round 1 fixes); other `crates/goat2-host/tests/` binaries outside the 5 remote suites above; full workspace `cargo test --workspace`.
+- `NOT RUN:` full `cargo test --locked -p goat2-host-mcp-dispatch` rerun after Round 1 fixes (ran on `1b847ad192` with 974/975 lib + 2/2 integration passing; `mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` failed on `1b847ad192` and was not checked on base `51d05d16507594844e6505b38eb311d204bf5b93`; all 87 `mcp::remote_dispatch` unit tests + 152 `remote_dispatch_pen2` integration tests passed on `674c316a8f`); other `crates/goat2-host/tests/` binaries outside the 5 remote suites above; full workspace `cargo test --workspace`.
 
 ## Cross-Model Review Log
 
@@ -65,10 +66,13 @@ Observed on the Round 2 code before committing (re-verified against exact final 
   - Fixed P2-1 (ran all 5 `goat2-host` Pen 2 integration test suites and added explicit `NOT RUN:` lines).
   - Fixed P2-2 (documented `host_diagnostics_remote` + `push_inner` behavior deltas and added `host_diagnostics_remote_refuses_ended_run_before_dialing`).
   - Fixed P3-1 (`remote_app.rs` close outside `open_until`), P3-2 (`remote_artifacts.rs` and `remote_thread.rs` emit errors before bounded close), P3-3 (`remote_control.rs` bounded close on `replyTo`/`carry_agent_files` refusals), P3-4 (removed unused client arg, `unreachable!`, and `.expect()` via `dispatch_moded_peer_rpc`), P3-7 (devlog updated).
-- **Round 2**: pending.
+- **Round 2 (`codex` / `anthropic/claude-opus-5-6`, `high`, `full-access`, on `674c316a8f`)**: `APPROVE` — P0: 0, P1: 0, P2: 0, P3: 4 (all fix-forward).
 
 ## Open Gaps
 
-- Follow-up (out of write scope): `crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/remote_launch.rs` retains 5 hand-written 500ms `client.socket.close(None)` calls (P3-5).
-- Follow-up (out of write scope): move `use futures_util::SinkExt;` from `#[cfg(test)]` in `remote_thread.rs` into `remote_thread_spare_tests.rs` and `remote_thread_suggestion_tests.rs` (P3-6).
-- Complete Round 2 Cross-Model C4 review, push `feat/host-remote-peer-rpc-wrapper-dedup`, and open PR against `goat2` (Stage 1 Batch/Train: do not merge).
+- Fix-forward P3 follow-ups:
+  - Unify `dispatch_moded_peer_rpc` and `dispatch_stamped_peer_rpc` so the verify/ceiling/open/prepare sequence lives in one function (removes the `WriteModed` without captured mode arm too).
+  - Extend `wrapper_tests` to also cover `caller_brain_stamp` and `brain_fence_unsupported` fence-drop-before-close branches directly.
+  - Out of write scope: migrate 5 hand-written 500ms `client.socket.close(None)` calls in `crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/remote_launch.rs` (R1 P3-5).
+  - Out of write scope: move `use futures_util::SinkExt;` from `#[cfg(test)]` in `remote_thread.rs` into `remote_thread_spare_tests.rs` and `remote_thread_suggestion_tests.rs` (R1 P3-6).
+- Stage 1 Batch/Train policy: push `feat/host-remote-peer-rpc-wrapper-dedup` and open PR against `goat2` (do not merge; `[GOAT2GOAT]` will batch-merge via `ci:train` once Stage 1 Fast CI is green).
