@@ -19,7 +19,7 @@ mod paths;
 
 pub use install::{ensure_device_hub, inspect_tool_versions, prune_old_tool_versions};
 pub(crate) use path_lookup::android_platform_availability_from;
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use path_lookup::windows_command_on_path;
 pub use path_lookup::{
     AndroidSdkDiscovery, AndroidSdkInfo, AndroidTool, android_avds_available,
