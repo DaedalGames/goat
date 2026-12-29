@@ -5,6 +5,8 @@
 //! Row schemas, idempotent enqueue payloads, and platform delivery stay per-channel; every table
 //! and column identifier below is a compile-time `&'static str` descriptor.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use rusqlite::{
     Connection, OptionalExtension, Rows, ToSql, Transaction, TransactionBehavior, params,
 };
@@ -471,16 +473,18 @@ pub(crate) fn prune_terminal_batch(
     )
 }
 
-/// Best-effort periodic 7-day retention pruning when writes on `conn` cross an interval boundary.
-pub(crate) fn maybe_prune_terminal_on_change_boundary(
+/// Best-effort periodic 7-day retention pruning triggered every
+/// [`OUTBOX_MAINTENANCE_WRITE_INTERVAL`] outbox writes on this platform. Counted independently of
+/// SQLite `total_changes()` so unrelated dedup/offset/conversation writes and batch deletes can
+/// never skip or shift the prune cadence.
+pub(crate) fn maybe_prune_terminal_on_outbox_write(
     conn: &Connection,
     tables: OutboxTables,
-    changes_before: u64,
+    counter: &AtomicU64,
     now_ms: u64,
 ) {
-    let changes_after = conn.total_changes();
-    if changes_after / OUTBOX_MAINTENANCE_WRITE_INTERVAL
-        > changes_before / OUTBOX_MAINTENANCE_WRITE_INTERVAL
+    let count = counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if count.is_multiple_of(OUTBOX_MAINTENANCE_WRITE_INTERVAL)
         && let Some(cutoff) = now_ms.checked_sub(OUTBOX_TERMINAL_RETENTION_MS)
     {
         let _ = prune_terminal_batch(conn, tables, cutoff, OUTBOX_TERMINAL_PRUNE_BATCH_LIMIT);
@@ -759,9 +763,14 @@ mod tests {
             .mark_outbox_delivered(&d_recent.outbox_id, 1, "m-rec", t_recent)
             .unwrap();
         assert!(matches!(
-            discord.mark_outbox_ambiguous(&d_recent.outbox_id, 1, "nope", &[], t_recent),
+            discord.mark_outbox_ambiguous(&d_recent.outbox_id, 2, "nope", &[], t_recent),
             Err(DiscordStoreError::OutboxTerminal { .. })
         ));
+        assert_eq!(
+            discord.max_observed_fence().unwrap(),
+            1,
+            "rejected terminal Discord mutation must roll back lease fence"
+        );
 
         let t_pending = telegram
             .enqueue_outbox(telegram_req("old-pending"), T0)
@@ -804,10 +813,22 @@ mod tests {
         assert!(t_left.iter().any(|e| e.outbox_id == t_recent_row.outbox_id
             && e.status == TelegramOutboxStatus::Delivered));
 
+        // Interleave unrelated dedup writes before every outbox write so they cannot skip pruning.
         let t_later = t_recent + OUTBOX_TERMINAL_RETENTION_MS + 1;
         for i in 0..128 {
             discord
+                .record_dedup_key(
+                    "d1",
+                    crate::discord::config_store::DiscordDedupKeyKind::MessageId,
+                    &format!("interleaved-{i}"),
+                    t_later,
+                )
+                .unwrap();
+            discord
                 .enqueue_outbox(discord_req(&format!("auto-{i}")), t_later)
+                .unwrap();
+            telegram
+                .record_dedup_keys("t1", [10_000 + i as i64], None, t_later)
                 .unwrap();
             telegram
                 .enqueue_outbox(telegram_req(&format!("auto-{i}")), t_later)

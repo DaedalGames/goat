@@ -3,6 +3,8 @@
 //! Guarantees idempotency on `(connection_id, idempotency_key)`, strict monotonic `lease_seq`
 //! fencing, redacted `last_error` persistence, and NEVER auto-retries `ambiguous` rows.
 
+use std::sync::atomic::AtomicU64;
+
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::config_store::{DiscordStateStore, DiscordStoreError, i64_to_u64, u64_to_i64};
@@ -13,9 +15,11 @@ use crate::outbox_fence::{
     OutboxFenceError, OutboxRowMeta, OutboxStatus, OutboxStoreSpec, OutboxTables, RetryRequest,
     advance_fence_tx, check_and_advance_fence, claim_due_entries, fold_reply_state,
     has_active_outbox, impl_outbox_status_conversions, mark_delivered_tx, mark_retryable_tx,
-    mark_terminal_tx, max_observed_fence, maybe_prune_terminal_on_change_boundary,
+    mark_terminal_tx, max_observed_fence, maybe_prune_terminal_on_outbox_write,
     prune_terminal_batch, settle_stale_in_flight_tx,
 };
+
+static DISCORD_OUTBOX_WRITES_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
 
 /// Default max outbox retry attempts before moving to `dead_letter`.
 pub const DISCORD_OUTBOX_DEFAULT_MAX_ATTEMPTS: u32 = 5;
@@ -136,8 +140,13 @@ pub struct DiscordOutboxEnqueueOutcome {
 }
 
 impl DiscordStateStore {
-    fn after_outbox_write(&self, conn: &Connection, changes_before: u64, now_ms: u64) {
-        maybe_prune_terminal_on_change_boundary(conn, DISCORD_OUTBOX, changes_before, now_ms);
+    fn after_outbox_write(&self, conn: &Connection, now_ms: u64) {
+        maybe_prune_terminal_on_outbox_write(
+            conn,
+            DISCORD_OUTBOX,
+            &DISCORD_OUTBOX_WRITES_SINCE_PRUNE,
+            now_ms,
+        );
         self.maybe_maintain_locked(conn);
     }
 
@@ -184,7 +193,6 @@ impl DiscordStateStore {
         }
 
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, DISCORD_OUTBOX, &req.connection_id, req.lease_seq)
             .map_err(DiscordOutboxSpec::map_fence_err)?;
@@ -230,7 +238,7 @@ impl DiscordStateStore {
         let entry = fetch_outbox_by_id(&tx, &outbox_id)?
             .ok_or_else(|| DiscordStoreError::OutboxNotFound(outbox_id.clone()))?;
         tx.commit()?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(DiscordOutboxEnqueueOutcome {
             entry,
             created: true,
@@ -246,7 +254,6 @@ impl DiscordStateStore {
         limit: usize,
     ) -> Result<Vec<DiscordOutboxEntry>, DiscordStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let claimed = claim_due_entries::<DiscordOutboxSpec>(
             &mut conn,
             connection_id,
@@ -255,7 +262,7 @@ impl DiscordStateStore {
             limit,
         )?;
         if !claimed.is_empty() {
-            self.after_outbox_write(&conn, changes_before, now_ms);
+            self.after_outbox_write(&conn, now_ms);
         }
         Ok(claimed)
     }
@@ -289,7 +296,6 @@ impl DiscordStateStore {
         now_ms: u64,
     ) -> Result<Option<DiscordOutboxEntry>, DiscordStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, DISCORD_OUTBOX, &due.connection_id, lease_seq)
             .map_err(DiscordOutboxSpec::map_fence_err)?;
@@ -302,7 +308,7 @@ impl DiscordStateStore {
         let entry = fetch_outbox_by_id(&tx, &due.outbox_id)?;
         tx.commit()?;
         if claimed == 1 {
-            self.after_outbox_write(&conn, changes_before, now_ms);
+            self.after_outbox_write(&conn, now_ms);
         }
         Ok(entry.filter(|_| claimed == 1))
     }
@@ -338,7 +344,6 @@ impl DiscordStateStore {
         now_ms: u64,
     ) -> Result<DiscordOutboxEntry, DiscordStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_delivered_tx::<DiscordOutboxSpec, _>(
             &mut conn,
             outbox_id,
@@ -346,7 +351,7 @@ impl DiscordStateStore {
             discord_message_id,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -361,7 +366,6 @@ impl DiscordStateStore {
     ) -> Result<DiscordOutboxEntry, DiscordStoreError> {
         let redacted = redact_discord_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_retryable_tx::<DiscordOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -374,7 +378,7 @@ impl DiscordStateStore {
             },
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -388,7 +392,6 @@ impl DiscordStateStore {
     ) -> Result<DiscordOutboxEntry, DiscordStoreError> {
         let redacted = redact_discord_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_terminal_tx::<DiscordOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -397,7 +400,7 @@ impl DiscordStateStore {
             &redacted,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -412,7 +415,6 @@ impl DiscordStateStore {
     ) -> Result<DiscordOutboxEntry, DiscordStoreError> {
         let redacted = redact_discord_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_terminal_tx::<DiscordOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -421,7 +423,7 @@ impl DiscordStateStore {
             &redacted,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -433,7 +435,6 @@ impl DiscordStateStore {
         now_ms: u64,
     ) -> Result<usize, DiscordStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let changed = settle_stale_in_flight_tx::<DiscordOutboxSpec>(
             &mut conn,
             connection_id,
@@ -441,7 +442,7 @@ impl DiscordStateStore {
             now_ms,
         )?;
         if changed > 0 {
-            self.after_outbox_write(&conn, changes_before, now_ms);
+            self.after_outbox_write(&conn, now_ms);
         }
         Ok(changed)
     }

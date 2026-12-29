@@ -1,6 +1,8 @@
 //! [`TelegramConfigStore`] lease-fenced outbox methods (`telegram_outbox` +
 //! `telegram_outbox_fences`). `ambiguous` entries are terminal and NEVER auto-retried.
 
+use std::sync::atomic::AtomicU64;
+
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 
 use super::config_store::{
@@ -16,9 +18,11 @@ use crate::outbox_fence::{
     OutboxRowMeta, OutboxStatus, OutboxStoreSpec, OutboxTables, RetryRequest, TELEGRAM_OUTBOX,
     advance_fence_tx, check_and_advance_fence, claim_due_entries, fold_reply_state,
     has_active_outbox, impl_outbox_status_conversions, mark_delivered_tx, mark_retryable_tx,
-    mark_terminal_tx, max_observed_fence, maybe_prune_terminal_on_change_boundary,
-    mutate_outbox_row, prune_terminal_batch, settle_stale_in_flight_tx,
+    mark_terminal_tx, max_observed_fence, maybe_prune_terminal_on_outbox_write, mutate_outbox_row,
+    prune_terminal_batch, settle_stale_in_flight_tx,
 };
+
+static TELEGRAM_OUTBOX_WRITES_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
 
 const _: () = assert!(TELEGRAM_OUTBOX_TERMINAL_RETENTION_MS == OUTBOX_TERMINAL_RETENTION_MS);
 
@@ -73,8 +77,13 @@ impl OutboxStoreSpec for TelegramOutboxSpec {
 }
 
 impl TelegramConfigStore {
-    fn after_outbox_write(&self, conn: &Connection, changes_before: u64, now_ms: u64) {
-        maybe_prune_terminal_on_change_boundary(conn, TELEGRAM_OUTBOX, changes_before, now_ms);
+    fn after_outbox_write(&self, conn: &Connection, now_ms: u64) {
+        maybe_prune_terminal_on_outbox_write(
+            conn,
+            TELEGRAM_OUTBOX,
+            &TELEGRAM_OUTBOX_WRITES_SINCE_PRUNE,
+            now_ms,
+        );
         self.maybe_maintain_locked(conn);
     }
 
@@ -124,7 +133,6 @@ impl TelegramConfigStore {
         }
         let normalized_tid = normalize_message_thread_id(req.message_thread_id);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_and_advance_fence(&tx, TELEGRAM_OUTBOX, &req.connection_id, req.lease_seq)
             .map_err(TelegramOutboxSpec::map_fence_err)?;
@@ -189,7 +197,7 @@ impl TelegramConfigStore {
             telegram_message_id: None,
         };
         tx.commit()?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(TelegramOutboxEnqueueOutcome {
             entry,
             created: true,
@@ -229,7 +237,6 @@ impl TelegramConfigStore {
         limit: usize,
     ) -> Result<Vec<TelegramOutboxEntry>, TelegramConfigStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let claimed = claim_due_entries::<TelegramOutboxSpec>(
             &mut conn,
             connection_id,
@@ -238,7 +245,7 @@ impl TelegramConfigStore {
             limit,
         )?;
         if !claimed.is_empty() {
-            self.after_outbox_write(&conn, changes_before, now_ms);
+            self.after_outbox_write(&conn, now_ms);
         }
         Ok(claimed)
     }
@@ -251,7 +258,6 @@ impl TelegramConfigStore {
         now_ms: u64,
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_delivered_tx::<TelegramOutboxSpec, _>(
             &mut conn,
             outbox_id,
@@ -259,7 +265,7 @@ impl TelegramConfigStore {
             telegram_message_id,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -274,7 +280,6 @@ impl TelegramConfigStore {
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
         let redacted = redact_telegram_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_retryable_tx::<TelegramOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -287,7 +292,7 @@ impl TelegramConfigStore {
             },
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -300,7 +305,6 @@ impl TelegramConfigStore {
         now_ms: u64,
     ) -> Result<(), TelegramConfigStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         mutate_outbox_row::<TelegramOutboxSpec>(&mut conn, outbox_id, lease_seq, |tx, _| {
             tx.execute(
                 "UPDATE telegram_outbox
@@ -311,7 +315,7 @@ impl TelegramConfigStore {
             )?;
             Ok(())
         })?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(())
     }
 
@@ -325,7 +329,6 @@ impl TelegramConfigStore {
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
         let redacted = redact_telegram_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_terminal_tx::<TelegramOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -334,7 +337,7 @@ impl TelegramConfigStore {
             &redacted,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -349,7 +352,6 @@ impl TelegramConfigStore {
     ) -> Result<TelegramOutboxEntry, TelegramConfigStoreError> {
         let redacted = redact_telegram_error(raw_error, extra_secrets);
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let updated = mark_terminal_tx::<TelegramOutboxSpec>(
             &mut conn,
             outbox_id,
@@ -358,7 +360,7 @@ impl TelegramConfigStore {
             &redacted,
             now_ms,
         )?;
-        self.after_outbox_write(&conn, changes_before, now_ms);
+        self.after_outbox_write(&conn, now_ms);
         Ok(updated)
     }
 
@@ -370,7 +372,6 @@ impl TelegramConfigStore {
         now_ms: u64,
     ) -> Result<usize, TelegramConfigStoreError> {
         let mut conn = self.lock();
-        let changes_before = conn.total_changes();
         let changed = settle_stale_in_flight_tx::<TelegramOutboxSpec>(
             &mut conn,
             connection_id,
@@ -378,7 +379,7 @@ impl TelegramConfigStore {
             now_ms,
         )?;
         if changed > 0 {
-            self.after_outbox_write(&conn, changes_before, now_ms);
+            self.after_outbox_write(&conn, now_ms);
         }
         Ok(changed)
     }

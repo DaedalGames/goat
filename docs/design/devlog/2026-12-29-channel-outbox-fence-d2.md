@@ -19,28 +19,34 @@
 
 ## Decisions
 - **Compile-time `OutboxTables` + `OutboxStoreSpec` in `crates/goat2-host-channels/src/outbox_fence.rs`:** Static `&'static str` descriptors (`SLACK_OUTBOX`, `DISCORD_OUTBOX`, `TELEGRAM_OUTBOX`) and a small `OutboxStoreSpec` trait centralize transactional fencing, immutability checks, claiming, delivered/retryable/terminal updates, stale settling, active-row queries, and reply-state folding while keeping platform row schemas, enqueue SQL, delivery logic, error enums, and secret redactors per channel.
-- **Batched 7-day retention pruning (`OUTBOX_TERMINAL_PRUNE_BATCH_LIMIT = 512`):** Preserves the 7-day idempotency window and deletes via `WHERE rowid IN (SELECT rowid FROM <table> WHERE status IN (...) AND updated_at_ms <= ?1 LIMIT ?2)`. For Discord and Telegram (whose store structs live outside Lane D2's write scope), periodic maintenance uses per-connection `rusqlite::Connection::total_changes()` interval boundary crossings (`changes_after / 128 > changes_before / 128`) for deterministic per-store cadence with zero global state and zero extra queries.
+- **Batched 7-day retention pruning (`OUTBOX_TERMINAL_PRUNE_BATCH_LIMIT = 512`):** Preserves the 7-day idempotency window and deletes via `WHERE rowid IN (SELECT rowid FROM <table> WHERE status IN (...) AND updated_at_ms <= ?1 LIMIT ?2)`. Following C4 review R1 P2 #1 (which proved SQLite `total_changes()` boundaries could be skipped when interleaved unrelated writes crossed 128), Discord and Telegram now use dedicated per-platform `AtomicU64` outbox write counters (`DISCORD_OUTBOX_WRITES_SINCE_PRUNE`, `TELEGRAM_OUTBOX_WRITES_SINCE_PRUNE`) independent of dedup/conversation/offset writes and batch deletes, without touching `discord/config_store.rs` or `telegram/config_store.rs` (outside Lane D2 write scope).
+- **Fresh clock per claim/send on Telegram (`flush_outbox_with_clock`):** Following C4 review R1 P2 #2, added `TelegramChannelManager::flush_outbox_with_clock` querying a fresh clock before each claim and after each HTTP send (matching Slack `manager_outbox.rs`), with `flush_outbox` delegating to it to preserve compatibility with `unified_runtime_telegram.rs` (outside write scope).
 - **Finished-row immutability:** `SlackOutboxLedger` adds `OutboxError::OutboxTerminal { outbox_id, status }` matching `DiscordStoreError::OutboxTerminal`. `TelegramConfigStore` maps terminal mutation rejection to `TelegramConfigStoreError::InvalidInput("outbox entry ... is in terminal status ...")` (keeping `telegram/config_store.rs` untouched).
 - **Platform C4 invariants preserved:** `ambiguous` is never retried; errors are redacted by platform redactors before persistence; Slack permanent errors write `failed` while Discord/Telegram write `dead_letter`; Telegram `defer_outbox` refunds attempts (`MAX(attempts - 1, 0)`) and rejects finished rows.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/channel-outbox-fence-and-p1-fixes` | Lane D2 | `crates/goat2-host-channels` outbox fence & P1/P2 fixes | pre-review commit (2026-12-29) |
+| `feat/channel-outbox-fence-and-p1-fixes` | Lane D2 | `crates/goat2-host-channels` outbox fence & P1/P2 fixes | `1c2e8d71` (R1 approved) -> R1 P2 fix commit (2026-12-29) |
 
 ## Verification Proofs
 - `scripts/disk-preflight.sh` (at `51d05d16`): 228 GB free on sandbox VM (`dev-machine-check` noted no `kache` / `libssl-dev`; `goat2-host-channels` builds with rustls).
 - Red-first proof (before fix in `telegram/manager_inbound.rs`): `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-channels --lib telegram::tests_http::flush_outbox_claims_one_row_at_a_time_so_mid_batch_stop_keeps_remaining_pending` -> FAILED as expected (`left: 4, right: 1` — all 4 rows marked `ambiguous` instead of 1).
-- Post-fix verification (observed):
-  - `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-channels` -> PASS (`577 passed; 0 failed`).
+- Cross-model C4 review R1 (Codex `anthropic/claude-opus-5-6` high, on `1c2e8d71`): **`APPROVE`**, 0 P0 / 0 P1, 2 P2 findings — both P2 findings fixed before PR and re-verified below.
+- Post-R1-fix verification (observed on final tip):
+  - `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-channels` -> PASS (`578 passed; 0 failed`).
   - `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 cargo clippy --locked --all-targets -p goat2-host-channels -- -D warnings` -> PASS (`0` warnings).
   - `cargo fmt --all -- --check` -> PASS.
   - `python3 scripts/check-layers.py --manifests` -> PASS (`80 crates, 0 without a layer, 0 layer violations`).
   - `pnpm check:ratchets` -> PASS (`0` failures; 5 ratchets improved below ceiling).
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (`0 finding(s)`).
   - `0 .dSYM` bundles in `target/debug/deps/`; `0` lines touched in `crates/goat2-host-core/src`.
   - Replacement check (`rg`): `0` remaining duplicate local copies of `check_and_advance_fence`, `check_row_fence`, `ensure_mutable_outbox`, status string tables, `prune_terminal_locked`, stale-row text, or test-only `DiscordChannelManager::flush_outbox`.
-  - All modified/new prod `.rs` files <= 1,000 lines (`lib.rs`: 37, `outbox_fence.rs`: 831 total / 534 prod, `slack/outbox.rs`: 624, `discord/outbox_store.rs`: 532, `discord/manager_inbound.rs`: 785, `telegram/config_store_outbox.rs`: 456, `telegram/manager_inbound.rs`: 828).
-- Pending: `node scripts/check-discipline.ts origin/goat2 HEAD` on committed tip, cross-model C4 review (`anthropic/claude-opus-5-6` high), push/PR (or bundle).
+  - All modified/new prod `.rs` files <= 1,000 lines (`lib.rs`: 37, `outbox_fence.rs`: 852 total, `slack/outbox.rs`: 624, `discord/outbox_store.rs`: 533, `discord/manager_inbound.rs`: 785, `telegram/config_store_outbox.rs`: 457, `telegram/manager_inbound.rs`: 851).
+- NOT RUN: full workspace `cargo test --workspace` (scoped to changed crate `goat2-host-channels`); GOAT 1 source parity (GOAT 1 repo not checked out in this worktree).
 
 ## Open Gaps
-- Run `check-discipline.ts`, run independent cross-model C4 review (max 2 rounds, 0 P0/P1), push branch and open PR (Stage 1: do not merge).
+- Follow-up (outside Lane D2 write scope):
+  1. Wire `unified_runtime_telegram.rs:262` to call `flush_outbox_with_clock(..., now_ms)` so production BYOB Telegram batches refresh timestamps per row.
+  2. Add `(status, updated_at_ms)` indexes (`idx_discord_outbox_terminal_updated`, `idx_telegram_outbox_terminal_updated`) in `discord/config_store.rs` (Lane E2) and `telegram/config_store.rs`, plus per-store atomic counters or 15-minute periodic prune timers if desired.
+  3. Wire `discord/manager_tests.rs::outbox_never_auto_retries_ambiguous_after_5xx` directly to `unified_discord_outbox::flush_byob_discord` when unified runtime test fixtures are shared.
