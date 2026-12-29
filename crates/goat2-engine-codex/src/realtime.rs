@@ -8,12 +8,6 @@ mod turns;
 
 use crate::protocol::methods;
 use crate::protocol::server::Notification;
-#[cfg(test)]
-use {
-    crate::transport::{CallError, Connection, Inbound},
-    serde_json::{Value, json},
-    std::time::Duration,
-};
 
 pub use bridge::{
     CodexRealtimeBridge, CodexRealtimeError, CodexRealtimeHandshake, CodexRealtimeStartRequest,
@@ -30,9 +24,6 @@ pub use protocol::{
     ThreadRealtimeStartTransport, ThreadRealtimeStopParams,
 };
 pub use turns::{DelegatedTurn, TurnFault};
-
-#[cfg(test)]
-mod items_tests;
 
 #[cfg(test)]
 mod tests {

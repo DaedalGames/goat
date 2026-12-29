@@ -219,7 +219,7 @@ pub struct CodexRealtimeBridge {
     codex_thread_id: String,
     speech_unsupported: AtomicBool,
     child: Arc<Mutex<Option<ChildProcess>>>,
-    pub(super) pump_task: tokio::task::JoinHandle<()>,
+    pump_task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for CodexRealtimeBridge {

@@ -13,9 +13,10 @@ pub(super) use config::{
     CodexOpenMode, SKILLS_EXTRA_ROOTS_SET, SKILLS_EXTRA_ROOTS_TIMEOUT,
     collect_codex_skill_extra_roots, goat_instructions,
 };
-pub(super) use open_thread::{CompactionContext, initialize};
+use open_thread::CompactionContext;
+pub(super) use open_thread::initialize;
 #[cfg(test)]
-pub(super) use open_thread::{open_thread, open_thread_bot_api, open_thread_with_compaction};
+pub(super) use open_thread::{open_thread, open_thread_bot_api};
 
 pub(super) async fn start_codex_session(
     options: CodexEngineOptions,
