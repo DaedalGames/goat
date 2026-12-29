@@ -1,11 +1,15 @@
 //! Forward an artifact change feed over the authenticated peer panel stream.
 use std::{sync::Arc, time::Duration};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use goat2_contracts::{ClientFrame, HostFrame, MachineRef};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::peer::{MESH_CAP_UI_THREAD_ARTIFACTS, PEER_PANEL_STREAM_PATH};
+use super::peer::{
+    MESH_CAP_UI_THREAD_ARTIFACTS, PEER_PANEL_STREAM_PATH, PEER_RPC_WRITE_TIMEOUT,
+    close_peer_socket_bounded, write_peer_frame_bounded, write_peer_pong_bounded,
+    write_peer_text_bounded,
+};
 use super::peer_open::{OpenRefusal, open_capable};
 use super::{Tx, WsHost, error, send};
 
@@ -13,11 +17,18 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
     let fail = |code: &str, message: &str| {
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message)
     };
-    if !goat2_host_mesh::caller_authority::still_allowed() {
-        fail(
-            "not_authorized",
-            "The phone session is no longer authorized",
-        );
+    let still_authorized = || {
+        if goat2_host_mesh::caller_authority::still_allowed() {
+            true
+        } else {
+            fail(
+                "not_authorized",
+                "The phone session is no longer authorized",
+            );
+            false
+        }
+    };
+    if !still_authorized() {
         return;
     }
     let Some(dialer) = host.peer_dialer() else {
@@ -53,35 +64,24 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
         machine: None,
     };
     let Ok(encoded) = serde_json::to_string(&request) else {
+        close_peer_socket_bounded(&mut socket).await;
         fail("internal", "Could not encode the artifact subscription");
         return;
     };
-    if !goat2_host_mesh::caller_authority::still_allowed() {
-        fail(
-            "not_authorized",
-            "The phone session is no longer authorized",
-        );
+    if !still_authorized() {
+        close_peer_socket_bounded(&mut socket).await;
         return;
     }
-    if !matches!(
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            socket.send(Message::Text(encoded.into()))
-        )
-        .await,
-        Ok(Ok(()))
-    ) {
+    if !write_peer_text_bounded(&mut socket, encoded).await {
+        close_peer_socket_bounded(&mut socket).await;
         fail("not_available", "The remote machine is unavailable");
         return;
     }
     while let Ok(Some(Ok(message))) =
         tokio::time::timeout(Duration::from_secs(90), socket.next()).await
     {
-        if !goat2_host_mesh::caller_authority::still_allowed() {
-            fail(
-                "not_authorized",
-                "The phone session is no longer authorized",
-            );
+        if !still_authorized() {
+            close_peer_socket_bounded(&mut socket).await;
             return;
         }
         match message {
@@ -127,19 +127,12 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                         return;
                     }
                     HostFrame::Ping { at } => {
-                        let pong = serde_json::json!({"type":"pong", "at":at}).to_string();
-                        if !matches!(
-                            tokio::time::timeout(
-                                Duration::from_secs(10),
-                                socket.send(Message::Text(pong.into()))
-                            )
-                            .await,
-                            Ok(Ok(()))
-                        ) {
+                        if !write_peer_pong_bounded(&mut socket, &at).await {
                             break;
                         }
                     }
                     _ => {
+                        close_peer_socket_bounded(&mut socket).await;
                         fail(
                             "not_available",
                             "The remote artifact feed sent an unexpected frame",
@@ -148,13 +141,21 @@ pub(super) async fn forward(host: Arc<dyn WsHost>, tx: Tx, machine: MachineRef, 
                     }
                 }
             }
-            Message::Ping(data) => match socket.send(Message::Pong(data)).await {
-                Ok(()) => {}
-                Err(_) => break,
-            },
+            Message::Ping(data) => {
+                let ok = write_peer_frame_bounded(
+                    &mut socket,
+                    Message::Pong(data),
+                    PEER_RPC_WRITE_TIMEOUT,
+                )
+                .await;
+                if !ok {
+                    break;
+                }
+            }
             Message::Close(_) => break,
             _ => {}
         }
     }
+    close_peer_socket_bounded(&mut socket).await;
     fail("not_available", "The remote artifact feed disconnected");
 }

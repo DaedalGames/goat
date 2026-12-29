@@ -44,6 +44,181 @@ pub use goat2_host_core::mcp::remote_dispatch::*;
 
 pub(crate) mod local_depth;
 
+/// Bounded WebSocket close timeout so a stalled peer never hangs refusal or teardown cleanup.
+pub(crate) const PEER_RPC_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Local helper methods on [`PeerRpcClient`] shared across remote dispatch modules.
+pub(crate) trait PeerRpcClientExt {
+    fn close_bounded(&mut self) -> impl std::future::Future<Output = ()> + Send + '_;
+}
+
+impl PeerRpcClientExt for PeerRpcClient {
+    async fn close_bounded(&mut self) {
+        let _ = tokio::time::timeout(PEER_RPC_CLOSE_TIMEOUT, self.socket.close(None)).await;
+    }
+}
+
+pub(super) fn remote_outdated(message: impl Into<String>) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::FailedPrecondition,
+        "remote_outdated",
+        message,
+        false,
+    )
+}
+
+pub(super) fn unknown_outcome_err(reason: &str, message: impl Into<String>) -> SurfaceResult {
+    SurfaceResult::err(ErrorCode::UnknownOutcome, reason, message, false)
+}
+
+/// Opens and handshakes a `/mesh/rpc` stream to `peer_host`, closing boundedly and returning
+/// `remote_outdated` unsent when `supports(&client)` is false.
+pub(super) async fn open_capable_peer_rpc(
+    host: &Host,
+    peer_host: &str,
+    supports: impl FnOnce(&PeerRpcClient) -> bool,
+    outdated_message: impl FnOnce(&str) -> String,
+) -> Result<PeerRpcClient, SurfaceResult> {
+    let mut client =
+        open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await?;
+    if !supports(&client) {
+        let message = outdated_message(&client.peer_name);
+        client.close_bounded().await;
+        return Err(remote_outdated(message));
+    }
+    Ok(client)
+}
+
+/// Caller recheck and brain-stamp policy applied immediately before sending a peer RPC.
+pub(super) enum PeerRpcAuth<'a> {
+    Read,
+    WriteUnmoded,
+    WriteMode(&'a RuntimeMode),
+}
+
+/// Runs post-handshake caller recheck (for moded writes) and stamps `client` right before sending.
+pub(super) async fn stamp_peer_rpc(
+    host: &Host,
+    caller: &Caller,
+    client: &mut PeerRpcClient,
+    auth: PeerRpcAuth<'_>,
+) -> Result<(), SurfaceResult> {
+    let stamp = match auth {
+        PeerRpcAuth::Read => Ok(BrainStamp::NotGated),
+        PeerRpcAuth::WriteUnmoded => caller_brain_stamp(host, caller),
+        PeerRpcAuth::WriteMode(mode) => {
+            match remote_queue::recheck_caller(host, caller, mode).await {
+                Ok(()) => caller_brain_stamp(host, caller),
+                Err(err) => Err(err),
+            }
+        }
+    };
+    match stamp {
+        Ok(stamp) => client.stamp(stamp).await,
+        Err(err) => {
+            client.close_bounded().await;
+            Err(err)
+        }
+    }
+}
+
+/// Pre-dial mode and Plan-mode policy for [`dispatch_stamped_peer_rpc`].
+pub(super) enum PeerRpcMode {
+    Read,
+    WriteUnmoded,
+    WriteModed { plan_changes: Option<&'static str> },
+}
+
+/// Distinguishes pre-send refusals (nothing reached the peer) from post-send results.
+pub(super) enum StampedPeerRpcOutcome {
+    NotSent(SurfaceResult),
+    Sent(Result<(PeerRpcResponse, String, String), SurfaceResult>),
+}
+
+impl StampedPeerRpcOutcome {
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    pub(super) fn into_result(self) -> Result<(PeerRpcResponse, String, String), SurfaceResult> {
+        match self {
+            Self::NotSent(err) => Err(err),
+            Self::Sent(res) => res,
+        }
+    }
+
+    pub(super) fn finish_with_host(self) -> SurfaceResult {
+        finish_peer_rpc_with_host(self.into_result())
+    }
+}
+
+/// Runs the C4 peer-RPC caller lifecycle in exact fence order:
+/// `verify_caller_active` (drops `fence_lock` before I/O) -> ceiling/plan check -> handshake +
+/// capability check -> `prepare` (optional capability fence) -> `recheck_caller` +
+/// `caller_brain_stamp` immediately before `send_peer_rpc_releasing`.
+pub(super) async fn dispatch_stamped_peer_rpc<F, Fut>(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    supports: impl FnOnce(&PeerRpcClient) -> bool,
+    outdated_message: impl FnOnce(&str) -> String,
+    mode: PeerRpcMode,
+    prepare: F,
+) -> StampedPeerRpcOutcome
+where
+    F: FnOnce(&mut PeerRpcClient, Option<RuntimeMode>) -> Fut,
+    Fut: std::future::Future<
+            Output = Result<
+                (PeerRpcBody, Option<tokio::sync::OwnedRwLockReadGuard<()>>),
+                SurfaceResult,
+            >,
+        >,
+{
+    if let Err(err) = verify_caller_active(host, caller).await {
+        return StampedPeerRpcOutcome::NotSent(err);
+    }
+    let caller_runtime_mode = match mode {
+        PeerRpcMode::Read | PeerRpcMode::WriteUnmoded => None,
+        PeerRpcMode::WriteModed { plan_changes } => {
+            let ceiling = match remote_send_ceiling(host, caller) {
+                Ok(mode) => mode,
+                Err(err) => return StampedPeerRpcOutcome::NotSent(err),
+            };
+            if let Some(changes) = plan_changes
+                && host.is_caller_in_plan_mode(caller)
+            {
+                return StampedPeerRpcOutcome::NotSent(SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "plan_mode",
+                    format!("Plan mode cannot change {changes}; nothing was sent."),
+                    false,
+                ));
+            }
+            Some(ceiling)
+        }
+    };
+    let mut client = match open_capable_peer_rpc(host, peer_host, supports, outdated_message).await
+    {
+        Ok(client) => client,
+        Err(err) => return StampedPeerRpcOutcome::NotSent(err),
+    };
+    let (body, capability_fence) = match prepare(&mut client, caller_runtime_mode.clone()).await {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            client.close_bounded().await;
+            return StampedPeerRpcOutcome::NotSent(err);
+        }
+    };
+    let auth = match (&mode, &caller_runtime_mode) {
+        (PeerRpcMode::Read, _) => PeerRpcAuth::Read,
+        (PeerRpcMode::WriteUnmoded, _) => PeerRpcAuth::WriteUnmoded,
+        (_, Some(mode)) => PeerRpcAuth::WriteMode(mode),
+        (_, None) => unreachable!("moded write captures ceiling"),
+    };
+    if let Err(err) = stamp_peer_rpc(host, caller, &mut client, auth).await {
+        drop(capability_fence);
+        return StampedPeerRpcOutcome::NotSent(err);
+    }
+    StampedPeerRpcOutcome::Sent(send_peer_rpc_releasing(client, body, capability_fence).await)
+}
+
 fn reserve_launch_key(host: &Host, key: Option<&str>, fingerprint: &str) -> Option<SurfaceResult> {
     if let Some(key) = key {
         let mut guard = host
