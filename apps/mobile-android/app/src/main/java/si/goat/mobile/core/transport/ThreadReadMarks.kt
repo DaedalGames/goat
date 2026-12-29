@@ -39,7 +39,7 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
                 continue
             }
             // It would show as read here and never reach the other devices.
-            if (machine != null && ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.remoteMarkRead == false) {
+            if (machine != null && cannotForward(host)) {
                 requests += ThreadReadRequest(listOf(id)) { CoreActionResult.Rejected(OLD_HOST) }
                 continue
             }
@@ -51,7 +51,12 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
     }
 
     /** One read whose computer the caller knows. */
-    suspend fun mark(mark: RustReadMark, visitedAtEpochMs: Long): CoreActionResult = keep(listOf(mark), mapOf(mark.key to mark.key)).send(visitedAtEpochMs)
+    suspend fun mark(mark: RustReadMark, visitedAtEpochMs: Long): CoreActionResult =
+        if (mark.route.nodeId != null && cannotForward(mark.route.hostId)) CoreActionResult.Rejected(OLD_HOST)
+        else keep(listOf(mark), mapOf(mark.key to mark.key)).send(visitedAtEpochMs)
+
+    /** Its status arrived and does not name the call. */
+    private fun cannotForward(host: String) = ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.remoteMarkRead == false
 
     /** [names] are the caller's names by scoped id. */
     private fun keep(marks: List<RustReadMark>, names: Map<String, String>): ThreadReadRequest {
@@ -61,10 +66,11 @@ internal class ThreadReadMarks(private val runtime: LiveGoatCoreClientRuntime) {
             val socket = runtime.attachedSockets[host]?.socketId ?: continue
             if (runtime.firstCards.hasHello(host)) reads.readyUnlessKnown(host, socket, ThreadHostAccessStore.snapshot.value.byEnvironment[host]?.markReadMany == true)
         }
+        // Goes out also when the screen closes before it asks for the answer.
+        val sent = runtime.scope.async { send() }
         return ThreadReadRequest(names.values.toList()) { visitedAt ->
-            names.keys.forEach { visits[it] = visitedAt }
-            // The screen can close meanwhile. The answer must still arrive, or the computer counts as busy.
-            val refused = runtime.scope.async { send() }.await() + left.associateWith { CoreActionResult.Rejected(NOT_MARKED) }
+            names.keys.forEach { if (it in reads.sequences) visits[it] = visitedAt }
+            val refused = sent.await() + left.associateWith { CoreActionResult.Rejected(NOT_MARKED) }
             val mine = refused.filterKeys { it in names }
             val last = mine.values.lastOrNull()
             if (last == null) CoreActionResult.Accepted else last.copy(failedThreadIds = mine.keys.mapNotNullTo(HashSet()) { names[it] })

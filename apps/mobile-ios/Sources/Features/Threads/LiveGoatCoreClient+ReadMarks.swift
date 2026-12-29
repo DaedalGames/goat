@@ -21,7 +21,7 @@ extension LiveGoatCoreClient {
             guard let socketID = lock.withLock({ socketIDByEnv[environmentID] }), !frames.waitingReads.isReady(environmentID, socketID: socketID) else { continue }
             frames.waitingReads.hostReady(environmentID, socketID: socketID, status: frames.threadList.hostStatus(for: environmentID))
         }
-        return ThreadReadRequest(threadIDs: targets.map { threadIDs[$0.scopedID] ?? $0.scopedID }) { [weak self] visitedAt in
+        return ThreadReadRequest(threadIDs: targets.map { threadIDs[$0.scopedID] ?? $0.scopedID }, isWaiting: true) { [weak self] visitedAt in
             guard let self else { return }
             self.frames.waitingReads.setVisit(visitedAt, of: threadIDs.keys)
             // The screen can close meanwhile. The answers must still arrive.

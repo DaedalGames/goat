@@ -27,7 +27,7 @@ final class LiveThreadReadQueue: @unchecked Sendable {
         core = ReadQueueHandle(saved: fileURL.flatMap { url in Self.writer.sync { try? String(contentsOf: url, encoding: .utf8) } })
         _sequences = Self.sequences(of: core)
         routes = Set(core.routes())
-        if let data = wakesFileURL.flatMap({ try? Data(contentsOf: $0) }) {
+        if let data = wakesFileURL.flatMap({ url in Self.writer.sync { try? Data(contentsOf: url) } }) {
             _wakesSeen = (try? JSONDecoder().decode([String: Int64].self, from: data)) ?? [:]
         }
     }
@@ -57,8 +57,11 @@ final class LiveThreadReadQueue: @unchecked Sendable {
             _wakesSeen[scopedID] = atMs
             if _wakesSeen.count > Self.mostWakesSeen, let oldest = _wakesSeen.min(by: { $0.value < $1.value })?.key { _wakesSeen[oldest] = nil }
             guard let wakesFileURL else { return }
-            do { try JSONEncoder().encode(_wakesSeen).write(to: wakesFileURL, options: .atomic) }
-            catch { GoatCoreLog.warning("Visits were not saved: \(error)") }
+            let seen = _wakesSeen
+            Self.writer.async {
+                do { try JSONEncoder().encode(seen).write(to: wakesFileURL, options: .atomic) }
+                catch { GoatCoreLog.warning("Visits were not saved: \(error)") }
+            }
         }
     }
 
@@ -138,8 +141,9 @@ final class LiveThreadReadQueue: @unchecked Sendable {
             let result = body()
             let before = _sequences
             _sequences = Self.sequences(of: core)
-            guard before != _sequences else { return result }
+            let routesBefore = routes
             routes = Set(core.routes())
+            guard before != _sequences || routesBefore != routes else { return result }
             offline.formIntersection(routes)
             if let fileURL {
                 let saved = Data(core.save().utf8)

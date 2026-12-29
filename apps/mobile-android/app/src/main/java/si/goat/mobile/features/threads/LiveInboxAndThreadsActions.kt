@@ -494,9 +494,11 @@ internal class LiveInboxAndThreadsActions(
     }
 
     override suspend fun markThreadUnread(threadId: String): CoreActionResult {
-        runtime.waitingReads.forget(listOf(runtime.resolveScopedThreadId(threadId).compositeId))
+        cancelWaitingRead(threadId)
         return threadActionRpc(threadId, LiveGoatCoreClient.METHOD_MARK_READ) { put("seq", 0L) }
     }
+
+    override fun cancelWaitingRead(threadId: String) = runtime.waitingReads.forget(listOf(runtime.resolveScopedThreadId(threadId).compositeId))
 
     override suspend fun renameThread(threadId: String, title: String): CoreActionResult =
         threadActionRpc(threadId, "rename_thread") { put("title", title.trim()) }

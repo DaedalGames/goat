@@ -68,6 +68,8 @@ public final class ThreadsViewModel {
 
     public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
     public private(set) var priorityHolds: [String: Bool] = [:]
+    /// Rows that Mark all as read or Clear read threads let go and Priority still shows, until the list knows that they were read.
+    private var releasedPriorityIDs: Set<String> = []
     /// RN `budget` (`usePagedThreadList.ts:79-83`): the window and the machine and project scope it grew in.
     struct PageWindow: Equatable {
         var scope: String
@@ -494,7 +496,9 @@ public final class ThreadsViewModel {
     func notePriorityRows(_ settledByID: [String: Bool]?) {
         guard !pager.isPending, let settledByID else { return }
         // Made again from the rows that are shown, as on the web (sidebarPartitionCache.ts), so a hold ends when its row leaves.
-        if settledByID != priorityHolds { priorityHolds = settledByID }
+        releasedPriorityIDs.formIntersection(settledByID.keys)
+        let next = settledByID.filter { !releasedPriorityIDs.contains($0.key) }
+        if next != priorityHolds { priorityHolds = next }
     }
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
@@ -521,8 +525,15 @@ public final class ThreadsViewModel {
         return plan.plan
     }
 
-    func releasePriorityHolds(_ ids: [String]) { for id in ids { priorityHolds[id] = nil } }
-    func holdInPriority(_ id: String, settled: Bool) { priorityHolds[id] = settled }
+    func releasePriorityHolds(_ ids: [String]) {
+        releasedPriorityIDs.formUnion(ids)
+        for id in ids { priorityHolds[id] = nil }
+    }
+
+    func holdInPriority(_ id: String, settled: Bool) {
+        releasedPriorityIDs.remove(id)
+        priorityHolds[id] = settled
+    }
 
     public func toggleShelf(_ shelf: ThreadListShelf) {
         // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).

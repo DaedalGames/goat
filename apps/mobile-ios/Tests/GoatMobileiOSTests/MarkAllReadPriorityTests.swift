@@ -156,6 +156,21 @@ final class MarkAllReadPriorityTests: XCTestCase {
         XCTAssertEqual(after, [Host.scoped("a")])
     }
 
+    /// Its card still says unread for a moment, and another row that leaves meanwhile must not hold it again.
+    func testAThreadThatWasLetGoIsNotHeldAgainBeforeItsCardSaysRead() async throws {
+        let (host, _) = try await connect([Host.card("a", unread: true, seq: 7), Host.card("b", unread: true, seq: 7)])
+        let viewModel = ThreadListFixtures.viewModel()
+        await draw(viewModel, host)
+        await host.emit(["type": "card_changed", "card": Host.card("b", seq: 8)])
+        await draw(viewModel, host)
+        viewModel.releasePriorityHolds(["a", "b"].map(Host.scoped))
+        let between = await draw(viewModel, host).priority
+        XCTAssertEqual(between, [Host.scoped("a")])
+        await host.emit(["type": "card_changed", "card": Host.card("a", seq: 8)])
+        let after = await draw(viewModel, host).priority
+        XCTAssertEqual(after, [])
+    }
+
     // MARK: A computer that is away
 
     func testAReadMadeWhileTheComputerIsAwayIsSentWhenItIsBack() async throws {
@@ -171,6 +186,18 @@ final class MarkAllReadPriorityTests: XCTestCase {
         await again.emit(["type": "host_status", "markReadMany": true])
         await again.emit(["type": "cards_changed", "cards": [Host.card("a", unread: true, seq: 7)]])
         XCTAssertEqual(reads.seqs, ["a": 7])
+    }
+
+    func testABotChatReadWhileItsComputerIsAwayIsSentWhenItIsBack() async throws {
+        let (host, reads) = try await connect([Host.card("chat", unread: true, seq: 7)])
+        await host.goAway()
+        try await host.client.goatBotMarkRead(botID: Host.scoped("bot"), chatID: "chat", visitedAt: Date())
+        XCTAssertEqual(reads.seqs, [:])
+        let again = await host.connectAgain()
+        await again.sayHello(["launch_pages/1"])
+        await again.emit(["type": "host_status", "markReadMany": true])
+        await again.emit(["type": "cards_changed", "cards": [Host.card("chat", unread: true, seq: 7)]])
+        XCTAssertEqual(reads.seqs, ["chat": 7])
     }
 
     /// The app closes before the computer is back.

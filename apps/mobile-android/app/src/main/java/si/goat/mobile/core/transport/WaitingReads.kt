@@ -85,14 +85,19 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
         }
     }
 
+    /** For a read that is about to be sent, so nothing else is sent for it. */
     fun readyUnlessKnown(environmentId: String, socketId: String, takesBatches: Boolean) {
-        if (connections[environmentId] != socketId) ready(environmentId, socketId, takesBatches, forwardsReads = true)
+        if (connections[environmentId] != socketId) connect(environmentId, socketId, takesBatches, forwardsReads = true)
     }
 
     private fun ready(environmentId: String, socketId: String, takesBatches: Boolean, forwardsReads: Boolean) {
+        connect(environmentId, socketId, takesBatches, forwardsReads)
+        if (sequences.isNotEmpty()) onDue()
+    }
+
+    private fun connect(environmentId: String, socketId: String, takesBatches: Boolean, forwardsReads: Boolean) {
         connections[environmentId] = socketId
         core.hostReady(environmentId, socketId, takesBatches, forwardsReads)
-        if (sequences.isNotEmpty()) onDue()
     }
 
     private fun hostSpoke(environmentId: String, isOnline: (nodeId: String) -> Boolean): Boolean {
@@ -115,10 +120,11 @@ internal class WaitingReads(private val clockMs: () -> Long, private val rules: 
         val after: Map<String, Long>
         val result = synchronized(this) {
             before = sequences
+            val routes = core.routes()
             body().also {
                 after = core.waiting()
                 sequences = after
-                if (before != after) saved?.edit()?.putString(KEY, core.save())?.apply()
+                if (before != after || routes != core.routes()) saved?.edit()?.putString(KEY, core.save())?.apply()
             }
         }
         if (isShown && before != after) onChanged()

@@ -25,8 +25,16 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustReadMark
 import si.goat.mobile.core.ffi.RustReadRoute
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.launched.launchedThread
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadListV2Input
+import si.goat.mobile.features.threads.list.ThreadRowAction
+import si.goat.mobile.features.threads.list.ThreadsRowActionsController
 import si.goat.mobile.features.threads.list.buildMarkAllReadPlan
+import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.list.placeInPriority
 
 /** Mark all as read reaches the computer, and a thread that was read stays out of Priority. */
@@ -173,14 +181,27 @@ class MarkAllReadPriorityTest {
         computer.relays("offline")
         computer.cards("a", isLinked = true)
         computer.refuse("mark_read", "unavailable")
-        for (change in listOf(suspend { computer.client.markThreadsRead(listOf("$REMOTE::a"), 1L) }, suspend { computer.client.markThreadUnread("$REMOTE::a") })) {
-            val done = async { change() }
-            computer.pump()
-            done.await()
-        }
+        val read = async { computer.client.markThreadsRead(listOf("$REMOTE::a"), 1L) }
+        computer.pump()
+        read.await()
+        val listed = buildThreadListV2Partition(ThreadListV2Input(threads = computer.client.workspace.value.threads, metadataByThreadId = emptyMap(), nowEpochMs = 1L))
+        val row = listed.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().single()
+        ThreadsRowActionsController(computer.client as ThreadsListActionsClient, backgroundScope) { 0L }.performAction(ThreadRowAction.MarkUnread, row, null)
         computer.accept("mark_read")
         computer.relays("online")
         computer.pump()
-        assertEquals("nothing goes out after the mark", listOf(7L, 0L), computer.sent("mark_read").map { it.getLong("seq") })
+        assertEquals("nothing goes out after the mark", 1, computer.sent("mark_read").size)
+    }
+
+    /** A call for a whole group can go first, and the screen can close during it. */
+    @Test
+    fun aNotedReadGoesOutAlsoWhenNobodyAsksForItsAnswer() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this)
+        computer.hostStatus {}
+        computer.cards("a")
+        (computer.client as LaunchedThreadsClient).noteReads(ThreadReadPlan(mapOf("$ENV::a" to 7L)))
+        computer.pump()
+        assertEquals(1, computer.sent("mark_read").size)
+        assertEquals(emptyList<String>(), computer.unread())
     }
 }

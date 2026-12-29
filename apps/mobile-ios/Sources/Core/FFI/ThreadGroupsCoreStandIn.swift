@@ -41,8 +41,8 @@ protocol ReadQueueHandleProtocol: AnyObject, Sendable {
     func forgetHost(hostId: String)
     func hostReady(hostId: String, connection: String, takesBatches: Bool, forwardsReads: Bool)
     func hostGone(hostId: String)
-    func machineBack(route: FfiReadRoute)
-    func machineHeard(route: FfiReadRoute, nowMs: UInt64)
+    func machineBack(route: FfiReadRoute) -> Bool
+    func machineHeard(route: FfiReadRoute, nowMs: UInt64) -> Bool
     func nextCommands() -> [FfiReadCommand]
     func finish(token: UInt64, isBatch: Bool, answerJson: String?, errorCode: String?, nowMs: UInt64) -> FfiReadOutcome
     func routes() -> [FfiReadRoute]
@@ -120,9 +120,9 @@ final class ReadQueueHandle: ReadQueueHandleProtocol, @unchecked Sendable {
         }
     }
 
-    func machineBack(route: FfiReadRoute) { lock.withLock { away[route] = nil } }
-    func machineHeard(route: FfiReadRoute, nowMs: UInt64) {
-        lock.withLock { if let since = away[route], nowMs >= since + 30_000 { away[route] = nil } }
+    func machineBack(route: FfiReadRoute) -> Bool { lock.withLock { away.removeValue(forKey: route) != nil } }
+    func machineHeard(route: FfiReadRoute, nowMs: UInt64) -> Bool {
+        lock.withLock { away[route].map { nowMs >= $0 + 30_000 } == true && machineBack(route: route) }
     }
 
     func nextCommands() -> [FfiReadCommand] {

@@ -160,7 +160,7 @@ extension ThreadsViewModel {
         var failed: Set<String> = []
         var isAnyRead = false, isHalted = false
         for read in reads {
-            if isHalted {
+            if isHalted, !read.request.isWaiting {
                 failed.formUnion(read.rows(failing: nil))
                 continue
             }
@@ -173,7 +173,7 @@ extension ThreadsViewModel {
                 if let partial, partial.threadIDs.count < read.request.threadIDs.count { isAnyRead = true }
                 let message = GoatCoreError.userFacingMessage(for: cause, fallback: ThreadOrganizeCopy.tryAgain)
                 alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
-                isHalted = GoatCoreError.isTransportBackpressure(cause)
+                isHalted = isHalted || GoatCoreError.isTransportBackpressure(cause)
             }
         }
         if isAnyRead {
