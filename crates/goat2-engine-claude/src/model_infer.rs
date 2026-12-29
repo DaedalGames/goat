@@ -314,9 +314,9 @@ pub(crate) fn build_reported_model_capabilities(
         });
         supports_reasoning = Some(true);
     } else if inherits_1m_gen && info.supports_effort != Some(false) {
-        // Day-0 fallback when CLI omits effort metadata on a newer Opus/Sonnet/Fable generation:
-        // inherit the previous generation's adaptive effort ladder. Explicit `supportsEffort: false`
-        // suppresses fallback so unsupported options are never sent.
+        // Day-0 fallback when CLI omits effort metadata on a newer Opus/Sonnet/Haiku/Fable
+        // generation: inherit the previous generation's adaptive effort ladder. Explicit
+        // `supportsEffort: false` suppresses fallback so unsupported options are never sent.
         let mut options: Vec<ProviderOptionChoice> = CANONICAL_EFFORT_ORDER
             .iter()
             .map(|level| ProviderOptionChoice {
@@ -468,15 +468,23 @@ impl LiveModelCaps {
 }
 
 fn apply_live_capabilities(slug: &str, caps: &mut ModelCapabilities, live: &LiveModelCaps) {
-    if live.explicit_1m {
-        caps.context_window_tokens = Some(caps.context_window_tokens.unwrap_or(0).max(1_000_000));
-    }
     if let Some(adaptive) = live.supports_adaptive_thinking {
         caps.supports_adaptive_thinking = Some(adaptive);
     }
 
     let had_descriptors = caps.option_descriptors.is_some();
     let mut descriptors = caps.option_descriptors.take().unwrap_or_default();
+    let offers_1m_option = descriptors.iter().any(|d| match d {
+        ProviderOptionDescriptor::Select { id, options, .. } if id == "contextWindow" => options
+            .iter()
+            .any(|o| matches!(o.id.as_str(), "1m" | "1000000")),
+        _ => false,
+    });
+    if live.explicit_1m
+        && (has_explicit_1m_suffix(slug) || inherits_native_1m_generation(slug) || offers_1m_option)
+    {
+        caps.context_window_tokens = Some(caps.context_window_tokens.unwrap_or(0).max(1_000_000));
+    }
     let is_claude = is_claude_family_slug(slug);
     let cleaned_levels = clean_effort_levels(&live.supported_effort_levels, is_claude);
 
@@ -560,6 +568,7 @@ fn apply_live_capabilities(slug: &str, caps: &mut ModelCapabilities, live: &Live
                 })
                 .collect();
             if let Some(mut uc) = existing_ultracode
+                && cleaned_levels.iter().any(|l| l == "xhigh")
                 && !cleaned_levels.iter().any(|l| l == "ultracode")
             {
                 uc.is_default = None;

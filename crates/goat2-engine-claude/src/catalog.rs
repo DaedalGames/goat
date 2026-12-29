@@ -398,7 +398,7 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
                     && d.get("promptInjectedValues")
                         .and_then(Value::as_array)
                         .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            }) || ((unlisted_claude || entry.is_some()) && effort == "ultrathink"))
+            }) || (unlisted_claude && effort == "ultrathink"))
     });
     Compiled {
         api_model_id,
@@ -644,5 +644,12 @@ mod tests {
         // Manifest model gaining a canonical effort level live (e.g. opus-4-6 + xhigh) compiles it.
         let opus46_xhigh = compile(&selection("claude-opus-4-6", vec![text("effort", "xhigh")]));
         assert_eq!(opus46_xhigh.effort.as_deref(), Some("xhigh"));
+
+        // Non-adaptive manifest models without promptInjectedValues never prompt-inject ultrathink.
+        let opus45_ut = compile(&selection(
+            "claude-opus-4-5",
+            vec![text("effort", "ultrathink")],
+        ));
+        assert_eq!(opus45_ut.prompt_effort, None);
     }
 }

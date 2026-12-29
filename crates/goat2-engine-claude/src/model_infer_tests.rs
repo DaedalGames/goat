@@ -182,10 +182,7 @@ fn live_initialize_reconciles_capabilities_onto_manifest_models() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(
-        opus55_effort_ids,
-        vec!["low", "medium", "high", "ultracode"]
-    );
+    assert_eq!(opus55_effort_ids, vec!["low", "medium", "high"]);
     assert_eq!(opus55_injected, None);
 
     let opus46 = merged.iter().find(|m| m.slug == "claude-opus-4-6").unwrap();
@@ -290,5 +287,60 @@ fn sparse_live_report_preserves_manifest_defaults_and_direct_row_beats_alias() {
         opus45_descs
             .iter()
             .any(|d| matches!(d, ProviderOptionDescriptor::Boolean { id, .. } if id == "thinking"))
+    );
+}
+
+#[test]
+fn explicit_1m_sibling_row_does_not_inflate_plain_non_1m_model_context() {
+    let base = manifest_models(Some("2.1.358"));
+    let (merged, _) = merge_reported_models(
+        base,
+        &[
+            ReportedClaudeModel {
+                value: "gateway/plain-first".into(),
+                display_name: Some("Gateway Plain".into()),
+                ..Default::default()
+            },
+            ReportedClaudeModel {
+                value: "gateway/plain-first[1m]".into(),
+                display_name: Some("Gateway Plain 1M".into()),
+                ..Default::default()
+            },
+            ReportedClaudeModel {
+                value: "claude-sonnet-4-5".into(),
+                display_name: Some("Sonnet 4.5".into()),
+                ..Default::default()
+            },
+            ReportedClaudeModel {
+                value: "claude-sonnet-4-5[1m]".into(),
+                display_name: Some("Sonnet 4.5 1M".into()),
+                ..Default::default()
+            },
+        ],
+    );
+
+    let gw = merged
+        .iter()
+        .find(|m| m.slug == "gateway/plain-first")
+        .expect("gateway model present");
+    assert_eq!(
+        gw.capabilities
+            .as_ref()
+            .and_then(|c| c.context_window_tokens),
+        None,
+        "plain gateway slug without [1m] must not inherit 1M from a deduplicated [1m] sibling"
+    );
+
+    let sonnet45 = merged
+        .iter()
+        .find(|m| m.slug == "claude-sonnet-4-5")
+        .expect("sonnet 4.5 present");
+    assert_eq!(
+        sonnet45
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.context_window_tokens),
+        None,
+        "plain pre-5.5 sonnet without contextWindow option must not inflate to 1M"
     );
 }
