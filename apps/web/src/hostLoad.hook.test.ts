@@ -184,15 +184,35 @@ describe("useFleetLoad across a reconnect", () => {
     act(() => client.publish({ snapshot: fleet("ok"), unavailable: null }));
     const afterFirst = renders;
 
-    // Emit distinct FleetSnapshot objects with identical structural content -> zero extra renders.
+    // Emit distinct FleetSnapshot objects with identical structural content (including nested directRoute objects) -> zero extra renders.
+    const withDirectRoute = (): FleetSnapshot => {
+      const snap = fleet("ok");
+      return {
+        machines: [
+          ...snap.machines,
+          {
+            status: {
+              machine: { nodeId: "peer-1", name: "Mini" },
+              state: "online",
+              path: "direct",
+              directRoute: { kind: "lan", address: "192.168.1.50" },
+              protocolVersion: 1,
+            },
+            sample: null,
+          } as unknown as FleetSnapshot["machines"][number],
+        ],
+      };
+    };
+    act(() => client.publish({ snapshot: withDirectRoute(), unavailable: null }));
+    const afterPeer = renders;
     act(() => {
-      client.publish({ snapshot: fleet("ok"), unavailable: null });
-      client.publish({ snapshot: fleet("ok"), unavailable: null });
+      client.publish({ snapshot: withDirectRoute(), unavailable: null });
+      client.publish({ snapshot: withDirectRoute(), unavailable: null });
     });
-    expect(renders).toBe(afterFirst);
+    expect(renders).toBe(afterPeer);
 
     // Emit an actual sample change -> re-renders once.
     act(() => client.publish({ snapshot: fleet("critical"), unavailable: null }));
-    expect(renders).toBe(afterFirst + 1);
+    expect(renders).toBe(afterPeer + 1);
   });
 });

@@ -112,4 +112,61 @@ describe("FleetSummaryFeedController", () => {
     expect(seen[0]?.snapshot?.machines[0]?.status.machine.name).toBe("OldHost");
     stop();
   });
+
+  it("purges cached fleet summary on onRefusal and on subscription access-denial errors (P1-01.5)", () => {
+    const sent: ClientFrame[] = [];
+    let nextId = 0;
+    const feed = new FleetSummaryFeedController(
+      (frame) => sent.push(frame),
+      (prefix) => `${prefix}-${++nextId}`,
+      createMachineCounterStore(),
+      () => 1_000,
+    );
+    feed.onOpen();
+
+    const seen: FleetFeed[] = [];
+    const stop = feed.watch((f) => seen.push(f));
+    feed.onFrame({
+      type: "fleet_summary",
+      subId: "fleet-summary-1",
+      seq: 1,
+      alertCount: 0,
+      machines: [{ machine: { nodeId: "node-a", name: "SecretStudio" }, state: "online" }],
+    } as unknown as HostFrame);
+    expect(seen.at(-1)?.snapshot?.machines).toHaveLength(1);
+
+    // Subscription access denial must drop cached snapshot immediately (not retain pre-denial history).
+    feed.onFrame({
+      type: "error",
+      subId: "fleet-summary-1",
+      code: "permission_denied",
+      message: "forbidden",
+    } as unknown as HostFrame);
+    expect(seen.at(-1)).toEqual({ snapshot: null, unavailable: "forbidden" });
+
+    // A later watcher after refusal/denial must never receive pre-refusal machines.
+    const lateSeen: FleetFeed[] = [];
+    const stopLate = feed.watch((f) => lateSeen.push(f));
+    expect(lateSeen).toEqual([{ snapshot: null, unavailable: "forbidden" }]);
+    stopLate();
+
+    // Reopen, populate again, then trigger transport-level onRefusal -> clears snapshot for current and future watchers.
+    feed.onOpen();
+    feed.onFrame({
+      type: "fleet_summary",
+      subId: "fleet-summary-2",
+      seq: 1,
+      alertCount: 0,
+      machines: [{ machine: { nodeId: "node-b", name: "SecretMini" }, state: "online" }],
+    } as unknown as HostFrame);
+    expect(seen.at(-1)?.snapshot?.machines).toHaveLength(1);
+
+    feed.onRefusal("authentication");
+    expect(seen.at(-1)).toEqual({ snapshot: null, unavailable: "authentication" });
+    const postRefusal: FleetFeed[] = [];
+    const stopPost = feed.watch((f) => postRefusal.push(f));
+    expect(postRefusal).toEqual([{ snapshot: null, unavailable: "authentication" }]);
+    stopPost();
+    stop();
+  });
 });

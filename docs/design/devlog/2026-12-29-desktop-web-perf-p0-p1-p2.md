@@ -49,14 +49,19 @@ Eliminate the five live-measured performance regressions observed on `goat2-v0.1
 - `pnpm --filter @goat2/client typecheck` -> PASS (0 errors)
 - `pnpm --filter @goat2/web typecheck` -> PASS (0 errors)
 - `pnpm --filter @goat2/desktop typecheck` -> PASS (0 errors)
-- `pnpm --filter @goat2/client exec vitest run src/fleetSummaryFeed.test.ts src/hostClient/cardPublishAndCache.test.ts src/hostClient/core.test.ts` -> PASS (3 files, 65 tests)
-- `pnpm --filter @goat2/web exec vitest run src/host/transport.test.ts src/hostLoad.test.ts src/hostLoad.hook.test.ts src/RailAccountMenu.test.tsx src/sidebar/sidebarStatusCounts.test.tsx src/sidebar/sidebarLiveHeads.test.tsx src/threads/thread-mode/useThreadMux.test.tsx src/browser/localMachineName.test.ts src/host/desktopIdleReclaim.test.ts src/onboarding/phoneStoresWsPush.test.ts src/onboarding/accountJoinDock.test.tsx src/settings/ActiveWebSessionsCard.test.tsx src/perf/idleWork.test.tsx` -> PASS (16 files, 157 tests)
+- `pnpm --filter @goat2/client exec vitest run src/fleetSummaryFeed.test.ts src/hostClient/cardPublishAndCache.test.ts src/hostClient/core.test.ts` -> PASS (3 files, 66 tests)
+- `pnpm --filter @goat2/web exec vitest run src/fleet/localMachine.test.ts src/hostLoad.test.ts src/hostLoad.hook.test.ts src/RailAccountMenu.test.tsx src/sidebar/sidebarStatusCounts.test.tsx src/sidebar/sidebarLiveHeads.test.tsx src/threads/thread-mode/useThreadMux.test.tsx src/browser/localMachineName.test.ts src/host/transport.test.ts src/host/desktopIdleReclaim.test.ts src/onboarding/phoneStoresWsPush.test.ts src/onboarding/accountJoinDock.test.tsx src/settings/ActiveWebSessionsCard.test.tsx src/perf/idleWork.test.tsx` -> PASS (17 files, 164 tests)
 - `node --test apps/desktop/src/window/idleMemoryReclaim.test.ts apps/desktop/src/mainQuit.test.ts` -> PASS (36 tests)
 - `cargo test -p goat2-host-ws -j 2 --lib -- fleet_sends_the_latest_snapshot_once_per_window full_fleet_enforces_minimum_pace_when_push_window_is_100ms parses_valid_phone_account_admits phone_status_feed_hides_account_join_approvals subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_telemetry` -> PASS (5 tests)
 - `cargo test -p goat2-contracts -j 2 --test generated --test dev_import --test pr_card_state` -> PASS (13 tests)
 - `pnpm check:parity` -> PASS (0 findings)
 - `pnpm check:ratchets` -> PASS (0 regressions, including `audit-unwired-seams`, `perf-guards`, `regex-linear`, `file-lines-over-1000`, `non-null-assertions`)
-- `git diff --stat origin/goat2 -- crates/goat2-host-core/src` -> empty (`+0L`)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (0 findings)
+- `git diff --stat origin/goat2 HEAD -- crates/goat2-host-core/src` -> empty (`+0L`)
+- Round 1 C-Gate Review fixes:
+  - `apps/web/src/fleet/localMachine.ts`: reject bound remote peers (`enabled != null`) from `localCandidates` so offline/switched-off/unprobed remote peers sorting before `this_device` in `fleet_summary` are never misidentified as local.
+  - `packages/goat2-client/src/fleetSummaryFeed.ts` & `hostClient/session.ts`: purge cached fleet summary snapshot on `onRefusal` / `retire()` and on subscription access-denial error codes (`permission_denied`, `unauthenticated`, `access_denied`, `forbidden`) per P1-01.5.
+  - `apps/web/src/hostLoad.ts`: compare `directRoute` structurally via `sameJsonValue` instead of object identity.
 - `NOT RUN:` Live macOS Electron RSS/WS byte telemetry re-measurement (Linux build host; covered by focused unit/integration regression tests).
 
 ## Open Gaps

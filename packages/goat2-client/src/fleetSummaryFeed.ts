@@ -7,6 +7,13 @@ import type { FleetFeed } from "./clientSharedTypes.ts";
 import { applyFleetSummaryFrame, createFleetSummaryState, type FleetSummaryState } from "./fleet.ts";
 import { orderFleetMachines, type MachineCounterStore } from "./fleetCounters.ts";
 
+const ACCESS_DENIED_CODES: ReadonlySet<string> = new Set([
+  "permission_denied",
+  "unauthenticated",
+  "access_denied",
+  "forbidden",
+]);
+
 export class FleetSummaryFeedController {
   private readonly watchers = new Set<(feed: FleetFeed) => void>();
   private subId: string | null = null;
@@ -61,6 +68,15 @@ export class FleetSummaryFeedController {
     this.lastSeq = 0;
   }
 
+  /** P1-01.5: purges any pre-refusal fleet summary data so revoked/refused devices never retain or replay it. */
+  onRefusal(reason: string): void {
+    this.subId = null;
+    this.lastSeq = 0;
+    this.fallbackToFull = false;
+    this.state = createFleetSummaryState();
+    this.publish({ snapshot: null, unavailable: reason });
+  }
+
   /** True when the frame belonged to this feed's subscription. */
   onFrame(frame: HostFrame): boolean {
     if (this.subId === null) return false;
@@ -91,7 +107,13 @@ export class FleetSummaryFeedController {
         return true;
       }
       this.subId = null;
-      this.publish({ snapshot: this.last?.snapshot ?? null, unavailable: frame.message || frame.code });
+      if (ACCESS_DENIED_CODES.has(frame.code)) {
+        this.lastSeq = 0;
+        this.state = createFleetSummaryState();
+        this.publish({ snapshot: null, unavailable: frame.message || frame.code });
+      } else {
+        this.publish({ snapshot: this.last?.snapshot ?? null, unavailable: frame.message || frame.code });
+      }
       return true;
     }
 

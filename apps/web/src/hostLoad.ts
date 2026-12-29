@@ -129,7 +129,7 @@ export function sameFleetLoadSnapshot(a: FleetSnapshot | null, b: FleetSnapshot 
       left.status.state !== right.status.state ||
       left.status.enabled !== right.status.enabled ||
       left.status.path !== right.status.path ||
-      left.status.directRoute !== right.status.directRoute ||
+      !sameJsonValue(left.status.directRoute ?? null, right.status.directRoute ?? null) ||
       left.status.lastSeenAt !== right.status.lastSeenAt ||
       left.cached !== right.cached
     ) {
@@ -155,7 +155,7 @@ function sameFleetSummarySnapshot(a: FleetSnapshot | null, b: FleetSnapshot | nu
       left.status.state !== right.status.state ||
       left.status.enabled !== right.status.enabled ||
       left.status.path !== right.status.path ||
-      left.status.directRoute !== right.status.directRoute ||
+      !sameJsonValue(left.status.directRoute ?? null, right.status.directRoute ?? null) ||
       left.cached !== right.cached
     ) {
       return false;
