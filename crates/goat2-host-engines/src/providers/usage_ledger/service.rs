@@ -122,6 +122,10 @@ struct Inner {
     publish_lock: Mutex<()>,
     has_scanned: AtomicBool,
     persisted_hydrated: AtomicBool,
+    /// True whenever the SQLite `cached_wire_snapshot` row may be missing, invalidated (e.g.
+    /// pricing change before first scan), or failed a prior save attempt so the next scan
+    /// re-persists it even if in-memory snapshot totals are unchanged.
+    wire_cache_dirty: AtomicBool,
     last_scan_at: Mutex<Option<Instant>>,
     in_flight: Mutex<ScanSlot>,
     /// Number of scans that have finished; bumped once per started scan after it publishes.
@@ -325,6 +329,7 @@ impl UsageLedgerService {
                 publish_lock: Mutex::new(()),
                 has_scanned: AtomicBool::new(false),
                 persisted_hydrated: AtomicBool::new(false),
+                wire_cache_dirty: AtomicBool::new(true),
                 last_scan_at: Mutex::new(None),
                 in_flight: Mutex::new(ScanSlot::default()),
                 scan_done_tx,
@@ -600,6 +605,7 @@ impl UsageLedgerService {
                 self.inner.tx.send_replace(cached.clone());
             }
             self.inner.persisted_hydrated.store(true, Ordering::Release);
+            self.inner.wire_cache_dirty.store(false, Ordering::Release);
             Some(cached)
         } else {
             Some(self.snapshot())
@@ -751,16 +757,20 @@ impl UsageLedgerService {
                     || inner.persisted_hydrated.load(Ordering::Acquire)
                 {
                     let wire = to_wire_snapshot(&ledger.snapshot_local());
-                    ledger.save_cached_wire_snapshot(&wire);
+                    let saved = ledger.save_cached_wire_snapshot(&wire);
+                    inner.wire_cache_dirty.store(!saved, Ordering::Release);
                     let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
                     inner.persisted_hydrated.store(true, Ordering::Release);
                     inner.tx.send_replace(wire);
+                } else {
+                    inner.wire_cache_dirty.store(true, Ordering::Release);
                 }
             });
         } else {
             let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
             ledger.record_event(event);
+            inner.wire_cache_dirty.store(true, Ordering::Release);
             inner.touch_ledger();
         }
     }
@@ -800,10 +810,12 @@ impl UsageLedgerService {
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
         self.inner.touch_ledger();
         ledger.set_pricing_overrides(overrides)?;
+        self.inner.wire_cache_dirty.store(true, Ordering::Release);
         if self.has_scanned() && !self.inner.is_shutting_down() {
             let snap = ledger.try_snapshot_local_with_cancel(&self.inner.shutting_down)?;
             let wire = to_wire_snapshot(&snap);
-            ledger.save_cached_wire_snapshot(&wire);
+            let saved = ledger.save_cached_wire_snapshot(&wire);
+            self.inner.wire_cache_dirty.store(!saved, Ordering::Release);
             let _pub_guard = self
                 .inner
                 .publish_lock
@@ -876,10 +888,12 @@ impl UsageLedgerService {
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
         self.inner.touch_ledger();
         let count = ledger.install_pricing_entries(url, parsed)?;
+        self.inner.wire_cache_dirty.store(true, Ordering::Release);
         if self.has_scanned() && !self.inner.is_shutting_down() {
             let snap = ledger.try_snapshot_local_with_cancel(&self.inner.shutting_down)?;
             let wire = to_wire_snapshot(&snap);
-            ledger.save_cached_wire_snapshot(&wire);
+            let saved = ledger.save_cached_wire_snapshot(&wire);
+            self.inner.wire_cache_dirty.store(!saved, Ordering::Release);
             let _pub_guard = self
                 .inner
                 .publish_lock
@@ -1237,7 +1251,19 @@ impl UsageLedgerService {
             }
             let snap = ledger.snapshot_local();
             let wire = to_wire_snapshot(&snap);
-            ledger.save_cached_wire_snapshot(&wire);
+            // Persist the cached wire snapshot BEFORE marking `has_scanned` / publishing to `tx`
+            // so callers observing `has_scanned() == true` always see the persisted row, while
+            // skipping redundant SQLite writes on unchanged periodic refreshes.
+            let should_persist_cache = {
+                let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let dirty_cache = inner.wire_cache_dirty.load(Ordering::Acquire);
+                let first_persist = !inner.persisted_hydrated.load(Ordering::Acquire);
+                dirty_cache || first_persist || !snapshots_data_equal(&inner.tx.borrow(), &wire)
+            };
+            if should_persist_cache {
+                let saved = ledger.save_cached_wire_snapshot(&wire);
+                inner.wire_cache_dirty.store(!saved, Ordering::Release);
+            }
             *inner.last_scan_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             // Release single-flight slot BEFORE publishing to `tx` so a subscriber that wakes on
             // `tx` and immediately calls `query(true)` starts a fresh scan instead of coalescing
