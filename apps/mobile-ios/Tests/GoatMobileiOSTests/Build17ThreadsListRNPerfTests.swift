@@ -110,13 +110,15 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
             machine: ("env-a", "Mac Studio"),
             updatedAt: base
         )
-        let loadedChildren = (0..<5).map { idx in
-            listThread(
+        let loadedChildren = (0..<5).map { (idx: Int) -> ThreadSummary in
+            let state: ThreadRunState = idx == 0 ? .running : .idle
+            let status: ThreadListStatus = idx == 0 ? .working : .ready
+            return listThread(
                 "env-b::thr-child-\(idx)",
                 title: "Remote Child \(idx)",
                 machine: ("env-b", "Cloud Box"),
-                runState: idx == 0 ? .running : .idle,
-                status: idx == 0 ? .working : .ready,
+                runState: state,
+                status: status,
                 updatedAt: base.addingTimeInterval(Double(-idx)),
                 launchOrigin: ThreadLaunchOrigin(
                     kind: "launch",
