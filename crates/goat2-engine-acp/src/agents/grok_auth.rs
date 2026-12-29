@@ -310,39 +310,68 @@ fn strip_grok_error_wrappers(mut line: &str) -> &str {
     }
 }
 
-fn is_quoted_mcp_or_tool_line(line_lower: &str) -> bool {
-    let trimmed = strip_grok_error_wrappers(line_lower);
-    if crate::usage_limit::is_explicit_mcp_or_tool_prefix(trimmed) {
-        return true;
-    }
-    if trimmed.starts_with("mcp:")
-        || trimmed.starts_with("tool:")
-        || trimmed.starts_with("failed to call mcp")
-        || trimmed.starts_with("failed to call tool")
-        || trimmed.starts_with("failed to run tool")
-        || trimmed.starts_with("failed to execute tool")
-        || trimmed.starts_with("error calling mcp")
-        || trimmed.starts_with("error calling tool")
+/// Step 1: Grok's own leading statement wins over any tool/MCP mention in trailing lines or
+/// `error.data` (e.g. `"Authentication required\nMCP server github failed to start"` or
+/// `"Unauthorized: tool call denied by provider"`).
+fn states_own_refused_sign_in(message: &str) -> bool {
+    let prefix_end = message.floor_char_boundary(16 * 1024);
+    let first_line = message[..prefix_end]
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let stripped = strip_grok_error_wrappers(&first_line);
+    let leading_clause = stripped
+        .split(['.', ',', ':', '\n'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    crate::usage_limit::states_refused_sign_in(leading_clause)
+}
+
+fn has_tool_quote_word(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mcp" | "tool" | "connector" | "plugin"))
+        || crate::usage_limit::is_explicit_mcp_or_tool_prefix(lower)
+}
+
+/// Step 2 helper: when a Grok error already carries a 429 code or a flavor usage limit, only
+/// suppress the account signal when `error.message` itself frames a tool/MCP quote rather than
+/// Grok's own limit statement (keeping `"Too Many Requests"` with tool metadata and
+/// `"Usage limit reached\nTool call aborted"` intact).
+fn limit_message_is_tool_quote(message: &str) -> bool {
+    let prefix_end = message.floor_char_boundary(16 * 1024);
+    let lines: Vec<String> = message[..prefix_end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let Some(first) = lines.first() else {
+        return false;
+    };
+    let first_stripped = strip_grok_error_wrappers(first);
+    if !has_tool_quote_word(first_stripped)
+        && crate::usage_limit::is_rate_limit_or_quota(0, first_stripped)
     {
-        return true;
+        return false;
     }
-    if trimmed.starts_with("tool ") {
-        if trimmed.contains(" returned ") {
+    lines.iter().any(|line| {
+        let stripped = strip_grok_error_wrappers(line);
+        if crate::usage_limit::is_explicit_mcp_or_tool_prefix(stripped)
+            || (stripped.starts_with("tool ") && stripped.contains(" returned "))
+        {
             return true;
         }
-        if let Some((subject, _)) = trimmed.split_once(':') {
-            let subject = subject.trim();
-            if subject.split_whitespace().count() <= 3
-                && !subject.contains("rate limit")
-                && !subject.contains("quota")
-                && !subject.contains("grok")
-                && !subject.contains("xai")
-            {
-                return true;
-            }
+        if let Some((head, _)) = stripped.split_once(':')
+            && has_tool_quote_word(head)
+        {
+            return true;
         }
-    }
-    false
+        has_tool_quote_word(stripped) && !crate::usage_limit::is_rate_limit_or_quota(0, stripped)
+    })
 }
 
 fn data_has_explicit_tool_attribution_key(
@@ -358,8 +387,10 @@ fn data_has_explicit_tool_attribution_key(
     match value {
         serde_json::Value::Object(map) => map.iter().any(|(key, val)| {
             let has_non_empty_value = match val {
-                serde_json::Value::Null => false,
+                serde_json::Value::Null | serde_json::Value::Bool(false) => false,
                 serde_json::Value::String(s) => !s.trim().is_empty(),
+                serde_json::Value::Array(items) => !items.is_empty(),
+                serde_json::Value::Object(obj) => !obj.is_empty(),
                 _ => true,
             };
             (has_non_empty_value
@@ -384,10 +415,16 @@ fn data_has_explicit_tool_attribution_key(
     }
 }
 
-/// True when a Grok `session/prompt` error explicitly quotes a tool, MCP server, plugin, or
-/// connector failure (across lines of `error.message`, collected `error.data` strings, or
-/// explicit tool/MCP attribution keys in `error.data`) and must never quarantine the Grok account.
+/// True when a Grok `session/prompt` error quotes a tool, MCP server, connector, or plugin
+/// failure rather than Grok's own refusal. Note: bare tool names without a tool/MCP/connector/
+/// plugin word (e.g. `"browser_navigate: HTTP 401 Unauthorized"`) cannot be distinguished by
+/// wording alone and are a known limitation.
 pub(crate) fn is_quoted_tool_error(error: &crate::flavor::PromptError) -> bool {
+    // 1. Grok's own leading refusal statement wins over any tool/MCP mention in trailing lines or data.
+    if states_own_refused_sign_in(&error.message) {
+        return false;
+    }
+    // 3. Whole-word tool/MCP/connector/plugin match in message/data strings, or non-empty attribution key.
     if let Some(data) = error.data.as_ref() {
         let mut budget = 64usize;
         if data_has_explicit_tool_attribution_key(data, 0, &mut budget) {
@@ -396,11 +433,25 @@ pub(crate) fn is_quoted_tool_error(error: &crate::flavor::PromptError) -> bool {
     }
     crate::usage_limit::collect_prompt_error_texts(error)
         .iter()
-        .any(|part| {
-            part.to_ascii_lowercase()
-                .lines()
-                .any(is_quoted_mcp_or_tool_line)
-        })
+        .any(|part| has_tool_quote_word(&part.to_ascii_lowercase()))
+}
+
+/// Whether `prompt_account_signal("grok", ...)` should suppress an account signal because the
+/// error is a quoted tool/MCP failure rather than a genuine Grok sign-in or usage-limit error.
+pub(crate) fn should_suppress_account_signal(
+    error: &crate::flavor::PromptError,
+    has_usage_limit: bool,
+) -> bool {
+    // 1. Grok's own leading refusal statement wins.
+    if states_own_refused_sign_in(&error.message) {
+        return false;
+    }
+    // 2. Keep genuine 429 / flavor usage-limit signals unless the message itself quotes a tool.
+    if has_usage_limit || error.code == 429 {
+        return limit_message_is_tool_quote(&error.message);
+    }
+    // 3. Otherwise suppress whole-word tool/MCP/connector/plugin quotes and attribution keys.
+    is_quoted_tool_error(error)
 }
 
 /// True when a `session/prompt` JSON-RPC error indicates Grok authentication or credential

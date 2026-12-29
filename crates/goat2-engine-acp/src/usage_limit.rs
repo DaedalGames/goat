@@ -305,7 +305,7 @@ const AUTH_REQUIRED_CODE: i32 = -32000;
 
 /// Whether the agent's message is itself a refused sign-in: its first sentence says that and nothing else. A
 /// message that only quotes one (a tool or an MCP server that was refused) is not.
-fn states_refused_sign_in(message: &str) -> bool {
+pub(crate) fn states_refused_sign_in(message: &str) -> bool {
     let first = message
         .split(['.', ',', '\n'])
         .next()
@@ -362,7 +362,7 @@ pub(crate) fn prompt_account_signal(
     };
     if driver == "grok"
         && error.code != GROK_RATE_LIMIT_CODE
-        && crate::agents::grok_auth::is_quoted_tool_error(error)
+        && crate::agents::grok_auth::should_suppress_account_signal(error, usage_limit.is_some())
     {
         return None;
     }

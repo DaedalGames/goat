@@ -1193,6 +1193,8 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
     use goat2_engine_api::AccountErrorCode as C;
 
     let grok = crate::agents::grok::Grok::default();
+    // P1-1 / P1-2 / P1-A: quoted tool, MCP, plugin, and connector failures must never emit
+    // Grok auth requests or quarantine account signals.
     for err in [
         PromptError {
             code: 401,
@@ -1230,6 +1232,61 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
             data: None,
         },
         PromptError {
+            code: -32000,
+            message: "Error executing tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to connect to MCP server github: HTTP 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Error executing tool web_fetch: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Failed to connect to MCP server github: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Error executing tool web_fetch: request refused".into(),
+            data: Some(json!({"status": 401})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Error invoking tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Error running tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to invoke tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to start MCP server github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "[mcp] github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Error calling connector linear: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
             code: -32603,
             message: "Internal error".into(),
             data: Some(json!({"tool": "web_fetch", "status": 401})),
@@ -1248,7 +1305,92 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
         );
     }
 
-    // Grok's own -32003 rate-limit code and genuine auth/revocation errors still emit signals.
+    // P1-B: Genuine Grok sign-in errors must NEVER be hidden by incidental tool metadata,
+    // false/empty attribution keys, or trailing warnings.
+    for err in [
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"toolName": "web_fetch"})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"tool": false})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"toolOutput": {}})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"warnings": ["MCP server github failed to start"]})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required\nMCP server github failed to start".into(),
+            data: None,
+        },
+        PromptError {
+            code: 401,
+            message: "Invalid API key".into(),
+            data: Some(json!({"request": {"tool": "web_fetch"}})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: None,
+        },
+    ] {
+        assert!(
+            grok.is_prompt_auth_error(&err).is_some(),
+            "genuine Grok auth error must still trigger sign-in: {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("grok", &err, true, None, 0).and_then(|s| s.http_status),
+            Some(401),
+            "genuine Grok auth error must still emit 401 signal: {err:?}"
+        );
+    }
+
+    // P1-B: Genuine Grok 429 / usage-limit signals must still be recorded even alongside tool
+    // metadata or a trailing tool-abort line, and -32003 must continue emitting RateLimit.
+    let limit_with_tool_data = PromptError {
+        code: 429,
+        message: "Too Many Requests".into(),
+        data: Some(json!({"tool": "web_fetch"})),
+    };
+    let limit_sig = prompt_account_signal(
+        "grok",
+        &limit_with_tool_data,
+        false,
+        grok.prompt_usage_limit(&limit_with_tool_data, &[]).as_ref(),
+        0,
+    )
+    .expect("429 Too Many Requests with tool metadata must still emit signal");
+    assert_eq!(limit_sig.http_status, Some(429));
+
+    let usage_with_abort_line = PromptError {
+        code: -32603,
+        message: "Usage limit reached\nTool call aborted".into(),
+        data: None,
+    };
+    let usage_limit = grok.prompt_usage_limit(&usage_with_abort_line, &[]);
+    assert!(usage_limit.is_some());
+    assert_eq!(
+        prompt_account_signal(
+            "grok",
+            &usage_with_abort_line,
+            false,
+            usage_limit.as_ref(),
+            0
+        )
+        .and_then(|s| s.code),
+        Some(C::UsageLimit)
+    );
+
     let rate_limited = PromptError {
         code: GROK_RATE_LIMIT_CODE,
         message: "slow down".into(),
@@ -1257,15 +1399,5 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
     assert_eq!(
         prompt_account_signal("grok", &rate_limited, false, None, 0).and_then(|s| s.code),
         Some(C::RateLimit)
-    );
-    let real_auth = PromptError {
-        code: -32000,
-        message: "Authentication required".into(),
-        data: None,
-    };
-    assert!(grok.is_prompt_auth_error(&real_auth).is_some());
-    assert_eq!(
-        prompt_account_signal("grok", &real_auth, true, None, 0).and_then(|s| s.http_status),
-        Some(401)
     );
 }
