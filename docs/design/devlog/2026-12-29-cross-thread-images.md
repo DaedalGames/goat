@@ -1,8 +1,9 @@
-# Images from another thread show in chat
+# Media from another thread opens in chat
 
 ## Goal
-An assistant reply can embed an image that another thread of the same host keeps, and it shows on the desktop and web
-app, on paired phones and through paired machines. Everything else in GOAT's data folder stays refused.
+An assistant reply can embed or link an image, video, audio file or PDF that another thread of the same host keeps, and it
+opens on the desktop and web app, on paired phones and through paired machines. Everything else in GOAT's data folder stays
+refused.
 
 ## Baseline & Audit Evidence
 Baseline 2027172f14, 2026-12-29.
@@ -19,13 +20,20 @@ Baseline 2027172f14, 2026-12-29.
 
 ## Decisions
 - Agent: another thread's image shows when it lies directly in `threads/<id>/blobs/` or anywhere in
-  `threads/<id>/artifacts/`, and both threads have a live card. Images only. The owner's app could already fetch any
+  `threads/<id>/artifacts/`, and both threads have a live card. The owner's app could already fetch any
   thread's blob by sending that thread's id, so this gives it no new reach.
-- Audit (Claude Opus 5.6, high): a paired machine gets such an image only when the asking thread's own assistant or tool
+- JUN, 2026-12-29: video, audio and PDF open too. The first commit (`19423a6f09`) allowed images only. The rules are the same,
+  and the bytes are checked by `verify_host_media_fd`, as for every other local file. A PDF in a thread's own `blobs/` was
+  refused before and now opens as well.
+- Agent: a tool's image is dropped in favour of the viewed file only when that file is an image. Before, a viewed clip in the
+  thread's own folder counted as well, and a PDF would have joined it.
+- Read in code: the web viewer draws PDF with PDF.js (no scripts, XFA off) and opens http, https and mailto links on click. The
+  phones use the system renderer and open https links, Android http as well. No viewer changed.
+- Audit (Claude Opus 5.6, high): a paired machine gets such a file only when the asking thread's own assistant or tool
   output names that exact file, whichever thread it asks through. Older routes with the same permission stay as they were:
   a machine can ask as the owning thread, or use `create_asset_url` with an attachment id.
-- Agent: images of bots and threads that are kept out of shared memory show too. That setting limits what agents read. The
-  image goes to the owner's screen, and no agent, chat channel or outside party receives bytes or a URL.
+- Agent: files of bots and threads that are kept out of shared memory open too. That setting limits what agents read. The
+  file goes to the owner's screen, and no agent, chat channel or outside party receives bytes or a URL.
 - Agent: `agent-downloads/`, the old `<data>/scratch/`, `media-gen/`, `tool-output/` and `uploads/` stay refused. Their folders do
   not name a live thread, so the same check is not possible.
 
@@ -35,26 +43,30 @@ Baseline 2027172f14, 2026-12-29.
 | `fix/local-image-path-access-policy` | host assets | policy, tests | delivered as a git bundle (2026-12-29) |
 
 ## Verification Proofs
-Linux, Rust 1.95, on the working tree that became the delivered commit.
+Linux, Rust 1.95, on the working tree that became the second commit.
 
-- New tests on the baseline code: refused with `workspace_path_outside_root` in the unit tests, `workspace_files`, `phone_ws` and
-  `remote_panels`.
-- `cargo test -p goat2-host-assets` -> 446 passed.
+- Images: new tests on 2027172f14 were refused with `workspace_path_outside_root` in the unit tests, `workspace_files`, `phone_ws`
+  and `remote_panels`. Video, audio and PDF: the same on 19423a6f09.
+- Without their fixes, the tests for secret names in `blobs/` and for text named as media fail.
+- `cargo test -p goat2-host-assets` -> 451 passed.
 - `cargo test -p goat2-host --test workspace_files --test remote_panels --test phone_ws --test remote_thread_view` -> 173
   passed.
-- `cargo test -p goat2-host-ws` -> 858 passed, 1 ignored.
+- `cargo test -p goat2-host-ws` -> 858 passed, 1 ignored. `cargo test -p goat2-host-media-gen` -> 93 passed.
 - `cargo clippy -p goat2-host-assets -p goat2-host-ws -p goat2-host --all-targets -- -D warnings` -> clean.
 - `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`, `pnpm check:parity` -> clean.
-- Review by Claude Opus 5.6 (high): plan audit, then two rounds on the code. Last verdict PASS, no open P0, P1 or P2.
+- Reviews: Claude Opus 5.6 (high) for the first commit, PASS. Gemini 4 Neon (high) for the second, two rounds: two P1s fixed (secret
+  names served from `blobs/`, links followed there on Windows), then PASS with one P2 open (PDF headers).
 
-NOT RUN: the desktop, iOS and Android apps themselves, macOS and Windows builds and tests, the web, iOS and Android suites, the
-full Rust workspace suite.
+NOT RUN: the desktop, iOS and Android apps themselves, macOS and Windows builds and tests (the edited Windows branch was read, not
+compiled), the web, iOS and Android suites, the full Rust workspace suite.
 
 ## Open Gaps
-- Windows: a blob's hard-link count and file identity are not checked when it is served, and a link to another media file in
-  the same blobs folder is followed. This is already so for a thread's own blobs. Next step: check the resolved name, link
-  count and identity on the opened handle, for every thread.
-- A paired machine reads completed messages only, so an image in a reply that is still streaming can be refused until the
+- Windows: an artifact swapped for a hard link after its URL was made is served, because `HostMediaFile` pins a file's identity
+  on Unix only. Next step: pin the Windows file index.
+- PDF responses carry no CSP and no `Content-Disposition`, in a workspace as well. Next step: choose headers and check them in real
+  browsers.
+- `.opus`, `.weba` and some `.m4a` files are refused because the type check names another type. Next step: map them.
+- A paired machine reads completed messages only, so a file in a reply that is still streaming can be refused until the
   message completes.
 - The naming check skips the person's messages but reads handoff summaries, which can repeat a path the person typed
   (read in code by the reviewer, not reproduced). This is older than this change. Next step: read assistant and tool items

@@ -231,7 +231,56 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         let response = ask(req, path, thread).await;
         assert_eq!(response["error"]["reason"], reason, "{response}");
     }
-    // Only the image shows: the Files viewer still may not read another thread's folder.
+    // Video, audio and PDF open as images do; text under such a name does not.
+    let folder = data.path().join("threads/media-neighbour");
+    std::fs::create_dir_all(folder.join("artifacts")).unwrap();
+    for (name, content_type, bytes) in [
+        (
+            "report.pdf",
+            "application/pdf",
+            b"%PDF-1.7\n%ok\n".as_slice(),
+        ),
+        (
+            "clip.mp4",
+            "video/mp4",
+            b"\0\0\0\x18ftypisom\0\0\0\0isomiso2",
+        ),
+        ("song.mp3", "audio/mpeg", b"ID3\x04\0\0\0\0\0\0"),
+    ] {
+        for area in ["blobs", "artifacts"] {
+            let path = folder.join(area).join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let req = format!("{area}-{name}");
+            let answer = ask(&req, path.to_str().unwrap(), Some(id.as_str())).await;
+            let relative = answer["value"]["assetUrl"]["relativeUrl"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{answer}"));
+            let url = format!("http://{addr}{relative}");
+            let response = reqwest::get(&url).await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()["content-type"], content_type);
+            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+            assert_eq!(&response.bytes().await.unwrap()[..], bytes);
+            let part = reqwest::Client::new()
+                .get(&url)
+                .header("range", "bytes=0-3")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(part.status(), 206);
+            assert_eq!(&part.bytes().await.unwrap()[..], &bytes[..4]);
+
+            let fake = folder.join(area).join(format!("fake-{name}"));
+            std::fs::write(&fake, b"API_TOKEN=abc\n").unwrap();
+            let req = format!("fake-{area}-{name}");
+            let answer = ask(&req, fake.to_str().unwrap(), Some(id.as_str())).await;
+            assert_eq!(
+                answer["error"]["reason"], "workspace_path_outside_root",
+                "{answer}"
+            );
+        }
+    }
+    // Only media shows: the Files viewer still may not read another thread's folder as text.
     ws.send(tokio_tungstenite::tungstenite::Message::Text(
         serde_json::json!({"type":"workspace_read_file","reqId":"read-theirs","clientRequestId":"read-theirs",
             "cwd":cwd,"relativePath":theirs.to_str().unwrap(),"threadId":id.as_str()})

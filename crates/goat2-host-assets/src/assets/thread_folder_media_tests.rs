@@ -235,6 +235,9 @@ fn everything_else_in_the_data_folder_stays_refused() {
         other.join("artifacts/id_ed25519.png"),
         other.join("artifacts/.env.png"),
         other.join("artifacts/.git/shot.png"),
+        other.join("blobs/id_ed25519.png"),
+        other.join("blobs/.env.png"),
+        other.join("blobs/github-recovery-codes.png"),
     ] {
         f.refuses(&put(&path, PNG));
     }
@@ -496,23 +499,182 @@ fn a_paired_machine_gets_only_images_the_reply_names_in_full() {
     }
 }
 
+/// One small file of each kind, with the bytes its name promises.
+const DOCUMENTS: &[(&str, &str, &[u8])] = &[
+    ("report.pdf", "application/pdf", b"%PDF-1.7\n%ok\n"),
+    (
+        "clip.mp4",
+        "video/mp4",
+        b"\0\0\0\x18ftypisom\0\0\0\0isomiso2",
+    ),
+    (
+        "clip.mov",
+        "video/quicktime",
+        b"\0\0\0\x14ftypqt  \0\0\0\0qt  ",
+    ),
+    (
+        "clip.webm",
+        "video/webm",
+        b"\x1a\x45\xdf\xa3\x42\x82\x84webm",
+    ),
+    ("song.mp3", "audio/mpeg", b"ID3\x04\0\0\0\0\0\0"),
+    ("voice.wav", "audio/wav", b"RIFF\x24\0\0\0WAVEfmt "),
+    (
+        "voice.m4a",
+        "audio/mp4",
+        b"\0\0\0\x18ftypM4A \0\0\0\0M4A mp42",
+    ),
+    ("voice.flac", "audio/flac", b"fLaC\0\0\0\x22"),
+    ("voice.ogg", "audio/ogg", b"OggS\0\x02\0\0OpusHead"),
+];
+
 #[test]
-fn only_images_come_from_another_thread() {
+fn another_live_thread_s_video_audio_and_pdf_open() {
     let f = Fixture::new();
-    let artifacts = f.folder(&f.other).join("artifacts");
-    f.refuses(&put(&artifacts.join("a.pdf"), b"%PDF-1.7\n%ok\n"));
-    f.refuses(&put(
-        &f.folder(&f.other).join("blobs/a.wav"),
-        b"RIFF\x24\0\0\0WAVEfmt ",
-    ));
-    // Nor under an image's name: a link to it is not the file that was asked for.
-    for (link, target) in [("report.png", "a.pdf"), ("alias.png", "real.png")] {
-        put(&artifacts.join("real.png"), PNG);
-        std::os::unix::fs::symlink(artifacts.join(target), artifacts.join(link)).unwrap();
-        f.refuses(&artifacts.join(link));
+    let base = f.base.to_str().unwrap().to_owned();
+    // The thread's own files open by the same rules.
+    for id in [&f.other, &f.viewer] {
+        for area in ["blobs", "artifacts"] {
+            for (name, content_type, bytes) in DOCUMENTS {
+                let path = put(&f.folder(id).join(area).join(name), bytes);
+                f.shows(&f.cwd(), path.to_str().unwrap(), content_type, bytes);
+                let short = path.strip_prefix(&f.base).unwrap().to_str().unwrap();
+                f.shows(&base, short, content_type, bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn text_and_secrets_named_as_video_audio_or_pdf_stay_refused() {
+    let f = Fixture::new();
+    let disguised: [&[u8]; 10] = [
+        // UTF-16 text as Windows writes it, and text that begins or goes on like a media header.
+        b"\xff\xfeA\0P\0I\0_\0K\0E\0Y\0",
+        b"\xfe\xff\0A\0P\0I\0_\0K\0E\0Y",
+        b"ID3=abc secret=def and more text",
+        b"def ftype_check(): return token",
+        b"-----BEGIN PRIVATE KEY-----\nAAAA\n",
+        b"API_TOKEN=abc\n",
+        b"SQLite format 3\0",
+        b"{\"token\":\"abc\"}",
+        b"<html><script>1</script></html>",
+        b"\n%PDF-1.7 after a blank line",
+    ];
+    for area in ["blobs", "artifacts"] {
+        let folder = f.folder(&f.other).join(area);
+        for (name, content_type, _) in DOCUMENTS {
+            for bytes in disguised {
+                f.refuses(&put(&folder.join(name), bytes));
+            }
+            f.refuses(&put(&folder.join(name), b""));
+            // Another kind's real bytes do not count either.
+            for (_, other_type, bytes) in DOCUMENTS {
+                if other_type != content_type {
+                    f.refuses(&put(&folder.join(name), bytes));
+                }
+            }
+            std::fs::remove_file(folder.join(name)).unwrap();
+        }
+        f.refuses(&put(&folder.join("page.html"), b"<html></html>"));
+        f.refuses(&put(&folder.join("notes.txt"), b"notes"));
+        f.refuses(&put(&folder.join("data.zip"), b"PK\x03\x04"));
+        // Real documents under the name of a secret.
+        for name in ["github-recovery-codes.pdf", "id_ed25519.pdf"] {
+            f.refuses(&put(&folder.join(name), DOCUMENTS[0].2));
+        }
     }
     // A blob is served as raster media only.
     f.refuses(&put(&f.folder(&f.other).join("blobs/a.svg"), SVG));
+}
+
+#[test]
+fn links_to_video_audio_and_pdf_stay_refused() {
+    let f = Fixture::new();
+    let secret = put(&f.data.join("secrets/report.pdf"), DOCUMENTS[0].2);
+    f.refuses(&secret);
+    for area in ["blobs", "artifacts"] {
+        let folder = f.folder(&f.other).join(area);
+        for (name, _, bytes) in DOCUMENTS {
+            put(&folder.join(name), bytes);
+        }
+        // Under another name, in the same folder: not the file that was asked for.
+        put(&folder.join("real.png"), PNG);
+        for (link, target) in [
+            ("report.png", "report.pdf"),
+            ("alias.png", "real.png"),
+            ("alias.pdf", "report.pdf"),
+            ("alias.mp4", "clip.mp4"),
+        ] {
+            std::os::unix::fs::symlink(folder.join(target), folder.join(link)).unwrap();
+            f.refuses(&folder.join(link));
+        }
+        let hard = folder.join("hard.pdf");
+        std::fs::hard_link(&secret, &hard).unwrap();
+        f.refuses(&hard);
+        std::fs::remove_file(&hard).unwrap();
+
+        // Swapped after the URL was made.
+        let path = folder.join("report.pdf");
+        let token = f.token(&f.cwd(), path.to_str().unwrap()).unwrap();
+        std::fs::write(&path, b"API_TOKEN=abc\n").unwrap();
+        assert!(f.assets.serve(&token).is_err(), "{area}: other bytes");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&secret, &path).unwrap();
+        assert!(f.assets.serve(&token).is_err(), "{area}: a link");
+    }
+}
+
+#[test]
+fn a_paired_machine_gets_only_the_documents_the_reply_names() {
+    let f = Fixture::new();
+    for area in ["blobs", "artifacts"] {
+        let folder = f.folder(&f.other).join(area);
+        let named: Vec<PathBuf> = DOCUMENTS
+            .iter()
+            .map(|(name, _, bytes)| put(&folder.join(name), bytes))
+            .collect();
+        let links: Vec<String> = named
+            .iter()
+            .map(|path| format!("[file]({})", path.display()))
+            .collect();
+        say(&f, &f.viewer, links.join(" "));
+        for path in &named {
+            let peer =
+                f.assets
+                    .mint_peer_workspace_asset(&f.cwd(), path.to_str().unwrap(), &f.viewer);
+            assert!(peer.is_ok(), "{}: {peer:?}", path.display());
+            let unnamed = path.with_file_name(format!(
+                "unnamed-{}",
+                path.file_name().unwrap().to_str().unwrap()
+            ));
+            std::fs::copy(path, &unnamed).unwrap();
+            let peer =
+                f.assets
+                    .mint_peer_workspace_asset(&f.cwd(), unnamed.to_str().unwrap(), &f.viewer);
+            assert!(peer.is_err(), "{}", unnamed.display());
+        }
+    }
+}
+
+/// Only an image stands in for a tool's image: a PDF or a clip it viewed cannot be drawn in its place.
+#[test]
+fn a_tool_s_image_is_kept_when_the_viewed_file_is_no_image() {
+    let f = Fixture::new();
+    let blobs = f.folder(&f.viewer).join("blobs");
+    let image = put(&blobs.join("own.png"), PNG);
+    assert!(
+        f.assets
+            .can_serve_viewed_image_path(&f.viewer, image.to_str().unwrap())
+    );
+    for (name, _, bytes) in DOCUMENTS {
+        let path = put(&blobs.join(name), bytes);
+        let path = path.to_str().unwrap();
+        assert!(
+            !f.assets.can_serve_viewed_image_path(&f.viewer, path),
+            "{name}"
+        );
+    }
 }
 
 /// An engine's image that lives in another thread is still copied into the thread that shows it, so

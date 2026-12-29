@@ -132,9 +132,9 @@ impl AssetService {
         {
             return Ok(url);
         }
-        // Another live thread's image, when this thread's output names that very file.
+        // Another live thread's media, when this thread's output names that very file.
         if let Some(abs_str) = lexical.to_str()
-            && let Some(url) = self.mint_other_thread_image(thread_id, abs_str, OtherThreads::Named)
+            && let Some(url) = self.mint_other_thread_media(thread_id, abs_str, OtherThreads::Named)
         {
             return Ok(url);
         }

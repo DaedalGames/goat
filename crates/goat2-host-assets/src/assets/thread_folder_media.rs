@@ -1,14 +1,15 @@
-//! Images that another live thread on this host keeps, shown in the asking thread's chat.
+//! Images, video, audio and PDF that another live thread on this host keeps, opened from the asking
+//! thread's chat.
 //!
-//! An assistant reply can embed an image by its absolute path in another thread's folder. Every
+//! An assistant reply can embed or link a file by its absolute path in another thread's folder. Every
 //! thread here belongs to the same owner, and the owner's app can already ask for any thread's
-//! blobs by naming that thread, so showing the image adds no reach. What is served stays narrow:
-//! - an image directly in `threads/<owner>/blobs/`, or anywhere in `threads/<owner>/artifacts/`;
+//! blobs by naming that thread, so opening the file adds no reach. What is served stays narrow:
+//! - a media file directly in `threads/<owner>/blobs/`, or anywhere in `threads/<owner>/artifacts/`;
 //! - the asking thread and the owning thread both have a live card, checked again for the owner
 //!   when the URL is served;
 //! - blobs go through [AssetSource::ThreadMediaFile] as the owning thread's own files do, artifacts
 //!   through [AssetSource::HostMediaFile] under the owning thread's scope: sensitive names, links,
-//!   extra hard links and bytes that are not the named image are refused.
+//!   extra hard links and bytes that are not the named type are refused.
 //!
 //! The rest of the data folder (cards, logs, databases, secrets, provider state) keeps the refusal of
 //! [crate::files::policy]. `can_serve_viewed_image_path` does not use this module: an engine's image
@@ -25,7 +26,7 @@ use super::agent_files::strip_verbatim;
 use super::link_count::link_count;
 use super::{AssetService, AssetSource, content_type_for_path, thread_folder};
 
-/// Who may be shown another thread's image.
+/// Who may open another thread's media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OtherThreads {
     /// The owner's own app or paired phone.
@@ -48,13 +49,21 @@ struct Located {
     names: Vec<String>,
 }
 
+/// A type a chat shows or plays. The bytes are checked against it when the file is opened.
+fn is_media(content_type: &str) -> bool {
+    content_type == "application/pdf"
+        || ["image/", "video/", "audio/"]
+            .iter()
+            .any(|kind| content_type.starts_with(kind))
+}
+
 fn same_name(a: &str, b: &str, windows: bool) -> bool {
     a == b || (windows && a.to_lowercase() == b.to_lowercase())
 }
 
 /// The names of `path` below `base`, or `None` when it is not below it. Windows compares without case
 /// and without a verbatim prefix, and refuses a `:` in a name (an alternate data stream).
-fn names_below(path: &str, base: &str, windows: bool) -> Option<Vec<String>> {
+pub(super) fn names_below(path: &str, base: &str, windows: bool) -> Option<Vec<String>> {
     let split = |raw: &str| -> Vec<String> {
         if windows {
             strip_verbatim(&raw.replace('/', "\\"))
@@ -83,10 +92,22 @@ fn names_below(path: &str, base: &str, windows: bool) -> Option<Vec<String>> {
     (!windows || below.iter().all(|name| !name.contains(':'))).then_some(below)
 }
 
+/// Whether `resolved` below `base` is the very file that `asked` names: no link on the way, not even to
+/// another file of the same folder.
+pub(super) fn is_asked_file(asked: &[String], resolved: &str, base: &str, windows: bool) -> bool {
+    names_below(resolved, base, windows).is_some_and(|names| {
+        names.len() == asked.len()
+            && names
+                .iter()
+                .zip(asked)
+                .all(|(a, b)| same_name(a, b, windows))
+    })
+}
+
 impl AssetService {
-    /// A URL for an image another live thread keeps, or `None` when `requested` is no such image: the
+    /// A URL for a media file another live thread keeps, or `None` when `requested` is no such file: the
     /// caller then answers with its own refusal.
-    pub(super) fn mint_other_thread_image(
+    pub(super) fn mint_other_thread_media(
         &self,
         viewer: &ThreadId,
         requested: &str,
@@ -98,7 +119,7 @@ impl AssetService {
             area,
             path,
             names,
-        } = self.locate_thread_image(requested)?;
+        } = self.locate_thread_media(requested)?;
         if rule == OtherThreads::Named && owner != *viewer {
             let home = paths::home_dir();
             let exact = std::slice::from_ref(&path);
@@ -117,14 +138,14 @@ impl AssetService {
                     path: path.to_owned(),
                 })
                 .ok(),
-            Area::Artifacts => self.mint_artifact_image(&owner, path, &names),
+            Area::Artifacts => self.mint_artifact_media(&owner, path, &names),
         }
     }
 
-    /// [Self::mint_other_thread_image] for a path that a client shortened because it lies below the
+    /// [Self::mint_other_thread_media] for a path that a client shortened because it lies below the
     /// thread's working folder (a bot often works in the home folder, which holds GOAT's data). The
     /// asking thread's own media is found this way too.
-    pub(super) fn mint_shortened_thread_image(
+    pub(super) fn mint_shortened_thread_media(
         &self,
         viewer: &ThreadId,
         cwd: &str,
@@ -139,13 +160,13 @@ impl AssetService {
         let absolute = absolute.to_str()?;
         self.mint_thread_media_file(viewer, absolute)
             .ok()
-            .or_else(|| self.mint_other_thread_image(viewer, absolute, rule))
+            .or_else(|| self.mint_other_thread_media(viewer, absolute, rule))
     }
 
     /// The live thread and the folder in it that `requested` names, decided by its text alone.
-    fn locate_thread_image(&self, requested: &str) -> Option<Located> {
+    fn locate_thread_media(&self, requested: &str) -> Option<Located> {
         let path = thread_refs::lexical_absolute(requested, paths::home_dir().as_deref())?;
-        if !content_type_for_path(&path).starts_with("image/") {
+        if !is_media(content_type_for_path(&path)) {
             return None;
         }
         let text = path.to_str()?;
@@ -168,7 +189,7 @@ impl AssetService {
         })
     }
 
-    fn mint_artifact_image(
+    fn mint_artifact_media(
         &self,
         owner: &ThreadId,
         path: &str,
@@ -179,15 +200,11 @@ impl AssetService {
         let AssetSource::HostMediaFile { canonical_path, .. } = &source else {
             return None;
         };
-        // The very file that was asked for: no link on the way, not even to another artifact.
         let threads = std::fs::canonicalize(&self.threads_dir).ok()?;
-        let resolved = names_below(canonical_path.to_str()?, threads.to_str()?, cfg!(windows))?;
-        let same = resolved.len() == names.len()
-            && resolved
-                .iter()
-                .zip(names)
-                .all(|(a, b)| same_name(a, b, cfg!(windows)));
-        if !same || link_count(&file).ok()? != 1 {
+        let resolved = canonical_path.to_str()?;
+        if !is_asked_file(names, resolved, threads.to_str()?, cfg!(windows))
+            || link_count(&file).ok()? != 1
+        {
             return None;
         }
         self.mint_opened(source, file, name, mime).ok()
@@ -196,7 +213,7 @@ impl AssetService {
 
 #[cfg(test)]
 mod tests {
-    use super::names_below;
+    use super::{is_asked_file, names_below};
 
     #[test]
     fn names_below_compares_whole_names() {
@@ -233,5 +250,17 @@ mod tests {
         ] {
             assert_eq!(below(path, r"C:\Data\threads"), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_link_to_a_file_beside_it_is_another_file() {
+        let base = r"C:\Data\threads";
+        let asked = names_below(r"c:\data\threads\t\blobs\a.png", base, true).unwrap();
+        let is = |resolved| is_asked_file(&asked, resolved, base, true);
+        assert!(is(r"\\?\C:\Data\threads\T\blobs\A.png"));
+        assert!(!is(r"C:\Data\threads\t\blobs\b.pdf"));
+        assert!(!is(r"C:\Data\threads\t\blobs\sub\a.png"));
+        assert!(!is(r"C:\Data\secrets\a.png"));
+        assert!(!is_asked_file(&["a.png".into()], "/d/A.png", "/d", false));
     }
 }
