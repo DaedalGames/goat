@@ -228,17 +228,18 @@ fn capability_hints_from_meta(
     )
 }
 
-fn descriptor_capability_flags(descs: &[ProviderOptionDescriptor]) -> (bool, bool) {
-    let reasoning = descs.iter().any(|d| {
-        matches!(
-            d,
-            ProviderOptionDescriptor::Select { id, options, role, .. }
-                if !options.is_empty()
-                    && (*role == Some(ProviderOptionRole::Reasoning)
-                        || matches!(id.as_str(), "thought_level" | "reasoningEffort" | "reasoning_effort"))
-        )
-    });
-    let fast = descs.iter().any(|d| match d {
+fn is_reasoning_descriptor(d: &ProviderOptionDescriptor) -> bool {
+    matches!(
+        d,
+        ProviderOptionDescriptor::Select { id, options, role, .. }
+            if !options.is_empty()
+                && (*role == Some(ProviderOptionRole::Reasoning)
+                    || matches!(id.as_str(), "thought_level" | "reasoningEffort" | "reasoning_effort"))
+    )
+}
+
+fn is_fast_mode_descriptor(d: &ProviderOptionDescriptor) -> bool {
+    match d {
         ProviderOptionDescriptor::Boolean { id, .. } => {
             matches!(id.as_str(), "fastMode" | "fast_mode")
         }
@@ -253,20 +254,26 @@ fn descriptor_capability_flags(descs: &[ProviderOptionDescriptor]) -> (bool, boo
             })
         }
         _ => false,
-    });
-    (reasoning, fast)
+    }
 }
 
 fn apply_capability_flags(caps: &mut ModelCapabilities, hints: Option<&ProbeModelCapabilityHints>) {
-    let (has_r, has_f) =
-        descriptor_capability_flags(caps.option_descriptors.as_deref().unwrap_or(&[]));
-    caps.supports_reasoning = hints
-        .and_then(|h| h.supports_reasoning)
-        .unwrap_or(has_r)
+    let r_hint = hints.and_then(|h| h.supports_reasoning);
+    let f_hint = hints.and_then(|h| h.supports_fast_mode);
+    if let Some(descs) = caps.option_descriptors.as_mut()
+        && (r_hint == Some(false) || f_hint == Some(false))
+    {
+        descs.retain(|d| {
+            !((r_hint == Some(false) && is_reasoning_descriptor(d))
+                || (f_hint == Some(false) && is_fast_mode_descriptor(d)))
+        });
+    }
+    let descs = caps.option_descriptors.as_deref().unwrap_or(&[]);
+    caps.supports_reasoning = r_hint
+        .unwrap_or_else(|| descs.iter().any(is_reasoning_descriptor))
         .then_some(true);
-    caps.supports_fast_mode = hints
-        .and_then(|h| h.supports_fast_mode)
-        .unwrap_or(has_f)
+    caps.supports_fast_mode = f_hint
+        .unwrap_or_else(|| descs.iter().any(is_fast_mode_descriptor))
         .then_some(true);
 }
 
@@ -885,7 +892,9 @@ pub fn current_model_options(
 }
 
 /// v1 `withAcpRegistryLearnedModelOptions` (learnedModelOptions.ts:225-246): adds learned options
-/// to models that are not the session's own and lack them.
+/// to models that are not the session's own and lack them. Live learned options observed by
+/// selecting a model take precedence over static `_meta` flags and upgrade `supports_reasoning` /
+/// `supports_fast_mode` accordingly.
 pub fn with_learned_model_options(
     models: &[ServerProviderModel],
     learned: &BTreeMap<String, Vec<ProviderOptionDescriptor>>,
@@ -915,15 +924,14 @@ pub fn with_learned_model_options(
             }
             let merged: Vec<ProviderOptionDescriptor> =
                 current.into_iter().chain(missing).collect();
-            let (has_r, has_f) = descriptor_capability_flags(&merged);
             let mut next = model.clone();
             let caps = next.capabilities.get_or_insert_with(Default::default);
-            if has_r {
-                caps.supports_reasoning = Some(true);
-            }
-            if has_f {
-                caps.supports_fast_mode = Some(true);
-            }
+            let (has_r, has_f) = (
+                merged.iter().any(is_reasoning_descriptor),
+                merged.iter().any(is_fast_mode_descriptor),
+            );
+            caps.supports_reasoning = caps.supports_reasoning.or(has_r.then_some(true));
+            caps.supports_fast_mode = caps.supports_fast_mode.or(has_f.then_some(true));
             caps.option_descriptors = Some(merged);
             next
         })

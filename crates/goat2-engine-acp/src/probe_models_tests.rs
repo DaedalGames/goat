@@ -383,7 +383,7 @@ fn aside_2_26_and_acp_registry_surface_context_reasoning_and_fast_mode() {
                             "name": "Opt Out",
                             "_meta": {
                                 "totalContextTokens": 500_000,
-                                "supportsReasoningEffort": false,
+                                "supportsReasoning": false,
                                 "supportsFastMode": false,
                                 "speeds": ["standard", "fast"]
                             }
@@ -456,6 +456,13 @@ fn aside_2_26_and_acp_registry_surface_context_reasoning_and_fast_mode() {
     );
     assert_eq!(caps_of("aside/opt-out").supports_reasoning, None);
     assert_eq!(caps_of("aside/opt-out").supports_fast_mode, None);
+    assert!(
+        caps_of("aside/opt-out")
+            .option_descriptors
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
 
     assert_eq!(
         caps_of("aside/explicit-flags").context_window_tokens,
@@ -542,6 +549,14 @@ fn aside_2_26_and_acp_registry_surface_context_reasoning_and_fast_mode() {
         Some(true)
     );
     assert_eq!(
+        reg_models[1]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .supports_fast_mode,
+        Some(true)
+    );
+    assert_eq!(
         reg_models[2]
             .capabilities
             .as_ref()
@@ -595,6 +610,53 @@ fn aside_2_26_and_acp_registry_surface_context_reasoning_and_fast_mode() {
     let learned_caps = enriched[2].capabilities.as_ref().unwrap();
     assert_eq!(learned_caps.supports_reasoning, Some(true));
     assert_eq!(learned_caps.supports_fast_mode, Some(true));
+
+    // Observed learned options also take precedence over static `_meta` opt-outs.
+    let learned_opt_out =
+        BTreeMap::from([("aside/opt-out".to_owned(), learned["reg/learned"].clone())]);
+    let enriched_opt_out = with_learned_model_options(&models, &learned_opt_out);
+    let opt_out_after = enriched_opt_out
+        .iter()
+        .find(|m| m.slug == "aside/opt-out")
+        .unwrap()
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(opt_out_after.supports_reasoning, Some(true));
+    assert_eq!(opt_out_after.supports_fast_mode, Some(true));
+
+    // `apply_live_configuration` preserves context, reasoning, and fast-mode capabilities.
+    let probed_provider = ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        installed: true,
+        version: None,
+        installed_version: None,
+        cli: None,
+        binary_path: None,
+        status: ServerProviderState::Ready,
+        auth: crate::probe::support::auth_status(
+            goat2_contracts::ServerProviderAuthStatus::Authenticated,
+        ),
+        provider_sources: None,
+        models: models.clone(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
+        checked_at: "t".into(),
+        message: None,
+    };
+    let applied = apply_live_configuration(&probed_provider, &live, &[], None);
+    let fast_after = applied
+        .models
+        .iter()
+        .find(|m| m.slug == "aside/fast-reasoner")
+        .unwrap()
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(fast_after.context_window_tokens, Some(400_000));
+    assert_eq!(fast_after.supports_reasoning, Some(true));
+    assert_eq!(fast_after.supports_fast_mode, Some(true));
 }
 
 #[test]
