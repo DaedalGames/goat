@@ -279,6 +279,7 @@ async fn a_direct_dial_asks_for_adaptive_pings_and_believes_only_a_node_that_has
         let node = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.expect("accept");
             let mut asked = false;
+            // discipline-allow: suppression-reason tungstenite sets the error type of this callback
             #[allow(clippy::result_large_err)]
             let ws =
                 tokio_tungstenite::accept_hdr_async(tcp, |req: &Request, mut res: Response| {
