@@ -24,7 +24,9 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
@@ -290,6 +292,7 @@ internal fun resolveThreadRouteHeaderModel(
     onNewSideChat: (() -> Unit)? = null,
     onBackToMainThread: (() -> Unit)? = null,
     onArchiveSideChat: (() -> Unit)? = null,
+    onDeleteSideChat: (() -> Unit)? = null,
     onOpenComputerUseHistory: (() -> Unit)? = null,
     onMergeBack: (() -> Unit)? = null,
     onFollowThread: (() -> Unit)? = null,
@@ -313,6 +316,7 @@ internal fun resolveThreadRouteHeaderModel(
     val resolvedSideChat = routes.openSideChat ?: onOpenSideChat
     val resolvedBackToMain = routes.backToMainThread ?: onBackToMainThread
     val resolvedArchiveSideChat = routes.archiveSideChat ?: onArchiveSideChat
+    val resolvedDeleteSideChat = routes.deleteSideChat ?: onDeleteSideChat
     val resolvedComputerUseHistory = routes.openComputerUseHistory ?: onOpenComputerUseHistory
     val resolvedMergeBack = routes.mergeBack ?: onMergeBack
     val resolvedFollow = if (isBotSession) null else (routes.followThread ?: onFollowThread)
@@ -339,6 +343,7 @@ internal fun resolveThreadRouteHeaderModel(
         newSideChat = routes.newSideChat ?: onNewSideChat,
         backToMainThread = resolvedBackToMain,
         archiveSideChat = resolvedArchiveSideChat,
+        deleteSideChat = resolvedDeleteSideChat,
         openComputerUseHistory = resolvedComputerUseHistory,
         mergeBack = resolvedMergeBack,
         followThread = resolvedFollow,
@@ -568,7 +573,10 @@ internal fun ThreadRouteHeader(
     }
     val sideChatBusy = remember(effectiveThreadKey) { AtomicBoolean(false) }
     val archiveSideChatBusy = remember(effectiveThreadKey) { AtomicBoolean(false) }
+    val deleteSideChatBusy = remember(effectiveThreadKey) { AtomicBoolean(false) }
     val mergeBackBusy = remember(effectiveThreadKey) { AtomicBoolean(false) }
+    var confirmsDeleteSideChat by remember(effectiveThreadKey) { mutableStateOf(false) }
+    var showsSideChatsSheetFromMenu by remember(effectiveThreadKey) { mutableStateOf(false) }
     val defaultOpenSideChat: (() -> Unit)? = when {
         onOpenSideChat != null -> onOpenSideChat
         coreClient is ThreadExtendedActionsClient && effectiveOnOpenThread != null -> ({
@@ -609,6 +617,9 @@ internal fun ThreadRouteHeader(
                 }
             }
         }
+    }
+    val defaultDeleteSideChat: (() -> Unit)? = (coreClient as? ThreadsListActionsClient)?.let {
+        { confirmsDeleteSideChat = true }
     }
     val mergeTarget = baseChrome.mergeTarget?.takeIf(String::isNotBlank)
     val mergeRunId = resolveMergeBackRunId(state, workspace.summaryFor(ref), meta) ?: latestRunId
@@ -693,10 +704,15 @@ internal fun ThreadRouteHeader(
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
         onOpenFind = { surfaces.openFind() },
         onOpenHistorySearch = null,
-        onOpenSideChat = defaultOpenSideChat,
+        onOpenSideChat = if (sideChats.chats.isEmpty() && sideChats.archivedChats.isNotEmpty()) {
+            { showsSideChatsSheetFromMenu = true }
+        } else {
+            defaultOpenSideChat
+        },
         onNewSideChat = newSideChat.takeIf { sideChats.chats.isNotEmpty() },
         onBackToMainThread = if (parentRef != null) resolvedBackToMainAction else null,
         onArchiveSideChat = defaultArchiveSideChat,
+        onDeleteSideChat = defaultDeleteSideChat,
         onOpenComputerUseHistory = onOpenComputerUseHistory,
         onMergeBack = defaultMergeBack,
         onFollowThread = onFollowThread,
@@ -728,14 +744,70 @@ internal fun ThreadRouteHeader(
             project = baseChrome.projectTitle, machine = baseChrome.machineLabel,
         ) ?: stringResource(R.string.b24o_untitled)
     }
+    val isSideChatHeader = baseChrome.sideChat is ThreadSideChatRole.SideChat
+    val deleteFailedFallback = stringResource(R.string.secondary_ux_side_chat_delete_failed)
+    if (confirmsDeleteSideChat) {
+        GoatConfirmDialog(
+            title = stringResource(R.string.secondary_ux_side_chat_delete_title),
+            message = stringResource(R.string.secondary_ux_side_chat_delete_message, title),
+            confirmLabel = stringResource(R.string.secondary_ux_side_chat_delete),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmsDeleteSideChat = false
+                val deleter = coreClient as? ThreadsListActionsClient ?: return@GoatConfirmDialog
+                if (deleteSideChatBusy.compareAndSet(false, true)) {
+                    headerScope.launch {
+                        try {
+                            val result = deleter.deleteThread(effectiveThreadKey)
+                            if (result == CoreActionResult.Accepted) {
+                                resolvedBackToMainAction()
+                            } else {
+                                actionResultFeedback(result)?.let { feedbackSink?.invoke(it) }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                    } catch (error: Throwable) {
+                        feedbackSink?.invoke(error.message?.takeIf { it.isNotBlank() } ?: deleteFailedFallback)
+                    } finally {
+                            deleteSideChatBusy.set(false)
+                        }
+                    }
+                }
+            },
+            onDismiss = { confirmsDeleteSideChat = false },
+        )
+    }
+    if (showsSideChatsSheetFromMenu && coreClient != null) {
+        val canManage = meta?.canOperate != false && meta?.isRemoteMachine != true
+        ThreadSideChatsSheet(
+            sideChats = sideChats,
+            onOpen = { chat ->
+                (coreClient as? ThreadExtendedActionsClient)?.noteOpenedSideChat(effectiveThreadKey, chat.thread.id)
+                effectiveOnOpenThread?.invoke(chat.thread.id)
+            },
+            onStart = (newSideChat ?: defaultOpenSideChat).takeIf { canManage },
+            onClose = { showsSideChatsSheetFromMenu = false },
+            canManage = canManage,
+            onArchive = { chat ->
+                actionResultFeedback(coreClient.setThreadArchived(coreClient.threadKey(chat.thread.environmentId, chat.thread.id), archived = true))
+            },
+            onUnarchive = { chat ->
+                actionResultFeedback(coreClient.setThreadArchived(coreClient.threadKey(chat.thread.environmentId, chat.thread.id), archived = false))
+            },
+            onDelete = (coreClient as? ThreadsListActionsClient)?.let { deleter ->
+                { chat -> actionResultFeedback(deleter.deleteThread(coreClient.threadKey(chat.thread.environmentId, chat.thread.id))) }
+            },
+        )
+    }
     ThreadHeaderBar(
         title = title,
         subtitle = threadLinkSubtitle(presentation.link) ?: model.subtitle,
-        onNavigateBack = onBack,
+        onNavigateBack = if (isSideChatHeader && parentRef != null) resolvedBackToMainAction else onBack,
         directActions = localizedActions,
         // [workspace] only holds this thread and its computer, and the parent can be on another one.
         menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
         autoReviewActive = summary?.autoReviewActive == true,
+        isSideChat = isSideChatHeader,
     )
 }
