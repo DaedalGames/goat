@@ -415,6 +415,8 @@ async fn handle_gateway(
     let PolicyOutcome {
         dispatch_receipts,
         standing,
+        // Keep the declarative-connector mutation lock alive until this handler returns;
+        // do not replace with `_` or `..` (that would release the lock before dispatch).
         held_changes: _held_changes,
         sends_stored_draft,
     } = if let Some(ref payload) = parsed_json
@@ -524,6 +526,7 @@ async fn handle_gateway(
         declarative: declarative.as_ref(),
         lost: lost.as_ref(),
     };
+    // A stored-draft send is never repeated: a person approved its content, which can change at the server.
     let repeatable = method == Method::POST
         && declarative.is_none()
         && !sends_stored_draft
