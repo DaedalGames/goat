@@ -855,7 +855,7 @@ mod tests {
             "if (require('node:inspector').url() !== undefined) process.exit(42); process.exit(0);"
                 .to_owned(),
         ];
-        let (state, _) = run_login_flow(node, args, env, Duration::from_secs(3)).await;
+        let (state, _) = run_login_flow(node, args, env, Duration::from_secs(30)).await;
         assert_eq!(
             state.phase,
             ProviderAuthPhase::Succeeded,

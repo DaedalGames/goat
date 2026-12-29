@@ -466,6 +466,12 @@ mod tests {
         assert_eq!(parse_semver_tuple("grok 2.0.6 [unified]"), Some((2, 0, 6)));
         assert_eq!(parse_semver_tuple("grok 1.0.92 [stable]"), Some((1, 0, 92)));
         assert_eq!(parse_semver_tuple("v2.0.1"), Some((2, 0, 1)));
+        assert_eq!(
+            parse_semver_tuple("grok 2.0.6-rc.1+build.4"),
+            Some((2, 0, 6))
+        );
+        assert_eq!(parse_semver_tuple("1.2.3.4"), None);
+        assert_eq!(parse_semver_tuple("node_1.2.3"), None);
         assert_eq!(parse_semver_tuple("no version here"), None);
     }
 }
