@@ -82,14 +82,37 @@ pub type BackendFactory = Box<dyn Fn(Sink) -> io::Result<Box<dyn WatchBackend>> 
 /// The `notify` crate's recommended watcher for this platform.
 pub struct NotifyBackend(notify::RecommendedWatcher);
 
+fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.is_char_boundary(s.len() - suffix.len())
+        && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// SQLite WAL/SHM/journal sidecars mutate constantly while a host or local DB runs and never
+/// change a user's open folder listing or editable file preview.
+fn is_sqlite_sidecar(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            ends_with_ascii_ci(name, "-wal")
+                || ends_with_ascii_ci(name, "-shm")
+                || ends_with_ascii_ci(name, "-journal")
+        })
+}
+
 impl NotifyBackend {
     pub fn factory() -> BackendFactory {
         Box::new(|sink: Sink| {
             let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                sink(match res {
-                    Ok(event) => classify(event),
-                    Err(_) => RawEvent::Overflow,
-                })
+                if let Ok(event) = res {
+                    let raw = classify(event);
+                    if matches!(&raw, RawEvent::Paths { paths, .. } if paths.is_empty()) {
+                        return;
+                    }
+                    sink(raw);
+                } else {
+                    sink(RawEvent::Overflow);
+                }
             })
             .map_err(io::Error::other)?;
             Ok(Box::new(NotifyBackend(watcher)) as Box<dyn WatchBackend>)
@@ -114,8 +137,13 @@ pub(super) fn classify(event: notify::Event) -> RawEvent {
         EventKind::Modify(ModifyKind::Metadata(_)) => PathChange::Metadata,
         _ => PathChange::Listing,
     };
+    let paths: Vec<PathBuf> = event
+        .paths
+        .into_iter()
+        .filter(|path| !is_sqlite_sidecar(path))
+        .collect();
     RawEvent::Paths {
-        paths: event.paths,
+        paths,
         kind: listing,
     }
 }
@@ -685,5 +713,43 @@ mod identity_tests {
         }
         eprintln!("inode reused = {reused}");
         assert_ne!(identity(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn classify_skips_sqlite_wal_shm_and_journal_sidecars() {
+        use super::{RawEvent, classify};
+        use notify::EventKind;
+        use notify::event::{Event, ModifyKind};
+        use std::path::PathBuf;
+
+        let dir = PathBuf::from("/tmp/goat2-data");
+        let make = |name: &str| Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![dir.join(name)],
+            attrs: Default::default(),
+        };
+        for sidecar in [
+            "threads.sqlite-wal",
+            "threads.sqlite-shm",
+            "threads.sqlite-journal",
+            "FTS.DB-WAL",
+        ] {
+            match classify(make(sidecar)) {
+                RawEvent::Paths { paths, .. } => {
+                    assert!(paths.is_empty(), "{sidecar} must be filtered out");
+                }
+                RawEvent::Overflow => panic!("unexpected overflow for {sidecar}"),
+            }
+        }
+
+        let mixed = Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![dir.join("threads.sqlite-wal"), dir.join("notes.md")],
+            attrs: Default::default(),
+        };
+        match classify(mixed) {
+            RawEvent::Paths { paths, .. } => assert_eq!(paths, vec![dir.join("notes.md")]),
+            RawEvent::Overflow => panic!("unexpected overflow"),
+        }
     }
 }

@@ -199,6 +199,80 @@ fn a_root_that_is_replaced_or_comes_later_is_followed() {
 }
 
 #[test]
+fn data_dir_sqlite_wal_writes_never_wake_the_skill_watcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let host_skills = data_dir.join("skills");
+    fs::create_dir_all(&host_skills).unwrap();
+    // Simulate a live GOAT data directory with SQLite store + lock files beside `<dataDir>/skills`.
+    fs::write(data_dir.join("store.lock"), "").unwrap();
+    fs::write(data_dir.join("threads.sqlite"), "").unwrap();
+    write(&host_skills, "alpha", "initial");
+
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    let told = Arc::new(AtomicU64::new(0));
+    let count = told.clone();
+    skills.on_change(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let list = || {
+        skills
+            .list_unified(&SkillListOptions::default())
+            .skills
+            .into_iter()
+            .map(|s| (s.name, s.description))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(), [named("goat:alpha", "initial")]);
+    // Wait until initial follow settles.
+    let wait_quiet = || {
+        let wakeups = || skills.catalog.kept.wakeups.load(Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let before = wakeups();
+            // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
+            std::thread::sleep(Duration::from_millis(700));
+            if wakeups() == before {
+                return before;
+            }
+            // discipline-allow: test-wall-clock the bound of a poll
+            assert!(Instant::now() < until, "the watcher never rests");
+        }
+    };
+    let quiet = wait_quiet();
+    let scans = skills.catalog.kept.scans.load(Ordering::SeqCst);
+
+    // Hammer SQLite WAL/SHM/journal and host.json writes in `<dataDir>`.
+    for i in 0..200 {
+        fs::write(data_dir.join("threads.sqlite-wal"), format!("frame-{i}")).unwrap();
+        fs::write(data_dir.join("threads.sqlite-shm"), format!("shm-{i}")).unwrap();
+        fs::write(data_dir.join("host.json"), format!("{{\"n\":{i}}}")).unwrap();
+    }
+    // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        skills.catalog.kept.wakeups.load(Ordering::SeqCst),
+        quiet,
+        "SQLite WAL/SHM churn in data_dir must cause zero skill watcher wakeups"
+    );
+    assert_eq!(skills.catalog.kept.scans.load(Ordering::SeqCst), scans);
+
+    // Real edits inside `<dataDir>/skills` are still detected immediately.
+    write(&host_skills, "alpha", "updated");
+    let until = Instant::now() + Duration::from_secs(20);
+    while told.load(Ordering::SeqCst) < 1 {
+        // discipline-allow: test-wall-clock the bound of a poll
+        assert!(
+            Instant::now() < until,
+            "skill edit inside data_dir/skills was missed"
+        );
+        // discipline-allow: test-fixed-sleep a poll with a deadline
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(list(), [named("goat:alpha", "updated")]);
+}
+
+#[test]
 fn an_idle_watcher_takes_no_wakeups_and_ignores_other_files() {
     let f = Fixture::new();
     write(&f.root(), "one", "first");
