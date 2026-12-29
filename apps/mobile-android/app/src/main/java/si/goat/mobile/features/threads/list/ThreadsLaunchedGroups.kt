@@ -78,7 +78,7 @@ internal fun pastJobsRow(input: ThreadListV2Input): ThreadListV2Entry.PastJobsRo
     input.launched.jobs.past.filter { input.showsJobsOf(it.environmentId) }.ifEmpty { null }?.let { ThreadListV2Entry.PastJobsRow(it) }
 
 /** Jobs belong to a computer and to no project. */
-private fun ThreadListV2Input.showsJobsOf(environmentId: String): Boolean =
+internal fun ThreadListV2Input.showsJobsOf(environmentId: String): Boolean =
     selectedProjectKey == null && !isDisjointScope && (selectedMachineId == null || environmentId == selectedMachineId)
 
 /** The Priority rows with the active jobs among them, by urgency and then by time. Threads and jobs each keep their own order. */
