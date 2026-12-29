@@ -3,8 +3,8 @@
 ## Goal
 Make the iOS and Android Threads lists get their sections, launch fold, bot visibility, Priority order, search ranking, project
 view and read plans from `crates/goat2-client-core/src/domains/thread_groups`, and delete the Swift and Kotlin copies in the same
-pull request. This follows [the Rust rules of PR 1](./2026-12-29-mob2-thread-list-partition-ssot.md); rule numbers below are the
-rows of its parity table.
+pull request. This follows the Rust rules of PR 1 (#7870). Rule numbers below are the rows of the parity table in its devlog,
+`2026-12-29-mob2-thread-list-partition-ssot.md`, which #7924 removed from the tree and git history keeps.
 
 ## Baseline & Audit Evidence
 - Base: `1ad71be510c6` on `goat2`.
@@ -33,9 +33,15 @@ Rust changes that the two apps needed:
 | The host's running and needs-you counts stay when it sends launch pages | The line under a coordinator lost them |
 | The prompt time is 0 when a card has neither prompt nor creation time | Web `threadSort.ts` |
 | The bots fold lets a thread go when the clock was set back | It stayed for the whole step back |
+| A bot id that two computers share names the bot of the thread's computer | The fold could show the wrong bot |
+| A child that woke counts as unread in the line of its group | It lifted the row, but the line did not count it |
+| A computer's own needs-you count shows Input | The computer does not say what it waits for, and Approval claimed more. A loaded child that waits for an approval still says so |
 
 Behaviour that changes in an app:
 
+- Android, rule 10: every thread of a launch loop keeps its own row. One row stood for all of them before.
+- Android, rule 17: the computer's own counts lift a coordinator into Priority before the threads it started are loaded, as on iOS.
+- iOS: a child that needs the person also counts as unread in the line of its group, as on Android and the host.
 - Android, rule 12: under a project filter, active work of other projects stays listed, as on iOS.
 - iOS: Priority rows without any time sort by scope key, as on the web. They kept their input order before.
 - iOS, rule 16: search uses the four tiers (exact, prefix, part of the title, other fields) in place of the fuzzy score.
@@ -44,6 +50,18 @@ Behaviour that changes in an app:
 
 Without the Rust library there is no list and no second set of rules. Such a build stops with a message that names the scripts to
 run. When the library is there and fails, the last good list of the same view stays on screen and the failure is logged.
+
+### Tests
+
+Rust now holds the cases of the list rules, so the Swift and Kotlin tests that repeated them are deleted. What stays in the apps
+guards the wire, the row actions, the pin keys, the view models and the renders.
+
+A Swift or Kotlin test that makes a list needs the Rust library. In CI:
+
+- iOS builds the library for macOS before `swift test`.
+- Android runs in two parts. `rustListTestPatterns` in `apps/mobile-android/app/build.gradle.kts` names the tests that make a list. The
+  run without the library leaves them out, and `:app:testPreviewDebugRustListUnitTest` runs exactly these with it. A name in it that
+  matches no test fails that run. The library is an input of the test tasks, so a change that is only in Rust runs them again.
 
 ## Replacement Check
 Android, deleted at `f8a19cc06f` and found in no file under `app/src` outside tests: `ThreadsBotVisibility`, `SharedProjectSections`,

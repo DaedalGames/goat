@@ -183,7 +183,8 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
     for &root in &roots {
         let host_group_lift = root.host_group_counts.and_then(|g| {
             if g.needs_you > 0 {
-                Some(LaunchLift::Approval)
+                // The host counts who waits, not for what. "Approval" would claim more than it said (iOS `LaunchedGroupCounts.lift`).
+                Some(LaunchLift::Input)
             } else if g.running > 0 {
                 Some(LaunchLift::Working)
             } else if g.unread > 0 {

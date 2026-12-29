@@ -27,7 +27,8 @@ class ThreadsPriorityReadsTest {
             ThreadListV2Input(threads = threads.map { it.thread }, metadataByThreadId = threads.associate { it.thread.id to it.metadata!! }),
         ).priorityMarkAllPlan
         ThreadsPriorityReads(backgroundScope, { computers }, local, { 5L }) { reported += it }.run(plan)
-        assertEquals(setOf("other", "$HOST:$HOST::a", "$HOST:$HOST::c"), local.value.priorityReleaseVersions.keys)
+        // Rule 14 of the shared list: a key is the computer and the id of the thread there.
+        assertEquals(setOf("other", "$HOST:a", "$HOST:c"), local.value.priorityReleaseVersions.keys)
         assertEquals(listOf<CoreActionResult>(CoreActionResult.Rejected("The computer said no.")), reported)
         assertEquals("Each is sent once", 3, computers.sent.size)
         assertEquals("Up to the card on screen", setOf(4L), computers.plans.single().threads.values.toSet())
