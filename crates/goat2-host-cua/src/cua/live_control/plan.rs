@@ -72,8 +72,8 @@ pub fn is_forbidden_desktop_live_key(
     if (meta || ctrl || alt) && is_space {
         return true;
     }
-    // System security / task manager / lock screen (Ctrl+Alt+Delete, Ctrl+Shift+Esc)
-    if (ctrl && alt && is_delete) || (ctrl && shift && is_escape) {
+    // System security / task manager / lock screen (Ctrl+Alt+Delete, Ctrl+Shift+Esc), Start menu (Ctrl+Esc)
+    if (ctrl && alt && is_delete) || (ctrl && is_escape && (shift || cfg!(windows))) {
         return true;
     }
     // macOS Mission Control / Spaces (Ctrl+Arrow*)

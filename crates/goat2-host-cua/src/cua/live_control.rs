@@ -74,6 +74,8 @@ struct DesktopLease {
     target: AdmittedDesktopTarget,
     on_revoked: ControlRevokedCallback,
     pending_press: Option<PendingMousePress>,
+    /// False once the person let go, while their last inputs may still wait in the queue.
+    may_take_front: bool,
 }
 
 /// Shared synchronous lease table owned by `CuaAppEngine` and referenced by `DesktopLiveControl`
@@ -174,6 +176,21 @@ impl DesktopLiveControlState {
                 && lease.target.pid == pid
                 && lease.target.window_id == window_id
         })
+    }
+
+    /// The person let go: what they typed before still arrives, but nothing takes the front any more.
+    pub fn end_front(&self, conn_id: u64, thread_id: &ThreadId) {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lease) = leases.get_mut(thread_id).filter(|l| l.conn_id == conn_id) {
+            lease.may_take_front = false;
+        }
+    }
+
+    pub(super) fn may_take_front(&self, conn_id: u64, thread_id: &ThreadId) -> bool {
+        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        leases
+            .get(thread_id)
+            .is_some_and(|l| l.conn_id == conn_id && l.may_take_front)
     }
 
     /// Synchronously releases a single thread's lease held by `conn_id` (no revocation callback
@@ -458,6 +475,7 @@ impl DesktopLiveControl {
                     target,
                     on_revoked,
                     pending_press: None,
+                    may_take_front: true,
                 },
             );
             generation

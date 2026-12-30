@@ -373,6 +373,13 @@ pub(super) async fn connection(
             let state = *rx.borrow_and_update();
             drop_unwatchable_previews(&mut subs, &tx, &state);
         }
+        // The same for a phone that was removed: nothing more is written to it.
+        if phone
+            .as_ref()
+            .is_some_and(|session| !session.is_still_active())
+        {
+            break;
+        }
         tokio::select! {
             _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}
             Some(event) = board_events.recv() => remote_boards.receive(&tx, event),

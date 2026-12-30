@@ -511,69 +511,98 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         {
             bound.frames_outdated = true;
         }
-        let forwarded = with_cursor_session_for(args, &session);
-        // Off macOS the driver places a point in its last screenshot of the window and does not
-        // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
-        // the driver reads its position when it sends the input.
-        let mut unread = None;
-        if let Some(size) = forwarded.get("coordinate_space").filter(|s| s.is_object())
-            && let Some(driver) = inner.driver.as_ref()
-        {
-            let read = json!({
-                "pid": target.pid,
-                "window_id": target.window_id,
-                "include_accessibility_tree": false,
-                "include_screenshot": true,
-            });
-            let read = driver
-                .call_envelope(
-                    "get_window_state",
-                    with_cursor_session_for(read, &session),
-                    deadline,
-                )
-                .await;
-            let same_size = driver_value(&read.envelope)
-                .and_then(|state| state.get("window_bounds"))
-                .and_then(crate::cua::desktop::frames::bounds_of)
-                .is_some_and(|now| json!({"width": now.w, "height": now.h}) == *size);
-            let refused = driver_error(&read.envelope, Some("get_window_state"), None).is_some()
-                || read.envelope.get("result").is_none();
-            if engine.dispatch_embedded_daemon_signals(&inner, &read.envelope) {
+        let mut forwarded = with_cursor_session_for(args, &session);
+        // The background first. Only [may_go_to_front] lets the same input go out once more, in front.
+        let (mut reply, mut person_stopped) = loop {
+            // Off macOS the driver places a point in its last screenshot of the window and does not
+            // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
+            // the driver reads its position when it sends the input.
+            let mut unread = None;
+            if let Some(size) = forwarded.get("coordinate_space").filter(|s| s.is_object())
+                && let Some(driver) = inner.driver.as_ref()
+            {
+                let read = json!({
+                    "pid": target.pid,
+                    "window_id": target.window_id,
+                    "include_accessibility_tree": false,
+                    "include_screenshot": true,
+                });
+                let read = driver
+                    .call_envelope(
+                        "get_window_state",
+                        with_cursor_session_for(read, &session),
+                        deadline,
+                    )
+                    .await;
+                let same_size = driver_value(&read.envelope)
+                    .and_then(|state| state.get("window_bounds"))
+                    .and_then(crate::cua::desktop::frames::bounds_of)
+                    .is_some_and(|now| json!({"width": now.w, "height": now.h}) == *size);
+                let refused = driver_error(&read.envelope, Some("get_window_state"), None)
+                    .is_some()
+                    || read.envelope.get("result").is_none();
+                if engine.dispatch_embedded_daemon_signals(&inner, &read.envelope) {
+                    return Err(LiveViewControlError::new(
+                        "stopped",
+                        "Computer use is stopped.",
+                    ));
+                }
+                check_gates(&mut inner)?;
+                if !same_size && !refused {
+                    // The viewer keeps counting in the size it got with control, so end the control.
+                    // Taking it again hands out the size of the picture shown by then.
+                    engine.live_control_state.revoke_thread(thread_id);
+                    return Err(LiveViewControlError::new(
+                        "stale_reference",
+                        "The window changed its size. Take control again.",
+                    ));
+                }
+                unread = refused.then_some(read);
+            }
+            if forwarded["delivery_mode"] == "foreground" {
+                check_gates(&mut inner)?;
+                if !engine.live_control_state.may_take_front(conn_id, thread_id) {
+                    return Err(LiveViewControlError::new(
+                        "overloaded",
+                        "Control was given back before this input went out.",
+                    ));
+                }
+            }
+            let Some(driver) = inner.driver.as_ref() else {
                 return Err(LiveViewControlError::new(
-                    "stopped",
-                    "Computer use is stopped.",
+                    "not_available",
+                    "Computer use driver is unavailable.",
                 ));
+            };
+            let reply = match unread {
+                Some(refused) => refused,
+                None => {
+                    driver
+                        .call_person_input(tool, forwarded.clone(), deadline)
+                        .await
+                }
+            };
+            let person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+            CuaAppEngine::record_driver_call_outcome_for_tool(
+                &mut inner,
+                Some(tool),
+                &reply.envelope,
+            );
+            let delivery = forwarded["delivery_mode"].as_str();
+            let refusal =
+                driver_refusal_code(&reply.envelope).map(SafeRefusalCode::parse_or_unknown);
+            tracing::debug!(
+                tool,
+                delivery,
+                ?refusal,
+                "the driver answered a person's input"
+            );
+            if person_stopped || !may_go_to_front(tool, &forwarded, &reply.envelope) {
+                break (reply, person_stopped);
             }
-            check_gates(&mut inner)?;
-            if !same_size && !refused {
-                // The viewer keeps counting in the size it got with control, so end the control.
-                // Taking it again hands out the size of the picture shown by then.
-                engine.live_control_state.revoke_thread(thread_id);
-                return Err(LiveViewControlError::new(
-                    "stale_reference",
-                    "The window changed its size. Take control again.",
-                ));
-            }
-            unread = refused.then_some(read);
-        }
-        let Some(driver) = inner.driver.as_ref() else {
-            drop(span);
-            return Err(LiveViewControlError::new(
-                "not_available",
-                "Computer use driver is unavailable.",
-            ));
-        };
-        let mut reply = match unread {
-            Some(refused) => refused,
-            None => {
-                driver
-                    .call_person_input(tool, forwarded.clone(), deadline)
-                    .await
-            }
+            forwarded["delivery_mode"] = "foreground".into();
         };
         drop(span);
-        let mut person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
-        CuaAppEngine::record_driver_call_outcome_for_tool(&mut inner, Some(tool), &reply.envelope);
 
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -593,6 +622,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use driver disconnected.",
             ));
         } else if !person_stopped
+            && forwarded["delivery_mode"] != "foreground"
             && live_input_safety_code(&reply.envelope, None).is_none()
             && engine
                 .recover_dead_session_locked(&mut inner, &reply.envelope, Some(thread_id), deadline)
@@ -687,6 +717,10 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                         "Permission to control this app was denied.",
                     ))
                 }
+                "foreground_user_active" => Err(LiveViewControlError::new(
+                    "user_active",
+                    "Someone is using that computer, so nothing was sent. Use the window there, or try again when nobody does.",
+                )),
                 "window_geometry_changed" | "window_gone" | "stale_reference" => Err(
                     LiveViewControlError::new("stale_reference", "Desktop window moved or closed."),
                 ),
@@ -738,6 +772,24 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 && elements.get(token).is_some_and(|elem| elem.editable)
         })
     }
+}
+
+/// Whether an input of the person in control may go out once more, in the foreground. On Windows a
+/// wheel turn and a held modifier only arrive there. Windows takes a chord with its own key itself,
+/// and other apps register Ctrl+Alt chords for the whole system.
+fn may_go_to_front(tool: &str, sent: &Value, reply: &Value) -> bool {
+    let held = |name: &str| {
+        let names = sent["modifiers"].as_array();
+        names.is_some_and(|names| names.iter().any(|held| held == name))
+    };
+    let (ctrl, alt) = (held("control"), held("option"));
+    let chord = (ctrl || alt || held("shift")) && !(ctrl && alt) && !held("command");
+    let wanted = tool == "scroll" || tool == "press_key" && chord;
+    cfg!(windows)
+        && wanted
+        && sent["delivery_mode"] == "background"
+        && driver_refusal_code(reply) == Some("background_unavailable")
+        && !driver_outcome_safety(Some(tool), reply, Some(sent)).possible_commit
 }
 
 fn live_input_safety_code<'a>(envelope: &'a Value, classified: Option<&'a str>) -> Option<&'a str> {
