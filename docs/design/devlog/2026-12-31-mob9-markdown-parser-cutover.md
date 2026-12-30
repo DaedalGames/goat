@@ -50,6 +50,14 @@ Made by the lane.
   An image inside a link and a `<summary>` that belongs to an inner fold are read as the deleted Kotlin code read them. A resolved
   reference link passes the check of Rust before it opens.
 - Left open: the notes editor styles inline text with its own patterns (`NoteLiveEditor.kt`, `renderInlineMarkdown`). It checks an address on tap.
+- Running the old iOS tests with the core for the first time showed two faults that ship on the base, both fixed. A streaming quote lost its first
+  lines after a line with only `>`, and a bare `goat-thread://` link showed its address where the id belongs. Three tests had expected what only
+  the Swift copy did: an open `file://` link, a list nested by two spaces, and a cache that the core does not fill.
+- Code review by gemini-4-hydrogen at high effort of `74f325d225`: GO-WITH-FIXES. Fixed: a lone `[x](file:///a.mp4)` was a video card on iOS too (P1).
+  On Android a paragraph without an image crossed to Rust on every frame, a refused video address went on to the image loader, and hidden characters
+  passed in `data:video/` and bare addresses (P2).
+- Not taken (P3): marks are still drawn in plain text without the core, as on iOS before. A text that reads as a block takes two calls, and the body of
+  a fold one more.
 
 ## Verification
 - NOT RUN: everything, until the work is done.
