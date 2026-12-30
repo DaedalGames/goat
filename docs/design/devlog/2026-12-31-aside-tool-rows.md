@@ -90,18 +90,29 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 NOT RUN: Windows, a newer CLI.
 
 ## Labels and GOAT calls (second change)
-1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw. A call
-   to an MCP server names server and tool in the input, so arguments alone never make it a GOAT call.
-2. Aside reaches GOAT through a server of its own settings, whose name proves nothing. The host already checks the
-   `goatTurn` of each such call. It now keeps the start of the answer it gave, for the run. A finished row becomes a
-   GOAT row only when it shows such an answer to the same tool in the same run, and each answer counts once.
-3. This changes how a row reads. Approvals, grants and auto-allow read none of it.
-4. A row has the title the agent gave, except for a command, which shows itself. The name of the tool goes to GOAT in a
-   field of its own. A title that could pass for the name of a GOAT tool is not used.
-5. The data of a data URL in the arguments is replaced by its size.
+1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw, and the raw text of a
+   `bash` call is its command, so that a command is always shown. A command is never shortened. In other fields the data of
+   a data URL is replaced by its size.
+2. Aside picks the arguments and titles of its calls, and its settings name its MCP servers. The host, the store and the
+   clients read the name and the input of a finished row again to see whose call it is. So the row itself holds nothing
+   to read that from (`items/plain_call.rs`): a fixed list of Aside's own tools keeps their names, any other name gets
+   "aside." in front, and arguments outside a fixed list stand as text under "arguments", or as a comment behind a
+   command. A person reads "goat2 · goat_call". Titles lose control and direction characters.
+3. Only the host makes such a row GOAT's. It already checks the `goatTurn` of each such call and now keeps the length and
+   the hash of the answer it gave until the run ends. A finished row becomes a GOAT row only when it shows that answer to
+   the same tool in the same run. Each answer counts once, one under 32 bytes never, and equal answers to calls of
+   different paths name neither.
+4. This changes how a row reads. Approvals, grants and auto-allow read the call as it came.
+5. A file counts as changed only when the CLI says so for this very file: "Successfully wrote '<path>'", "Successfully
+   replaced N block(s) in <path>." or "Successfully appended to <path>." Everything else is a plain row with the arguments
+   and the result. So is a change whose text was cut, since its number of lines would be wrong.
 
-Limits: a GOAT call reads as a call to the other server until it finishes, and stays one when its result was in doubt
-or GOAT refused its `goatTurn`.
+Seen with the real CLI: "EACCES: permission denied, open '<path>'", "Error: edits[0].old_string not found in <path>",
+"Error: file already exists at '<path>'. cannot overwrite", "Error: file not found: <path>", "[exit code 3]" and "Error:
+Error: test error". All of them stay in the row. `webfetch` and `websearch` errors were not provoked.
+
+Limits: a GOAT call reads as a call to the other server until it finishes, and stays one when its result was in doubt, its
+answer was short or GOAT refused its `goatTurn`. A failed call has no mark of its own, only its text.
 
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
 host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
@@ -132,3 +143,6 @@ said before, as after a change of the model. No other error does this.
 
 NOT RUN for the second to fourth change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
 tests of `goat2-host-mcp` fail with and without these changes.
+
+An approval question that the client never answers keeps the bridge from ending when its input closes. This is older than
+these changes and was seen in a Remote Control test, whose client now answers it.

@@ -104,14 +104,15 @@ pub(super) fn note_answer(
     };
     let output =
         json!({ "content": [{ "type": "text", "text": text.text }], "isError": answer.is_error });
-    host.note_aside_answer(AsideAnswer {
+    let answer = AsideAnswer {
         thread: grant.thread_id.clone(),
         run: turn.run_id.clone(),
         tool: tool.to_owned(),
         path,
         text: text.text.clone(),
         meta: compact_tool_output(Some(&output)),
-    });
+    };
+    host.note_aside_answer(turn, answer);
 }
 
 fn is_write(tool: &str, args: &Map<String, Value>) -> bool {

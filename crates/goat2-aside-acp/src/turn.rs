@@ -755,7 +755,7 @@ fn without_shown(text: &str, paths: &[String]) -> String {
         if let Some(path) = path {
             notes += 1;
             kept.push(path.rsplit('/').next().unwrap_or_default());
-        } else if notes > 0 && line.starts_with("[image ") {
+        } else if notes > 0 && line.starts_with("[image image/") {
             notes -= 1;
         } else {
             kept.push(line);

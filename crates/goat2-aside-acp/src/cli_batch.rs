@@ -5,6 +5,8 @@
 
 use std::time::SystemTime;
 
+use serde_json::{Map, Value, json};
+
 use crate::cli::{CliStreamEvent, ResultImages};
 
 /// Most bytes kept of one tool's arguments, and of its output. Aside itself ends an output near 16,000 characters,
@@ -26,6 +28,7 @@ const SIGNATURES: &[(&str, &str)] = &[
     (DISPLAYED, "repl"),
     ("Successfully wrote '", "write_file"),
     ("Successfully replaced ", "edit_file"),
+    ("Successfully appended to ", "edit_file"),
     ("Todo list updated:", "write_todos"),
 ];
 
@@ -42,8 +45,7 @@ pub(crate) struct Batch {
 struct Call {
     id: String,
     name: String,
-    /// The path in its arguments.
-    path: Option<String>,
+    fields: Map<String, Value>,
     started: SystemTime,
     ended: bool,
 }
@@ -57,24 +59,81 @@ impl Call {
             let paths = saved.filter_map(|line| Some(line.rsplit_once(" [")?.0.to_owned()));
             return ResultImages::Displayed(paths.collect());
         }
-        match &self.path {
-            Some(path) if self.name == "read_file" && output.starts_with(READ_IMAGE) => {
-                ResultImages::Read(path.clone(), self.started)
-            }
-            _ => ResultImages::None,
+        if self.name == "read_file" && output.starts_with(READ_IMAGE) {
+            let path = self.text("path").to_owned();
+            return ResultImages::Read(path, self.started);
         }
+        self.change(output)
+            .map_or(ResultImages::None, ResultImages::Changed)
+    }
+
+    fn text(&self, field: &str) -> &str {
+        let text = self.fields.get(field).and_then(Value::as_str);
+        text.unwrap_or_default()
+    }
+
+    /// What the call changed, when the CLI says that it did so to this very file. None when a part is not known or
+    /// has no place in a diff: the row then shows the arguments and the result as they are.
+    fn change(&self, output: &str) -> Option<Value> {
+        let done = output.trim().strip_prefix("Successfully ")?;
+        let own: &[&str] = match self.name.as_str() {
+            "write_file" => &["file_path", "content"],
+            _ => &["path", "edits", "appendText"],
+        };
+        if !self.fields.keys().all(|key| own.contains(&key.as_str())) {
+            return None;
+        }
+        let edits = self.fields.get("edits").and_then(Value::as_array);
+        let texts = |key: &str| {
+            let edits = edits.into_iter().flatten();
+            let texts = edits.map(|edit| edit.get(key)?.as_str().filter(|text| !is_cut(text)));
+            Some(texts.collect::<Option<Vec<_>>>()?.join("\n"))
+        };
+        if is_cut(self.text("content")) || is_cut(self.text("appendText")) {
+            return None;
+        }
+        let (path, is_done, old, new) = match self.name.as_str() {
+            "write_file" => {
+                let path = self.text("file_path");
+                let new = self.text("content").to_owned();
+                (path, done == format!("wrote '{path}'"), None, new)
+            }
+            "edit_file" => {
+                let path = self.text("path");
+                let is_done = done.strip_suffix('.')?.strip_suffix(path)?;
+                let is_done = is_done == "appended to " || is_done.starts_with("replaced ");
+                let replaced = texts("newText")?;
+                let new = [replaced.as_str(), self.text("appendText")];
+                let new = new.into_iter().filter(|text| !text.is_empty());
+                (
+                    path,
+                    is_done,
+                    Some(texts("oldText")?),
+                    new.collect::<Vec<_>>().join("\n"),
+                )
+            }
+            _ => return None,
+        };
+        (is_done && !path.is_empty())
+            .then(|| json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
     }
 
     /// The CLI prints "[image image/png 0 bytes]" for an image it leaves out, which reads like a broken one.
     fn shown(&self, output: &str) -> String {
         let line = |line: &str| match line.strip_suffix(" 0 bytes]") {
-            Some(image) if self.name != "bash" && image.starts_with("[image ") => {
+            Some(image) if self.name != "bash" && image.starts_with("[image image/") => {
                 format!("{image}]")
             }
             _ => line.to_owned(),
         };
         output.split('\n').map(line).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// Whether a text ends in the note of the CLI or of [BoundedText] about what is missing.
+fn is_cut(text: &str) -> bool {
+    let note = text.rsplit_once("… ").map_or("", |(_, note)| note);
+    note.ends_with(" bytes not shown]") || note.ends_with(" more characters")
 }
 
 /// A part of the output, up to the next line that looks like the start of a result.
@@ -148,11 +207,11 @@ impl BoundedText {
 }
 
 impl Batch {
-    pub(crate) fn call(&mut self, id: String, name: String, path: Option<String>) {
+    pub(crate) fn call(&mut self, id: String, name: String, fields: Map<String, Value>) {
         self.calls.push(Call {
             id,
             name,
-            path,
+            fields,
             started: SystemTime::now(),
             ended: false,
         });

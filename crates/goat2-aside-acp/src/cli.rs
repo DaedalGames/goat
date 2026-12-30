@@ -70,7 +70,7 @@ pub enum CliStreamEvent {
     ErrorLine(String),
 }
 
-/// The images a result speaks of. Only a result whose call is certain has any.
+/// The images and the change a result speaks of. Only a result whose call is certain has any.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ResultImages {
     #[default]
@@ -79,6 +79,8 @@ pub enum ResultImages {
     Displayed(Vec<String>),
     /// The file a call read as an image, and when it started.
     Read(String, SystemTime),
+    /// The change of a file the CLI says it made, as an ACP diff.
+    Changed(Value),
 }
 
 /// Completed outcome of one `aside` CLI turn.
@@ -768,6 +770,17 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
                 "rawInput": input
             }))
         }
+        CliStreamEvent::ToolResult {
+            id,
+            images: ResultImages::Changed(diff),
+            ..
+        } => Some(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": "completed",
+            "kind": "edit",
+            "content": [diff]
+        })),
         CliStreamEvent::ToolResult { id, output, .. } => Some(json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,

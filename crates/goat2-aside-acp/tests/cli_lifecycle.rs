@@ -5,7 +5,7 @@ mod support;
 
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{TestClient, cli_config, write_cli};
 
 #[tokio::test]
@@ -123,12 +123,8 @@ speeds = ["standard", "fast", "ultrafast"]
 
     let work_dir = dir.path().join("project-alpha");
     std::fs::create_dir_all(&work_dir).expect("mkdir");
-    let (new_resp, _) = client
-        .call(
-            "session/new",
-            json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] }),
-        )
-        .await;
+    let new = json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] });
+    let (new_resp, _) = client.call("session/new", new).await;
     let sid = new_resp["result"]["sessionId"]
         .as_str()
         .expect("sessionId")
@@ -140,59 +136,42 @@ speeds = ["standard", "fast", "ultrafast"]
         .iter()
         .find(|o| o["id"] == "model")
         .expect("model opt");
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][0]["label"],
-        "Opencodex"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["label"],
-        "Aside Free"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["remainingPercent"],
-        92
-    );
+    let sources = &model_opt["_meta"]["providerSources"];
+    assert_eq!(sources[0]["label"], "Opencodex");
+    assert_eq!(sources[1]["label"], "Aside Free");
+    assert_eq!(sources[1]["remainingPercent"], 92);
 
     let say = |session: &str, text: &str| json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] });
 
     // Update options before turn 1.
-    let (set_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "thought_level", "value": "ultrabrowse" }),
-        )
-        .await;
-    assert!(set_resp.get("error").is_none());
-    let (set_speed, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "serviceTier", "value": "fast" }),
-        )
-        .await;
-    assert!(set_speed.get("error").is_none());
+    for (id, value) in [("thought_level", "ultrabrowse"), ("serviceTier", "fast")] {
+        let option = json!({ "sessionId": sid, "configId": id, "value": value });
+        let (set, _) = client.call("session/set_config_option", option).await;
+        assert!(set.get("error").is_none());
+    }
 
     // Turn 1: exec with explicit permission, model, effort, speed, cwd context, streaming chunks.
     let (prompt_resp, updates) = client
         .call("session/prompt", say(&sid, "Check status"))
         .await;
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
-    assert!(
-        updates
-            .iter()
-            .any(|u| { u["params"]["update"]["sessionUpdate"] == "agent_thought_chunk" })
-    );
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "tool_call"
-            && u["params"]["update"]["toolCallId"] == "tc_9"
-    }));
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && u["params"]["update"]["status"] == "completed"
-    }));
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-            && u["params"]["update"]["content"]["text"] == "Hello from fake aside!"
-    }));
+    for (field, value, kind) in [
+        ("/content/type", "text", "agent_thought_chunk"),
+        ("/toolCallId", "tc_9", "tool_call"),
+        ("/status", "completed", "tool_call_update"),
+        (
+            "/content/text",
+            "Hello from fake aside!",
+            "agent_message_chunk",
+        ),
+    ] {
+        let is_it =
+            |u: &Value| u["sessionUpdate"] == kind && u.pointer(field) == Some(&json!(value));
+        assert!(
+            updates.iter().any(|u| is_it(&u["params"]["update"])),
+            "{kind}"
+        );
+    }
     assert!(store.load_active_journal().is_empty());
 
     // Turn 2 (same selection): resumes existing session.
@@ -205,12 +184,8 @@ speeds = ["standard", "fast", "ultrafast"]
     );
 
     // Turn 3 (mid-thread model switch): transparently starts fresh exec with handoff summary.
-    let (switch_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" }),
-        )
-        .await;
+    let normal = json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" });
+    let (switch_resp, _) = client.call("session/set_config_option", normal).await;
     assert!(switch_resp.get("error").is_none());
     let (post_switch, _) = client
         .call("session/prompt", say(&sid, "Continue on Aside Normal"))
@@ -271,22 +246,14 @@ speeds = ["standard", "fast", "ultrafast"]
     client.shutdown().await;
 
     let log_text = std::fs::read_to_string(&log_path).expect("read cli.log");
-    assert!(
-        log_text.contains("session stop --account u0 --json ses_orphan_999"),
-        "expected startup zombie sweep in log:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("--permission full-access"),
-        "expected explicit permission in log:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("session resume --account u0 ses_cli_001"),
-        "expected session resume on turn 2:\n{log_text}"
-    );
+    for expected in [
+        "session stop --account u0 --json ses_orphan_999",
+        "--permission full-access",
+        "session resume --account u0 ses_cli_001",
+        "session delete --account u0 --yes --json ses_cli_001",
+    ] {
+        assert!(log_text.contains(expected), "{expected} in:\n{log_text}");
+    }
     let told = log_text.matches("[Continuing conversation in a new session]\nUser: Check status");
     assert_eq!(told.count(), 2, "expected handoff summaries:\n{log_text}");
-    assert!(
-        log_text.contains("session delete --account u0 --yes --json ses_cli_001"),
-        "expected session delete:\n{log_text}"
-    );
 }

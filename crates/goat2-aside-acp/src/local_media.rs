@@ -363,16 +363,23 @@ fn session_folder(sessions: &Path, id: &str) -> Option<PathBuf> {
     found.next().is_none().then(|| sessions.join(name))
 }
 
-/// Whether the file at an absolute path is still the one that was there at that time.
+/// Whether the file at an absolute path is still the one that was there at that time. Nothing is opened, as macOS
+/// may ask the person when a program opens one of their folders.
 pub(crate) fn is_unchanged(path: &str, since: SystemTime) -> bool {
     let path = Path::new(path);
-    let stamp = || {
-        let folder = path.parent()?.canonicalize().ok()?;
-        Folder::open(&folder)
-            .ok()?
-            .stamp(path.file_name()?.to_str()?)
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
     };
-    path.is_absolute() && stamp().is_some_and(|stamp| stamp.changed <= since)
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        let nanos = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+        let nanos = u64::try_from(nanos).ok();
+        nanos.map(|nanos| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos))
+    };
+    #[cfg(not(unix))]
+    let changed = meta.modified().ok().max(meta.created().ok());
+    path.is_absolute() && meta.is_file() && changed.is_some_and(|changed| changed <= since)
 }
 
 fn is_session_id(id: &str) -> bool {

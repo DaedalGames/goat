@@ -150,8 +150,7 @@ impl TestClient {
     pub async fn shutdown(self) {
         drop(self.writer);
         let wait = std::time::Duration::from_secs(5);
-        if let Ok(ended) = tokio::time::timeout(wait, self.server_task).await {
-            ended.expect("join").expect("server");
-        }
+        let ended = tokio::time::timeout(wait, self.server_task).await;
+        ended.expect("in time").expect("join").expect("server");
     }
 }

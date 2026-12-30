@@ -516,14 +516,21 @@ impl StderrLineParser {
         let id = call
             .id
             .unwrap_or_else(|| format!("cli-tool-{}", self.calls));
-        let path = call.fields.as_ref().and_then(|fields| fields.get("path"));
-        let path = path.and_then(Value::as_str).map(str::to_owned);
-        self.batch.call(id.clone(), call.name.clone(), path);
+        let fields = call.fields.and_then(cli_args::bounded);
+        self.batch.call(
+            id.clone(),
+            call.name.clone(),
+            fields.clone().unwrap_or_default(),
+        );
+        let printed = match call.name.as_str() {
+            "bash" => call.args.trim().to_owned(),
+            _ => cli_args::without_data(call.args.trim()),
+        };
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(&cli_args::without_data(call.args.trim())),
-            fields: call.fields.and_then(cli_args::bounded),
+            args_preview: BoundedText::arguments(&printed),
+            fields,
         }
     }
 
@@ -848,14 +855,9 @@ mod tests {
             (&json!("t_1"), &json!("execute"))
         );
         assert_eq!(update["rawInput"], input);
-        let events_mcp = feed("\nmcp__goat2__goat_call(path: 'code.run') [t_2]\n");
-        let update = crate::cli::cli_event_to_acp_update(&events_mcp[0]).expect("update");
-        let input = json!({ "ServerName": "goat2", "ToolName": "goat_call", "Arguments": { "path": "code.run" } });
-        assert_eq!(update["rawInput"], input);
-        // The row has the title the agent gave, unless it could pass for a GOAT tool.
+        // The row has the title the agent gave.
         for (call, title) in [
             ("repl(title: 'Show it', code: '')", "Show it"),
-            ("repl(title: 'Ran goat_run', code: '')", "repl"),
             ("bash(title: 'List', command: 'ls')", "bash"),
             ("search_tools(query: 'files')", "Searched tools: files"),
         ] {
@@ -870,6 +872,67 @@ mod tests {
         let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
         let short = "'data:image/png;base64,... (49 bytes)'";
         assert_eq!(cli_args::without_data(&url), short);
+        let other = url.replace("data:", "see ");
+        assert_eq!(cli_args::without_data(&other), other);
+        // A command is never shortened or lost.
+        for (args, command) in [
+            (format!("command: {url}"), url.trim_matches('\'')),
+            ("command: 'ls', n: NaN".into(), "command: 'ls', n: NaN"),
+            ("cmd: 'ls'".into(), "cmd: 'ls'"),
+        ] {
+            let events = feed(&format!("\nbash({args}) [t_4]\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+            assert_eq!(update["rawInput"]["command"], command);
+        }
+        // Only the CLI's own words about this very file make a change of it.
+        let long = "x\\n".repeat(9_000);
+        for (call, result, new) in [
+            (
+                "write_file(file_path: '/a', content: 'x')",
+                "Successfully wrote '/a'",
+                json!("x"),
+            ),
+            (
+                "write_file(file_path: '/a', content: 'x')",
+                "Successfully wrote '/b'",
+                json!(null),
+            ),
+            (
+                "write_file(file_path: '/a', content: 'x')",
+                "EACCES: permission denied, open '/a'",
+                json!(null),
+            ),
+            (
+                "write_file(file_path: '/a', content: 'x', tool: 'y')",
+                "Successfully wrote '/a'",
+                json!(null),
+            ),
+            (
+                &format!("write_file(file_path: '/a', content: '{long}')"),
+                "Successfully wrote '/a'",
+                json!(null),
+            ),
+            (
+                "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ])",
+                "Successfully replaced 1 block(s) in /a.",
+                json!("n"),
+            ),
+            (
+                "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ])",
+                "Error: edits[0].old_string not found",
+                json!(null),
+            ),
+            (
+                "edit_file(path: '/a', edits: [], appendText: 'z')",
+                "Successfully appended to /a.",
+                json!("z"),
+            ),
+        ] {
+            let events = feed(&format!("\n{call} [t_5]\n\n > {result}\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[1]).expect("update");
+            assert_eq!(update["content"][0]["newText"], new, "{result}");
+            assert_eq!(update["kind"] == "edit", !new.is_null(), "{result}");
+        }
         assert_eq!(events.len(), 2);
 
         // Prose of a thought and lines that break off are none, and hide nothing that follows.

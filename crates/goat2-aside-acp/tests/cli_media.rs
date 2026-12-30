@@ -259,14 +259,19 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
         ("repl", "../.internal/repl-display-new.png", png, 0),
         ("repl", "repl-display-link.png", "ln -s \"$secret\"", 0),
         ("repl", "repl-display-hard.png", "ln \"$secret\"", 0),
-        ("repl", "repl-display-text.png", "printf password >", 0),
+        (
+            "repl",
+            "repl-display-text.png",
+            "sleep 0.2; printf password >",
+            0,
+        ),
         ("repl", "repl-display-old.png", ": ", 0),
     ] {
         let path = internal.join(path).display().to_string();
         let script = format!(
             "secret='{}/repl-display-secret.png'\n{make} '{path}'
              printf '\\n%s\\n\\n > %s\\n%s\\n' \"{tool}(code: 'x') [t_1]\" \\
-             'Displayed image saved to: {path} [image/png]' '[image image/png 0 bytes]' >&2",
+             'Displayed image saved to: {path} [image/png]' '[image of a cat]\n[image image/png 0 bytes]' >&2",
             internal.display()
         );
         let content = shown(&run.work(&script).await);
@@ -274,7 +279,7 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
         let text = content[0]["content"]["text"].as_str().expect("text");
         assert_eq!(text.ends_with("0 bytes]"), tool == "bash", "{text}");
         if images == 1 {
-            assert_eq!(text, "repl-display-new.png");
+            assert_eq!(text, "repl-display-new.png\n[image of a cat]");
             assert_eq!(content[1]["content"], image_block("image/png", PNG));
         }
     }

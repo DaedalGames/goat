@@ -520,11 +520,9 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .await;
 
     // Wait until agent sends `session/request_permission`.
-    loop {
-        let msg = client.read_msg().await;
-        if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-            break;
-        }
+    let mut asked = client.read_msg().await;
+    while asked["method"] != "session/request_permission" {
+        asked = client.read_msg().await;
     }
 
     // A concurrent prompt goes into the running turn, so the cancel answers both.
@@ -543,6 +541,10 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .await;
     let cancel_id = client
         .send_request("session/cancel", json!({ "sessionId": sid }))
+        .await;
+    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+    client
+        .send_raw(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": cancelled }))
         .await;
 
     let (mut got_dup_cancelled, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =

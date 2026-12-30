@@ -486,11 +486,11 @@ pub(super) fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
     tool_media::append_tool_images(body, images);
 }
 
-/// Shows the image a read row named. A text that only says so (Aside: "Read image file [image/png]", then
-/// "[image image/png]") goes once the image stands there.
-pub(super) fn append_read_image(body: &mut TurnItemBody, images: Vec<Value>) {
+/// Drops a text that only says that Aside read the image the row shows: "Read image file [image/png]", then
+/// "[image image/png]".
+pub(super) fn drop_read_note(body: &mut TurnItemBody) {
     let is_note = |line: &str| {
-        (line.starts_with("Read image file [") || line.starts_with("[image "))
+        (line.starts_with("Read image file [") || line.starts_with("[image image/"))
             && line.ends_with(']')
     };
     if let TurnItemBody::DynamicTool { output, .. } = body
@@ -499,7 +499,6 @@ pub(super) fn append_read_image(body: &mut TurnItemBody, images: Vec<Value>) {
     {
         *output = None;
     }
-    append_tool_images(body, images);
 }
 
 /// Image blocks a finished tool's result holds inline that its row would drop (lane ENG-MEDIA):
