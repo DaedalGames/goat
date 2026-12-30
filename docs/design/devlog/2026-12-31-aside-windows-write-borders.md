@@ -1,0 +1,37 @@
+# Aside on Windows: which call a result belongs to
+
+## Goal
+On Windows most results of parallel Aside calls were shown apart from their calls. The bridge should know the owner where the
+CLI's output tells it, and never guess.
+
+## Baseline & Audit Evidence
+Baseline `ec31df495cc`. Measured on Windows 11 with a fake CLI that logs each write and a bridge that logs each read.
+
+- A read of 8 KiB or more counted as a full pipe. All 802 reads ended at the end of a write, 146 of them 8 KiB or longer.
+- Results written without a gap share a read, up to 7 writes in one. Node writes them one by one, the pipe joins them.
+- The Aside CLI for Windows is a Node 26.15.1 program and prints a result with one `process.stderr.write` (program text).
+
+## Decisions
+- The pipe has room for one byte, so each write waits until the bridge has read it. No named pipe: it needs a name and access
+  rights and gave the same rows.
+- On Windows a read counts as full only when it fills the buffer of 128 KiB.
+- Windows may treat the size as a hint. With a normal pipe and the new rule 212 of 315 rows are right and none is wrong.
+
+## Verification
+Release build, fake CLI with parallel calls, two runs with the same numbers. Wrong and lost are 0 everywhere.
+
+| Part | Right before | Right now |
+| --- | --- | --- |
+| ordinary, 315 calls | 90 | 315 |
+| hard, 323 calls, many with an owner that the text cannot tell | 95 | 124 |
+
+The same on the pipe before and the new one, with Node 26.15.1, `fs.writeSync` and `process.stderr.write`:
+- A result of 16 KiB and 1 MiB right before `process.exit()` arrives whole, 40 of 40.
+- Bridge killed while the CLI writes, or while it waits in a write: the CLI is gone within 32 ms, 40 of 40.
+- Cancel while the CLI writes without a pause: 40 of 40 turns end within 70 ms on the new pipe, no CLI is left.
+- Bridge frozen for 3 s: the CLI waits, the turn ends. 20 of 20 rows right, 5 of 20 before.
+
+On the new pipe: a write longer than the buffer keeps its doubt. The end mark returns when the reader is gone. Neither end is
+inheritable, and 0 of 100 pipes were held by children started at the same moment.
+
+- NOT RUN: the real CLI, and how often it prints results without a gap on Windows.
