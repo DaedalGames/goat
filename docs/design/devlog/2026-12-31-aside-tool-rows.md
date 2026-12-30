@@ -36,10 +36,11 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 6. A later call without an id is prose inside a thought. Elsewhere it means that the format changed: the rest of the
    turn is shown neutrally, and that is logged once. A turn that got a message meanwhile may hold such a call.
 7. The first session line counts, and only before the first call. A later one is ignored and logged without its value.
-8. A thread reads stderr, because writes follow each other after as little as 18 microseconds. It takes what comes,
-   notes the times and only then wakes up the parser. The queue between them is bounded.
-9. One quiet second after the CLI exited ends the reading. Before, a process that held its output open kept the turn
-   open as long as it lived.
+8. A thread reads stderr, because writes follow each other after as little as 5 microseconds. It sleeps in the read
+   itself, which wakes up faster than a wait before it, takes what comes and only then wakes up the parser. The queue
+   between them is bounded.
+9. The bridge holds the pipe of stderr too and writes an end mark once the CLI exited. Before, a process that kept the
+   output open kept the turn open as long as it lived. The answer text ends after one quiet second.
 
 ## Known limits
 - Parallel rows close together, when the last result is in or at the next step. GOAT writes a row once, so a result is
@@ -50,7 +51,6 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   269 pairs were less than 5 ms apart, and the next step came after 1.28 s or more.
 - If a full pipe were not known as one, a wrong owner needs three more things at once: the read ends exactly before an
   empty line, " > " follows in the same output, and another call of the step has no certain start.
-- On Windows a process the CLI left behind keeps the reading thread until it closes stderr. The turn ends all the same.
 
 ## Verification
 - Two turns recorded together with the CLI's own event log, which names the owner of each result (32 calls, two models,

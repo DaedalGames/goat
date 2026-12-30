@@ -10,14 +10,15 @@
 //! one, unless a write starts there. A pipe can hide where a write starts, and then the owner stays unknown.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, PipeWriter, Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::cli::{CliStreamEvent, output_left_open};
+use crate::cli::CliStreamEvent;
 use crate::cli_args;
 use crate::cli_batch::{Batch, BoundedText, Start};
 use crate::steer::TurnPrompts;
@@ -65,41 +66,71 @@ pub(crate) struct StderrRead {
     full: bool,
 }
 
-/// Reads stderr on a thread of its own. The CLI can start its next write some 20 microseconds after the last one, so
-/// the thread first takes what comes and then wakes up the parser. It ends with stderr, or when nobody takes its
-/// reads any more.
-pub(crate) fn read_stderr(mut stderr: File) -> mpsc::Receiver<StderrRead> {
+/// The bridge's own hold on the stderr of a CLI. A process the CLI left behind can keep stderr open for long, so the
+/// bridge says itself where the output ends.
+pub(crate) struct StderrEnd {
+    stderr: PipeWriter,
+    exited: Arc<AtomicBool>,
+}
+
+const END_MARK: u8 = 0;
+
+impl StderrEnd {
+    /// Ends the reading. All that the CLI wrote is in the pipe before the mark. Waits while the pipe is full.
+    pub(crate) fn finish(mut self) {
+        self.exited.store(true, Ordering::Release);
+        let _ = self.stderr.write_all(&[END_MARK]);
+    }
+}
+
+/// A pipe for the stderr of a CLI, which a thread of its own reads. The CLI can start its next write 5 microseconds
+/// after the last one, so the thread sleeps in the read itself, and takes what comes before it wakes up the parser.
+pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Receiver<StderrRead>)>
+{
+    let (stderr, writer) = std::io::pipe()?;
+    #[cfg(unix)]
+    let mut stderr = File::from(std::os::fd::OwnedFd::from(stderr));
+    #[cfg(windows)]
+    let mut stderr = File::from(std::os::windows::io::OwnedHandle::from(stderr));
+    let exited = Arc::new(AtomicBool::new(false));
+    let end = StderrEnd {
+        stderr: writer.try_clone()?,
+        exited: Arc::clone(&exited),
+    };
     let (sender, received) = mpsc::channel(QUEUED_READS);
     std::thread::spawn(move || {
         let mut buffer = vec![0; READ_BYTES];
         let mut reads = Vec::new();
         let mut open = true;
-        while open && !sender.is_closed() {
-            let more = has_output(&stderr, if reads.is_empty() { 1000 } else { 1 });
-            if more {
-                match stderr.read(&mut buffer) {
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) | Ok(0) => open = false,
-                    Ok(read) => reads.push(StderrRead {
-                        bytes: buffer[..read].to_vec(),
-                        at: Instant::now(),
-                        full: may_end_in_a_write(&stderr, read),
-                    }),
+        while open {
+            match stderr.read(&mut buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) | Ok(0) => open = false,
+                Ok(read) => {
+                    let at = Instant::now();
+                    let full = may_end_in_a_write(&stderr, read);
+                    let mut bytes = buffer[..read].to_vec();
+                    if exited.load(Ordering::Acquire) && bytes.ends_with(&[END_MARK]) {
+                        bytes.pop();
+                        open = false;
+                    }
+                    reads.push(StderrRead { bytes, at, full });
                 }
             }
-            if !more || !open || reads.len() >= QUEUED_READS {
+            if !open || reads.len() >= QUEUED_READS || !more_comes(&stderr) {
                 for read in reads.drain(..) {
+                    // The rest is still read, or the CLI would wait for room in the pipe.
                     let _ = sender.blocking_send(read);
                 }
             }
         }
     });
-    received
+    Ok((writer, end, received))
 }
 
-/// Whether there is something to read, or the end, within the time.
+/// Whether there is more to read within a millisecond.
 #[cfg(unix)]
-fn has_output(stderr: &File, milliseconds: libc::c_int) -> bool {
+fn more_comes(stderr: &File) -> bool {
     use std::os::fd::AsRawFd;
     let mut waiting = libc::pollfd {
         fd: stderr.as_raw_fd(),
@@ -107,14 +138,13 @@ fn has_output(stderr: &File, milliseconds: libc::c_int) -> bool {
         revents: 0,
     };
     // SAFETY: one valid pollfd, whose descriptor lives as long as the file.
-    unsafe { libc::poll(&raw mut waiting, 1, milliseconds) > 0 }
+    unsafe { libc::poll(&raw mut waiting, 1, 1) > 0 }
 }
 
-/// Windows has no wait for a pipe. A read waits itself, so each is handed over before the next one, and a process the
-/// CLI left behind keeps the thread until it closes stderr.
+/// Windows cannot wait for a pipe without reading it.
 #[cfg(windows)]
-fn has_output(_stderr: &File, milliseconds: i32) -> bool {
-    milliseconds > 1
+fn more_comes(_stderr: &File) -> bool {
+    false
 }
 
 /// The events of the stderr of a running CLI.
@@ -129,7 +159,6 @@ pub(crate) struct StderrEvents {
     /// Changes when the CLI prints answer text.
     answered: watch::Receiver<()>,
     printed: Arc<watch::Sender<()>>,
-    exited: watch::Receiver<bool>,
     prompts: Arc<TurnPrompts>,
 }
 
@@ -138,7 +167,6 @@ impl StderrEvents {
         reads: mpsc::Receiver<StderrRead>,
         answered: watch::Receiver<()>,
         printed: Arc<watch::Sender<()>>,
-        exited: watch::Receiver<bool>,
         prompts: Arc<TurnPrompts>,
     ) -> Self {
         Self {
@@ -150,7 +178,6 @@ impl StderrEvents {
             parser: Some(StderrLineParser::default()),
             answered,
             printed,
-            exited,
             prompts,
         }
     }
@@ -177,7 +204,6 @@ impl StderrEvents {
                 {
                     return Some(parser.pause(pause == Some(LONG_PAUSE)));
                 }
-                () = output_left_open(&mut self.exited) => None,
             };
             let Some(read) = read else {
                 let mut events = Vec::new();
@@ -706,13 +732,7 @@ mod tests {
             drop(reads);
             let prompts = TurnPrompts::new(None, mpsc::unbounded_channel().0);
             let printed = Arc::new(watch::channel(()).0);
-            let mut stderr = StderrEvents::new(
-                received,
-                watch::channel(()).1,
-                printed,
-                watch::channel(false).1,
-                prompts,
-            );
+            let mut stderr = StderrEvents::new(received, watch::channel(()).1, printed, prompts);
             let mut shown = String::new();
             while let Some(events) = stderr.next().await {
                 shown += &format!("{events:?}");

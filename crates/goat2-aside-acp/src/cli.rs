@@ -23,7 +23,7 @@ pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProf
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
 };
-use crate::cli_stderr::{StderrEvents, read_stderr};
+use crate::cli_stderr::{StderrEvents, open_stderr};
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::prompt::CliPrompt;
@@ -407,7 +407,9 @@ pub async fn run_streaming_turn(
     }
     let args = build_turn_args(cfg, selection, resume_session_id, prompt);
     let mut cmd = build_aside_command(cfg, cwd)?;
-    cmd.args(&args);
+    let (stderr, stderr_end, reads) = open_stderr()
+        .map_err(|e| AsideError::internal(format!("aside CLI stderr pipe unavailable: {e}")))?;
+    cmd.args(&args).stderr(stderr);
 
     let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
@@ -415,17 +417,6 @@ pub async fn run_streaming_turn(
         .stdout
         .take()
         .ok_or_else(|| AsideError::internal("aside CLI stdout pipe unavailable"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .and_then(|stderr| {
-            #[cfg(unix)]
-            let stderr = stderr.into_owned_fd();
-            #[cfg(windows)]
-            let stderr = stderr.into_owned_handle();
-            stderr.ok()
-        })
-        .ok_or_else(|| AsideError::internal("aside CLI stderr pipe unavailable"))?;
 
     let observed_session_id = Arc::new(tokio::sync::Mutex::new(
         resume_session_id.map(str::to_owned),
@@ -437,15 +428,8 @@ pub async fn run_streaming_turn(
     let printed = Arc::new(watch::channel(()).0);
     let (answered_tx, answered) = watch::channel(());
     let turn_prompts = Arc::clone(&steers.prompts);
-    let reads = read_stderr(std::fs::File::from(stderr));
     let (exited_tx, mut exited) = watch::channel(false);
-    let mut stderr_events = StderrEvents::new(
-        reads,
-        answered,
-        Arc::clone(&printed),
-        exited.clone(),
-        turn_prompts,
-    );
+    let mut stderr_events = StderrEvents::new(reads, answered, Arc::clone(&printed), turn_prompts);
 
     let stderr_task = tokio::spawn(async move {
         while let Some(events) = stderr_events.next().await {
@@ -549,6 +533,7 @@ pub async fn run_streaming_turn(
     };
 
     exited_tx.send_replace(true);
+    tokio::task::spawn_blocking(move || stderr_end.finish());
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
     let _ = stderr_task.await;
@@ -686,7 +671,7 @@ async fn steer_while_running(
 }
 
 /// Waits until the CLI exited and then printed nothing more, though another process holds its output open.
-pub(crate) async fn output_left_open(exited: &mut watch::Receiver<bool>) {
+async fn output_left_open(exited: &mut watch::Receiver<bool>) {
     raised(exited).await;
     tokio::time::sleep(LAST_OUTPUT_WAIT).await;
 }
