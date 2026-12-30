@@ -1,5 +1,3 @@
-//! xAI Grok mock ACP scenarios (`GOAT_ACP_GROK_*`).
-
 use serde_json::json;
 
 use super::Agent;

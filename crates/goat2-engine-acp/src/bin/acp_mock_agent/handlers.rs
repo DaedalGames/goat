@@ -1,5 +1,3 @@
-//! Inbound JSON-RPC request dispatch (initialize, auth, session lifecycle, config, models).
-
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

@@ -1,5 +1,3 @@
-//! Fixture compositions of GOAT v1 recordings and log summary helpers.
-
 use std::collections::HashSet;
 use std::path::Path;
 

@@ -1,5 +1,3 @@
-//! Part 1 demo criteria 1, 2, and 3: startup scaling, concurrency cap, and running-thread input.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

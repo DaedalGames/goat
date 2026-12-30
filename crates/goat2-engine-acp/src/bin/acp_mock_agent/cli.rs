@@ -1,5 +1,3 @@
-//! Provider CLI behaviour (`GOAT_ACP_MOCK_CLI=1`).
-
 use super::{append_line, env};
 
 /// Provider CLI behaviour (`GOAT_ACP_MOCK_CLI=1`). True when the arguments were a CLI call.

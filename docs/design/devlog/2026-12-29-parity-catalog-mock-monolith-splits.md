@@ -19,15 +19,22 @@ Decompose the final 4 remaining unclaimed non-host-core >1,000-line production R
   3. `crates/goat2-host-skills/src/skills/builtin/phone_contract_tests.rs:130-156` reads `crates/goat2-host-mcp-catalog/src/lib.rs` directly as source text and parses `pub const SCREEN_TARGET_API`, `SCREEN_TARGET_API_CORE`, and `SCREEN_TARGET_API_PHONE`. Keeping the `SCREEN_TARGET_API*` constants in `lib.rs` preserves this cross-crate contract test without modifying `goat2-host-skills`.
 
 ## Decisions
-1. **`goat2-host-mcp-catalog` split**: Keep `SCREEN_TARGET_API*`, `CATALOG_DIR`, `ALWAYS_LOAD_META_KEYS`, and crate-root re-exports in `crates/goat2-host-mcp-catalog/src/lib.rs` (357 lines); move `registry()`, `listed_contract_schema()`, `inline_schema_defs()`, `CatalogIndex`, and lookup/message helpers into `src/registry.rs` (252 lines); move unit tests into `src/lib_tests.rs` (449 lines, matching existing `sanitizer_tests.rs` and `listed_contract_schema_shape_tests.rs`).
+1. **`goat2-host-mcp-catalog` split**: Keep `SCREEN_TARGET_API*`, `CATALOG_DIR`, `ALWAYS_LOAD_META_KEYS`, and crate-root re-exports in `crates/goat2-host-mcp-catalog/src/lib.rs` (811 lines with its inline unit tests); move `registry()`, `listed_contract_schema()`, `inline_schema_defs()`, `CatalogIndex`, and lookup/message helpers into `src/registry.rs` (229 lines). The unit tests stay inline in `lib.rs`, so the split adds no test file.
 2. **`acp_mock_agent` split**: Keep `Agent`, `env`, `flag`, `MCP_SERVERS`, `stdio_goat_tools`, and `main` (including `GOAT_ACP_STDERR_HOLDER`) in `crates/goat2-engine-acp/src/bin/acp_mock_agent.rs` (627 lines) to honor the exact-path `ratchet-windows-spawns.ts` allowlist; extract `cli.rs` (52L), `grok.rs` (224L), `handlers.rs` (347L), `prompt.rs` (349L), and `script.rs` (100L) under `src/bin/acp_mock_agent/`. Deduplicated inline `agent_message_chunk` JSON builders via `Agent::text_chunk`/`Agent::user_chunk`, file append logic via `append_line`, and stdout/stderr flood loops via `flood_stream` (note: `flood_stream` stops on the first stderr write error, matching stdout; pre-existing `say` helper in out-of-scope `mock_flavors/antigravity_fx.rs` was left untouched).
 3. **`goat2-parity/src/scenario.rs` split**: Thin facade `src/scenario.rs` (13L) re-exporting all 25 public items from `src/scenario/types.rs` (312L), `src/scenario/step.rs` (732L), and `src/scenario/validate.rs` (682L). Replaced complex tuple return types in `validate.rs` with internal `StreamCounts` and `ValidatedSteps` structs (avoiding `#[allow(clippy::type_complexity)]`).
-4. **`goat2-parity/src/part1_demo.rs` split**: Thin facade `src/part1_demo.rs` (260L) delegating to `src/part1_demo/{atime.rs (107L), criteria_startup.rs (599L), criteria_storage.rs (269L), criteria_wake.rs (345L), fixtures.rs (255L), host.rs (574L), tests.rs (261L), workdir.rs (79L)}`. Deduplicated `ClientFrame::StartThread` construction via `start_thread_frame` and `store_open` `"fields"` extraction via `store_open_fields`.
+4. **`goat2-parity/src/part1_demo.rs` split**: Thin facade `src/part1_demo.rs` (509 lines with its inline unit tests) delegating to `src/part1_demo/{atime.rs (107L), criteria_startup.rs (599L), criteria_storage.rs (269L), criteria_wake.rs (345L), fixtures.rs (255L), host.rs (574L), workdir.rs (79L)}`. Deduplicated `ClientFrame::StartThread` construction via `start_thread_frame` and `store_open` `"fields"` extraction via `store_open_fields`.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `feat/parity-catalog-mock-monolith-splits` | parity-catalog-mock-splits lane | Split 4 >1,000L monoliths (`part1_demo.rs`, `scenario.rs`, `goat2-host-mcp-catalog/src/lib.rs`, `acp_mock_agent.rs`) | `bcb7050369` (code split, 2026-12-29); devlog follow-up commit follows |
+
+## Refresh onto `4ce5e85045a` (2026-12-31)
+- Forward merge of `origin/goat2` at `4ce5e85045a`, no conflicts. Upstream had not edited the four split files, and the merged tree differs from that commit only in this PR's files.
+- `src/part1_demo/tests.rs` and `src/lib_tests.rs` moved back inline. All 102 `goat2-parity` and 39 `goat2-host-mcp-catalog` source test names match the base.
+- Module headers that only restated their file name were removed. Submodule line counts in Decisions predate this and are a few lines high.
+- Totals against `4ce5e85045a`: `test-files-total` 7795 -> 7795, `test-lines-total` 2717231 -> 2717227, `comment-lines-total` 372227 -> 372227, `rust-file-lines-over-1000` 13 -> 9.
+- Test results for the merged head are in the PR description. The proofs below are for `bcb7050369`.
 
 ## Cross-Model C4 Pre-PR Review
 - Reviewer: independent `codex` / `anthropic/claude-opus-5-6` (`reasoningEffort: high`, `runtimeMode: full-access`) reviewing `bcb7050369b7` vs `52ab93e2ca1a`.

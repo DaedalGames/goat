@@ -1,5 +1,3 @@
-//! JSON-line script playback (`GOAT_ACP_SCRIPT` / `GOAT_ACP_STEER_SCRIPT`).
-
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;

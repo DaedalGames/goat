@@ -1,6 +1,3 @@
-//! `session/prompt` execution paths (steers, crash/error modes, MCP-over-ACP, Grok, permissions,
-//! elicitations, and standard mock reply).
-
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

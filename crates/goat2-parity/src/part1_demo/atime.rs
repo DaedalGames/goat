@@ -1,6 +1,3 @@
-//! File access-time probes (which `goat.jsonl` files a start reads), tree copying, and host
-//! machine metadata.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

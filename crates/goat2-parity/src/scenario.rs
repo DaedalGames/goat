@@ -1,5 +1,3 @@
-//! Parity scenario definitions, step schemas, and loader/validator.
-
 mod step;
 mod types;
 mod validate;

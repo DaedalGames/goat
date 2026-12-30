@@ -1,5 +1,3 @@
-//! Part 1 demo criteria 4 and 5: main bot worker start/wake and SIGKILL restart wake.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

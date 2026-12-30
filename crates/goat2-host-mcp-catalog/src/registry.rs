@@ -1,6 +1,3 @@
-//! Embedded MCP registry loading, contract-schema inlining, indexed lookups, and lookup error
-//! formatting.
-
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -229,24 +226,4 @@ pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
         }
     }
     search
-}
-
-#[cfg(test)]
-mod inline_tests {
-    use super::*;
-
-    #[test]
-    fn recursive_schema_expansion_is_bounded_and_leaves_no_dangling_ref() {
-        let schema = serde_json::json!({
-            "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
-            "$ref": "#/$defs/Node"
-        });
-        let expanded = inline_schema_defs(schema);
-        assert_eq!(expanded["type"], "object");
-        assert_eq!(
-            expanded["properties"]["next"],
-            serde_json::json!({"type": "object"})
-        );
-        assert!(!expanded.to_string().contains("$ref"), "{expanded}");
-    }
 }

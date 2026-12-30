@@ -1,5 +1,3 @@
-//! Real `goat2-host` process management, WebSocket protocol driver, and fake-codex report helpers.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;

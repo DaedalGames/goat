@@ -1,5 +1,3 @@
-//! Scratch work-directory ownership, cleanup, and git commit inspection.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 

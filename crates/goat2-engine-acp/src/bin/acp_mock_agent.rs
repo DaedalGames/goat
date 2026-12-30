@@ -506,7 +506,6 @@ fn main() {
     if let Some(line) = env("GOAT_ACP_STDERR_LINE") {
         eprintln!("{line}");
     }
-    // Kept directly in `acp_mock_agent.rs` for `ratchet-windows-spawns.ts` exact-path allowlist.
     if flag("GOAT_ACP_STDERR_HOLDER")
         && let Ok(exe) = std::env::current_exe()
     {
