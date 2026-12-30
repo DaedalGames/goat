@@ -311,6 +311,18 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
     assert_eq!(png_img.mime_type, "image/png");
     assert_png_redacted(&png_img.bytes);
 
+    // 2b. Helper secure_input signal blocks screenshot cross-platform and forgets no field.
+    rig.engine.set_helper_secure_input_active(true);
+    assert_eq!(
+        rig.engine
+            .call(ctx_at(6), AppMethod::Screenshot, json!({}))
+            .await
+            .unwrap_err()
+            .code(),
+        "secure_input_active"
+    );
+    rig.engine.set_helper_secure_input_active(false);
+
     // 3. 1.5x downscaled JPEG redacts [30..60) x [30..45).
     std::fs::write(&mode_file, "jpeg15x").unwrap();
     let jpeg_img = rig
@@ -361,19 +373,6 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         ("secure_input_active", Some("redaction_failed"))
     );
     assert!(err.message().contains("redaction_failed"));
-
-    // 5b. Helper secure_input signal blocks screenshot cross-platform.
-    std::fs::write(&mode_file, "png2x").unwrap();
-    rig.engine.set_helper_secure_input_active(true);
-    assert_eq!(
-        rig.engine
-            .call(ctx_at(6), AppMethod::Screenshot, json!({}))
-            .await
-            .unwrap_err()
-            .code(),
-        "secure_input_active"
-    );
-    rig.engine.set_helper_secure_input_active(false);
 
     // 6. D054 Tier B: focused password owned by bound PID partially masks; foreign/unknown PID fails closed.
     std::fs::write(&mode_file, "focused_password").unwrap();

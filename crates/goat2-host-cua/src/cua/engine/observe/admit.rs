@@ -139,8 +139,11 @@ impl CuaAppEngine {
             .as_object_mut()
             .map(|map| extract_capture_reply_secure_state(map, basis))
             .unwrap_or_default();
-        let (bound_rects, bound_focused, bound_basis_unknown) =
-            collect_bound_window_secure_state(pending.inner.bound.get(&read.key), basis);
+        let (bound_rects, bound_focused, bound_basis_unknown) = collect_bound_window_secure_state(
+            pending.inner.bound.get(&read.key),
+            &pending.inner.secure_fields,
+            basis,
+        );
         focused_secure |= bound_focused;
         basis_unknown |= bound_basis_unknown;
         for rect in bound_rects {

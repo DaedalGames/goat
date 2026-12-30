@@ -44,6 +44,7 @@ use super::desktop::input_plan::{
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
+use super::desktop::secure_fields::SecureFields;
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
@@ -518,6 +519,7 @@ struct Inner {
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
     snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore,
+    secure_fields: SecureFields,
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,

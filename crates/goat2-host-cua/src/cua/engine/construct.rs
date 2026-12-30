@@ -131,6 +131,7 @@ impl CuaAppEngine {
                 observations: HashMap::new(),
                 epoch: 0,
                 snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore::default(),
+                secure_fields: SecureFields::default(),
                 ephemeral_frames:
                     crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore::default(),
                 active_recordings:

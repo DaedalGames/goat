@@ -71,14 +71,11 @@ impl FindRig {
     }
 
     async fn make_save_a_password_field(&self) {
-        self.with_bound(|bound| {
-            for element in bound.elements_by_token.as_mut().unwrap().values_mut() {
-                if element.identifier == "save" {
-                    element.subrole = "AXSecureTextField".into();
-                }
-            }
-        })
-        .await;
+        let mut inner = self.rig.engine.inner.lock().await;
+        let generation = inner.generation;
+        let mut read = inner.bound.values().next().unwrap().last_tree.clone().unwrap().state;
+        read["elements"][1]["subrole"] = json!("AXSecureTextField");
+        inner.secure_fields.note((42, 7), generation, &read, false, None);
     }
 }
 
