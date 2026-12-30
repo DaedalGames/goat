@@ -230,10 +230,8 @@ esac"#,
             ),
         );
         let script = std::fs::read_to_string(&cli).expect("script");
-        let help = ["Usage: aside usage", "Usage: aside [options]"][usize::from(version == old)];
-        let script = script
-            .replace(current, version)
-            .replace("Usage: aside usage", help);
+        let cmd = ["aside usage", "aside [options]"][usize::from(version == old)];
+        let script = script.replace(current, version).replace("aside usage", cmd);
         std::fs::write(&cli, script).expect("version");
         let cfg = AsideAcpConfig {
             account: account.map(str::to_owned),
@@ -245,10 +243,8 @@ esac"#,
         assert_eq!(meta["cliVersion"], version, "{meta}");
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
         // The skills are asked for beside the account.
-        let calls: Vec<_> = calls
-            .lines()
-            .filter(|call| !call.starts_with("skills"))
-            .collect();
+        let counts = |call: &&str| !call.starts_with("skills");
+        let calls: Vec<_> = calls.lines().filter(counts).collect();
         assert_eq!(calls.join("|"), asked);
         if app == closed {
             let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;

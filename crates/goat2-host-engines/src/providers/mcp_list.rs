@@ -844,13 +844,9 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
     // An Aside that is closed takes no child task, one whose account is signed out does.
     entry.probe.status = ServerProviderState::Warning;
     entry.probe.auth.status = ServerProviderAuthStatus::Unknown;
-    for (text, runs) in [
-        ("closed", false),
-        ("This Aside account is signed out", true),
-    ] {
-        entry.probe.message = Some(text.into());
-        assert_eq!(list(&entry, None)["canRunChildTask"], runs, "{text}");
-    }
+    assert_eq!(list(&entry, None)["canRunChildTask"], false);
+    entry.probe.message = Some("This Aside account is signed out.".into());
+    assert_eq!(list(&entry, None)["canRunChildTask"], true);
 }
 
 #[test]
