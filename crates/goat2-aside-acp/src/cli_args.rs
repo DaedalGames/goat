@@ -1,6 +1,6 @@
 //! Arguments of a tool call as the Aside CLI prints them: "key: value" pairs of JavaScript literals.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 const MAX_DEPTH: usize = 32;
 
@@ -154,4 +154,33 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
     let code = u32::from_str_radix(hex, 16).ok()?;
     chars.nth(digits - 1);
     Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// The kind and the input of a call, in the fields other agents use. A call to an MCP server names the server and
+/// the tool, so that arguments which look like those of a GOAT tool do not make it one.
+pub(crate) fn tool_input(
+    name: &str,
+    printed: &str,
+    fields: Option<&Map<String, Value>>,
+) -> (&'static str, Value) {
+    let input = match fields {
+        Some(fields) => json!(fields),
+        None if printed.is_empty() => json!({}),
+        None => json!({ "args": printed }),
+    };
+    if let Some((server, tool)) = name
+        .strip_prefix("mcp__")
+        .and_then(|name| name.split_once("__"))
+    {
+        let input = json!({ "ServerName": server, "ToolName": tool, "Arguments": input });
+        return ("other", input);
+    }
+    let kind = match name {
+        "bash" => "execute",
+        "write_file" | "edit_file" => "edit",
+        "websearch" => "search",
+        "webfetch" => "fetch",
+        _ => "other",
+    };
+    (kind, input)
 }

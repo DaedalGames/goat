@@ -306,6 +306,9 @@ impl McpHost for McpSurface {
     fn aside_turn_grant(&self, c: &ClientTokenGrant, turn: &str) -> AsideTurnMatch {
         self.named_aside_turn(c, turn)
     }
+    fn note_aside_answer(&self, answer: goat2_host_ports::mcp::aside_answers::AsideAnswer) {
+        self.mcp_state().cell_recovery().note_aside_answer(answer);
+    }
     fn aside_turn_open_to(&self, c: &ClientTokenGrant) -> bool {
         self.has_aside_turn_for(c)
     }

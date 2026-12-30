@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_engine_api::spawn_guard::create_locked;
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -520,6 +521,7 @@ impl StderrLineParser {
             id,
             name: call.name,
             args_preview: BoundedText::arguments(call.args.trim()),
+            fields: call.fields,
         }
     }
 
@@ -537,6 +539,7 @@ impl StderrLineParser {
                 name: name.to_owned(),
                 args: args.trim_end().trim_end_matches(')').to_owned(),
                 id: None,
+                fields: None,
             })];
         }
         lines
@@ -564,6 +567,7 @@ struct PrintedCall {
     name: String,
     args: String,
     id: Option<String>,
+    fields: Option<Map<String, Value>>,
 }
 
 /// The call that ends with this text. With "loose", an id is enough where the arguments do not parse.
@@ -573,10 +577,12 @@ fn complete_call(text: &str, loose: bool) -> Option<PrintedCall> {
         Some((args, id)) => (args, Some(id.to_owned())),
         None => (rest.strip_suffix(')')?, None),
     };
-    ((loose && id.is_some()) || cli_args::parse(args).is_some()).then(|| PrintedCall {
+    let fields = cli_args::parse(args);
+    ((loose && id.is_some()) || fields.is_some()).then(|| PrintedCall {
         name: name.to_owned(),
         args: args.to_owned(),
         id,
+        fields,
     })
 }
 
@@ -613,6 +619,8 @@ fn is_name_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// The events of printed text, in which "|" starts a write and a form feed is a pause before one.
@@ -828,10 +836,20 @@ mod tests {
             "       'EOF',\n     edits: [ { old: -1.5, new: null }, ... 2 more items ]) [t_1]\n > ok\n",
         );
         let events = feed(long);
-        assert!(
-            matches!(&events[0], CliStreamEvent::ToolStart { id, args_preview, .. }
-            if id == "t_1" && args_preview.starts_with("title: 'It") && args_preview.ends_with(']'))
+        let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+        let input = json!({
+            "title": "It's (open", "command": "cat <<'EOF'\na)\nEOF",
+            "edits": [{ "old": -1.5, "new": null }, "… 2 more items"]
+        });
+        assert_eq!(
+            (&update["toolCallId"], &update["kind"]),
+            (&json!("t_1"), &json!("execute"))
         );
+        assert_eq!(update["rawInput"], input);
+        let events_mcp = feed("\nmcp__goat2__goat_call(path: 'code.run') [t_2]\n");
+        let update = crate::cli::cli_event_to_acp_update(&events_mcp[0]).expect("update");
+        let input = json!({ "ServerName": "goat2", "ToolName": "goat_call", "Arguments": { "path": "code.run" } });
+        assert_eq!(update["rawInput"], input);
         assert_eq!(events.len(), 2);
 
         // Prose of a thought and lines that break off are none, and hide nothing that follows.

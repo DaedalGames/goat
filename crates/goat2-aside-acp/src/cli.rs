@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
@@ -20,6 +20,7 @@ use crate::catalog::{
     SessionSelection,
 };
 use crate::citations::CitationStreamFilter;
+use crate::cli_args::tool_input;
 pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
@@ -57,6 +58,8 @@ pub enum CliStreamEvent {
         id: String,
         name: String,
         args_preview: String,
+        /// The arguments, unless their text could not be read.
+        fields: Option<Map<String, Value>>,
     },
     ToolResult {
         id: String,
@@ -739,14 +742,18 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             id,
             name,
             args_preview,
-        } => Some(json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": id,
-            "title": name,
-            "kind": tool_kind_for_name(name),
-            "status": "in_progress",
-            "rawInput": { "args": args_preview }
-        })),
+            fields,
+        } => {
+            let (kind, input) = tool_input(name, args_preview, fields.as_ref());
+            Some(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": name,
+                "kind": kind,
+                "status": "in_progress",
+                "rawInput": input
+            }))
+        }
         CliStreamEvent::ToolResult { id, output } => Some(json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,

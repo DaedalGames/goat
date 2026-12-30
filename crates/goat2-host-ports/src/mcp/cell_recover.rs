@@ -25,6 +25,8 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
+use super::aside_answers::{AsideAnswer, AsideAnswers};
+
 /// Maximum completed cell snapshots retained per thread (per queue).
 pub const MAX_PER_THREAD: usize = 32;
 
@@ -44,6 +46,7 @@ pub struct CellRecovery {
     active_code: Mutex<HashMap<(ThreadId, RunId), CodeRunSnapshot>>,
     completed_code: Mutex<HashMap<ThreadId, VecDeque<(RunId, CodeRunSnapshot)>>>,
     completed_screen: Mutex<HashMap<ThreadId, VecDeque<(RunId, ScreenRunMeta)>>>,
+    aside_answers: Mutex<AsideAnswers>,
 }
 
 fn should_replace_code_title(existing: Option<&str>) -> bool {
@@ -244,6 +247,11 @@ pub fn apply_code_run_snapshot(
 }
 
 impl CellRecovery {
+    /// Keeps an answer given to an Aside turn, for [Self::recover_code_run] to know its row by.
+    pub fn note_aside_answer(&self, answer: AsideAnswer) {
+        crate::sync::lock(&self.aside_answers).note(answer);
+    }
+
     /// Store or update live in-flight progress for the active `goat_run` cell of `(thread, run)`.
     pub fn set_active_code(&self, thread: &ThreadId, run: &RunId, snapshot: CodeRunSnapshot) {
         let mut active = crate::sync::lock(&self.active_code);
@@ -311,6 +319,7 @@ impl CellRecovery {
     /// row, matching by `cellId` when available and never stealing another cell's snapshot for
     /// pre-cell refusals (such as `code_pending_limit`).
     pub fn recover_code_run(&self, thread: &ThreadId, run: &RunId, item: &mut TurnItem) {
+        crate::sync::lock(&self.aside_answers).recognise(thread, run, item);
         let (is_code, cell_id, is_refusal, failed_without_cell) = match &item.body {
             TurnItemBody::DynamicTool {
                 tool_name,
@@ -442,6 +451,7 @@ impl CellRecovery {
     /// Release all active and completed cell snapshots belonging to `(thread, run)`.
     pub fn end_run(&self, thread: &ThreadId, run: &RunId) {
         self.clear_active_code(thread, run);
+        crate::sync::lock(&self.aside_answers).end_run(thread, run);
         {
             let mut map = crate::sync::lock(&self.completed_code);
             if let Some(list) = map.get_mut(thread) {
@@ -499,29 +509,73 @@ mod tests {
     }
 
     fn screen_row(title: Option<&str>) -> TurnItem {
-        TurnItem {
-            id: "item-screen-1".into(),
-            thread_id: "thr_1".into(),
-            run_id: Some("run-1".into()),
-            provider_thread_id: None,
-            provider_turn_id: None,
-            native_item_ref: None,
-            parent_item_id: None,
-            ordinal: 2,
-            status: TurnItemStatus::Completed,
-            title: title.map(str::to_owned),
-            started_at: None,
-            completed_at: None,
-            updated_at: "2026-12-02T00:00:00Z".into(),
-            body: TurnItemBody::DynamicTool {
-                tool_name: Some("goat_screen_run".into()),
-                input: serde_json::Value::Null,
-                output: None,
-                output_omitted: None,
-                tool_summary: None,
-                output_meta: None,
-            },
-        }
+        let mut item = code_row(title, TurnItemStatus::Completed);
+        item.id = "item-screen-1".into();
+        item.ordinal = 2;
+        item.body = TurnItemBody::DynamicTool {
+            tool_name: Some("goat_screen_run".into()),
+            input: serde_json::Value::Null,
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+        item
+    }
+
+    #[test]
+    fn a_row_of_another_server_is_goats_only_with_an_answer_of_this_run() {
+        let recovery = CellRecovery::default();
+        let (thread, run) = (ThreadId::new("thr_1"), RunId::new("run-1"));
+        let text = r#"{"status":"ok","value":{"cellId":"cell_1"}}"#;
+        let answer = |tool: &str, path: &str, text: &str| AsideAnswer {
+            thread: thread.clone(),
+            run: run.clone(),
+            tool: tool.into(),
+            path: path.into(),
+            text: text.into(),
+            meta: None,
+        };
+        let shown = |run: &RunId, name: &str, text: &str| {
+            let mut item = code_row(Some("mcp__goat2__x"), TurnItemStatus::Completed);
+            if let TurnItemBody::DynamicTool {
+                tool_name, output, ..
+            } = &mut item.body
+            {
+                *tool_name = Some(name.into());
+                *output = Some(
+                    json!([{ "type": "content", "content": { "type": "text", "text": text } }]),
+                );
+            }
+            recovery.recover_code_run(&thread, run, &mut item);
+            match item.body {
+                TurnItemBody::DynamicTool {
+                    tool_name, input, ..
+                } => (tool_name.unwrap(), input),
+                _ => unreachable!(),
+            }
+        };
+        recovery.note_aside_answer(answer("goat_run", "code.run", text));
+        let foreign = ("goat2.goat_run".to_owned(), json!({}));
+        let other_run = RunId::new("run-2");
+        assert_eq!(shown(&run, "goat2.goat_run", "{}"), foreign);
+        assert_eq!(shown(&other_run, "goat2.goat_run", text), foreign);
+        assert_eq!(shown(&run, "goat2.goat_call", text).0, "goat2.goat_call");
+        let known = ("goat_run".to_owned(), json!({ "path": "code.run" }));
+        assert_eq!(shown(&run, "goat2.goat_run", text), known);
+        // One answer is one row.
+        assert_eq!(shown(&run, "goat2.goat_run", text), foreign);
+
+        // The bridge cuts a long output, and the end of a run takes its answers away.
+        let long = "x".repeat(20_000);
+        recovery.note_aside_answer(answer("goat_call", "docs.read", &long));
+        recovery.note_aside_answer(answer("goat_call", "docs.read", text));
+        assert_eq!(
+            shown(&run, "mine.goat_call", &long[..9_000]).0,
+            "goat.goat_call"
+        );
+        recovery.end_run(&thread, &run);
+        assert_eq!(shown(&run, "mine.goat_call", text).0, "mine.goat_call");
     }
 
     fn inner_call(path: &str, args: Option<&str>, summary: Option<&str>) -> CodeRunInnerCall {

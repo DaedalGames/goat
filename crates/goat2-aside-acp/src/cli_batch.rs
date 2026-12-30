@@ -234,6 +234,7 @@ impl Batch {
                     count => format!("Output of {count} parallel calls ({names})"),
                 },
                 args_preview: String::new(),
+                fields: None,
             },
             result(&id, text),
         ]

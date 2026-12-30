@@ -88,3 +88,17 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 - `cargo test --locked -p goat2-aside-acp` and clippy with `-D warnings`: exit 0.
 
 NOT RUN: Windows, a newer CLI.
+
+## Labels and GOAT calls (second change)
+1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw. A call
+   to an MCP server names server and tool in the input, so arguments alone never make it a GOAT call.
+2. Aside reaches GOAT through a server of its own settings, whose name proves nothing. The host already checks the
+   `goatTurn` of each such call. It now keeps the start of the answer it gave, for the run. A finished row becomes a
+   GOAT row only when it shows such an answer to the same tool in the same run, and each answer counts once.
+3. This changes how a row reads. Approvals, grants and auto-allow read none of it.
+
+Limits: a GOAT call reads as a call to the other server until it finishes, and stays one when its result was in doubt
+or GOAT refused its `goatTurn`.
+
+Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
+host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
