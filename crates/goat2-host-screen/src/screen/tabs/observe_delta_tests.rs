@@ -23,6 +23,17 @@ fn row_name(id: u64) -> String {
     format!("Row number {id:04} with padded description text alpha beta gamma delta")
 }
 
+fn plain_meta() -> super::super::observation::ObserveMeta {
+    super::super::observation::ObserveMeta {
+        interactive_only: false,
+        full_page: true,
+        scope: None,
+        want_diff: false,
+        base_observation_id: None,
+        delta_capable: false,
+    }
+}
+
 /// A page whose text is over the 14,000-character display cap is cut by the host, which still knows every row. The
 /// next observations must be diffs, not the whole cut page again with resetReason base_truncated.
 #[tokio::test]
@@ -210,12 +221,35 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
     cut["wholeElements"] = json!(2);
     cut["truncated"] = json!(true);
     cut["omitted"] = json!({"total": 2, "byReason": {"cap": 2}});
+    let mut ticked = cut.clone();
+    ticked["elements"][2]["states"] = json!(["checked"]);
+    // A field is found again only from a page that was read to its end. The page stays known either way.
+    let mut capped = whole.clone();
+    capped["wholeElements"] = json!(5);
+    capped["truncated"] = json!(true);
+    capped["omitted"] = json!({"total": 9, "byReason": {"cap": 9}});
+    let mut unsaid = whole.clone();
+    unsaid["elements"][0]["name"] = json!("Payment failed");
+    unsaid["truncated"] = json!(true);
+    for (page, known) in [(&whole, 5), (&cut, 0), (&capped, 0), (&unsaid, 0)] {
+        let meta = plain_meta();
+        let target = json!({"id": "tab-1"});
+        let built =
+            super::super::observation::build_observation(page, &target, 1, false, &meta, None);
+        let host = super::super::HostTabSnapshot::of(&built.snapshot);
+        assert_eq!(host.rows.len(), known);
+        assert_eq!(host.observation_id, built.snapshot.observation_id);
+    }
     let shorter = long_page(&|id| row(id).filter(|_| id != 5), &[]);
     let pages = [
         whole.clone(),
+        unsaid,
+        whole.clone(),
+        capped,
         cut.clone(),
         whole.clone(),
         cut.clone(),
+        ticked,
         shorter,
         cut,
         whole,
@@ -236,9 +270,9 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
     let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             const out = [];
-            for (let i = 0; i < 7; i += 1) {
+            for (let i = 0; i < 11; i += 1) {
                 const o = await t.observe();
-                out.push([o.mode, o.text.replace(/ since .*/, '')]);
+                out.push([o.resetReason ?? o.mode, o.text.replace(/ since .*/, '')]);
             }
             await t.click(6);
             return out;
@@ -247,12 +281,19 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
     let line = |mark: &str, n: u64, name: u64| format!("{mark}[{n}] listitem \"Row {name}\"");
     let back = format!("{}\n{}", line("~ ", 3, 3), line("~ ", 4, 4));
     let all: Vec<String> = (1..=5).map(|n| line("", n, n)).collect();
-    let quiet = json!(["diff", "no change in the rows read"]);
+    let quiet = json!(["diff", "no change in the rows read whole"]);
     let expected = json!([
         ["full", all.join("\n")],
+        [
+            "page_truncated",
+            all.join("\n").replace("Row 1", "Payment failed")
+        ],
+        ["base_truncated", all.join("\n")],
+        quiet,
         quiet,
         ["diff", format!("{back}\n{}", line("~ ", 5, 5))],
         quiet,
+        ["diff", "~ [3] listitem [checked] \"Row 0\""],
         ["diff", format!("{back}\n- [5]")],
         quiet,
         ["diff", format!("{back}\n{}", line("+ ", 6, 5))]
@@ -425,14 +466,7 @@ fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
         (65_536, true),
     ] {
         let page = long_page(&|id| Some(format!("{} \"quoted\" 한글", row_name(id))), &[]);
-        let meta = observation::ObserveMeta {
-            interactive_only: false,
-            full_page: true,
-            scope: None,
-            want_diff: false,
-            base_observation_id: None,
-            delta_capable: false,
-        };
+        let meta = plain_meta();
         let target = json!({"id": "tab-1"});
         let mut built = observation::build_observation(&page, &target, 1, false, &meta, None);
         let mut obs = built.shown.take();

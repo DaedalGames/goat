@@ -294,9 +294,15 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         return HashSet::new();
     }
     let id_of = |el: &Value| el["backendNodeId"].as_u64();
-    if all.len() >= walk_cap {
-        let from = walk_cap - CONTEXT_ELEMENTS;
-        return all[from..].iter().filter_map(id_of).collect();
+    let last = all.iter().skip(walk_cap - CONTEXT_ELEMENTS);
+    let mut edge: HashSet<u64> = last.filter_map(id_of).collect();
+    let withheld = |frame: &Value| {
+        let parent = frame["parentFrameId"].as_str();
+        frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
+    };
+    let mut frames = raw["frames"].as_array().into_iter().flatten();
+    if all.len() >= walk_cap && !frames.any(withheld) {
+        return edge;
     }
     // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
     let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -307,7 +313,8 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         *count += 1;
         *count <= CONTEXT_ELEMENTS
     });
-    at_the_end.filter_map(id_of).collect()
+    edge.extend(at_the_end.filter_map(id_of));
+    edge
 }
 
 async fn observe_value_filtered(
