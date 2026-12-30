@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 
 use super::pass::Pass;
 use super::{Area, AreaReport, Context, DAY, Found, Reclaimer, areas, lock, tree, unix};
 
-/// What a person can have removed now.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Offer {
     pub bytes: u64,
@@ -20,9 +20,7 @@ pub(crate) struct Offer {
 }
 
 impl Reclaimer {
-    /// What of `area` has been unused for its limit, to the day, so that the answer stays the same
-    /// while a person looks at it. None when nothing is, when the host cannot say what is in
-    /// use, or when `stop` ended the look early.
+    /// Use a UTC day cutoff. Return `None` for no matches, unknown use or an incomplete scan.
     pub(crate) fn offer(
         &self,
         area: Area,
@@ -59,7 +57,7 @@ impl Reclaimer {
                 }
             }
         }
-        offer.token = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        offer.token = hex_encode(&hash.finalize());
         Some(offer)
     }
 
@@ -91,8 +89,7 @@ impl Reclaimer {
         Some(self.pass(area, &ctx, how, Duration::from_secs(30 * 60), at, &|| false))
     }
 
-    /// Removes one entry of worktree trash a person chose, whatever its age. `same` says whether the
-    /// entry is still the one they saw; it is asked again once nothing can reach the entry by its name.
+    /// Ignore age for selected trash but recheck `same` after moving it aside.
     pub(crate) fn remove_chosen(
         &self,
         path: &Path,

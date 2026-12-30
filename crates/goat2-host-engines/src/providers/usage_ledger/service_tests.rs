@@ -13,12 +13,21 @@ fn write_codex_session(home: &Path, name: &str, ts: &str, input: u64, output: u6
     std::fs::write(path, lines).unwrap();
 }
 
-#[tokio::test]
-async fn service_zero_startup_stall_and_background_subscribe_and_query() {
+fn seeded_session(
+    name: &str,
+    input: u64,
+    output: u64,
+) -> (tempfile::TempDir, tempfile::TempDir, String) {
     let home = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    write_codex_session(home.path(), name, &now_ts, input, output);
+    (home, data, now_ts)
+}
+
+#[tokio::test]
+async fn service_zero_startup_stall_and_background_subscribe_and_query() {
+    let (home, data, now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
@@ -53,17 +62,9 @@ async fn service_zero_startup_stall_and_background_subscribe_and_query() {
     svc.shutdown();
 }
 
-/// A fresh query must observe a session written before it was called, even when a background
-/// scan that read the disk before that write is still in flight.
-#[tokio::test]
-async fn fresh_query_does_not_join_a_scan_that_read_the_disk_before_it() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
-
-    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
-    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
+fn pause_after_read(
+    svc: &UsageLedgerService,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     *svc.inner
@@ -73,6 +74,18 @@ async fn fresh_query_does_not_join_a_scan_that_read_the_disk_before_it() {
         let _ = read_tx.send(());
         let _ = release_rx.recv_timeout(Duration::from_secs(10));
     }));
+    (read_rx, release_tx)
+}
+
+/// A fresh query must observe a session written before it was called, even when a background
+/// scan that read the disk before that write is still in flight.
+#[tokio::test]
+async fn fresh_query_does_not_join_a_scan_that_read_the_disk_before_it() {
+    let (home, data, now_ts) = seeded_session("sess-a", 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     // The background scan started by subscribe reads sess-a, then parks before publishing.
     let rx = svc.subscribe();
@@ -106,22 +119,11 @@ async fn fresh_query_does_not_join_a_scan_that_read_the_disk_before_it() {
 /// loop, which must scan again after that scan instead of joining it.
 #[tokio::test]
 async fn timed_out_fresh_query_still_refreshes_after_the_older_scan() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
-    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    *svc.inner
-        .scan_gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
-        let _ = read_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
-    }));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     // A first-load query owns a scan that reads sess-a, then parks before publishing.
     let first_load = tokio::spawn({
@@ -166,10 +168,7 @@ async fn timed_out_fresh_query_still_refreshes_after_the_older_scan() {
 
 #[tokio::test]
 async fn service_resumes_refresh_after_all_subscribers_leave_and_resubscribe() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-1", &now_ts, 300, 100);
+    let (home, data, now_ts) = seeded_session("sess-1", 300, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(100));
@@ -268,10 +267,7 @@ async fn eventually(mut cond: impl FnMut() -> bool) -> bool {
 /// cursor file without losing or double-counting events.
 #[tokio::test]
 async fn idle_ledger_is_released_without_subscribers_and_reopens_from_the_cursor_file() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(200));
@@ -322,10 +318,7 @@ async fn idle_ledger_is_released_without_subscribers_and_reopens_from_the_cursor
 /// cache or overrides file) is never released.
 #[tokio::test]
 async fn ledger_without_its_files_on_disk_is_never_released() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let no_cursor = UsageLedgerConfig::new(home.path(), None);
     let mut no_cache = UsageLedgerConfig::new(home.path(), Some(data.path().join("a")));
@@ -346,10 +339,7 @@ async fn ledger_without_its_files_on_disk_is_never_released() {
 /// A ledger whose cursor file cannot be written keeps its events in memory instead of losing them.
 #[tokio::test]
 async fn ledger_with_an_unsaved_cursor_is_kept() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
     // A directory where the cursor file belongs makes every save fail.
     std::fs::create_dir_all(data.path().join("usage-ledger-cursor.json").join("blocker")).unwrap();
 
@@ -371,10 +361,7 @@ async fn ledger_with_an_unsaved_cursor_is_kept() {
 /// scan, then tails new files in the background and pushes the delta to subscribers.
 #[tokio::test]
 async fn cold_restart_serves_persisted_snapshot_immediately_then_tails_in_background() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-initial", &now_ts, 400, 100);
+    let (home, data, now_ts) = seeded_session("sess-initial", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     {
@@ -439,10 +426,7 @@ async fn cold_restart_serves_persisted_snapshot_immediately_then_tails_in_backgr
 /// after start, publishes real totals and persists them so the next restart hydrates at once.
 #[tokio::test]
 async fn headless_cold_boot_warms_up_once_without_subscribers_and_persists() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
@@ -465,10 +449,7 @@ async fn headless_cold_boot_warms_up_once_without_subscribers_and_persists() {
 /// old contract and never scans while nobody subscribes or asks.
 #[tokio::test]
 async fn cold_warmup_is_off_unless_enabled() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
@@ -484,10 +465,7 @@ async fn cold_warmup_is_off_unless_enabled() {
 /// ledger nor scans while nobody asks.
 #[tokio::test]
 async fn cold_warmup_skips_a_host_that_hydrated_a_persisted_snapshot() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     {
@@ -512,22 +490,11 @@ async fn cold_warmup_skips_a_host_that_hydrated_a_persisted_snapshot() {
 /// started still finishes, publishes and persists, so the next read answers at once.
 #[tokio::test]
 async fn a_timed_out_cold_query_still_finishes_and_persists_its_scan() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
-    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    *svc.inner
-        .scan_gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
-        let _ = read_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
-    }));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     let cold = tokio::spawn({
         let svc = svc.clone();
@@ -569,10 +536,7 @@ async fn a_timed_out_cold_query_still_finishes_and_persists_its_scan() {
 /// writes cleanly without corrupting persisted state, and never publishes a partial snapshot.
 #[tokio::test]
 async fn shutdown_cancels_in_progress_usage_ledger_scan_and_preserves_sqlite_state() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-0-initial", &now_ts, 400, 100);
+    let (home, data, now_ts) = seeded_session("sess-0-initial", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     {
@@ -650,10 +614,7 @@ async fn shutdown_cancels_in_progress_usage_ledger_scan_and_preserves_sqlite_sta
 /// `Notify` until the blocking worker exits, and drops the resident SQLite ledger cleanly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_and_wait_cancels_scan_and_releases_ledger_cleanly() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-0-initial", &now_ts, 400, 100);
+    let (home, data, now_ts) = seeded_session("sess-0-initial", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     {
@@ -734,10 +695,7 @@ async fn shutdown_and_wait_cancels_scan_and_releases_ledger_cleanly() {
 
 #[tokio::test]
 async fn prescan_pricing_invalidation_after_hydration_still_repersists_wire_snapshot() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+    let (home, data, _now_ts) = seeded_session("sess-a", 400, 100);
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
 

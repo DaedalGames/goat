@@ -91,11 +91,13 @@ pub async fn run_observe(
     };
     // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
     // selected: it reports no change after a click on one. Such a window is read whole and compared here.
-    let compared_here = bound
-        .rows
-        .iter()
-        .flatten()
-        .any(super::super::state_badges::driver_text_leaves_out_state);
+    // So is a browser window, because its input rules can judge only a whole read.
+    let compared_here = super::super::browser_surface::is_browser(bound)
+        || bound
+            .rows
+            .iter()
+            .flatten()
+            .any(super::super::state_badges::driver_text_leaves_out_state);
     let since = since.filter(|_| !compared_here);
     let whole_request = !capture
         && query.is_none()
@@ -332,6 +334,13 @@ pub async fn run_observe(
     let kept = kept_screenshot_observation_id(capture, bound, &state);
     let mut observation_id = kept.clone();
     if kept.is_none() {
+        deps.secure_fields.note(
+            (bound.pid, expected_window_id),
+            bound.connection_generation,
+            &state,
+            capture || filtered || reader.extras.query_role.is_some(),
+            next_bounds,
+        );
         let parse_at = driver.now_ms();
         let current_status = status.clone();
         let diff_text = string(state.get("tree_diff")).map(str::to_owned);
@@ -676,10 +685,8 @@ pub async fn run_observe(
                     .or_else(|| string(state.get("title")))
                     .map(str::to_owned),
             });
-            // Preserve `last_tree` cleanly (`DF-603`): any unfiltered whole read (including
-            // unfiltered query/interactive/depth reads whose driver response already carries the
-            // full tree) keeps its raw tree for `observe({within})`, and a `no_change` diff
-            // rebinds the existing kept tree to the new observation id instead of discarding it.
+            // Keep full raw trees for `observe({within})` even when display filters apply. A
+            // `no_change` diff reuses the tree under the new observation ID.
             let has_usable_raw = !crate::cua::js::js_trim(&raw.tree).is_empty()
                 || can_slice_structured(&whole.elements);
             bound.last_tree = if !is_diff && !filtered && has_usable_raw {

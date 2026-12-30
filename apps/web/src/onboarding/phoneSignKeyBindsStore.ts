@@ -1,9 +1,8 @@
-// External store for LocalUiOnly pending phone approval signing-key confirmations (C4 T4 zero-TOFU guard).
-// Consumes `host_status.phoneSignKeyBinds` over the existing WebSocket feed (0 HTTP polling when the host advertises
-// `phoneSignKeyBindsPush: true`), falling back to bounded visible-only HTTP polling ONLY when connected to an older
-// host without WS push (or in standalone test subscriptions without a HostClient). Zero useEffect hooks.
+// LocalUiOnly confirmations prevent trusting a phone signing key on first use.
+// Poll only while visible and without phoneSignKeyBindsPush (older hosts or standalone subscriptions).
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import {
   answerPendingPhoneSignKeyBind,
   fetchPendingPhoneSignKeyBinds,
@@ -13,7 +12,6 @@ import {
 import {
   createClientPhoneStoreFactory,
   sameJsonList,
-  type ClientPhoneStore,
 } from "./phoneHostStatusStore.ts";
 
 const EMPTY: ReadonlyArray<PendingPhoneSignKeyBind> = [];
@@ -23,17 +21,7 @@ let requests: ReadonlyArray<PendingPhoneSignKeyBind> = EMPTY;
 const listeners = new Set<() => void>();
 let stopPolling: (() => void) | null = null;
 let inFlight = false;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
-}
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource();
 
 function emitStandalone(next: ReadonlyArray<PendingPhoneSignKeyBind>): void {
   if (sameJsonList(next, requests)) return;
@@ -62,17 +50,15 @@ export function formatSignPubFingerprint(signPub: string): string {
   return `${trimmed.slice(0, 8)}…${trimmed.slice(-8)}`;
 }
 
-export type ClientPhoneSignKeyBindsStore = ClientPhoneStore<PendingPhoneSignKeyBind>;
-
 export const phoneSignKeyBindsStoreFor = createClientPhoneStoreFactory<PendingPhoneSignKeyBind>({
   empty: EMPTY,
   pollMs: FALLBACK_POLL_INTERVAL_MS,
   getConfig: activeConfig,
-  getFetch: () => activeFetch(),
+  getFetch: activeFetch,
   pushKey: "phoneSignKeyBindsPush",
   listKey: "phoneSignKeyBinds",
-  fetchFallback: (c, f) => fetchPendingPhoneSignKeyBinds(c, f ?? globalThis.fetch),
-  answerRemote: (c, id, accept, f) => answerPendingPhoneSignKeyBind(c, id, accept, f ?? globalThis.fetch),
+  fetchFallback: fetchPendingPhoneSignKeyBinds,
+  answerRemote: answerPendingPhoneSignKeyBind,
   answerNoop: (bindId, accept) => phoneSignKeyBindsStore.answer(bindId, accept),
   idOf: (e) => e.bindId,
 });
@@ -126,8 +112,7 @@ export const phoneSignKeyBindsStore = {
     stopPolling?.();
     stopPolling = null;
     inFlight = false;
-    testConfigOverride = opts?.config;
-    testFetchOverride = opts?.fetchImpl;
+    resetHttpForTests(opts);
     requests = opts?.requests && opts.requests.length > 0 ? opts.requests : EMPTY;
     for (const listener of listeners) listener();
   },

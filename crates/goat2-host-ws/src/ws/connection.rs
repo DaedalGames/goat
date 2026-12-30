@@ -8,6 +8,25 @@ use goat2_engine_api::vault_fence::run_as_own_device;
 
 mod dispatch;
 mod dispatch_rest;
+#[path = "connection_secrets.rs"]
+mod secrets;
+
+fn ping_timer(period: Duration) -> tokio::time::Interval {
+    let mut timer = util::interval_after(period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    timer
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_delayed_connection_sends_only_one_overdue_ping() {
+    use futures_util::FutureExt;
+    let mut timer = ping_timer(Duration::from_secs(30));
+    assert!(timer.tick().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(65)).await;
+    timer.tick().await;
+    assert!(timer.tick().now_or_never().is_none());
+}
 
 /// Returns `true` when an authenticated remote client frame represents active interaction that
 /// should extend the session's bounded keep-awake lease. Server keepalive `Pong` frames and
@@ -341,10 +360,7 @@ pub(super) async fn connection(
             }
         }))
     });
-    let mut timer = tokio::time::interval_at(
-        tokio::time::Instant::now() + app.options.ping_interval,
-        app.options.ping_interval,
-    );
+    let mut timer = ping_timer(app.options.ping_interval);
     loop {
         terminal_rx.set_chunk(transport.vt_chunk());
         // Tests only ([WriterPause]): every writer arm holds its frames, as they do at the flow limit.
@@ -443,13 +459,8 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
-                        // A test can bring up a 1Password prompt, so this is for the person's own devices, also when it
-                        // is about another machine.
-                        if let ClientFrame::SecretProviders { req_id, .. } = &frame
-                            && !own_device
-                        {
-                            let error = crate::api::command_error(crate::api::Reason::NotAllowed, "open GOAT on this computer or a paired phone to change its accounts");
-                            send(&tx, HostFrame::command_err(req_id.clone(), error));
+                        if let Some(refused) = secrets::provider_refusal(&frame, own_device) {
+                            send(&tx, refused);
                             continue;
                         }
                         // Lane W2-B12: a chat approval, and a click on a change to GOAT itself, need a listed owner-trust pairing.
@@ -791,10 +802,8 @@ pub(super) async fn connection(
                             // Removing the phone later has to find the answer it sent.
                             let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
-                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
-                                .then(|| sealed_sender.clone());
+                            let secret_route = secrets::route(&frame, &sealed_sender);
                             let marked = own_device && remote_settings::needs_own_device(&frame);
-                            let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
@@ -803,8 +812,7 @@ pub(super) async fn connection(
                                         else if matches!(frame, ClientFrame::MarkGroupRead { .. }) { Box::pin(super::project_pages_rollups::mark_group_read(&host, frame)).await }
                                         else if external_jobs::is_action(&frame) { Box::pin(external_jobs::command(&*host, job_ui.as_deref(), external_jobs::From { conn_id, conn_alive, phone: from_phone }, frame)).await }
                                         else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
-                                        else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
-                                        else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
+                                        else if let Some(route) = secret_route { Box::pin(secrets::serve(&*host, route, frame)).await }
                                         else if from_phone {
                                             let command = Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame));
                                             match answered_by { Some(sender) => sender.scope(command).await, None => command.await }

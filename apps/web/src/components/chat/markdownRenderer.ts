@@ -59,11 +59,6 @@ function keepUnmounted(key: string, element: ReactElement) {
   }
 }
 
-/** What the cache holds for text nobody shows. */
-export function unmountedMarkdownForTest(): { readonly entries: number; readonly bytes: number } {
-  return { entries: unmounted.size, bytes: unmountedBytes };
-}
-
 // Elements drawn before the HTML parser arrived (lib/markdown/markdownHtmlParser.ts): never cached, drawn again after it.
 const provisional = new WeakSet<ReactElement>();
 export const isProvisionalMarkdown = (element: ReactElement): boolean => provisional.has(element);
@@ -119,7 +114,6 @@ export function createMarkdownRenderer({
     if (shown) return shown.element;
     const cached = unmounted.get(key);
     if (cached !== undefined) {
-      // Refresh its place in the eviction order.
       unmounted.delete(key);
       unmounted.set(key, cached);
       return cached;
