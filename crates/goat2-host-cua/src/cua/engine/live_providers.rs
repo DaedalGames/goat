@@ -560,6 +560,15 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 unread = refused.then_some(read);
             }
             if forwarded["delivery_mode"] == "foreground" {
+                // The driver call waits for a busy window. Wait here first, so the checks come after it.
+                if let Some(driver) = inner.driver.as_ref()
+                    && driver.hung_unless_stopped(target.window_id, deadline).await == Some(true)
+                {
+                    unread = Some(EnvelopeReply {
+                        envelope: window_liveness::refusal(),
+                        images: Vec::new(),
+                    });
+                }
                 check_gates(&mut inner)?;
                 if !engine.live_control_state.may_take_front(conn_id, thread_id) {
                     return Err(LiveViewControlError::new(
@@ -775,8 +784,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
 }
 
 /// Whether an input of the person in control may go out once more, in the foreground. On Windows a
-/// wheel turn and a held modifier only arrive there. Windows takes a chord with its own key itself,
-/// and other apps register Ctrl+Alt chords for the whole system.
+/// wheel turn and a held modifier only arrive there. A typed character is text and never gets here, so
+/// Shift alone means a named key. Windows takes a chord with its own key itself, and other apps
+/// register Ctrl+Alt chords for the whole system.
 fn may_go_to_front(tool: &str, sent: &Value, reply: &Value) -> bool {
     let held = |name: &str| {
         let names = sent["modifiers"].as_array();

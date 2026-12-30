@@ -204,6 +204,28 @@ pub(super) fn map_web_key_to_driver(key: &str) -> Option<String> {
     Some(mapped.to_owned())
 }
 
+/// Whether a key event types the character it names. Alt with an ASCII letter or digit opens a menu.
+/// Every other character with Alt comes from the Option key of a Mac.
+fn types_character(key: &str, modifiers: u8) -> bool {
+    let mut chars = key.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let (alt, ctrl_or_cmd) = ((modifiers & 1) != 0, (modifiers & 6) != 0);
+    !ch.is_control() && !ctrl_or_cmd && !(alt && ch.is_ascii_alphanumeric())
+}
+
+fn type_text(target: Value, text: &str) -> PlannedDesktopCall {
+    let mut args = delivery(None);
+    args.insert("target".into(), target);
+    args.insert("literal".into(), json!(true));
+    args.insert("text".into(), json!(text));
+    PlannedDesktopCall {
+        tool: "type_text",
+        args: Value::Object(args),
+    }
+}
+
 pub(super) fn window_basis_json(bounds: Rect) -> Value {
     json!({
         "x": bounds.x,
@@ -397,16 +419,7 @@ pub(super) fn plan_desktop_live_input(
                 args: Value::Object(args),
             }))
         }
-        LiveViewInputEvent::Text { text } => {
-            let mut args = delivery(None);
-            args.insert("target".into(), window_target);
-            args.insert("literal".into(), json!(true));
-            args.insert("text".into(), json!(text.as_str()));
-            Ok(Some(PlannedDesktopCall {
-                tool: "type_text",
-                args: Value::Object(args),
-            }))
-        }
+        LiveViewInputEvent::Text { text } => Ok(Some(type_text(window_target, text.as_str()))),
         LiveViewInputEvent::Key {
             action,
             key,
@@ -423,6 +436,10 @@ pub(super) fn plan_desktop_live_input(
             }
             if *action != LiveViewKeyAction::Down {
                 return Ok(None);
+            }
+            // The Windows driver presses keys, and the layout and Caps Lock there choose the character.
+            if cfg!(windows) && types_character(key, *modifiers) {
+                return Ok(Some(type_text(window_target, key)));
             }
             let Some(driver_key) = map_web_key_to_driver(key) else {
                 return Ok(None);
