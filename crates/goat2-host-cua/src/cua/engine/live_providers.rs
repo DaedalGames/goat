@@ -514,6 +514,48 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         {
             bound.frames_outdated = true;
         }
+        let forwarded = with_cursor_session_for(args, &session);
+        // Off macOS the driver places a point in its last screenshot of the window and does not
+        // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
+        // the driver reads its position when it sends the input.
+        let mut unread = None;
+        if let Some(size) = forwarded.get("coordinate_space").filter(|s| s.is_object())
+            && let Some(driver) = inner.driver.as_ref()
+        {
+            let read = json!({
+                "pid": target.pid,
+                "window_id": target.window_id,
+                "include_accessibility_tree": false,
+                "include_screenshot": true,
+            });
+            let read = driver
+                .call_envelope(
+                    "get_window_state",
+                    with_cursor_session_for(read, &session),
+                    deadline,
+                )
+                .await;
+            let same_size = driver_value(&read.envelope)
+                .and_then(|state| state.get("window_bounds"))
+                .and_then(crate::cua::desktop::frames::bounds_of)
+                .is_some_and(|now| json!({"width": now.w, "height": now.h}) == *size);
+            let refused = driver_error(&read.envelope, Some("get_window_state"), None).is_some()
+                || read.envelope.get("result").is_none();
+            if engine.dispatch_embedded_daemon_signals(&inner, &read.envelope) {
+                return Err(LiveViewControlError::new(
+                    "stopped",
+                    "Computer use is stopped.",
+                ));
+            }
+            check_gates(&mut inner)?;
+            if !same_size && !refused {
+                return Err(LiveViewControlError::new(
+                    "stale_reference",
+                    "Desktop window changed its size.",
+                ));
+            }
+            unread = refused.then_some(read);
+        }
         let Some(driver) = inner.driver.as_ref() else {
             drop(span);
             return Err(LiveViewControlError::new(
@@ -521,10 +563,14 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use driver is unavailable.",
             ));
         };
-        let forwarded = with_cursor_session_for(args, &session);
-        let mut reply = driver
-            .call_envelope(tool, forwarded.clone(), deadline)
-            .await;
+        let mut reply = match unread {
+            Some(refused) => refused,
+            None => {
+                driver
+                    .call_envelope(tool, forwarded.clone(), deadline)
+                    .await
+            }
+        };
         drop(span);
         let mut person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
         CuaAppEngine::record_driver_call_outcome_for_tool(&mut inner, Some(tool), &reply.envelope);
