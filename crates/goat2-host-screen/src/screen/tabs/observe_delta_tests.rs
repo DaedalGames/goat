@@ -146,11 +146,15 @@ async fn the_backend_is_asked_for_more_text_than_the_display_cap() {
 /// filter, and false is another one.
 #[tokio::test]
 async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
-    let sent = Arc::new(std::sync::Mutex::new(Vec::<Option<bool>>::new()));
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sent_c = sent.clone();
     let (s, _desktop) = tab_session(move |req| match req {
-        ScreenTabRequest::Observe { full_page, .. } => {
-            sent_c.lock().unwrap().push(*full_page);
+        ScreenTabRequest::Observe {
+            full_page,
+            interactive_only,
+            ..
+        } => {
+            sent_c.lock().unwrap().push((*interactive_only, *full_page));
             Some(ok(Some(long_page(
                 &|id| (id < 4).then(|| row_name(id)),
                 &[],
@@ -161,7 +165,8 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
     let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             const out = [];
-            for (const options of [{}, { fullPage: true }, { fullPage: false }, { fullPage: false }, {}]) {
+            for (const options of [{}, { fullPage: true }, { fullPage: false }, { fullPage: false }, {},
+                { compact: true }, { interactiveOnly: true, fullPage: false }, { compact: true, interactiveOnly: false, fullPage: true }]) {
                 const o = await t.observe(options);
                 out.push([o.mode, o.resetReason ?? null]);
             }
@@ -175,13 +180,84 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
             ["diff", null],
             ["full", "filter_changed"],
             ["diff", null],
+            ["full", "filter_changed"],
+            ["full", "filter_changed"],
+            ["diff", null],
             ["full", "filter_changed"]
         ])
     );
-    assert_eq!(
-        *sent.lock().unwrap(),
-        [None, Some(true), Some(false), Some(false), None]
-    );
+    let (yes, no) = (Some(true), Some(false));
+    let page = [
+        (None, None),
+        (None, yes),
+        (None, no),
+        (None, no),
+        (None, None),
+    ];
+    assert_eq!(sent.lock().unwrap()[..5], page);
+    assert_eq!(sent.lock().unwrap()[5..], [(yes, no), (yes, no), (no, yes)]);
+}
+
+/// Where the backend says how far it read, its cut costs no diff: rows it did not reach are not called gone, and each
+/// comes back under its number once it is read whole.
+#[tokio::test]
+async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
+    let row = |id: u64| (id <= 5).then(|| format!("Row {id}"));
+    let whole = long_page(&row, &[]);
+    let mut cut = long_page(&|id| (id <= 3).then(|| format!("Row {}", id % 3)), &[]);
+    cut["elements"][0]["name"] = json!("Row 1");
+    cut["elements"][1]["name"] = json!("Row 2");
+    cut["wholeElements"] = json!(2);
+    cut["truncated"] = json!(true);
+    cut["omitted"] = json!({"total": 2, "byReason": {"cap": 2}});
+    let shorter = long_page(&|id| row(id).filter(|_| id != 5), &[]);
+    let pages = [
+        whole.clone(),
+        cut.clone(),
+        whole.clone(),
+        cut.clone(),
+        shorter,
+        cut,
+        whole,
+    ];
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let (s, _desktop) = tab_session(move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
+            // Each click repeats the last read to check its ref.
+            let n = step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(ok(Some(pages[n.min(pages.len() - 1)].clone())))
+        }
+        ScreenTabRequest::Click { target, .. } => {
+            let id = serde_json::to_value(target).unwrap()["elementRef"]["backendNodeId"].clone();
+            Some(ok(Some(json!({"pressed": id == 5}))))
+        }
+        other => desktop(other),
+    });
+    let code = r#"
+            const t = await screen.openTab({url: 'https://app.example/list'});
+            const out = [];
+            for (let i = 0; i < 7; i += 1) {
+                const o = await t.observe();
+                out.push([o.mode, o.text.replace(/ since .*/, '')]);
+            }
+            await t.click(6);
+            return out;
+        "#;
+    let res = completed_cell(&s, "turn-cut", "c-cut", code).await;
+    let line = |mark: &str, n: u64, name: u64| format!("{mark}[{n}] listitem \"Row {name}\"");
+    let back = format!("{}\n{}", line("~ ", 3, 3), line("~ ", 4, 4));
+    let all: Vec<String> = (1..=5).map(|n| line("", n, n)).collect();
+    let quiet = json!(["diff", "no change in the rows read"]);
+    let expected = json!([
+        ["full", all.join("\n")],
+        quiet,
+        ["diff", format!("{back}\n{}", line("~ ", 5, 5))],
+        quiet,
+        ["diff", format!("{back}\n- [5]")],
+        quiet,
+        ["diff", format!("{back}\n{}", line("+ ", 6, 5))]
+    ]);
+    assert_eq!(res.frame["value"], expected, "{}", res.frame);
 }
 
 /// A diff too large to show goes back to a full read. Rows left out are counted once, the scroll line stays on top,

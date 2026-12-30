@@ -59,6 +59,14 @@ pub(super) struct StoredTabObservationRow {
     pub(super) shown: bool,
 }
 
+/// A row no diff can compare: the backend cut its text or stopped before it. It keeps its number.
+#[derive(Clone)]
+pub(super) struct PartialRow {
+    pub(super) index: usize,
+    pub(super) key: (Option<String>, u64),
+    pub(super) shown: bool,
+}
+
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
 #[derive(Clone)]
 pub(super) struct StoredTabObservation {
@@ -76,8 +84,9 @@ pub(super) struct StoredTabObservation {
     /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
     pub(super) text: Arc<String>,
     pub(super) rows: Vec<StoredTabObservationRow>,
+    pub(super) partial_rows: Vec<PartialRow>,
     pub(super) next_index: usize,
-    /// The backend cut the page, or none of it could be shown: the rows cannot be a diff base.
+    /// The backend cut the page without saying where, or none of it could be shown: the rows cannot be a diff base.
     pub(super) truncated: bool,
 }
 

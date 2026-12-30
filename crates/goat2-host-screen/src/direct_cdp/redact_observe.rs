@@ -84,8 +84,12 @@ impl ObserveLimits {
         });
         let mut truncated = observation["truncated"] == true;
         let mut budget = limits.max_text_chars;
+        // Whether the shared budget, and not a text's own limit, has shortened something.
+        let spent = std::cell::Cell::new(false);
+        let mut whole = 0;
         let mut clip = |value: &mut Value, cap: usize| {
             if let Value::String(text) = value {
+                spent.set(spent.get() || budget < cap && text.chars().nth(budget).is_some());
                 *text = clamp(std::mem::take(text), cap, &mut budget, &mut truncated);
             }
         };
@@ -111,6 +115,7 @@ impl ObserveLimits {
                     }
                 }
                 let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
+                    whole += usize::from(!spent.get());
                     continue;
                 };
                 if let Some(value) = field.get_mut("value") {
@@ -127,6 +132,7 @@ impl ObserveLimits {
                 {
                     clip(label, limits.max_name_chars);
                 }
+                whole += usize::from(!spent.get());
             }
         }
         if let Some(message) = observation.pointer_mut("/dialog/message") {
@@ -137,6 +143,7 @@ impl ObserveLimits {
             Self::count_cut(observation, extra);
         }
         observation["limits"] = json!(limits);
+        observation["wholeElements"] = json!(whole);
         observation["truncated"] = json!(truncated);
         truncated
     }

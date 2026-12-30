@@ -445,7 +445,7 @@ async fn observe_value_filtered(
             id.is_none_or(|id| !edge.contains(&id))
         });
         let after = observation["elements"].as_array().map_or(0, Vec::len);
-        redact::ObserveLimits::count_cut(&mut observation, before - after);
+        redact::ObserveLimits::count_cut(&mut observation, (before - after).max(1));
     }
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {
