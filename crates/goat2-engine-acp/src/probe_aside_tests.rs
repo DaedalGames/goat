@@ -412,7 +412,8 @@ async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthen
     let id = ProviderInstanceId::new("aside");
     // The host keeps its cached dashboard on Unchanged and wipes it on Clear.
     let aside = r#"{"id":"aside","label":"Aside","available":true}"#;
-    let closed = r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"off"}"#;
+    let closed =
+        r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"off"}"#;
     let signed_out =
         r#""catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}"#;
     let odd =

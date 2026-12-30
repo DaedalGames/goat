@@ -285,13 +285,9 @@ esac"#,
         assert_eq!(calls.join("|"), asked);
         if asked.is_empty() {
             let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
-            assert!(
-                report
-                    .discovery_errors
-                    .iter()
-                    .all(|error| error.kind == kind)
-            );
-            assert_eq!(report.discovery_errors.len(), 3);
+            let errors = report.discovery_errors.iter();
+            let kinds: Vec<_> = errors.map(|error| json!(error.kind)).collect();
+            assert_eq!(kinds, [kind.clone(), kind.clone(), kind]);
             assert!(!log.exists(), "nothing was asked");
         }
     }
