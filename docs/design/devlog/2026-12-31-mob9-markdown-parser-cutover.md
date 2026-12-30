@@ -1,0 +1,46 @@
+# MOB-9: both native apps read Markdown only through the Rust core
+
+## Goal
+Delete the Swift and Kotlin parsers for Markdown blocks, inline text, `<details>` and images, with the copies of the link and image checks.
+`crates/goat2-client-markdown`, exported by `crates/goat2-client-ffi/src/markdown_ffi.rs`, is the only parser. Without the core a message
+is plain text with no link and no image.
+
+## Baseline & Audit Evidence
+Base: `d72d3a7f71` on `goat2`.
+
+| Behaviour | Found on the base | Handling |
+|---|---|---|
+| iOS blocks and inline text | with the core Rust parses. The Swift parsers compile only without it | delete them. Without the core: one paragraph, one text span |
+| iOS link and image checks | `fallbackClassifyMarkdownLink`, `fallbackClassifyMarkdownImageSource` and `MarkdownAppLinkFallback.swift` compile only without the core | delete them. Without the core every address is blocked |
+| iOS frontmatter and task checkbox | second copies without the core | delete them. Without the core the text stays unchanged |
+| Android blocks | `parseLeafBlocks`, `parseLines` and `parseList` in `RichMarkdownBlocks.kt` run when Rust gives no document, also in a shipped build | delete them, one plain paragraph instead |
+| Android inline text | `parseInlineToAnnotatedStringOrNull` gives null when the text reads as a block (`1. foo` or `- x` in a table cell). `appendInline` in `RichMarkdownInline.kt` then parses it in shipped builds with the core | new Rust export for inline text alone, then delete `appendInline`, `findClose` and `matchLink` |
+| Android `<details>` | `splitMarkdownDetails` runs in shipped builds for the GenUI budget and for messages with `::artifact-template` | export the Rust `split_details`, delete `MarkdownDetailsParser.kt` |
+| Android images | two scanners, `parseMarkdownImageMatches` (paragraph media, notes) and `findMarkdownImageSpans` (gallery), run in shipped builds and disagree on escapes, nested brackets and code | one Rust export for both |
+| Reference links and footnotes | literal in Rust by design. `MarkdownReferenceLinks.kt` resolves references on the parsed blocks | unchanged |
+| Nesting limits | Rust `MAX_NESTING` and `MAX_DETAILS_NESTING` (16), tables 32 columns, 200 rows, 2000 cells | the Rust limits count |
+
+## Decisions
+Made by the lane.
+
+- New exports in `markdown_ffi`: `parse_markdown_inline(text, enable_math)`, `split_markdown_details(text)` and `find_markdown_images(text)`. All give
+  UTF-8 and UTF-16 ranges, keep the 4 MiB limit and give an empty or plain answer on a panic.
+- `find_markdown_images` gives the strict verdict of `classify_image_source_strict` with every image. The checks of each app on workspace files stay
+  behind it.
+- Not touched, because #7857 and #8030 own them: `RichMarkdownDocument.kt`, `RichMarkdownDocumentCache.kt`, `MarkdownAppLinks.kt` and the inline mark files.
+  What they call keeps its name and signature: `parseRichBlocks`, `findInlineImages`, `isClosingFence`, `MARKDOWN_FENCE_OPEN`, `DISPLAY_MATH_START`,
+  `isEscapedClosingDollars` and `findClosingBackticks`.
+- Stays native: line checks that decide where a streamed text can be cut, fence checks of the GenUI and LiveHTML splitters, file link checks,
+  SVG sizes, the mapping of Rust records to views, and `RustRichMarkdownBridge+RawBlocks.swift`, which cuts source by the ranges Rust gives.
+
+## Work
+1. Rust: the three exports with inline tests.
+2. iOS: delete the code above, keep the caches and the line checks of the streaming tail.
+3. Android: move the callers to the exports, then delete the parsers.
+4. Tests: a test of a deleted copy goes once Rust covers its rule. Tests of what a reader sees move to the lists that run with the core.
+5. Checks on mac-studio (iOS) and lidge (Android), review, screenshots, pull request.
+
+## Review
+
+## Verification
+- NOT RUN: everything, until the work is done.
