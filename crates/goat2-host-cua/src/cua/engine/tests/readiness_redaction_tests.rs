@@ -374,7 +374,7 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
     );
     assert!(err.message().contains("redaction_failed"));
 
-    // 6. D054 Tier B: focused password owned by bound PID partially masks; foreign/unknown PID fails closed.
+    // 6. D054 Tier B: focused password owned by bound PID partially masks; foreign/unknown PID fails closed, and so does a new driver after it.
     std::fs::write(&mode_file, "focused_password").unwrap();
     rig.engine
         .call(ctx_at(7), AppMethod::GetWindowState, json!({}))
@@ -392,7 +392,9 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         .unwrap();
     assert_png_redacted(&partial_img.bytes);
 
-    for (cid, pid) in [(10, 999), (11, 0)] {
+    for (cid, pid) in [(10, 999), (11, 0), (12, 0)] {
+        rig.engine.secure_input_override.store(cid < 12, SeqCst);
+        rig.engine.inner.lock().await.timeout_suspect = cid == 12;
         rig.engine.secure_input_pid_override.store(pid, SeqCst);
         assert_eq!(
             rig.engine
@@ -403,7 +405,6 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
             "secure_input_active"
         );
     }
-    rig.engine.secure_input_override.store(false, SeqCst);
 }
 
 #[test]
