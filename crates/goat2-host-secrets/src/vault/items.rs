@@ -218,7 +218,7 @@ impl<'a> Identity<'a> {
 }
 
 impl Unlocked<'_> {
-    pub(super) fn open_item(&self, record: &RecordRef) -> Result<VaultItem, VaultError> {
+    pub(crate) fn open_item(&self, record: &RecordRef) -> Result<VaultItem, VaultError> {
         self.open_sealed_record(Format::Item, record)?
             .ok_or(VaultError::NotFound)
             .and_then(|sealed| VaultItem::from_sealed(&sealed))
@@ -239,7 +239,7 @@ impl ManagedSecretsVault {
         self.add(name, scope, domain, description, Content::Item(item))
     }
 
-    pub(super) fn read_item(&self, entry: &ManagedSecretEntry) -> Result<VaultItem, VaultError> {
+    pub(crate) fn read_item(&self, entry: &ManagedSecretEntry) -> Result<VaultItem, VaultError> {
         self.core
             .open_record_as(Format::Item, &managed_record(entry))?
             .ok_or(VaultError::NotFound)

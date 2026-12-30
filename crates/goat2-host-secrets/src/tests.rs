@@ -630,7 +630,7 @@ async fn without_a_provider_a_reference_answer_is_unreadable() {
     assert!(h.saved_ref().is_none());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn provider_answers_queue_after_eight_concurrent_reads() {
     for (case, services, answers) in [("one service", 1, 9), ("two services on one gate", 2, 10)] {
         let started = Arc::new(AtomicUsize::new(0));
@@ -666,7 +666,10 @@ async fn provider_answers_queue_after_eight_concurrent_reads() {
         while started.load(Ordering::SeqCst) < 8 {
             tokio::task::yield_now().await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // One thread runs every task, so the answers that wait have had their turn after this.
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(started.load(Ordering::SeqCst), 8, "{case}: eight at a time");
         release.add_permits(answers);
         for task in tasks {
@@ -696,22 +699,27 @@ async fn fill_together(
     services: [Arc<SecretRequests>; 2],
     secret_ref: &SecretRef,
 ) -> (usize, usize) {
-    let fills = Arc::new(AtomicUsize::new(0));
+    let (fills, ended) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let tasks = services.map(|service| {
         let (secret_ref, fills, barrier) = (secret_ref.clone(), fills.clone(), barrier.clone());
+        let ended = ended.clone();
         tokio::spawn(async move {
             barrier.wait().await;
             let me = thread();
             let filled = async {
                 fills.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                // Held until the other use was refused, or fills too.
+                while ended.load(Ordering::SeqCst) == 0 && fills.load(Ordering::SeqCst) < 2 {
+                    tokio::task::yield_now().await;
+                }
                 Ok(LoginDelivery::Complete)
             };
-            Fill::Login
+            let used = Fill::Login
                 .run(&service, target(&secret_ref, &me, ORIGIN), filled)
-                .await
-                .is_ok()
+                .await;
+            ended.fetch_add(1, Ordering::SeqCst);
+            used.is_ok()
         })
     });
     let mut succeeded = 0;
