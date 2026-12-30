@@ -241,12 +241,11 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
                 elif mode == "corrupt":
                     reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", md="", elems=[], shot=True, img_b64={corrupt_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
             else:
-                reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1",
-                    md='- [0] AXWindow "Vault Form"\n  - [1] AXSecureTextField "Secret"\n  - [2] AXTextField "Note"',
+                reply_win(req_id, title="Vault Form", bounds=dict(b, x=60, y=20), snap="snap-r1",
+                    md='- [1] AXSecureTextField "Secret"\n- [2] AXTextField "Note"',
                     elems=[
-                        {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Vault Form","frame":{{"x":100,"y":50,"w":100,"h":80}}}},
-                        {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXSecureTextField","is_password":True,"focused":(mode=="focused_password"),"label":"Secret","value":"hunter2","frame":{{"x":120,"y":70,"w":20,"h":10}}}},
-                        {{"element_index":2,"element_token":"t2","parent_index":0,"role":"AXTextField","label":"Note","value":"hello","frame":{{"x":105,"y":55,"w":40,"h":10}}}}
+                        {{"element_index":1,"element_token":"t1","role":"AXSecureTextField","is_password":True,"focused":(mode=="focused_password"),"label":"Secret","value":"hunter2","frame":{{"x":80,"y":40,"w":20,"h":10}}}},
+                        {{"element_index":2,"element_token":"t2","role":"AXTextField","label":"Note","value":"hello","frame":{{"x":65,"y":25,"w":40,"h":10}}}}
                     ])
             handled = True
 "#,
@@ -275,7 +274,7 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         );
     };
 
-    // 1. Observe learns unfocused AXSecureTextField at window-local (20,20,20,10).
+    // 1. Observe learns unfocused AXSecureTextField at (20,20,20,10). Its window moves before the picture.
     let obs = rig
         .engine
         .call(ctx_at(2), AppMethod::GetWindowState, json!({}))

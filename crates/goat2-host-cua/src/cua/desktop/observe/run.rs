@@ -336,7 +336,7 @@ pub async fn run_observe(
             (bound.pid, expected_window_id),
             bound.connection_generation,
             &state,
-            capture,
+            capture || filtered || reader.extras.query_role.is_some(),
             next_bounds,
         );
         let parse_at = driver.now_ms();

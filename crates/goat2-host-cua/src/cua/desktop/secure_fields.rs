@@ -1,19 +1,21 @@
 //! What the host knows about the password fields of each window. Every picture is masked from it.
 //!
 //! A refused picture, a new driver and a new target of the window leave it alone. Only a newer tree read
-//! drops a field.
+//! that could have listed a field drops it.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use super::frames::{Rect, window_origin};
+use super::frames::{Rect, bounds_of, window_origin};
 use super::observe::entries_of;
 use crate::cua::pid_ownership::inspect_live_pid;
 use crate::cua::private_mode::{RedactRect, secure_elements};
 
 #[derive(Debug, Clone, PartialEq)]
 struct Field {
+    /// Its number in the read. A read numbers the elements in the order it walks the window.
+    index: u64,
     /// None when the read did not say where the field was.
     place: Option<Place>,
     owner: Owner,
@@ -56,8 +58,8 @@ impl Place {
 pub struct SecureFields(HashMap<(u64, u64), Vec<Field>>);
 
 impl SecureFields {
-    /// Takes over what a read lists. A `partial` one, such as a picture, rules no field out. `last_seen`
-    /// is where the window was before the read.
+    /// Takes over what a read lists. A `partial` one, such as a picture or a search, rules no field out.
+    /// `last_seen` is where the window was before the read.
     pub fn note(
         &mut self,
         window: (u64, u64),
@@ -66,16 +68,28 @@ impl SecureFields {
         partial: bool,
         last_seen: Option<Rect>,
     ) {
+        let index = |e: &Map<String, Value>| e.get("element_index").and_then(Value::as_u64);
+        let is = |key: &str, value: bool| state.get(key) == Some(&Value::Bool(value));
         let listed = state.get("elements").and_then(Value::as_array);
-        if !partial && listed.is_some_and(|all| !all.is_empty()) {
-            self.0.remove(&window);
+        let last = listed.and_then(|all| all.iter().filter_map(|e| index(e.as_object()?)).max());
+        // The last element this read could have listed.
+        let reach = if partial || is("degraded", true) || listed.is_none_or(Vec::is_empty) {
+            None
+        } else if is("truncated", true) || is("elements_complete", false) {
+            last
+        } else {
+            Some(u64::MAX)
+        };
+        if let Some(known) = self.0.get_mut(&window) {
+            known.retain(|f| reach.is_none_or(|last| f.index > last));
         }
         let mut found = secure_elements(state).peekable();
         if found.peek().is_some() {
-            let own = window_origin(&entries_of(state));
+            let own = state.get("window_bounds").and_then(bounds_of);
+            let own = own.or_else(|| window_origin(&entries_of(state)));
             let owner = owner_of(window.0, generation);
             let known = self.0.entry(window).or_default();
-            for (_, rect) in found {
+            for (element, rect) in found {
                 let place = rect.zip(own.or(last_seen)).map(|(rect, w)| Place {
                     rect: RedactRect {
                         x: rect.x - w.x,
@@ -85,7 +99,11 @@ impl SecureFields {
                     size: (w.w, w.h),
                     corner: own.is_none().then_some((w.x, w.y)),
                 });
-                let field = Field { place, owner };
+                let field = Field {
+                    index: index(element).unwrap_or(0),
+                    place,
+                    owner,
+                };
                 if !known.contains(&field) {
                     known.push(field);
                 }
