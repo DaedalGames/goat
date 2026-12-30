@@ -58,6 +58,10 @@ Made by the lane.
   passed in `data:video/` and bare addresses (P2).
 - Not taken (P3): marks are still drawn in plain text without the core, as on iOS before. A text that reads as a block takes two calls, and the body of
   a fold one more.
+- Running the old Android tests with the library showed the same kind of difference on head and base. A link to an artifact without words vanished on
+  both apps. Rust now gives it its address as label, which the apps replace with the word for an artifact. The other tests had expected what only the
+  Kotlin copy did and now expect the Rust result: lazy continuation lines, code indented by four spaces, a blank line inside `$$`, joined bold spans.
+- Known gap that ships on the base: for a fence line that contains a lone CR, the GenUI budget counts a card that the parsed blocks do not have.
 
 ## Verification
 - NOT RUN: everything, until the work is done.
