@@ -18,6 +18,9 @@ Base: `d72d3a7f71` on `goat2`.
 | Android `<details>` | `splitMarkdownDetails` runs in shipped builds for the GenUI budget and for messages with `::artifact-template` | export the Rust `split_details`, delete `MarkdownDetailsParser.kt` |
 | Android images | two scanners, `parseMarkdownImageMatches` (paragraph media, notes) and `findMarkdownImageSpans` (gallery), run in shipped builds and disagree on escapes, nested brackets and code | one Rust export for both |
 | Reference links and footnotes | literal in Rust by design. `MarkdownReferenceLinks.kt` resolves references on the parsed blocks | unchanged |
+| iOS images | `ThreadMarkdownImage.imageMatches` and the code span scan of `ThreadMarkdownMixedImages` run in shipped builds | the same Rust export |
+| Media without the core | both apps still find images, videos and lone video links in plain text | none of them without the core |
+| Android video links | a lone `[x](file:///a.mp4)` or `[x](javascript:alert(1)/a.mp4)` becomes a video card, whose address goes to the host. HTML videos are checked, this link is not | one check for all of them, with the strict verdict of Rust, so `file%3A///a.mp4` is refused too |
 | Nesting limits | Rust `MAX_NESTING` and `MAX_DETAILS_NESTING` (16), tables 32 columns, 200 rows, 2000 cells | the Rust limits count |
 
 ## Decisions
@@ -38,9 +41,15 @@ Made by the lane.
 2. iOS: delete the code above, keep the caches and the line checks of the streaming tail.
 3. Android: move the callers to the exports, then delete the parsers.
 4. Tests: a test of a deleted copy goes once Rust covers its rule. Tests of what a reader sees move to the lists that run with the core.
-5. Checks on mac-studio (iOS) and lidge (Android), review, screenshots, pull request.
+5. Checks of iOS on a Mac and of Android on Linux, review, screenshots, pull request.
 
 ## Review
+- Plan audit by gemini-4-hydrogen at high effort of `f638f3d137`: NO-GO. Taken: the Android video links, media without the core and the iOS image
+  scanner, the last three rows of the table above. Also taken: the strict verdict refuses workspace paths, so it is no filter for images.
+- Not taken: the Swift types `InlineMarkdownParser` and `MarkdownBlockParser` stay as entry points with their caches, so their callers compile.
+  An image inside a link and a `<summary>` that belongs to an inner fold are read as the deleted Kotlin code read them. A resolved
+  reference link passes the check of Rust before it opens.
+- Left open: the notes editor styles inline text with its own patterns (`NoteLiveEditor.kt`, `renderInlineMarkdown`). It checks an address on tap.
 
 ## Verification
 - NOT RUN: everything, until the work is done.
