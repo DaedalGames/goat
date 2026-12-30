@@ -6,15 +6,46 @@ use crate::wire::ModeState;
 use goat2_contracts::RuntimeMode;
 #[cfg(unix)]
 use goat2_engine_api::LaunchSpec;
-#[cfg(unix)]
-use std::collections::BTreeMap;
 use std::sync::Arc;
+
+#[cfg(unix)]
+fn factory_without_graces(bridge: std::path::PathBuf) -> AcpEngineFactory {
+    let aside = Aside {
+        binary_path: Some(bridge),
+        ..Aside::default()
+    };
+    AcpEngineFactory::new(Arc::new(aside))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO)
+}
+
+#[cfg(unix)]
+fn launch_env<const N: usize>(env: [(&str, &str); N]) -> ProbeConfig {
+    ProbeConfig {
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: env.map(|(key, value)| (key.into(), value.into())).into(),
+        }),
+        ..ProbeConfig::default()
+    }
+}
+
+#[cfg(unix)]
+fn config_with_cli(cli_dir: &std::path::Path, token: &str) -> ProbeConfig {
+    let path = format!("{}:/usr/bin:/bin", cli_dir.display());
+    launch_env([("PATH", &path), ("ASIDE_API_TOKEN", token)])
+}
+
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 #[cfg(unix)]
 #[tokio::test]
 async fn probe_failure_scrubs_opaque_token_exact_value_from_initialize_error() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let opaque = "opaque_custom_value_99887766";
     let failing_bridge = dir.path().join("aside-acp-fail");
@@ -28,20 +59,12 @@ while IFS= read -r line; do
 done
 "#
     );
-    std::fs::write(&failing_bridge, script).unwrap();
-    std::fs::set_permissions(&failing_bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&failing_bridge, &script);
     let factory = AcpEngineFactory::new(Arc::new(Aside {
         binary_path: Some(failing_bridge),
         ..Aside::default()
     }));
-    let config = ProbeConfig {
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: BTreeMap::from([("ASIDE_API_TOKEN".into(), opaque.into())]),
-        }),
-        ..ProbeConfig::default()
-    };
+    let config = launch_env([("ASIDE_API_TOKEN", opaque)]);
     let res = check_aside_provider_status(&factory, &config).await;
     assert_eq!(res.status, ServerProviderState::Warning);
     let msg = res.message.unwrap_or_default();
@@ -67,27 +90,16 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let fake_bridge = dir.path().join("aside-acp");
-        std::fs::write(&fake_bridge, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake_bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&fake_bridge, "#!/bin/sh\nexit 0\n");
         let empty_bin_dir = dir.path().join("empty-path");
         std::fs::create_dir_all(&empty_bin_dir).unwrap();
         let factory = AcpEngineFactory::new(Arc::new(Aside {
             binary_path: Some(fake_bridge),
             ..Aside::default()
         }));
-        let config = ProbeConfig {
-            launch: Some(LaunchSpec {
-                binary: None,
-                args: Vec::new(),
-                env: BTreeMap::from([
-                    ("PATH".into(), empty_bin_dir.display().to_string()),
-                    ("ASIDE_API_TOKEN".into(), String::new()),
-                ]),
-            }),
-            ..ProbeConfig::default()
-        };
+        let path = empty_bin_dir.display().to_string();
+        let config = launch_env([("PATH", &path), ("ASIDE_API_TOKEN", "")]);
         let res = check_aside_provider_status(&factory, &config).await;
         assert!(!res.installed);
         assert_eq!(res.status, ServerProviderState::Warning);
@@ -107,10 +119,7 @@ fn fake_bridge(
     meta_json: &str,
     token: &str,
 ) -> (AcpEngineFactory, ProbeConfig) {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = || std::fs::Permissions::from_mode(0o755);
-    std::fs::write(dir.join("aside"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(dir.join("aside"), executable()).unwrap();
+    write_executable(&dir.join("aside"), "#!/bin/sh\nexit 0\n");
     let path = dir.join(name);
     let script = format!(
         r#"#!/bin/sh
@@ -131,26 +140,8 @@ while IFS= read -r line; do
 done
 "#
     );
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, executable()).unwrap();
-    let factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(path),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let env = BTreeMap::from([
-        ("PATH".into(), format!("{}:/usr/bin:/bin", dir.display())),
-        ("ASIDE_API_TOKEN".into(), token.into()),
-    ]);
-    let config = ProbeConfig {
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env,
-        }),
-        ..ProbeConfig::default()
-    };
-    (factory, config)
+    write_executable(&path, &script);
+    (factory_without_graces(path), config_with_cli(dir, token))
 }
 
 #[cfg(unix)]
@@ -217,7 +208,6 @@ async fn probe_is_ready_only_when_verified_and_signed_out_only_when_told() {
 #[tokio::test]
 async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
     use crate::flavor::{AcpFlavor, ModeContext, ModeWrite};
-    use std::os::unix::fs::PermissionsExt;
 
     let mode_option = serde_json::json!({
         "id": "mode", "name": "Permissions", "category": "mode", "type": "select",
@@ -290,28 +280,10 @@ done"#,
             ),
         ] {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
         }
-        let factory = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(dir.path().join("aside-acp")),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let config = ProbeConfig {
-            launch: Some(LaunchSpec {
-                binary: None,
-                args: Vec::new(),
-                env: BTreeMap::from([
-                    (
-                        "PATH".into(),
-                        format!("{}:/usr/bin:/bin", dir.path().display()),
-                    ),
-                    ("ASIDE_API_TOKEN".into(), String::new()),
-                ]),
-            }),
-            ..ProbeConfig::default()
-        };
+        let factory = factory_without_graces(dir.path().join("aside-acp"));
+        let config = config_with_cli(dir.path(), "");
         let result = check_aside_provider_status(&factory, &config).await;
         assert_eq!(
             result.status,

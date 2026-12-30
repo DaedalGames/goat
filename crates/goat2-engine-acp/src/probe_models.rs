@@ -185,6 +185,98 @@ fn is_reasoning_select(descriptor: &ProviderOptionDescriptor) -> bool {
     )
 }
 
+fn safe_token_limit(tokens: u64) -> bool {
+    (1..=goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER).contains(&tokens)
+}
+
+fn context_window_from_meta(meta: Option<&Value>) -> Option<u64> {
+    let obj = meta.filter(|m| m.is_object())?;
+    ["contextWindowTokens", "totalContextTokens"]
+        .into_iter()
+        .find_map(|k| obj.get(k)?.as_u64().filter(|&n| safe_token_limit(n)))
+}
+
+fn capability_hints_from_meta(
+    session: Option<&Value>,
+    choice: Option<&Value>,
+) -> Option<ProbeModelCapabilityHints> {
+    let objs = [session, choice]
+        .into_iter()
+        .flatten()
+        .filter(|m| m.is_object());
+    let bool_of = |keys: &[&str]| {
+        objs.clone()
+            .find_map(|m| keys.iter().find_map(|k| m.get(*k).and_then(Value::as_bool)))
+    };
+    let has_efforts = objs
+        .clone()
+        .filter_map(|m| m.get("reasoningEfforts")?.as_array())
+        .flatten()
+        .any(|l| {
+            l.as_str()
+                .or_else(|| l.get("value").or_else(|| l.get("id"))?.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+        });
+    let supports_reasoning = bool_of(&["supportsReasoning", "supportsReasoningEffort"])
+        .or_else(|| has_efforts.then_some(true));
+    let supports_fast_mode = bool_of(&["supportsFastMode"]);
+    (supports_reasoning.is_some() || supports_fast_mode.is_some()).then_some(
+        ProbeModelCapabilityHints {
+            supports_reasoning,
+            supports_fast_mode,
+        },
+    )
+}
+
+fn is_reasoning_descriptor(d: &ProviderOptionDescriptor) -> bool {
+    matches!(
+        d,
+        ProviderOptionDescriptor::Select { id, options, role, .. }
+            if !options.is_empty()
+                && (*role == Some(ProviderOptionRole::Reasoning)
+                    || matches!(id.as_str(), "thought_level" | "reasoningEffort" | "reasoning_effort"))
+    )
+}
+
+fn is_fast_mode_descriptor(d: &ProviderOptionDescriptor) -> bool {
+    match d {
+        ProviderOptionDescriptor::Boolean { id, .. } => {
+            matches!(id.as_str(), "fastMode" | "fast_mode")
+        }
+        ProviderOptionDescriptor::Select { id, options, .. }
+            if matches!(id.as_str(), "serviceTier" | "additionalSpeedTiers") =>
+        {
+            options.iter().any(|o| {
+                let tier = o.id.trim();
+                tier.eq_ignore_ascii_case("fast")
+                    || tier.eq_ignore_ascii_case("ultrafast")
+                    || (id == "serviceTier" && tier.eq_ignore_ascii_case("priority"))
+            })
+        }
+        _ => false,
+    }
+}
+
+fn apply_capability_flags(caps: &mut ModelCapabilities, hints: Option<&ProbeModelCapabilityHints>) {
+    let r_hint = hints.and_then(|h| h.supports_reasoning);
+    let f_hint = hints.and_then(|h| h.supports_fast_mode);
+    if let Some(descs) = caps.option_descriptors.as_mut()
+        && (r_hint == Some(false) || f_hint == Some(false))
+    {
+        descs.retain(|d| {
+            !((r_hint == Some(false) && is_reasoning_descriptor(d))
+                || (f_hint == Some(false) && is_fast_mode_descriptor(d)))
+        });
+    }
+    let descs = caps.option_descriptors.as_deref().unwrap_or(&[]);
+    caps.supports_reasoning = r_hint
+        .unwrap_or_else(|| descs.iter().any(is_reasoning_descriptor))
+        .then_some(true);
+    caps.supports_fast_mode = f_hint
+        .unwrap_or_else(|| descs.iter().any(is_fast_mode_descriptor))
+        .then_some(true);
+}
+
 /// v1 `acpProviderOptionDescriptors` (sessionConfig.ts:60-150).
 pub fn acp_provider_option_descriptors(
     config_options: &[Value],
@@ -313,28 +405,17 @@ pub struct ProbeModel {
 }
 
 fn normalized_model(id: String, candidate: &ProbeModel) -> ProbeModel {
+    let trim = |v: Option<&String>, max| v.map(|s| bounded_text(s, max)).filter(|s| !s.is_empty());
     let name = bounded_text(&candidate.name, MAX_NAME_LENGTH);
-    let short_name = candidate
-        .short_name
-        .as_deref()
-        .map(|s| bounded_text(s, MAX_NAME_LENGTH))
-        .filter(|s| !s.is_empty());
-    let sub_provider = candidate
-        .sub_provider
-        .as_deref()
-        .map(|s| bounded_text(s, MAX_NAME_LENGTH))
-        .filter(|s| !s.is_empty());
     ProbeModel {
         name: if name.is_empty() { id.clone() } else { name },
-        short_name,
-        sub_provider,
-        context_window_tokens: candidate.context_window_tokens,
+        short_name: trim(candidate.short_name.as_ref(), MAX_NAME_LENGTH),
+        sub_provider: trim(candidate.sub_provider.as_ref(), MAX_NAME_LENGTH),
+        context_window_tokens: candidate
+            .context_window_tokens
+            .filter(|&n| safe_token_limit(n)),
         id,
-        description: candidate
-            .description
-            .as_deref()
-            .map(|d| bounded_text(d, MAX_DESCRIPTION_LENGTH))
-            .filter(|d| !d.is_empty()),
+        description: trim(candidate.description.as_ref(), MAX_DESCRIPTION_LENGTH),
         reasoning_effort: None,
         speeds: None,
     }
@@ -370,6 +451,13 @@ pub fn normalize_models(
     models
 }
 
+/// What a model's `_meta` says about itself: `Some(false)` is an explicit opt-out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProbeModelCapabilityHints {
+    pub supports_reasoning: Option<bool>,
+    pub supports_fast_mode: Option<bool>,
+}
+
 /// v1 `AcpRegistryLiveConfiguration` (probe.ts:209-219).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveConfiguration {
@@ -379,6 +467,7 @@ pub struct LiveConfiguration {
     pub current_model_id: Option<String>,
     pub config_options: Vec<ProviderOptionDescriptor>,
     pub model_option_ids: Vec<String>,
+    pub model_capability_hints: BTreeMap<String, ProbeModelCapabilityHints>,
     /// The environment of the session that reported it, when a session did.
     pub environment_key: Option<String>,
     /// A single model from an explicit select is the agent's deliberate catalog.
@@ -434,21 +523,27 @@ pub fn normalize_live_configuration(
     };
     let provider_sources = parse_provider_sources(model_option);
     let mut choice_metas: BTreeMap<String, Value> = BTreeMap::new();
+    let meta_fields = |meta: Option<&Value>, group: Option<String>| {
+        (
+            meta.and_then(|m| str_of(m, "shortName")).map(str::to_owned),
+            meta.and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
+                .map(str::to_owned)
+                .or(group),
+            context_window_from_meta(meta),
+        )
+    };
     let candidates: Vec<ProbeModel> = match model_option {
         None => session_models(model_state)
             .into_iter()
             .filter_map(|model| {
-                let meta = model.get("_meta").filter(|v| !v.is_null());
+                let (short_name, sub_provider, context_window_tokens) =
+                    meta_fields(model.get("_meta").filter(|v| !v.is_null()), None);
                 Some(ProbeModel {
                     id: str_of(model, "modelId")?.to_owned(),
                     name: str_of(model, "name").unwrap_or_default().to_owned(),
-                    short_name: meta.and_then(|m| str_of(m, "shortName")).map(str::to_owned),
-                    sub_provider: meta
-                        .and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
-                        .map(str::to_owned),
-                    context_window_tokens: meta
-                        .and_then(|m| m.get("contextWindowTokens"))
-                        .and_then(Value::as_u64),
+                    short_name,
+                    sub_provider,
+                    context_window_tokens,
                     description: str_of(model, "description").map(str::to_owned),
                     reasoning_effort: None,
                     speeds: None,
@@ -458,22 +553,8 @@ pub fn normalize_live_configuration(
         Some(option) => flatten_select_choices(option)
             .into_iter()
             .map(|choice| {
-                let short_name = choice
-                    .meta
-                    .as_ref()
-                    .and_then(|m| str_of(m, "shortName"))
-                    .map(str::to_owned);
-                let sub_provider = choice
-                    .meta
-                    .as_ref()
-                    .and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
-                    .map(str::to_owned)
-                    .or(choice.group);
-                let context_window_tokens = choice
-                    .meta
-                    .as_ref()
-                    .and_then(|m| m.get("contextWindowTokens"))
-                    .and_then(Value::as_u64);
+                let (short_name, sub_provider, context_window_tokens) =
+                    meta_fields(choice.meta.as_ref(), choice.group);
                 if let Some(meta) = choice.meta {
                     choice_metas.insert(choice.value.clone(), meta);
                 }
@@ -499,16 +580,25 @@ pub fn normalize_live_configuration(
         .iter()
         .find(|o| config_option_id(o) == Some("serviceTier"));
     let available = session_models(model_state);
+    let mut model_capability_hints = BTreeMap::new();
     let models: Vec<ProbeModel> = normalize_models(&candidates, bounded_current.as_deref())
         .into_iter()
         .map(|mut model| {
-            let meta = available
+            let session_meta = available
                 .iter()
                 .find(|info| str_of(info, "modelId") == Some(model.id.as_str()))
-                .and_then(|info| info.get("_meta"))
-                .or_else(|| choice_metas.get(&model.id));
+                .and_then(|info| info.get("_meta"));
+            let choice_meta = choice_metas.get(&model.id);
+            let meta = session_meta.or(choice_meta);
+            model.context_window_tokens = model
+                .context_window_tokens
+                .or_else(|| context_window_from_meta(session_meta))
+                .or_else(|| context_window_from_meta(choice_meta));
             model.reasoning_effort = advertised_reasoning_effort(effort_option, meta);
             model.speeds = advertised_speed_option(speed_option, meta);
+            if let Some(hints) = capability_hints_from_meta(session_meta, choice_meta) {
+                model_capability_hints.insert(model.id.clone(), hints);
+            }
             model
         })
         .collect();
@@ -519,14 +609,15 @@ pub fn normalize_live_configuration(
         .filter_map(config_option_id)
         .collect();
     let current_model_id = bounded_current.filter(|c| models.iter().any(|m| &m.id == c));
+    let (models, provider_sources, model_capability_hints) = if include_catalog {
+        (models, provider_sources, model_capability_hints)
+    } else {
+        Default::default()
+    };
     LiveConfiguration {
         prompt_audio: false,
-        models: if include_catalog { models } else { Vec::new() },
-        provider_sources: if include_catalog {
-            provider_sources
-        } else {
-            Vec::new()
-        },
+        models,
+        provider_sources,
         current_model_id,
         model_option_ids: descriptors
             .iter()
@@ -534,6 +625,7 @@ pub fn normalize_live_configuration(
             .filter(|id| model_option_ids.contains(id))
             .map(str::to_owned)
             .collect(),
+        model_capability_hints,
         config_options: descriptors,
         environment_key: None,
         models_from_model_select: include_catalog && model_option.is_some(),
@@ -553,12 +645,13 @@ pub fn models_from_discovery(
     custom_models: &[CustomModel],
     previous_models: &[ServerProviderModel],
 ) -> Vec<ServerProviderModel> {
-    let capabilities = match discovery {
+    let mut capabilities = match discovery {
         Some(d) if !d.config_options.is_empty() => {
             create_model_capabilities(d.config_options.clone())
         }
         _ => empty_capabilities(),
     };
+    apply_capability_flags(&mut capabilities, None);
     let model_option_ids: HashSet<&str> = discovery
         .map(|d| d.model_option_ids.iter().map(String::as_str).collect())
         .unwrap_or_default();
@@ -625,9 +718,13 @@ pub fn models_from_discovery(
                 create_model_capabilities(descriptors)
             }
         };
-        if let Some(tokens) = model.context_window_tokens {
+        if let Some(tokens) = model.context_window_tokens.filter(|&n| safe_token_limit(n)) {
             caps.context_window_tokens = Some(tokens);
         }
+        apply_capability_flags(
+            &mut caps,
+            discovery.and_then(|d| d.model_capability_hints.get(&model.id)),
+        );
         caps
     };
     let discovered = discovery.map(|d| d.models.as_slice()).unwrap_or_default();
@@ -680,6 +777,23 @@ pub fn apply_live_configuration(
     let discovery = if use_live {
         configuration.clone()
     } else {
+        let preserved_hints: BTreeMap<String, ProbeModelCapabilityHints> = probed
+            .iter()
+            .filter_map(|m| {
+                let c = m.capabilities.as_ref()?;
+                let r = (c.supports_reasoning == Some(true)).then_some(true);
+                let f = (c.supports_fast_mode == Some(true)).then_some(true);
+                (r.is_some() || f.is_some()).then(|| {
+                    (
+                        m.slug.clone(),
+                        ProbeModelCapabilityHints {
+                            supports_reasoning: r,
+                            supports_fast_mode: f,
+                        },
+                    )
+                })
+            })
+            .collect();
         LiveConfiguration {
             models: probed
                 .iter()
@@ -697,6 +811,7 @@ pub fn apply_live_configuration(
                     speeds: None,
                 })
                 .collect(),
+            model_capability_hints: preserved_hints,
             current_model_id: selected.clone(),
             ..configuration.clone()
         }
@@ -775,7 +890,8 @@ pub fn current_model_options(
 }
 
 /// v1 `withAcpRegistryLearnedModelOptions` (learnedModelOptions.ts:225-246): adds learned options
-/// to models that are not the session's own and lack them.
+/// to models that are not the session's own and lack them. Options observed live win
+/// over a static `_meta` opt-out.
 pub fn with_learned_model_options(
     models: &[ServerProviderModel],
     learned: &BTreeMap<String, Vec<ProviderOptionDescriptor>>,
@@ -803,10 +919,17 @@ pub fn with_learned_model_options(
             if missing.is_empty() {
                 return model.clone();
             }
+            let merged: Vec<ProviderOptionDescriptor> =
+                current.into_iter().chain(missing).collect();
             let mut next = model.clone();
-            next.capabilities
-                .get_or_insert_with(Default::default)
-                .option_descriptors = Some(current.into_iter().chain(missing).collect());
+            let caps = next.capabilities.get_or_insert_with(Default::default);
+            let (has_r, has_f) = (
+                merged.iter().any(is_reasoning_descriptor),
+                merged.iter().any(is_fast_mode_descriptor),
+            );
+            caps.supports_reasoning = caps.supports_reasoning.or(has_r.then_some(true));
+            caps.supports_fast_mode = caps.supports_fast_mode.or(has_f.then_some(true));
+            caps.option_descriptors = Some(merged);
             next
         })
         .collect()
@@ -831,22 +954,22 @@ pub fn probe_ttl_ms(provider: &ProviderProbeResult) -> u64 {
 #[path = "probe_models_tests.rs"]
 mod tests;
 
+const GENERIC_ACP_AUDIO_MIMES: [&str; 8] = [
+    "audio/wav",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/webm",
+    "audio/ogg",
+    "audio/flac",
+    "audio/aac",
+    "audio/aiff",
+];
+
 pub(crate) fn generic_acp_audio_input_capabilities() -> goat2_contracts::AudioInputCapabilities {
     goat2_contracts::AudioInputCapabilities {
         max_bytes: 20 * 1024 * 1024,
         max_total_bytes: 30 * 1024 * 1024,
-        mime_types: [
-            "audio/wav",
-            "audio/mpeg",
-            "audio/mp4",
-            "audio/webm",
-            "audio/ogg",
-            "audio/flac",
-            "audio/aac",
-            "audio/aiff",
-        ]
-        .map(str::to_owned)
-        .into(),
+        mime_types: GENERIC_ACP_AUDIO_MIMES.map(str::to_owned).into(),
     }
 }
 
