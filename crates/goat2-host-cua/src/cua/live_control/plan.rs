@@ -205,14 +205,14 @@ pub(super) fn map_web_key_to_driver(key: &str) -> Option<String> {
 }
 
 /// Whether a key event types the character it names. Alt with an ASCII letter or digit opens a menu.
-/// Every other character with Alt comes from the Option key of a Mac.
+/// Every other character with Alt comes from the Option key of a Mac, or with Ctrl as well from AltGr.
 fn types_character(key: &str, modifiers: u8) -> bool {
     let mut chars = key.chars();
     let (Some(ch), None) = (chars.next(), chars.next()) else {
         return false;
     };
-    let (alt, ctrl_or_cmd) = ((modifiers & 1) != 0, (modifiers & 6) != 0);
-    !(ch.is_control() || ctrl_or_cmd || alt && ch.is_ascii_alphanumeric())
+    let (alt, chord) = ((modifiers & 1) != 0, !matches!(modifiers & 7, 0 | 1 | 3));
+    !(ch.is_control() || chord || alt && ch.is_ascii_alphanumeric())
 }
 
 fn type_text(target: Value, text: &str) -> PlannedDesktopCall {

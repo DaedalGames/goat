@@ -28,7 +28,8 @@ decide what arrives, so / from a German keyboard became ? on a US one. A key eve
 text, in the background only.
 
 - A character counts as typed with no modifier, with Shift, or with Alt. Alt with an ASCII letter or digit stays a shortcut.
-  Any other character with Alt comes from the Option key of a Mac, such as @ from Option+L on a German one.
+  Any other character with Alt comes from the Option key of a Mac, such as @ from Option+L on a German one. The same holds for
+  Ctrl and Alt together, which is how AltGr arrives from a Windows or Linux keyboard.
 - The viewer's device has already applied its layout, Shift and Caps Lock. With Caps Lock on, the A key gives A, and with Shift a.
 - The web view sends a typed key as one key event that also carries the text. The host uses the key and ignores that text, so the
   character arrives once. Composed text, such as a Korean syllable, comes as a text event without a key event.
@@ -46,8 +47,7 @@ pointer there. The driver then puts the pointer and the window that was in front
 - The time per turn with a real window is not measured yet.
 - A window that refuses text in the background gets none, and the person gets the refusal. It does not come to the front for that.
 - Alt with a sign, such as Alt+. from a Windows keyboard, types the sign and is no shortcut any more.
-- AltGr on a Windows or Linux viewer counts as Ctrl and Alt together. Its characters, such as @ on a German keyboard, still go out
-  as a key in the background, where the driver refuses a key with a modifier.
+- macOS and Linux still press a typed character as a key, so with another keyboard layout a wrong one can arrive there.
 - The driver call asks once more whether the window answers. A window that gets busy right after the check can still take the one
   input up to two seconds later. The first try in the background has no check after its wait either.
 - An input that the driver already has is not called back when a phone is removed.
