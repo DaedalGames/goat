@@ -55,7 +55,8 @@ export function stepWith(step: string): Map<string, string> {
 
 /** Fails unless a Windows leg's verify step, after any signing, starts the packaged computer use driver once, on every
  *  architecture and with its exit code, while the app is installed. v0.1.0 to v0.1.3 shipped a driver that could not start. */
-export function assertDriverSmoke(steps: Map<string, string>, jobId: string): void {
+export function assertDriverSmoke(steps: Map<string, string>, jobId: string, routeSteps: readonly string[]): void {
+  NodeAssert.deepEqual(routeSteps.filter((step) => !steps.has(step)), [], jobId + " lacks a step both routes have");
   const name = "Verify platform desktop and server release";
   const verify = steps.get(name) ?? "";
   const signing = [...steps].findLastIndex(([step, text]) => step.startsWith("Swap in the signed") || text.includes("uses: " + SIGNPATH_SUBMIT_ACTION));

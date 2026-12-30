@@ -310,10 +310,9 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
       NodeAssert.equal(text, counterpart, windowsId + " step \"" + name + "\" drifted from " + releaseId);
     }
   }
-  const legs = [jobSteps(releaseJobs.get("desktop_other") ?? ""), jobSteps(windowsJobs.get("desktop_windows") ?? "")];
-  for (const name of SHARED_STEP_EXCEPTIONS.keys()) NodeAssert.ok(legs.every((steps) => steps.has(name)), name);
-  // Its text may differ, but both routes start the packaged driver there; the signed one after the last signature.
-  for (const steps of legs) assertDriverSmoke(steps, steps === legs[0] ? "desktop_other" : "desktop_windows");
+  // The verify step may differ, but both routes start the packaged driver there.
+  const legs = { desktop_other: jobSteps(releaseJobs.get("desktop_other") ?? ""), desktop_windows: jobSteps(windowsJobs.get("desktop_windows") ?? "") };
+  for (const [id, steps] of Object.entries(legs)) assertDriverSmoke(steps, id, [...SHARED_STEP_EXCEPTIONS.keys()]);
 });
 
 NodeTest.test("hosted Windows waits cover the cross-build, signing and parent handoff", () => {
