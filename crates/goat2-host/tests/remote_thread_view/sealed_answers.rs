@@ -586,17 +586,25 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
 }
 
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 10] = [
+const SECRET_FRAMES: [(&str, &str); 18] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
     ("create_secret", "not_allowed"),
+    ("hold_composer_secret", "not_available"),
     ("list_secrets", "not_allowed"),
+    ("list_vault_audit", "not_available"),
+    ("lock_vault", "not_available"),
     ("machine_check", "not_available"),
     ("open_secret_intake", "not_available"),
     ("remote_vault", "not_available"),
+    ("reveal_secret_field", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
+    ("scrub_thread_secret", "not_available"),
     ("secret_providers", "not_allowed"),
+    ("unlock_vault", "not_available"),
+    ("update_secret_metadata", "not_available"),
+    ("vault_totp_code", "not_available"),
 ];
 
 #[tokio::test]
@@ -608,7 +616,8 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
         for machine in [None, Some(remote())] {
             let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
                 "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
-                "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
+                "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY,
+                "field": "password", "patch": {}, "passphrase": SECRET_CANARY});
             match kind {
                 "machine_check" => frame["request"] = json!({"op": "start"}),
                 "remote_vault" => {

@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult, ServerProviderAuth,
-    ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
+    ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole, ProviderProbeResult,
+    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
 };
 use serde_json::Value;
 
@@ -58,7 +58,7 @@ pub fn fx_effort_option_descriptor() -> ProviderOptionDescriptor {
             .collect(),
         current_value: None,
         prompt_injected_values: None,
-        role: None,
+        role: Some(ProviderOptionRole::Reasoning),
     }
 }
 
@@ -68,7 +68,8 @@ pub fn fx_models(
     default_model: Option<&str>,
     listed: &[String],
 ) -> Vec<ServerProviderModel> {
-    let capabilities = create_model_capabilities(vec![fx_effort_option_descriptor()]);
+    let mut capabilities = create_model_capabilities(vec![fx_effort_option_descriptor()]);
+    capabilities.supports_reasoning = Some(true);
     let mut default = built_in_model(
         FX_DEFAULT_MODEL_SLUG,
         match default_model {
@@ -414,13 +415,23 @@ mod tests {
     #[test]
     fn default_model_carries_the_status_alias() {
         let models = fx_models(
-            &[],
+            &[CustomModel::Slug("custom-fx".into())],
             Some("fx-1"),
             &["default".into(), "fx-2".into(), "fx-2".into()],
         );
-        assert_eq!(models.len(), 2);
+        assert_eq!(models.len(), 3);
         assert_eq!(models[0].name, "Default (fx-1)");
         assert_eq!(fx_default_model_id(&models), Some("fx-1"));
         assert_eq!(models[1].slug, "fx-2");
+        let effort = [fx_effort_option_descriptor()];
+        assert!(
+            matches!(&effort[0], ProviderOptionDescriptor::Select { id, role, options, .. }
+            if id == "effort" && *role == Some(ProviderOptionRole::Reasoning) && !options.is_empty())
+        );
+        for model in &models {
+            let caps = model.capabilities.as_ref().unwrap();
+            assert_eq!(caps.supports_reasoning, Some(true), "{}", model.slug);
+            assert_eq!(caps.option_descriptors.as_deref(), Some(&effort[..]));
+        }
     }
 }
