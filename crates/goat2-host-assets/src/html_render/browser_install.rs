@@ -39,7 +39,11 @@ enum Managed {
 
 impl Managed {
     fn from_env() -> Self {
-        let is_on = |key| chromium::switch_is_on(std::env::var_os(key).as_deref());
+        Self::from_values(|key| std::env::var_os(key))
+    }
+
+    fn from_values(value: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let is_on = |key| chromium::switch_is_on(value(key).as_deref());
         match (
             is_on(chromium::ENV_MANAGED_CHROME),
             is_on(chromium::ENV_AUTO_INSTALL),
@@ -453,8 +457,9 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
 /// Downloads, verifies and publishes the release, then removes its staging folder (download and partial unpack)
 /// before returning, whether the install worked or not.
 async fn install(cache_root: &Path, release: Release, url: &str) -> Result<PathBuf, String> {
-    let mut staging = None;
-    let result = install_staged(cache_root, release, url, &mut staging).await;
+    let (mut staging, mut lock) = (None, None);
+    // The lock outlives the staging folder, or the next host would find it half deleted.
+    let result = install_staged(cache_root, release, url, &mut staging, &mut lock).await;
     if let Some(staging) = staging.take() {
         let removed = staging.0.clone();
         // Disarm the drop fallback: this removal is awaited.
@@ -489,6 +494,7 @@ async fn install_staged(
     release: Release,
     url: &str,
     staging_slot: &mut Option<Staging>,
+    lock_slot: &mut Option<BrowserLock>,
 ) -> Result<PathBuf, String> {
     let platform = release.platform;
     let root = cache_root.join(platform.key);
@@ -496,7 +502,7 @@ async fn install_staged(
         .await
         .and_then(|()| create_plain_dirs(cache_root, Path::new(platform.key)))
         .map_err(|e| format!("Cannot create install directory: {e}"))?;
-    let _lock = lock_installs(&root, LOCK_WAIT).await?;
+    *lock_slot = Some(lock_installs(&root, LOCK_WAIT).await?);
     if let Some(path) = chromium::installed(cache_root, platform, VERSION) {
         return Ok(path);
     }

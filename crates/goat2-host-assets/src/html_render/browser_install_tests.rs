@@ -257,7 +257,7 @@ async fn serve(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::Atom
 
 /// A served fixture release with the real linux64 layout, its size and its digest, and an empty cache root.
 struct Fixture {
-    tmp: tempfile::TempDir,
+    _tmp: tempfile::TempDir,
     root: PathBuf,
     release: Release,
     url: String,
@@ -278,7 +278,7 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("cache");
         Self {
-            tmp,
+            _tmp: tmp,
             root,
             release,
             url,
@@ -341,6 +341,7 @@ async fn ensure_fails_closed_on_a_digest_mismatch_and_leaves_no_files() {
     let fixture = Fixture::new(Some(&"0".repeat(64))).await;
     let error = fixture.ensure(Managed::Install).await.unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
+    assert_eq!(fixture.downloads(), 1);
     assert!(fixture.versions().is_empty(), "{:?}", fixture.versions());
 }
 
@@ -379,12 +380,15 @@ async fn an_install_waits_for_another_host_then_repairs_and_prunes() {
 #[tokio::test]
 async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
     let fixture = Fixture::new(None).await;
-    let error = fixture.ensure(Managed::CachedOnly).await.unwrap_err();
+    let turned_off = |name| Managed::from_values(move |key| (key == name).then(|| "0".into()));
+    let cached_only = turned_off("GOAT2_BROWSER_AUTO_INSTALL");
+    let error = fixture.ensure(cached_only).await.unwrap_err();
     assert!(error.contains("GOAT2_BROWSER_AUTO_INSTALL=0"), "{error}");
     assert!(!fixture.root.exists());
     let cached = place(fixture.release.executable(&fixture.root));
-    assert_eq!(fixture.ensure(Managed::CachedOnly).await.unwrap(), cached);
-    let error = fixture.ensure(Managed::Off).await.unwrap_err();
+    assert_eq!(fixture.ensure(cached_only).await.unwrap(), cached);
+    let off = turned_off("GOAT2_MANAGED_CHROME");
+    let error = fixture.ensure(off).await.unwrap_err();
     assert!(error.contains("GOAT2_MANAGED_CHROME=0"), "{error}");
     assert_eq!(fixture.downloads(), 0);
 }
@@ -395,7 +399,7 @@ async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_for_the_helper_installs_into_the_override_root_only() {
     let fixture = Fixture::new(None).await;
-    let data = fixture.tmp.path().join("data");
+    let data = fixture.root.with_file_name("data");
     let roots = chromium::cache_roots(&data, Some(fixture.root.as_os_str()));
     place(fixture.release.executable(&roots[1]));
     let (release, url) = (fixture.release, fixture.url.clone());

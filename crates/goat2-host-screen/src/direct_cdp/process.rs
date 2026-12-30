@@ -270,12 +270,21 @@ pub(crate) fn resolve_browser(
     explicit: Option<&Path>,
     cache_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    let managed = goat2_host_kit::chromium::managed_chrome_enabled();
+    resolve_from(explicit, cache_dir, managed)
+}
+
+fn resolve_from(
+    explicit: Option<&Path>,
+    cache_dir: Option<&Path>,
+    managed: bool,
+) -> Option<PathBuf> {
     use goat2_host_kit::chromium::is_trusted;
     if let Some(path) = explicit {
         return is_trusted(path).then(|| path.to_path_buf());
     }
     cache_dir
-        .filter(|_| goat2_host_kit::chromium::managed_chrome_enabled())
+        .filter(|_| managed)
         .and_then(|root| {
             goat2_host_kit::chromium::current_shell_platform()
                 .and_then(|platform| goat2_host_kit::chromium::cached_shell(root, platform))

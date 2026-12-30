@@ -132,15 +132,10 @@ async fn evaluate_in_a_real_page(
                 .await
         }
     };
-    let targets = call(None, "Target.getTargets", serde_json::json!({}))
-        .await
-        .unwrap();
-    let page = targets["targetInfos"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["type"] == "page")
-        .unwrap();
+    let targets = call(None, "Target.getTargets", serde_json::json!({}));
+    let targets = targets.await.unwrap();
+    let mut targets = targets["targetInfos"].as_array().unwrap().iter();
+    let page = targets.find(|t| t["type"] == "page").unwrap();
     let attach = serde_json::json!({"targetId": page["targetId"], "flatten": true});
     let attached = call(None, "Target.attachToTarget", attach).await.unwrap();
     let session = attached["sessionId"].as_str().map(str::to_owned);
@@ -172,11 +167,8 @@ async fn a_real_headless_page_draws_webgl_and_webgl2() {
             .iter()
             .filter_map(|c| c.as_i64())
             .collect();
-        assert_eq!(
-            (pixel[0], pixel[2], pixel[3]),
-            (255, 0, 255),
-            "{kind}: {pixel:?}"
-        );
+        let exact = (pixel[0], pixel[2], pixel[3]);
+        assert_eq!(exact, (255, 0, 255), "{kind}: {pixel:?}");
         assert!((127..=128).contains(&pixel[1]), "{kind}: {pixel:?}");
     }
 }
@@ -190,6 +182,14 @@ mod with_a_fence {
 
     fn fence() -> FixedFence {
         FixedFence::new(FenceDecision::Plain)
+    }
+
+    fn program(path: PathBuf, script: &str) -> PathBuf {
+        goat2_engine_api::spawn_guard::create_locked(|| {
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        path
     }
 
     #[test]
@@ -213,7 +213,6 @@ mod with_a_fence {
     #[tokio::test]
     async fn the_browser_gets_its_pipes_and_talks_over_them() {
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("a browser");
         // It answers only a call that came in on 3, with what it got on 0.
         let text = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$@\" > '{}/args'\n\
@@ -222,13 +221,9 @@ mod with_a_fence {
              printf '{{\"id\":1,\"result\":{{}}}}\\0' >&4\nfi\nexec sleep 60\n",
             dir.path().display()
         );
-        goat2_engine_api::spawn_guard::create_locked(|| {
-            std::fs::write(&program, text).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        });
         let spec = LaunchSpec {
             by_pipe: true,
-            ..spec(program)
+            ..spec(program(dir.path().join("a browser"), &text))
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
@@ -260,11 +255,7 @@ mod with_a_fence {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("browser");
-        goat2_engine_api::spawn_guard::create_locked(|| {
-            std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        });
+        let program = program(dir.path().join("browser"), "#!/bin/sh\nexec sleep 60\n");
         let start = || async {
             let deadline = Instant::now() + Duration::from_secs(60);
             let started = std::time::Instant::now();
@@ -309,10 +300,18 @@ mod with_a_fence {
     #[test]
     fn a_browser_that_agents_can_change_is_not_used() {
         let dir = tempfile::tempdir().unwrap();
-        let browser = dir.path().join("chrome");
-        std::fs::write(&browser, "").unwrap();
-        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let platform = goat2_host_kit::chromium::current_shell_platform().unwrap();
+        let browser = goat2_host_kit::chromium::pinned_shell(dir.path(), platform);
+        std::fs::create_dir_all(browser.parent().unwrap()).unwrap();
+        let browser = program(browser, "");
         assert_eq!(resolve_browser(Some(&browser), None), Some(browser.clone()));
+        let cached = |managed| resolve_from(None, Some(dir.path()), managed);
+        assert_eq!(cached(true), Some(browser.clone()));
+        assert_ne!(
+            cached(false),
+            Some(browser.clone()),
+            "GOAT2_MANAGED_CHROME=0"
+        );
         let mut fence = fence();
         fence.writable = dir.path().to_path_buf();
         let _seen = fence_for_this_thread(fence.shared());
@@ -322,13 +321,9 @@ mod with_a_fence {
 
 #[test]
 fn devtools_lines_must_name_a_loopback_browser_endpoint() {
-    assert_eq!(
-        parse_devtools_ws_url(
-            "DevTools listening on ws://127.0.0.1:40123/devtools/browser/ab-cd\n"
-        )
-        .as_deref(),
-        Some("ws://127.0.0.1:40123/devtools/browser/ab-cd")
-    );
+    let url = "ws://127.0.0.1:40123/devtools/browser/ab-cd";
+    let line = format!("DevTools listening on {url}\n");
+    assert_eq!(parse_devtools_ws_url(&line).as_deref(), Some(url));
     for line in [
         "DevTools listening on ws://10.1.2.3:40123/devtools/browser/x",
         "DevTools listening on ws://example.com:1/devtools/browser/x",
