@@ -370,8 +370,6 @@ const RESPAWN_CAP_MAX: usize = 6;
 const RESPAWN_CAP_WINDOW: Duration = Duration::from_secs(60);
 /// Deterministic cleanup timeout for `turn_ended` daemon RPCs before escalating to process kill.
 const TURN_ENDED_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Environment variable opt-out for direct driver transport (`mcp_stdio` | `embedded_daemon`).
-const TRANSPORT_ENV: &str = "GOAT2_CUA_TRANSPORT";
 /// Ordinary input must leave background work running (v1
 /// apps/server/src/cua/ComputerUseLeases.ts `humanInput` @ aff016ec4486, owner 2026-12-03).
 /// Disable the monitor because a `human_input` hide interrupts native calls until timeout
