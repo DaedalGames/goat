@@ -96,6 +96,9 @@ NOT RUN: Windows, a newer CLI.
    `goatTurn` of each such call. It now keeps the start of the answer it gave, for the run. A finished row becomes a
    GOAT row only when it shows such an answer to the same tool in the same run, and each answer counts once.
 3. This changes how a row reads. Approvals, grants and auto-allow read none of it.
+4. A row has the title the agent gave, except for a command, which shows itself. The name of the tool goes to GOAT in a
+   field of its own. A title that could pass for the name of a GOAT tool is not used.
+5. The data of a data URL in the arguments is replaced by its size.
 
 Limits: a GOAT call reads as a call to the other server until it finishes, and stays one when its result was in doubt
 or GOAT refused its `goatTurn`.
@@ -112,6 +115,20 @@ host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands an
    workspace. Not when the file changed since the call started. No new folder became readable.
 3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
 
+Both only when Aside runs on this machine. Reading a file does not need Aside's data folder. Beside a shown image the text
+that only says there is one is left out, and of a displayed one the file name stays. Without the image the text stays.
+
 Not shown: images of MCP tools, since the CLI prints only `[image image/png 0 bytes]` for them. Such a line reads
 `[image image/png]` now, so that it does not look like a broken image. HEIC files. Images of a result in doubt. On Windows
 no displayed image, as there is no open relative to a folder.
+
+Verification: one real turn on a throwaway host, with a file read as an image and one image from `display()`. Both were
+shown. The shorter texts beside them came after that turn and were checked with a replay.
+
+## A session that is gone (fourth change)
+A resumed turn that ends with exactly "Session not found" makes the bridge forget the session. The person reads that it no
+longer exists, and the message is not sent again by itself. The next message starts a new session, which is told what was
+said before, as after a change of the model. No other error does this.
+
+NOT RUN for the second to fourth change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
+tests of `goat2-host-mcp` fail with and without these changes.

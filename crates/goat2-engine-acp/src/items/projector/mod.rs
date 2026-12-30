@@ -24,8 +24,8 @@ use goat2_engine_api::{EngineEvent, tool_media, tool_redaction::scrub_unified_pa
 use serde_json::{Value, json};
 
 use super::body::{
-    append_tool_images, inline_result_images, started_tool_body, tool_body, tool_status,
-    workspace_read_image,
+    append_read_image, append_tool_images, inline_result_images, started_tool_body, tool_body,
+    tool_status, workspace_read_image,
 };
 use super::diff::FILE_CHANGE_PATCH_MAX_BYTES;
 use super::segments::{HOLD_MAX_BYTES, MarkdownScan, Segment};
@@ -786,8 +786,10 @@ impl TurnProjector {
                 && let Some(image) = workspace_read_image(&state, written, root)
             {
                 images.push(image);
+                append_read_image(&mut body, images);
+            } else {
+                append_tool_images(&mut body, images);
             }
-            append_tool_images(&mut body, images);
         }
         let title = self.tool_title(&state, &body);
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).

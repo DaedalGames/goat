@@ -161,10 +161,57 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
 /// The fields with long texts cut. None when another value is as long.
 pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
     let bounded = fields.into_iter().map(|(key, value)| match value {
-        Value::String(text) => Some((key, Value::String(BoundedText::arguments(&text)))),
+        Value::String(text) => {
+            let text = BoundedText::arguments(&without_data(&text));
+            Some((key, Value::String(text)))
+        }
         value => (value.to_string().len() <= MAX_ARGUMENT_BYTES).then_some((key, value)),
     });
     bounded.collect()
+}
+
+/// The text with the long data of each data URL replaced by its size.
+pub(crate) fn without_data(text: &str) -> String {
+    const START: &str = ";base64,";
+    let mut parts = text.split(START);
+    let mut short = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let is_data = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/');
+        let end = part.find(|c| !is_data(c)).unwrap_or(part.len());
+        short += START;
+        if end < 64 {
+            short += part;
+            continue;
+        }
+        short += &format!("... ({} bytes)", end * 3 / 4);
+        short += part[end..].trim_start_matches('=');
+    }
+    short
+}
+
+/// What the row of a call is called: the title the agent gave it, else the name of the tool. A command shows itself.
+/// A title that could pass for the name of a GOAT tool is not used.
+pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> String {
+    let text = |key: &str| {
+        let text = fields?.get(key)?.as_str()?.lines().next()?.trim();
+        (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
+    };
+    let plain = match name {
+        _ if name.starts_with("mcp__") => return name.to_owned(),
+        "search_tools" => "Searched tools",
+        _ => name,
+    };
+    let title = match name {
+        "bash" | "read_file" => None,
+        "search_tools" => text("query").map(|query| format!("{plain}: {query}")),
+        _ => text("title"),
+    };
+    let is_safe = |title: &String| {
+        let title = title.to_ascii_lowercase();
+        let names = ["mcp", ".run", "goat_", "goat.", "goat/", "goat:", "goat-"];
+        !names.iter().any(|name| title.contains(name))
+    };
+    title.filter(is_safe).unwrap_or_else(|| plain.to_owned())
 }
 
 /// The kind and the input of a call, in the fields other agents use. A call to an MCP server names the server and

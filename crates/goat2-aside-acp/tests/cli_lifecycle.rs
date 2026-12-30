@@ -44,6 +44,7 @@ case "$1" in
     sub="$2"
     case "$sub" in
       resume)
+        case "$*" in *GONE*) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         echo "continuing existing session: $3" >&2
         printf "Resumed reply!"
         exit 0
@@ -152,6 +153,8 @@ speeds = ["standard", "fast", "ultrafast"]
         92
     );
 
+    let say = |session: &str, text: &str| json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] });
+
     // Update options before turn 1.
     let (set_resp, _) = client
         .call(
@@ -170,13 +173,7 @@ speeds = ["standard", "fast", "ultrafast"]
 
     // Turn 1: exec with explicit permission, model, effort, speed, cwd context, streaming chunks.
     let (prompt_resp, updates) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Check status" }]
-            }),
-        )
+        .call("session/prompt", say(&sid, "Check status"))
         .await;
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
     assert!(
@@ -199,15 +196,7 @@ speeds = ["standard", "fast", "ultrafast"]
     assert!(store.load_active_journal().is_empty());
 
     // Turn 2 (same selection): resumes existing session.
-    let (resume_resp, resume_updates) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Follow up" }]
-            }),
-        )
-        .await;
+    let (resume_resp, resume_updates) = client.call("session/prompt", say(&sid, "Follow up")).await;
     assert_eq!(resume_resp["result"]["stopReason"], "end_turn");
     assert!(
         resume_updates
@@ -224,15 +213,16 @@ speeds = ["standard", "fast", "ultrafast"]
         .await;
     assert!(switch_resp.get("error").is_none());
     let (post_switch, _) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Continue on Aside Normal" }]
-            }),
-        )
+        .call("session/prompt", say(&sid, "Continue on Aside Normal"))
         .await;
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
+
+    // The person deleted the session in Aside: that is said once, and the next message starts a new one.
+    let (gone, _) = client.call("session/prompt", say(&sid, "GONE")).await;
+    let message = gone["error"]["message"].as_str().expect("error");
+    assert!(message.contains("no longer exists"), "{message}");
+    let (again, _) = client.call("session/prompt", say(&sid, "Again")).await;
+    assert_eq!(again["result"]["stopReason"], "end_turn");
 
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
     let (new_cancel_resp, _) = client
@@ -243,13 +233,7 @@ speeds = ["standard", "fast", "ultrafast"]
         .expect("cancel sid")
         .to_owned();
     let prompt_id = client
-        .send_request(
-            "session/prompt",
-            json!({
-                "sessionId": cancel_sid,
-                "prompt": [{ "type": "text", "text": "HANG_PLEASE" }]
-            }),
-        )
+        .send_request("session/prompt", say(&cancel_sid, "HANG_PLEASE"))
         .await;
     // Wait until fake child proves startup via marker file (bounded polling, no fixed sleep).
     let mut waited = 0u32;
@@ -299,10 +283,8 @@ speeds = ["standard", "fast", "ultrafast"]
         log_text.contains("session resume --account u0 ses_cli_001"),
         "expected session resume on turn 2:\n{log_text}"
     );
-    assert!(
-        log_text.contains("Continuing conversation after model/option change"),
-        "expected mid-thread handoff summary after model change:\n{log_text}"
-    );
+    let told = log_text.matches("[Continuing conversation in a new session]\nUser: Check status");
+    assert_eq!(told.count(), 2, "expected handoff summaries:\n{log_text}");
     assert!(
         log_text.contains("session delete --account u0 --yes --json ses_cli_001"),
         "expected session delete:\n{log_text}"

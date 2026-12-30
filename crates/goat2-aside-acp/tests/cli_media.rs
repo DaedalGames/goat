@@ -79,9 +79,7 @@ impl Run {
             .map(|note| note["params"]["update"].clone())
             .collect()
     }
-}
 
-impl Run {
     /// The updates of a turn in which the CLI runs this script.
     async fn work(&mut self, script: &str) -> Vec<Value> {
         write(self.dir.path(), "work.sh", script.as_bytes());
@@ -247,52 +245,36 @@ async fn links_and_files_that_are_no_images_are_not_shown() {
 async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
     let mut run = Run::start().await;
     let internal = run.folder(".internal");
-    let (inside, outside) = (internal.display(), run.dir.path().display().to_string());
+    let outside = run.dir.path().join("repl-display-new.png");
+    let outside = outside.to_str().expect("path");
     for old in ["old", "secret"] {
         write(&internal, &format!("repl-display-{old}.png"), PNG);
     }
     let png = "printf '\\211PNG\\r\\n\\032\\nfirst' >";
     for (tool, path, make, images) in [
-        ("repl", format!("{inside}/repl-display-new.png"), png, 1),
-        ("bash", format!("{inside}/repl-display-new.png"), png, 0),
-        ("repl", format!("{inside}/saved-by-the-agent.png"), png, 0),
-        ("repl", format!("{outside}/repl-display-new.png"), png, 0),
-        (
-            "repl",
-            format!("{inside}/../.internal/repl-display-new.png"),
-            png,
-            0,
-        ),
-        (
-            "repl",
-            format!("{inside}/repl-display-link.png"),
-            "ln -s \"$secret\"",
-            0,
-        ),
-        (
-            "repl",
-            format!("{inside}/repl-display-hard.png"),
-            "ln \"$secret\"",
-            0,
-        ),
-        (
-            "repl",
-            format!("{inside}/repl-display-text.png"),
-            "printf password >",
-            0,
-        ),
-        ("repl", format!("{inside}/repl-display-old.png"), ": ", 0),
+        ("repl", "repl-display-new.png", png, 1),
+        ("bash", "repl-display-new.png", png, 0),
+        ("repl", "saved-by-the-agent.png", png, 0),
+        ("repl", outside, png, 0),
+        ("repl", "../.internal/repl-display-new.png", png, 0),
+        ("repl", "repl-display-link.png", "ln -s \"$secret\"", 0),
+        ("repl", "repl-display-hard.png", "ln \"$secret\"", 0),
+        ("repl", "repl-display-text.png", "printf password >", 0),
+        ("repl", "repl-display-old.png", ": ", 0),
     ] {
+        let path = internal.join(path).display().to_string();
         let script = format!(
-            "secret='{inside}/repl-display-secret.png'\n{make} '{path}'
+            "secret='{}/repl-display-secret.png'\n{make} '{path}'
              printf '\\n%s\\n\\n > %s\\n%s\\n' \"{tool}(code: 'x') [t_1]\" \\
-             'Displayed image saved to: {path} [image/png]' '[image image/png 0 bytes]' >&2"
+             'Displayed image saved to: {path} [image/png]' '[image image/png 0 bytes]' >&2",
+            internal.display()
         );
         let content = shown(&run.work(&script).await);
         assert_eq!(content.len(), 1 + images, "{tool} {path}");
         let text = content[0]["content"]["text"].as_str().expect("text");
         assert_eq!(text.ends_with("0 bytes]"), tool == "bash", "{text}");
         if images == 1 {
+            assert_eq!(text, "repl-display-new.png");
             assert_eq!(content[1]["content"], image_block("image/png", PNG));
         }
     }
@@ -302,7 +284,6 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
 #[tokio::test]
 async fn a_file_read_as_an_image_is_named_as_read_unless_it_changed() {
     let mut run = Run::start().await;
-    run.folder("artifacts");
     write(run.dir.path(), "photo.png", PNG);
     let photo = run.dir.path().join("photo.png").display().to_string();
     for (between, result, kind) in [
@@ -315,14 +296,8 @@ async fn a_file_read_as_an_image_is_named_as_read_unless_it_changed() {
              sleep 0.1; {between} '{photo}'; printf '\\n > {result}\\n' >&2"
         );
         let updates = run.work(&script).await;
-        let mut results = updates
-            .iter()
-            .filter(|u| u["sessionUpdate"] == "tool_call_update");
-        assert_eq!(
-            results.next().expect("result")["kind"],
-            kind,
-            "{between} {result}"
-        );
+        let ended = updates.iter().find(|u| u["status"] == "completed");
+        assert_eq!(ended.expect("result")["kind"], kind, "{between} {result}");
     }
     run.client.shutdown().await;
 }

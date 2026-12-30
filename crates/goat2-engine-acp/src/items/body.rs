@@ -486,6 +486,22 @@ pub(super) fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
     tool_media::append_tool_images(body, images);
 }
 
+/// Shows the image a read row named. A text that only says so (Aside: "Read image file [image/png]", then
+/// "[image image/png]") goes once the image stands there.
+pub(super) fn append_read_image(body: &mut TurnItemBody, images: Vec<Value>) {
+    let is_note = |line: &str| {
+        (line.starts_with("Read image file [") || line.starts_with("[image "))
+            && line.ends_with(']')
+    };
+    if let TurnItemBody::DynamicTool { output, .. } = body
+        && let Some(Value::String(text)) = output
+        && text.lines().all(is_note)
+    {
+        *output = None;
+    }
+    append_tool_images(body, images);
+}
+
 /// Image blocks a finished tool's result holds inline that its row would drop (lane ENG-MEDIA):
 /// an ACP image content block (`{"type": "content", "content": {"type": "image", ...}}`; GOAT 1
 /// showed it as `[ACP image (...)]` text, runtimeModel.ts:358-361) and an MCP image block in

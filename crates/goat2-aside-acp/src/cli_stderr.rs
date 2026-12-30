@@ -522,7 +522,7 @@ impl StderrLineParser {
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(call.args.trim()),
+            args_preview: BoundedText::arguments(&cli_args::without_data(call.args.trim())),
             fields: call.fields.and_then(cli_args::bounded),
         }
     }
@@ -852,6 +852,24 @@ mod tests {
         let update = crate::cli::cli_event_to_acp_update(&events_mcp[0]).expect("update");
         let input = json!({ "ServerName": "goat2", "ToolName": "goat_call", "Arguments": { "path": "code.run" } });
         assert_eq!(update["rawInput"], input);
+        // The row has the title the agent gave, unless it could pass for a GOAT tool.
+        for (call, title) in [
+            ("repl(title: 'Show it', code: '')", "Show it"),
+            ("repl(title: 'Ran goat_run', code: '')", "repl"),
+            ("bash(title: 'List', command: 'ls')", "bash"),
+            ("search_tools(query: 'files')", "Searched tools: files"),
+        ] {
+            let events = feed(&format!("\n{call} [t_3]\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+            let name = call.split('(').next();
+            assert_eq!(
+                (update["title"].as_str(), update["name"].as_str()),
+                (Some(title), name)
+            );
+        }
+        let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
+        let short = "'data:image/png;base64,... (49 bytes)'";
+        assert_eq!(cli_args::without_data(&url), short);
         assert_eq!(events.len(), 2);
 
         // Prose of a thought and lines that break off are none, and hide nothing that follows.

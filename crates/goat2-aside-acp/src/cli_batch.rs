@@ -18,7 +18,7 @@ const MAX_APART_PIECES: usize = 1024;
 const MAX_APART_NAMES: usize = 8;
 
 const READ_IMAGE: &str = "Read image file [";
-const DISPLAYED: &str = "Displayed image saved to: ";
+pub(crate) const DISPLAYED: &str = "Displayed image saved to: ";
 
 /// The start of texts that only one of Aside's tools prints, and that tool.
 const SIGNATURES: &[(&str, &str)] = &[

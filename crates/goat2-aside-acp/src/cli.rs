@@ -21,7 +21,7 @@ use crate::catalog::{
     SessionSelection,
 };
 use crate::citations::CitationStreamFilter;
-use crate::cli_args::tool_input;
+use crate::cli_args::{row_title, tool_input};
 pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
@@ -761,7 +761,8 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             Some(json!({
                 "sessionUpdate": "tool_call",
                 "toolCallId": id,
-                "title": name,
+                "name": name,
+                "title": row_title(name, fields.as_ref()),
                 "kind": kind,
                 "status": "in_progress",
                 "rawInput": input

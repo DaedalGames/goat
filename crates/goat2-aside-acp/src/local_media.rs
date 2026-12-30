@@ -103,8 +103,8 @@ impl ArtifactWatch {
         ]
     }
 
-    /// The images the CLI says it saved what this session displayed to, as far as they are new.
-    pub(crate) fn displayed(&self, session_id: &str, paths: &[String]) -> Vec<Image> {
+    /// The images the CLI says it saved what this session displayed to, as far as they are new, with their paths.
+    pub(crate) fn displayed(&self, session_id: &str, paths: Vec<String>) -> Vec<(String, Image)> {
         let mut budget = ImageBudget::default();
         let Some(session) = session_folder(&self.sessions, session_id) else {
             return Vec::new();
@@ -124,12 +124,12 @@ impl ArtifactWatch {
             let is_new = folder.stamp(name)?.changed >= self.started.checked_sub(TIME_SLACK)?;
             is_new.then(|| folder.read_image(name)).flatten()
         };
-        paths
-            .iter()
-            .take(MAX_IMAGES)
-            .filter_map(|path| read(Path::new(path)))
-            .filter(|image| budget.admit(image.bytes.len()).is_ok())
-            .collect()
+        let images = paths.into_iter().take(MAX_IMAGES).filter_map(|path| {
+            let image = read(Path::new(&path))?;
+            budget.admit(image.bytes.len()).ok()?;
+            Some((path, image))
+        });
+        images.collect()
     }
 
     fn new_content(&self, session_id: &str) -> Vec<Value> {
