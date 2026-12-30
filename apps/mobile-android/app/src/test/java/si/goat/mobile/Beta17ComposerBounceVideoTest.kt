@@ -329,10 +329,13 @@ class Beta17ComposerBounceVideoTest {
     }
 
     @Test
-    fun aVideoLinkPlaysOnlyFromAPathOrTheWeb() {
-        fun plays(href: String) = splitMarkdownParagraphMedia("[x]($href)").any { it is MarkdownParagraphSegment.Video }
-        for (href in listOf("javascript:alert(1)/a.mp4", "file:///a.mp4", "file%3A///a.mp4")) assertFalse(href, plays(href))
-        for (href in listOf("clips/a.mp4", "https://a.b/c.mp4")) assertTrue(href, plays(href))
+    fun aVideoPlaysOnlyFromAPathOrTheWeb() {
+        for (refused in listOf(
+            "[x](javascript:alert(1)/a.mp4)", "[x](file:///a.mp4)", "[x](file%3A///a.mp4)", "![x](file:///a.mp4)", "![x](data:video/mp4;base64,AA\u200BAA)",
+        )) assertEquals(listOf(MarkdownParagraphSegment.Text(refused)), splitMarkdownParagraphMedia(refused))
+        for (played in listOf("[x](clips/a.mp4)", "[x](https://a.b/c.mp4)", "![x](data:video/mp4;base64,AAAA)")) {
+            assertTrue(played, splitMarkdownParagraphMedia(played).single() is MarkdownParagraphSegment.Video)
+        }
     }
 
     @Test

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.richcontent.math.parseMathTex
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -247,7 +248,8 @@ class MarkdownDetailsAndTemplateTest {
         val multi = parseRichBlocks("Intro\n\n$$\n\\frac{1}{2}\n\n+ 1\n$$\n\nOutro")
         assertEquals(3, multi.size)
         val math = multi[1] as RichBlock.MathDisplay
-        assertEquals("\\frac{1}{2}\n+ 1", math.tex)
+        assertEquals("\\frac{1}{2}\n\n+ 1", math.tex)
+        assertEquals(parseMathTex("\\frac{1}{2}\n+ 1", true), parseMathTex(math.tex, true))
 
         val single = parseRichBlocks("\$\$a^2 + b^2 = c^2\$\$").single() as RichBlock.MathDisplay
         assertEquals("a^2 + b^2 = c^2", single.tex)

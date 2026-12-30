@@ -305,7 +305,7 @@ class AndroidBlindSpotCoreTest {
         // **A****B**
         val dbl = inlineMarkdown("**A****B**", colors)
         assertEquals("AB", dbl.text)
-        assertEquals(2, dbl.spanStyles.count { it.item.fontWeight == FontWeight.SemiBold })
+        assertEquals(listOf(0, 1), dbl.text.indices.filter { i -> dbl.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && i in it.start until it.end } })
 
         // ***강조***가 (genuine bold+italic followed by Korean particle)
         val tri = inlineMarkdown("***강조***가 필요하다", colors)
