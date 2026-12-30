@@ -3,7 +3,6 @@
 #[allow(dead_code)]
 mod support;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
@@ -68,7 +67,7 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
 }
 
 #[cfg(unix)]
-fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
@@ -78,7 +77,7 @@ fn fake_cli(dir: &Path, body: &str) -> PathBuf {
 
 /// Waits (bounded) until the fake child wrote `path`.
 #[cfg(unix)]
-async fn wait_for_file(path: PathBuf) {
+async fn wait_for_file(path: std::path::PathBuf) {
     let appeared = tokio::task::spawn_blocking(move || {
         (0..1000).any(|_| {
             if !path.exists() {

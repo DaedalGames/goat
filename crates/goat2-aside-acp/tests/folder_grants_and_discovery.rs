@@ -5,7 +5,6 @@
 #[allow(dead_code)]
 mod support;
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
@@ -34,7 +33,7 @@ async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[cfg(unix)]
-fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
