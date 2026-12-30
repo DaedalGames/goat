@@ -831,6 +831,7 @@ fn an_app_link_that_is_not_safe_opens_nothing() {
         "/",
         "approve/req-1",
         "%61pprove/req-1",
+        "%70air",
         "x/--/approve/req-1",
         "mesh-join?code=a",
         "web-login",

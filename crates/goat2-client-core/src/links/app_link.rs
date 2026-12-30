@@ -245,6 +245,13 @@ fn read_path(raw_path: &str) -> Result<Vec<String>, DeepLinkError> {
         return Err(traversal("URL contains a backslash"));
     }
     let raw: Vec<&str> = raw_path.split('/').collect();
+    // The name of a page needs no escapes. Written with some it hides what the link opens.
+    if raw[0].contains('%') {
+        return Err(blocked(
+            BlockedLinkReason::UnsafeCharacters,
+            "the page of the URL is hidden behind escapes",
+        ));
+    }
     let mut path = Vec::with_capacity(raw.len());
     for (index, segment) in raw.iter().enumerate() {
         let decoded = percent_decode_segment(segment)?;
