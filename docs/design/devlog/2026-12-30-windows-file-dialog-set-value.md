@@ -22,6 +22,10 @@ A value the driver does not show proves nothing. That is a field with a `secure_
 `[REDACTED]`, old or new. The driver's answer then stands. `evaluate_ax_value_readback` decides this for single calls and
 for `app.batch`. Before, both could say that nothing was sent when a new card number had replaced an old one.
 
+While a text is hidden, another changed row cannot confirm the write either.
+
+Line ends do not count in `Edit`, `Document` and macOS text areas, but only the text read after the write can confirm it.
+
 **Open**
 
 - `app.batch` keeps `unknown_outcome` after an uncertain answer, and its own read-back does not look at `secure_rule`.

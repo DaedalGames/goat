@@ -112,7 +112,8 @@ pub fn is_secure_ax_role_or_subrole(role: &str, subrole: Option<&str>) -> bool {
 }
 
 fn normalize_for_role(value: &str, role: &str) -> String {
-    if role.eq_ignore_ascii_case("AXTextArea") || role.eq_ignore_ascii_case("textarea") {
+    let several_lines = ["AXTextArea", "textarea", "Edit", "Document"];
+    if several_lines.iter().any(|r| role.eq_ignore_ascii_case(r)) {
         value.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         value.to_owned()
@@ -120,7 +121,7 @@ fn normalize_for_role(value: &str, role: &str) -> String {
 }
 
 /// Whether two values are the same text in a field of this role.
-pub fn same_value(a: &str, b: &str, role: &str) -> bool {
+fn same_value(a: &str, b: &str, role: &str) -> bool {
     normalize_for_role(a, role) == normalize_for_role(b, role)
 }
 
@@ -143,7 +144,8 @@ pub fn evaluate_ax_value_readback(
     {
         return AxValueReadbackVerdict::SecureSkipped;
     }
-    if before.is_some_and(|before| same_value(before, requested, role)) {
+    // Exact, so that a text that differs only in line ends is judged by the new read.
+    if before == Some(requested) {
         return AxValueReadbackVerdict::IdempotentAlreadyEqual;
     }
     let Some(after_val) = after else {
@@ -345,18 +347,18 @@ mod tests {
         assert_eq!(downgraded.category, DispatchCategory::Unverifiable);
         assert!(downgraded.safety.possible_commit);
 
-        // CRLF -> LF on AXTextArea matches cleanly.
-        assert_eq!(
-            evaluate_ax_value_readback(
-                Some("old"),
-                "line1\r\nline2",
-                Some("line1\nline2"),
-                "AXTextArea",
-                None,
-                false
-            ),
-            AxValueReadbackVerdict::Matched
-        );
+        // CRLF -> LF matches cleanly, but only in the text read after the write.
+        for role in ["AXTextArea", "Edit", "Document"] {
+            let read = |after| {
+                let before = Some("line1\nline2");
+                evaluate_ax_value_readback(before, "line1\r\nline2", after, role, None, true)
+            };
+            assert_eq!(read(Some("line1\nline2")), AxValueReadbackVerdict::Matched);
+            assert_eq!(
+                read(Some("x")),
+                AxValueReadbackVerdict::TransformedOrDiverged
+            );
+        }
 
         // A secure subrole or text the driver masked proves nothing.
         for (shown, subrole) in [

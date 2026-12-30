@@ -8,8 +8,7 @@ use serde_json::{Map, Value, json};
 use super::*;
 use crate::cua::desktop::ax_text::{
     AxValueReadbackVerdict, apply_readback_verdict, evaluate_ax_value_readback,
-    is_secure_ax_role_or_subrole, known_empty, same_value, shows_empty_values,
-    unchanged_after_uncertain_write,
+    is_secure_ax_role_or_subrole, known_empty, shows_empty_values, unchanged_after_uncertain_write,
 };
 use crate::cua::desktop::display_guard::{
     DisplayLayoutAssessment, DisplayLayoutProbe, probe_display_layout,
@@ -43,6 +42,8 @@ pub(super) struct PreWriteAxSnapshot {
 
 pub(super) enum ReadbackCheckOutcome {
     Continue(DispatchResult),
+    /// The same for a field whose text is hidden: no other row may confirm the write either.
+    Hidden(DispatchResult),
     /// Proven silent drop on unchanged window: downgrade to Tier 2 `NotSent` refusal.
     SilentDropRefusal(AppReply),
 }
@@ -505,7 +506,7 @@ impl CuaAppEngine {
             });
         // The driver replaced this value with a fixed text, so equal reads prove nothing.
         if live_element.is_some_and(|el| el.get("secure_rule").is_some_and(Value::is_string)) {
-            return Ok(ReadbackCheckOutcome::Continue(result));
+            return Ok(ReadbackCheckOutcome::Hidden(result));
         }
         let live_subrole = live_element.and_then(|el| el.get("subrole").and_then(Value::as_str));
         let live_role = live_row.map(|r| r.role.as_str()).unwrap_or(&pre.role);
@@ -525,9 +526,7 @@ impl CuaAppEngine {
             pre.before_value
                 .as_deref()
                 .or((uncertain && pre.before_empty).then_some(""))
-                .filter(|before| {
-                    !uncertain || !same_value(before, &pre.requested_value, live_role)
-                }),
+                .filter(|before| !uncertain || *before != pre.requested_value),
             &pre.requested_value,
             after_val,
             live_role,
@@ -540,6 +539,9 @@ impl CuaAppEngine {
                 unchanged_after_uncertain_write(reply),
             )),
             Some(reply) => Ok(ReadbackCheckOutcome::SilentDropRefusal(reply)),
+            None if verdict == AxValueReadbackVerdict::SecureSkipped => {
+                Ok(ReadbackCheckOutcome::Hidden(updated))
+            }
             None => Ok(ReadbackCheckOutcome::Continue(updated)),
         }
     }

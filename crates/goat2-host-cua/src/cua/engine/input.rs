@@ -382,7 +382,7 @@ impl CuaAppEngine {
         };
         // The value a typed or set-value write sends, kept only to check a tree change against it
         // (confirm_by_tree); it is never logged or put into evidence.
-        let written_value = match tool {
+        let mut written_value = match tool {
             "type_text" | "type_text_chars" => forwarded.get("text"),
             "set_value" => forwarded.get("value"),
             _ => None,
@@ -753,6 +753,11 @@ impl CuaAppEngine {
                         ambiguous_error = None;
                     }
                     result = updated;
+                }
+                reliability::ReadbackCheckOutcome::Hidden(unproven) => {
+                    result = unproven;
+                    // An empty text is found in no row.
+                    written_value = Some(String::new());
                 }
                 reliability::ReadbackCheckOutcome::SilentDropRefusal(reply) => return Ok(reply),
             }
