@@ -123,10 +123,13 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
-                if matches!(
-                    frame,
-                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
-                ) && c.account_verified
+                // A browser of the account is in no list, so nobody could take the Vault away from it again.
+                if c.account_verified
+                    && (frame.is_vault()
+                        || matches!(
+                            frame,
+                            ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                        ))
                 {
                     return false;
                 }

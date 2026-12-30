@@ -12,7 +12,7 @@ import { demoFolderExists, demoHostEntry, demoHostListing, demoProjectListing, d
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
-import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
+import { isArtifactFrame,isClientSettingsFrame,isSecretFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
 import { fakeCheckpointAnswer } from "./branch.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { fakeFoldSettledTurns } from "./fakeFold.ts";
@@ -669,7 +669,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // plain number the real host lists too: the provider scenes serve both.
     const carriesValues = frame.type === "set_provider_instance"
       && (Object.keys(frame.config ?? {}).some((key) => key !== "autoCompactWindow") || (frame.environment ?? []).length > 0);
-    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || frame.type === "answer_secret_envelope" || carriesValues) {
+    if (isSecretFrame(frame) || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }

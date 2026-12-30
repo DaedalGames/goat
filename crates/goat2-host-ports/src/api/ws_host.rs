@@ -14,6 +14,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, watch, watch::Receiver as WatchRx};
 
 use super::types::{not_available, not_available_boxed, *};
+use super::ws_host_vault::{BoxCmdRes, OptArc, OptWatch, sealed_unavailable, vault_unavailable};
 use super::*;
 use crate::diagnostics::{
     HostDiagnosticsOptions, HostDiagnosticsSnapshot, ProblemReportBundle, ProblemReportRequest,
@@ -23,10 +24,6 @@ use crate::pen_links::PenLinks;
 use crate::providers::ProviderList;
 use crate::store::ThreadStore;
 use crate::ws::peer::{Peer, PeerAccess};
-
-type BoxCmdRes<T> = Result<T, Box<CommandError>>;
-type OptArc<T> = Option<Arc<T>>;
-type OptWatch<T> = Option<WatchRx<T>>;
 
 /// What the WebSocket module needs from the host.
 #[async_trait]
@@ -192,16 +189,19 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = (conn, alive);
         self.command(cmd).await
     }
-    /// open_secret_intake and answer_secret_envelope, with the sender that the connection authenticated. The other
-    /// command entries refuse both frames, because they do not know it.
+    /// The sealed secret commands, and the two Vault commands of the local window, with the sender that the connection
+    /// authenticated. The other command entries refuse them, because they do not know it.
     async fn sealed_secret_command(
         &self,
         _sender: SealedSender,
         _command: Command,
     ) -> CommandReply {
-        Err(not_available(
-            "sealed answers are not available on this machine",
-        ))
+        sealed_unavailable()
+    }
+    /// A Vault command of one of the person's own devices ([ClientFrame::is_vault]). reveal_secret_field and unlock_vault
+    /// go to [Self::sealed_secret_command].
+    async fn vault_command(&self, _sender: SealedSender, _command: Command) -> CommandReply {
+        vault_unavailable()
     }
     /// Whether this host makes offers for sealed answers (HostFrame::HostStatus.secretIntake).
     fn takes_sealed_answers(&self) -> bool {

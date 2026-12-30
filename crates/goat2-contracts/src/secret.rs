@@ -522,9 +522,8 @@ crate::open_enum! {
     }
 }
 
-/// Write-only secret plaintext carried on client create and rotate commands.
-/// Never printed in `Debug` output, never echoed in deserialization errors, and never returned on
-/// any host frame.
+/// Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].
+/// Never printed in `Debug` output and never echoed in deserialization errors.
 #[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(transparent)]
 pub struct SecretPlaintext(String);
@@ -718,24 +717,6 @@ mod tests {
         assert_eq!(VaultBackendKind::parse("Keyring"), None);
     }
 
-    #[test]
-    fn debug_never_prints_values() {
-        let answer = SecretRequestAnswer::SaveLogin {
-            username: "user-marker".into(),
-            password: "pw-marker".into(),
-            authenticator_setup_key: Some("key-marker".into()),
-        };
-        let input = SecretRequestAnswerInput {
-            thread_id: "t".into(),
-            request_id: "r".into(),
-            answer,
-        };
-        let text = format!("{input:?} {input:#?}");
-        for marker in ["user-marker", "pw-marker", "key-marker"] {
-            assert!(!text.contains(marker), "{text}");
-        }
-    }
-
     fn answer(value: serde_json::Value) -> Result<SecretRequestAnswer, serde_json::Error> {
         serde_json::from_value(value)
     }
@@ -789,43 +770,30 @@ mod tests {
 
     #[test]
     fn serde_error_never_echoes_values() {
-        let value = serde_json::json!({"type": "save_card", "number": "9999-marker", "expiryMonth": "01",
-            "expiryYear": "2030", "cvc": "000", "name": "N"});
-        let error = answer(value).unwrap_err().to_string();
-        assert!(!error.contains("marker"), "{error}");
         use serde_json::json;
-        for (value, marker) in [
-            (
-                json!({"type": "save_login", "username": "u", "password": 987654321}),
-                "987654321",
-            ),
-            (json!({"type": "save", "secret": 123456789}), "123456789"),
-            (
-                json!({"type": "save", "secret": ["arr-marker"]}),
-                "arr-marker",
-            ),
-            (
-                json!({"type": "save_card", "number": 4111111111111111u64, "expiryMonth": "01",
-                "expiryYear": "2030", "cvc": "000", "name": "N"}),
-                "4111111111111111",
-            ),
-            (json!({"type": "tag-marker", "secret": "v"}), "tag-marker"),
-            (
-                json!({"type": "save", "secret": "v", "field-marker": 1}),
-                "field-marker",
-            ),
-            (
-                json!({"type": "reference", "reference": {"provider": 7, "reference": "ref-marker"}}),
-                "ref-marker",
-            ),
+        for value in [
+            json!({"type": "save_card", "number": "9999-marker", "expiryMonth": "01", "expiryYear": "2030",
+                "cvc": "000", "name": "N"}),
+            json!({"type": "save_card", "number": 7777777777777777u64, "expiryMonth": "01", "expiryYear": "2030",
+                "cvc": "000", "name": "N"}),
+            json!({"type": "save_login", "username": "u", "password": 77777777}),
+            json!({"type": "save", "secret": 77777777}),
+            json!({"type": "save", "secret": ["marker"]}),
+            json!({"type": "tag-marker", "secret": "v"}),
+            json!({"type": "save", "secret": "v", "field-marker": 1}),
+            json!({"type": "reference", "reference": {"provider": 7, "reference": "marker"}}),
         ] {
-            let error = answer(value.clone()).unwrap_err().to_string();
-            assert!(!error.contains(marker), "{error}");
-            let input = json!({"threadId": "t", "requestId": "r", "answer": value});
-            let error = serde_json::from_value::<SecretRequestAnswerInput>(input)
-                .unwrap_err()
-                .to_string();
-            assert!(!error.contains(marker), "{error}");
+            let input = json!({"threadId": "t", "requestId": "r", "answer": value.clone()});
+            let input = serde_json::from_value::<SecretRequestAnswerInput>(input);
+            for error in [
+                answer(value).unwrap_err().to_string(),
+                input.unwrap_err().to_string(),
+            ] {
+                assert!(
+                    !error.contains("marker") && !error.contains("7777"),
+                    "{error}"
+                );
+            }
         }
     }
 
@@ -839,7 +807,6 @@ mod tests {
         assert!(reference("a".repeat(1025)).is_err());
         assert!(reference("\u{1F600}".repeat(512)).is_ok());
         assert!(reference("\u{1F600}".repeat(513)).is_err());
-        assert!(reference("\u{1F600}".repeat(600)).is_err());
     }
 
     #[test]
@@ -884,8 +851,10 @@ mod tests {
                 .to_string();
             assert!(!error.contains("marker"), "{error}");
         }
-        let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "decline"}});
-        assert!(serde_json::from_value::<SecretRequestAnswerInput>(ok).is_ok());
+        let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "save_login",
+            "username": "marker-1", "password": "marker-2", "authenticatorSetupKey": "marker-3"}});
+        let input = serde_json::from_value::<SecretRequestAnswerInput>(ok).unwrap();
+        assert!(!format!("{input:?} {input:#?}").contains("marker"));
     }
 
     #[test]
@@ -903,6 +872,8 @@ mod tests {
             let entry: ManagedSecretEntry = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(serde_json::to_value(entry).unwrap(), value);
         }
+        let mistyped = json!({"agentAccess": "never_shared"});
+        assert!(serde_json::from_value::<SecretMetadataPatch>(mistyped).is_err());
     }
 
     #[test]

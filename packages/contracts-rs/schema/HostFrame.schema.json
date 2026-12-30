@@ -10721,6 +10721,17 @@
           "$ref": "#/$defs/UsageLedgerScopeReport",
           "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
         },
+        "vault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of the Vault commands, except update_secret_metadata."
+        },
         "webhookDeliveries": {
           "description": "Result of `list_webhook_deliveries`.",
           "items": {
@@ -37564,6 +37575,10 @@
       ],
       "type": "object"
     },
+    "SecretPlaintext": {
+      "description": "Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].\nNever printed in `Debug` output and never echoed in deserialization errors.",
+      "type": "string"
+    },
     "SecretProviderTestResult": {
       "anyOf": [
         {
@@ -46059,6 +46074,65 @@
         }
       ]
     },
+    "VaultAuditAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "created",
+            "changed",
+            "revealed",
+            "filled",
+            "code_shown",
+            "refused",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "VaultAuditEntry": {
+      "description": "One line of the Vault's history. It has no value.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/VaultAuditAction"
+        },
+        "at": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "The site the value went to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread whose agent used the item."
+        }
+      },
+      "required": [
+        "at",
+        "action"
+      ],
+      "type": "object"
+    },
     "VaultChoiceSummary": {
       "description": "A saved item the person can choose. It never holds the value.",
       "properties": {
@@ -46206,6 +46280,129 @@
         }
       },
       "type": "object"
+    },
+    "VaultReply": {
+      "description": "Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.",
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "revealed",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/SecretPlaintext"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            "expiresAt": {
+              "description": "RFC 3339.",
+              "type": "string"
+            },
+            "type": {
+              "const": "totp_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The host keeps the value and the message carries only this id.",
+          "properties": {
+            "expiresAt": {
+              "type": "string"
+            },
+            "heldId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "heldId",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/VaultAuditEntry"
+              },
+              "type": "array"
+            },
+            "nextCursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "audit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "locked": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "lock_state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "locked"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "replacements": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "scrubbed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "replacements"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "VaultSkipReason": {
       "anyOf": [

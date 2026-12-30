@@ -83,10 +83,18 @@ fn reasoning_options_rank_and_default_like_v1() {
     assert!(!is_valid_reasoning_effort_token("-x"));
 }
 
-/// Final review 6 finding D1 (v1 probes Grok through the effect-acp runtime, whose
-/// `makeStrictNdJsonRpcParser` refuses a line past 16 Mi characters, strictParser.ts:18-30): a
-/// newline-free flood during the initialize probe fails at the frame cap, even when a valid
-/// answer follows it.
+/// The error of an initialize probe against a shell script standing in for the agent.
+#[cfg(unix)]
+async fn initialize_error(script: &str) -> String {
+    let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+    let args = ["-c".to_owned(), script.to_owned()];
+    let params = grok_initialize_params();
+    let result = acp_initialize_only(Path::new("/bin/sh"), &args, &env, None, params).await;
+    result.expect_err("the initialize probe must fail")
+}
+
+/// v1's effect-acp runtime refuses a line past 16 Mi characters (strictParser.ts:18-30): a
+/// newline-free flood fails at the frame cap, even when a valid answer follows it.
 #[cfg(unix)]
 #[tokio::test]
 async fn initialize_probe_refuses_a_frame_past_the_cap() {
@@ -94,16 +102,7 @@ async fn initialize_probe_refuses_a_frame_past_the_cap() {
     let script = format!(
         "read request\nhead -c {flood} /dev/zero | tr '\\0' x\nprintf '\\n%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}'"
     );
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), script],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("a frame past the cap fails the probe");
+    let error = initialize_error(&script).await;
     assert!(error.contains("maximum size"), "{error}");
 }
 
@@ -114,69 +113,29 @@ async fn initialize_probe_refuses_a_frame_past_the_cap() {
 async fn initialize_probe_rejects_protocol_version_above_two() {
     let script = r#"read request
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), script.to_owned()],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("protocol version 3 must be refused");
+    let error = initialize_error(script).await;
     assert!(
         error.contains("unsupported ACP protocol version 3"),
         "{error}"
     );
 }
 
-/// T3Code #48917: an agent process that exits before answering `initialize` surfaces its
-/// exit status instead of a generic EOF.
+/// The exit status is reported when the agent exits before answering, including when its stdin
+/// is already closed and the write hits a broken pipe.
 #[cfg(unix)]
 #[tokio::test]
-async fn initialize_probe_surfaces_pre_init_exit_status() {
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), "exit 42".to_owned()],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("exiting child must fail initialize probe");
-    assert!(
-        error.contains("exited before answering initialize") && error.contains("42"),
-        "{error}"
-    );
+async fn initialize_probe_reports_the_exit_status_of_a_child_that_exited() {
+    for hold_write in [false, true] {
+        let probe = initialize_error("exit 42");
+        let error = HOLD_WRITE_UNTIL_EXIT.scope(hold_write, probe).await;
+        assert!(
+            error.contains("exited before answering initialize") && error.contains("42"),
+            "hold_write={hold_write}: {error}"
+        );
+    }
 }
 
-/// A child that is already gone when `initialize` is written (its stdin closed, so the write
-/// hits a broken pipe) is still reported by its exit status, not as a write error.
-#[cfg(unix)]
-#[tokio::test]
-async fn initialize_probe_reports_exit_status_when_child_exited_before_the_write() {
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = HOLD_WRITE_UNTIL_EXIT
-        .scope(
-            true,
-            acp_initialize_only(
-                Path::new("/bin/sh"),
-                &["-c".to_owned(), "exit 42".to_owned()],
-                &env,
-                None,
-                grok_initialize_params(),
-            ),
-        )
-        .await;
-    let error = result.expect_err("exited child must fail initialize probe");
-    assert!(
-        error.contains("exited before answering initialize") && error.contains("42"),
-        "{error}"
-    );
-}
-
-/// Wave 10 P2-2: timing out / cancelling `acp_initialize_only` kills grandchildren in the
+/// Timing out / cancelling `acp_initialize_only` kills grandchildren in the
 /// child's process group instead of orphaning them.
 #[cfg(unix)]
 #[tokio::test]
@@ -286,4 +245,74 @@ fn an_xai_signed_in_legacy_slot_is_authenticated_with_its_email() {
     let unified = status(GrokAuthSlot::Unified, true);
     assert!(super::xai_legacy_slot_auth(GrokAuthSlot::Unified, Some(&unified)).is_none());
     assert!(super::xai_legacy_slot_auth(GrokAuthSlot::LegacySub, None).is_none());
+}
+
+#[test]
+fn live_models_carry_context_window_and_reasoning() {
+    let efforts =
+        json!([{"id": "low", "value": "low"}, {"id": "high", "value": "high", "default": true}]);
+    for (meta, context, reasoning, choices) in [
+        (
+            json!({"totalContextTokens": 1_048_576, "supportsReasoningEffort": true, "reasoningEfforts": efforts}),
+            1_048_576,
+            Some(true),
+            Some(2),
+        ),
+        (
+            json!({"contextWindowTokens": 256_000, "reasoningEfforts": [{"value": "medium"}]}),
+            256_000,
+            Some(true),
+            Some(1),
+        ),
+        (
+            json!({"totalContextTokens": 0, "contextWindowTokens": 320_000, "supportsReasoningEffort": true}),
+            320_000,
+            Some(true),
+            None,
+        ),
+        (
+            json!({"totalContextTokens": 500_000, "supportsReasoningEffort": false, "reasoningEfforts": efforts}),
+            500_000,
+            None,
+            None,
+        ),
+    ] {
+        let state = json!({"currentModelId": "m", "availableModels": [{"modelId": "m", "name": "M", "_meta": meta}]});
+        let models = grok_models_from_model_state(Some(&state));
+        let caps = models[0].capabilities.as_ref().unwrap();
+        assert_eq!(caps.context_window_tokens, Some(context), "{meta}");
+        assert_eq!(caps.supports_reasoning, reasoning, "{meta}");
+        match caps.option_descriptors.as_deref().unwrap() {
+            [] => assert_eq!(choices, None, "{meta}"),
+            [
+                ProviderOptionDescriptor::Select {
+                    id, role, options, ..
+                },
+            ] => {
+                assert_eq!(id, "reasoningEffort");
+                assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+                assert_eq!(Some(options.len()), choices, "{meta}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn context_window_accepts_only_positive_safe_integers() {
+    let max = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
+    for key in ["totalContextTokens", "contextWindowTokens"] {
+        let context = |tokens: &Value| {
+            grok_model_capabilities(Some(&json!({key: tokens}))).context_window_tokens
+        };
+        for valid in [1, max] {
+            assert_eq!(context(&json!(valid)), Some(valid), "{key}");
+        }
+        let invalid = json!([
+            0, -1, -500_000, 500_000.5, 500_000.0, max + 1, u64::MAX, "500000", true, null, [], {"tokens": 1}
+        ]);
+        for tokens in invalid.as_array().unwrap() {
+            assert_eq!(context(tokens), None, "{key}={tokens}");
+        }
+    }
 }
