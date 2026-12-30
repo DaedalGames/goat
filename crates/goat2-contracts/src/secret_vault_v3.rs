@@ -1,7 +1,7 @@
 //! Metadata of host-managed secrets and Vault items, and the log line of a removed secret.
 //!
-//! No type here has a field for a value, a user name or a card number. [ManagedSecretEntry] is also the row of the Vault's
-//! list on disk, so the enums in [VaultItemMetadataSummary] are open: one unknown value must not make the list unreadable.
+//! Only [VaultReply] can carry a value. The metadata has no field for one, nor for a user name or a card number.
+//! [ManagedSecretEntry] is also the row of the Vault's list on disk, so the enums in [VaultItemMetadataSummary] are open: one unknown value must not make the list unreadable.
 //!
 //! Nothing in this build writes that metadata or enforces its [VaultAgentAccessPolicy].
 
@@ -9,7 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{InputId, ItemId};
+use crate::ids::{InputId, ItemId, ThreadId};
+use crate::secret::SecretPlaintext;
 
 /// Maximum UTF-16 code unit length of a managed secret name.
 pub const MAX_MANAGED_SECRET_NAME_UTF16: usize = 128;
@@ -86,7 +87,7 @@ pub struct ManagedSecretEntry {
 
 crate::open_enum! {
     /// What a Vault item holds.
-    pub enum VaultItemKind {
+    pub enum VaultItemKind => VaultItemKindKnown {
     Login => "login",
     PaymentCard => "payment_card",
     ApiKey => "api_key",
@@ -101,7 +102,7 @@ crate::open_enum! {
 crate::open_enum! {
     /// When an agent may use a Vault item. Code that enforces it must treat an absent or unknown value as
     /// [Self::AskEveryTime] or stricter.
-    pub enum VaultAgentAccessPolicy {
+    pub enum VaultAgentAccessPolicy => VaultAgentAccessPolicyKnown {
     /// Without asking, on the item's own sites.
     AutoUse => "auto_use",
     AskEveryTime => "ask_every_time",
@@ -153,4 +154,105 @@ pub struct SecretScrubbed {
     pub input_ids: Vec<InputId>,
     /// How many places were replaced.
     pub replacements: u32,
+}
+
+/// What update_secret_metadata changes. An absent field stays as it is. An empty description or list clears it, and a name
+/// cannot be empty. An unknown kind or rule is refused, so that a mistyped rule is never saved as a weaker one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretMetadataPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_kind: Option<VaultItemKindKnown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_access: Option<VaultAgentAccessPolicyKnown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allowed_hosts: Option<Vec<String>>,
+}
+
+/// The one field of a Vault item that reveal_secret_field shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultSecretField {
+    Value,
+    Username,
+    Password,
+    PreviousPassword,
+    CardNumber,
+    AuthenticatorSetupKey,
+}
+
+crate::open_enum! {
+    /// What happened to a Vault item.
+    pub enum VaultAuditAction {
+    Created => "created",
+    Changed => "changed",
+    Revealed => "revealed",
+    Filled => "filled",
+    CodeShown => "code_shown",
+    Refused => "refused",
+    Deleted => "deleted",
+    }
+}
+
+/// One line of the Vault's history. It has no value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultAuditEntry {
+    pub at: String,
+    pub action: VaultAuditAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
+    /// The thread whose agent used the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    /// The site the value went to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<String>,
+}
+
+/// Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum VaultReply {
+    Revealed {
+        value: SecretPlaintext,
+    },
+    TotpCode {
+        code: SecretPlaintext,
+        /// RFC 3339.
+        expires_at: String,
+    },
+    /// The host keeps the value and the message carries only this id.
+    Held {
+        held_id: String,
+        expires_at: String,
+    },
+    Audit {
+        entries: Vec<VaultAuditEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        next_cursor: Option<String>,
+    },
+    LockState {
+        locked: bool,
+    },
+    Scrubbed {
+        replacements: u32,
+    },
 }
