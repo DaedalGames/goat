@@ -8,6 +8,10 @@ export const SECRET_ACCESS_SYMBOLS = [
   "resolve_for_origin",
   "load_sealed_connector_secret",
   "open_record",
+  "open_record_as",
+  "open_item",
+  "read_item",
+  "read_named",
   "random_record",
   "open_sealed_record",
   "open_sealed_bytes",
@@ -23,6 +27,7 @@ export const SECRET_ACCESS_SYMBOLS = [
   "use_card",
   "use_one_time_code",
   "FileSecretStore::open",
+  "HeldStore::open",
   "consume",
   "save_to_file",
 ] as const;
@@ -85,6 +90,10 @@ const SERVICE_METHODS = new Set<string>([
  */
 export const VAULT_PRIVATE_SYMBOLS: ReadonlySet<string> = new Set([
   "open_record",
+  "open_record_as",
+  "open_item",
+  "read_item",
+  "read_named",
   "random_record",
   "open_sealed_record",
   "open_sealed_bytes",
@@ -331,7 +340,7 @@ function addMatches(
   for (const match of code.matchAll(pattern)) {
     const index = match.index ?? 0;
     if (receiverRule && !receiverRule(code, index)) continue;
-    if (symbol !== "FileSecretStore::open" && isFunctionDefinition(code, index, symbol)) continue;
+    if (!symbol.includes("::") && isFunctionDefinition(code, index, symbol)) continue;
     findings.push({ symbol, path: file, line: lineAt(code, index) });
   }
 }
@@ -363,6 +372,7 @@ export function scanSecretAccess(repoRoot: string): SecretAccessFinding[] {
       addMatches(findings, file, code, symbol, pattern);
     }
     addMatches(findings, file, code, "FileSecretStore::open", /\bFileSecretStore\s*::\s*open\s*\(/gu);
+    addMatches(findings, file, code, "HeldStore::open", /\bHeldStore\s*::\s*open\s*\(/gu);
     for (const symbol of SERVICE_METHODS) {
       const pattern = new RegExp(`\\b${escapeRegExp(symbol)}\\s*\\(`, "gu");
       addMatches(findings, file, code, symbol as SecretAccessSymbol, pattern, (masked, index) => {
