@@ -66,6 +66,8 @@ export const AGENT_INPUT_GRACE_MS = 200;
 /** How long a press that matches exactly what was sent is still taken for the agent's own. */
 export const AGENT_INPUT_ECHO_MS = 1_000;
 const MAX_EXPECTED_ECHOES = 32;
+/** Longest a page may take to answer before the tab is let go anyway. */
+const PAGE_ANSWER_MS = 500;
 
 /** A trusted event the page should see because the agent sent it. */
 export type ExpectedInputEcho =
@@ -141,6 +143,10 @@ export function buildTrustedInputWatcherScript(): string {
   return `new Promise((resolve) => {
     // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses.
     globalThis.__goat2StopWatching?.();
+    // A detach in the middle of a click leaves these set, and they would hide the person's input.
+    globalThis.__goat2AgentInputCount = 0;
+    globalThis.__goat2AgentInputActive = globalThis.__goat2AgentInputUnknown = false;
+    globalThis.__goat2AgentInputEchoes = [];
     let settled = false;
     const finish = (reason) => {
       if (settled) return;
@@ -209,6 +215,7 @@ export class HumanYieldManager {
   private readonly mustLookAgainTabs = new Set<number>();
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
+  private readonly unusedTabs = new Set<number>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -366,7 +373,7 @@ export class HumanYieldManager {
     }
   }
 
-  async mountOverlayAndWatch(tabId: number): Promise<void> {
+  async mountOverlayAndWatch(tabId: number, restored = false): Promise<void> {
     if (!this.callbacks.sendIsolatedEval || this.pausedTabs.has(tabId)) {
       return;
     }
@@ -376,7 +383,11 @@ export class HumanYieldManager {
     } catch {
       return;
     }
+    this.unusedTabs.delete(tabId);
     this.startTrustedInputWatcher(tabId);
+    // Asked once the person's input is watched, so nothing falls between. A page back from the cache may hold their work.
+    const used = await this.evalInTime(tabId, "navigator.userActivation.hasBeenActive");
+    if (used === false && !restored) this.unusedTabs.add(tabId);
   }
 
   async setOverlayHiddenForScreenshot(tabId: number, hidden: boolean): Promise<void> {
@@ -388,13 +399,31 @@ export class HumanYieldManager {
       .catch(() => {});
   }
 
+  /**
+   * Whether no person can have work in the page: unused when the watching began, and watched since. Input inside a frame
+   * does not reach the watcher, so a page with frames never counts, nor one that does not answer in time.
+   */
+  async isUnusedByPerson(tabId: number): Promise<boolean> {
+    if (!this.activeWatcherTabs.has(tabId) || !this.unusedTabs.has(tabId)) return false;
+    return (await this.evalInTime(tabId, "window.length === 0 && !document.querySelector('iframe,frame')")) === true && !this.pausedTabs.has(tabId);
+  }
+
+  /** The value of a script in the page, or nothing from a page that stands still. */
+  private async evalInTime(tabId: number, script: string): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => { timer = this.clock.setTimeout(() => resolve(undefined), PAGE_ANSWER_MS); });
+    const answer = await Promise.race([this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => undefined), late]);
+    if (timer !== undefined) this.clock.clearTimeout(timer);
+    return isRecord(answer) && isRecord(answer["result"]) ? answer["result"]["value"] : undefined;
+  }
+
   async removeOverlay(tabId: number): Promise<void> {
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     if (!this.callbacks.sendIsolatedEval) {
       return;
     }
-    await this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
+    await this.evalInTime(tabId, buildOverlayRemoveScript());
   }
 
   /** Opens the window in which the agent's own input arrives, with the control bar out of a pointer command's way. */
