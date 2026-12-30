@@ -1929,6 +1929,9 @@ jobs:
               fi
             fi
 
+            # The installed host starts the packaged computer use driver both ways it does in use, and stops it.
+            node scripts/release/windows-cua-smoke.ts --app-dir "$win_install_dir"
+
             # shellcheck disable=SC2016
             GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
