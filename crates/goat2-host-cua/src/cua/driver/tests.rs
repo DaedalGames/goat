@@ -2909,10 +2909,10 @@ async fn windows_stdio_start_joins_the_job_suspended_and_its_stop_ends_the_helpe
     assert!(std::fs::remove_file(&helper).is_err(), "the helper runs");
     assert!(driver.shutdown().await, "the stop is confirmed");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::fs::remove_file(&helper).is_err() {
-        assert!(std::time::Instant::now() < deadline, "the helper is left");
+    while std::fs::remove_file(&helper).is_err() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(!helper.exists(), "the helper ended with the driver");
 }
 
 /// Exit code 259 is also STILL_ACTIVE: a driver that exits with it must still read as exited.
