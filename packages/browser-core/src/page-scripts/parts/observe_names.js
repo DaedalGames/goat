@@ -164,44 +164,25 @@
     return name;
   }
 
+  var TAG_ROLES = {
+    BUTTON: "button", TEXTAREA: "textbox", IMG: "img", CANVAS: "canvas", NAV: "navigation", MAIN: "main", HEADER: "banner",
+    FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", UL: "list", OL: "list", LI: "listitem", TABLE: "table",
+    TR: "row", TD: "cell", TH: "columnheader", DIALOG: "dialog", ARTICLE: "article", SECTION: "region", P: "paragraph",
+    IFRAME: "iframe", H1: "heading", H2: "heading", H3: "heading", H4: "heading", H5: "heading", H6: "heading"
+  };
+  var INPUT_ROLES = {
+    checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", file: "button",
+    search: "searchbox", range: "slider", number: "spinbutton"
+  };
   function computeRole(el) {
     var explicit = (el.getAttribute("role") || "").trim();
     if (explicit) return explicit;
     var tag = el.tagName.toUpperCase();
     if (tag === "A" && el.hasAttribute("href")) return "link";
-    if (tag === "BUTTON") return "button";
-    if (tag === "TEXTAREA") return "textbox";
     if (tag === "SELECT") return el.multiple ? "listbox" : "combobox";
     if (tag === "INPUT") {
       var type = (el.getAttribute("type") || "text").toLowerCase();
-      if (type === "checkbox") return "checkbox";
-      if (type === "radio") return "radio";
-      if (type === "button" || type === "submit" || type === "reset" || type === "file") return "button";
-      if (type === "search") return "searchbox";
-      if (type === "range") return "slider";
-      if (type === "number") return "spinbutton";
-      return "textbox";
+      return Object.prototype.hasOwnProperty.call(INPUT_ROLES, type) ? INPUT_ROLES[type] : "textbox";
     }
-    if (/^H[1-6]$/.test(tag)) return "heading";
-    if (tag === "IMG") return "img";
-    if (tag === "CANVAS") return "canvas";
-    if (tag === "NAV") return "navigation";
-    if (tag === "MAIN") return "main";
-    if (tag === "HEADER") return "banner";
-    if (tag === "FOOTER") return "contentinfo";
-    if (tag === "ASIDE") return "complementary";
-    if (tag === "FORM") return "form";
-    if (tag === "UL" || tag === "OL") return "list";
-    if (tag === "LI") return "listitem";
-    if (tag === "TABLE") return "table";
-    if (tag === "TR") return "row";
-    if (tag === "TD") return "cell";
-    if (tag === "TH") return "columnheader";
-    if (tag === "DIALOG") return "dialog";
-    if (tag === "ARTICLE") return "article";
-    if (tag === "SECTION") return "region";
-    if (tag === "P") return "paragraph";
-    if (tag === "IFRAME") return "iframe";
-    if (el.isContentEditable) return "textbox";
-    return "generic";
+    return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
   }

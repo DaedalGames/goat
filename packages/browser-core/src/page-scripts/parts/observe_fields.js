@@ -61,86 +61,56 @@
     return false;
   }
 
+  function isTracked(el) {
+    if (!tracker || typeof tracker.isTrackedSensitive !== "function") return false;
+    try { return Boolean(tracker.isTrackedSensitive(el)); } catch (_) { return false; }
+  }
+  function fieldKind(tag, type, tracked) {
+    if (tracked) return "password";
+    if (tag === "TEXTAREA") return "textarea";
+    if (tag === "SELECT") return "select";
+    if (tag !== "INPUT") return "contenteditable";
+    return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
+  }
+  // What is chosen in a control that takes no typed text, or null.
+  function chosenState(el, tag, type) {
+    if (tag === "SELECT") {
+      var labels = Array.from(el.selectedOptions || [], function (o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
+      return { filled: labels.length > 0, selected: labels };
+    }
+    if (tag !== "INPUT") return null;
+    if (type === "checkbox" || type === "radio") return { filled: Boolean(el.checked), checked: Boolean(el.checked) };
+    return type === "file" ? { filled: Boolean(el.files && el.files.length > 0) } : null;
+  }
+  function holdsSecret(el, style, type, value) {
+    var security = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
+    security = String(security).trim().toLowerCase();
+    if (type === "password" || (security !== "" && security !== "none")) return true;
+    var autocomplete = tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : el.getAttribute("autocomplete");
+    if (SENSITIVE_AUTOCOMPLETE.test(autocomplete || "")) return true;
+    var hints = ["name", "id", "aria-label", "placeholder", "title"].map(function (key) { return el.getAttribute(key) || ""; });
+    return hints.concat(allLabelTextsForInput(el, rawText)).some(function (hint) { return SENSITIVE_HINT.test(hint); }) ||
+      containsLuhnCardNumber(value);
+  }
   function fieldInfo(el, style) {
     var tag = el.tagName.toUpperCase();
-    var roleField = el.isContentEditable !== true && el.getAttribute("role") === "textbox";
-    var isEditable = el.isContentEditable === true || roleField;
-    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !isEditable) {
-      return null;
-    }
+    var native = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    var roleField = !native && el.isContentEditable !== true && el.getAttribute("role") === "textbox";
+    if (!native && el.isContentEditable !== true && !roleField) return null;
     var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
-    var trackedSensitive = false;
-    if (tracker && typeof tracker.isTrackedSensitive === "function") {
-      try { trackedSensitive = Boolean(tracker.isTrackedSensitive(el)); } catch (_) {}
-    }
-    if (!trackedSensitive && tag === "INPUT" && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) {
-      return null;
-    }
-    var kind = "other";
-    if (trackedSensitive) kind = "password";
-    else if (tag === "TEXTAREA") kind = "textarea";
-    else if (tag === "SELECT") kind = "select";
-    else if (isEditable && tag !== "INPUT") kind = "contenteditable";
-    else if (INPUT_KINDS.indexOf(type) >= 0) kind = type;
-    var filled = false;
-    var checked = undefined;
-    var selected = undefined;
-    if (!trackedSensitive && tag === "INPUT" && (type === "checkbox" || type === "radio")) {
-      checked = Boolean(el.checked);
-      filled = checked;
-    } else if (!trackedSensitive && tag === "SELECT") {
-      var optsList = Array.from(el.selectedOptions || []);
-      selected = optsList.map(function(o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
-      filled = selected.length > 0;
-    } else if (!trackedSensitive && tag === "INPUT" && type === "file") {
-      filled = Boolean(el.files && el.files.length > 0);
-    } else if (tag === "INPUT" || tag === "TEXTAREA") {
-      filled = safeReadFieldValue(el, tag).length > 0;
-    } else if (isEditable) {
-      filled = ((el.textContent || "").trim().length > 0);
-    }
-
-    var rawTextSecurity = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
-    var textSecurity = String(rawTextSecurity).trim().toLowerCase();
-    var maskedByCss = textSecurity !== "" && textSecurity !== "none";
-    var autocomplete = (tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : el.getAttribute("autocomplete")) || "";
-    var associatedLabels = allLabelTextsForInput(el, rawText);
-    var hints = [
-      el.getAttribute("name") || "",
-      el.getAttribute("id") || "",
-      el.getAttribute("aria-label") || "",
-      el.getAttribute("placeholder") || "",
-      el.getAttribute("title") || ""
-    ].concat(associatedLabels);
-    var excludedControl = !trackedSensitive && tag === "INPUT" && Boolean(NON_SENSITIVE_INPUT_TYPES[type]);
-    var rawFieldValue = (tag === "INPUT" || tag === "TEXTAREA")
-      ? safeReadFieldValue(el, tag)
-      : (isEditable ? (el.textContent || "") : "");
-    var sensitive = trackedSensitive;
-    if (!sensitive && !excludedControl) {
-      sensitive = type === "password" || maskedByCss || SENSITIVE_AUTOCOMPLETE.test(autocomplete);
-      if (!sensitive) {
-        for (var i = 0; i < hints.length; i += 1) {
-          if (hints[i] && SENSITIVE_HINT.test(hints[i])) {
-            sensitive = true;
-            break;
-          }
-        }
-      }
-      if (!sensitive && containsLuhnCardNumber(rawFieldValue)) {
-        sensitive = true;
-      }
-    }
-
+    var tracked = isTracked(el);
+    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) return null;
+    var value = tag === "SELECT" ? "" : native ? safeReadFieldValue(el, tag) : el.textContent || "";
+    var sensitive = tracked || (!NON_SENSITIVE_INPUT_TYPES[type] && holdsSecret(el, style, type, value));
     // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
-    if (roleField && !sensitive && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return null;
-    var state = { kind: kind, filled: filled };
+    if (roleField && !sensitive) return null;
+    var chosen = (tracked ? null : chosenState(el, tag, type)) || { filled: (native ? value : value.trim()).length > 0 };
+    var state = { kind: fieldKind(tag, type, tracked), filled: chosen.filled };
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
-    if (checked !== undefined) state.checked = checked;
-    if (selected !== undefined) state.selected = selected;
-    if (!sensitive && !trackedSensitive && (kind === "number" || kind === "range") && rawFieldValue.length > 0 && !containsLuhnCardNumber(rawFieldValue)) {
-      state.value = rawFieldValue;
-    }
+    if (chosen.checked !== undefined) state.checked = chosen.checked;
+    if (chosen.selected !== undefined) state.selected = chosen.selected;
+    var isNumber = state.kind === "number" || state.kind === "range";
+    if (!sensitive && isNumber && value.length > 0 && !containsLuhnCardNumber(value)) state.value = value;
     return { field: state, sensitive: sensitive };
   }
 
