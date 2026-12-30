@@ -534,26 +534,51 @@ async fn a_page_reads_as_the_document_it_shows() {
     page.port.shutdown().await;
 }
 
-/// Reading puts the pieces of a line back together, so what only the whole line gives away is masked in it.
+/// Reading puts the pieces of a text back together, so what only the pieces give away together is masked in all of them.
 #[tokio::test]
 async fn a_read_never_joins_the_pieces_of_a_secret() {
     let filler = "word ".repeat(5000);
     let body = format!(
         "<input type=password value=zebrafish><nav>{filler}<p>zebra</p></nav><main><p>fish</p>
-<p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Safe <a href=/c>words</a></p></main>"
+<p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Card 4111 1111<br>1111 1111 due</p>
+<div style='display:flex'>4111<i></i>1111<i></i>1111<i></i>1111</div><p>Bearer<br>opaqueTokenValue12345</p>
+<p>api_key =<br>zq81hhx0pl</p><p>4111 1111 <b>x</b><br> 1111 1111</p>
+<pre>4111 1111\n1111 1111</pre><pre>4111\t1111\t1111\t1111</pre><pre>4111&nbsp;1111&nbsp;1111&nbsp;1111</pre>
+<pre>password =\nhunter2value</pre><pre><span style='display:block'>4111 1111</span><span style='display:block'>1111 1111</span></pre>
+<p id=nodes></p><p>Safe <a href=/c>words</a></p></main><script>nodes.append('4111 1111', ' ', '1111 1111')</script>"
     );
     let Some(page) = page(&body).await else {
         return;
     };
-    let request = json!({"op": "read_page", "maxChars": 200});
+    let request = json!({"op": "read_page", "maxChars": 900});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
-    for gone in ["zebra", "bra", "fish", "1111", "/a)", "/b)", "word "] {
+    for gone in [
+        "zebra", "bra", "fish", "1111", "opaque", "zq81", "hunter2", "word ",
+    ] {
         assert!(!text.contains(gone), "{gone}: {text}");
     }
     let base = page.server.url("");
     assert!(text.ends_with(&format!("Safe [words]({base}/c)")), "{text}");
-    assert_eq!(read["truncated"], false);
+    assert_eq!(
+        (&read["truncated"], &read["part"]),
+        (&json!(false), &json!("main"))
+    );
+    page.port.shutdown().await;
+}
+
+/// Names stand in where a page shows no words, what speaks to the person stays, and a frame keeps its texts to itself.
+#[tokio::test]
+async fn a_read_keeps_what_has_no_words_of_its_own() {
+    let body = r#"<main><h1 aria-label=GoatHub><svg></svg></h1><button aria-label=Dismiss><span style="display:none">x</span></button>
+<div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
+<form><input name=childNodes aria-label=First><p>In a form</p></form>
+<p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
+<div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
+    let Some(page) = page(body).await else { return };
+    let wanted =
+        "GoatHub|Dismiss|Files|Level|First|In a form|before|inside|after|Payment failed|Sure?";
+    assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
     page.port.shutdown().await;
 }
 

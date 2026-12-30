@@ -229,6 +229,12 @@
       elements.push(piece);
     }
 
+    // A picture, an icon button or a box with a label reads as its name.
+    function addName(el, tag, role, parentId) {
+      var name = isActing(el, role) ? nameOf(el, tag, role) : "";
+      if (name) addText(el, parentId, " " + name + " ");
+    }
+
     function walk(node, parentId, inField, depth, fromSlot) {
       var leave = reading && node && node.nodeType === 1 ? enterFlow(node) : null;
       try {
@@ -345,6 +351,7 @@
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
       var isInteractive = fInfo !== null || isActing(current, role);
 
+      var saidBefore = said;
       var nextParentId = parentId;
       var nextInField = inField;
       if (fInfo) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
@@ -352,13 +359,7 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (reading && !fInfo) {
-        var label = inField || hiddenSelf ? "" : readName(current, tag, role);
-        if (label) {
-          addText(current, parentId, " " + label + " ");
-          return;
-        }
-      } else if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
+      if (!reading && !inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -396,7 +397,7 @@
             if (tag === "A" && current.href) entry.href = current.href;
           }
 
-          if (reading) entry.flow = flowRecord();
+          if (reading) readField(entry);
           elements.push(entry);
           nextParentId = backendNodeId;
           if (entry.name) namesById.set(backendNodeId, entry.name);
@@ -421,11 +422,12 @@
         watch(current.shadowRoot);
         walk(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
       } else {
-        var childEls = (reading ? current.childNodes : current.children) || [];
+        var childEls = (reading ? nativeChildNodes.call(current) : current.children) || [];
         for (var ci = 0; ci < childEls.length; ci += 1) {
           walk(childEls[ci], nextParentId, nextInField, depth + 1, false);
         }
       }
+      if (reading && said === saidBefore && !fInfo && !inField) addName(current, tag, role, parentId);
     }
 
     walk(root, null, false, 0, false);
@@ -438,6 +440,7 @@
     contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
+    directTexts: reading ? directTexts : undefined,
     omittedCap: omittedCap
   };
 })

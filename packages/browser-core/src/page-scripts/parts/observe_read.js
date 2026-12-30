@@ -7,6 +7,10 @@
   // Whether something without words of its own stood between two texts of a line.
   var gap = false;
   var lastPiece = null;
+  // Counts the texts and fields read, to tell an element that said nothing.
+  var said = 0;
+  // The texts right inside one element, where a line break or a box stands between them, with the pieces they went to.
+  var directTexts = [];
   // Below the limit of one delivered text.
   var MAX_PIECE = 3000;
   function newFlowId() {
@@ -17,6 +21,9 @@
     if (frame.depth > 0) return flow.region;
     var role = (el.getAttribute("role") || "").trim().toLowerCase();
     if (tag === "MAIN" || role === "main") return "main";
+    if (flow.region === "main" || flow.region === "live") return flow.region;
+    // What speaks to the person wherever it stands on the page.
+    if (tag === "DIALOG" || /^(?:alert|alertdialog|dialog|status)$/.test(role)) return "live";
     if (flow.region) return flow.region;
     if (tag === "NAV" || role === "navigation" || role === "contentinfo") return "side";
     var around = el.parentElement;
@@ -57,6 +64,7 @@
     var role = computeRole(el);
     var next = Object.assign({}, flow);
     next.hidden = isHiddenSelf(style);
+    next.own = [];
     next.region = regionOf(el, tag);
     if (tag === "PRE") next.pre = newFlowId();
     if (tag === "A" && typeof el.href === "string" && el.href) {
@@ -66,7 +74,7 @@
     if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : el.getAttribute("aria-level")) || 2;
     enterList(el, tag, role, next);
     enterTable(el, tag, role, next);
-    var breaks = tag === "BR" || role === "heading" || role === "listitem" || !/^(?:inline|contents|ruby)/.test(style.display);
+    var breaks = tag === "BR" || tag === "IFRAME" || role === "heading" || role === "listitem" || !/^(?:inline|contents|ruby)/.test(style.display);
     var spaced = style.display.indexOf("inline-") === 0;
     var before = flow;
     function step() {
@@ -77,6 +85,12 @@
     flow = next;
     return function () {
       step();
+      if (next.own.length > 1) {
+        directTexts.push({
+          texts: next.own.map(function (own) { return own.text; }),
+          ids: next.own.map(function (own) { return own.piece.backendNodeId; })
+        });
+      }
       flow = before;
     };
   }
@@ -100,15 +114,21 @@
     gap = false;
     if (goesOn) {
       lastPiece.text += text;
-      return null;
+    } else {
+      lastPiece = { role: "text", text: text, flow: flowRecord() };
+      if (flow.href) lastPiece.href = flow.href;
+      if (flow.level) lastPiece.level = flow.level;
     }
-    lastPiece = { role: "text", text: text, flow: flowRecord() };
-    if (flow.href) lastPiece.href = flow.href;
-    if (flow.level) lastPiece.level = flow.level;
-    return lastPiece;
+    if (text.trim()) {
+      said += 1;
+      if (flow.own) flow.own.push({ text: raw, piece: lastPiece });
+    }
+    return goesOn ? null : lastPiece;
   }
-  // What stands for a picture or an icon button in a text.
-  function readName(el, tag, role) {
-    if (role !== "img" && role !== "canvas" && role !== "button" && role !== "link") return "";
-    return squash(el.textContent) || el.shadowRoot ? "" : nameOf(el, tag, role);
+  function readField(entry) {
+    entry.flow = flowRecord();
+    lastPiece = null;
+    said += 1;
   }
+  // A page can name a form's field childNodes, and the form answers with that.
+  var nativeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, "childNodes").get;

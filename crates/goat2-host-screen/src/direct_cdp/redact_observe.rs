@@ -74,7 +74,10 @@ impl ObserveLimits {
         let all = observation["elements"].as_array();
         let all = all.map(Vec::as_slice).unwrap_or_default();
         if all.iter().any(|el| is_in(el, "main") && speaks(el)) {
-            Self::retain(observation, |el| el["flow"].is_null() || is_in(el, "main"));
+            Self::retain(observation, |el| {
+                el["flow"].is_null() || is_in(el, "main") || is_in(el, "live")
+            });
+            observation["part"] = json!("main");
         } else if all.iter().any(|el| !is_in(el, "side") && speaks(el)) {
             Self::retain(observation, |el| !is_in(el, "side"));
         }
@@ -303,7 +306,7 @@ pub(crate) fn finalize_observation(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut elements = Vec::new();
-    let masked_lines = masked_lines(items, redactor);
+    let masked_texts = masked_texts(raw, redactor);
     for (i, e) in items.iter().enumerate() {
         if i >= limits.max_elements {
             truncated = true;
@@ -410,11 +413,8 @@ pub(crate) fn finalize_observation(
             ("text", limits.max_run_chars, false),
             ("href", limits.max_url_chars, true),
         ] {
-            let line = masked_lines.get(&i).map(String::as_str);
-            if line.is_some() && key != "text" {
-                continue;
-            }
-            if let Some(s) = line.or_else(|| e[key].as_str()) {
+            let masked = masked_texts.get(&i).filter(|_| key == "text");
+            if let Some(s) = masked.map(String::as_str).or_else(|| e[key].as_str()) {
                 let s = clamp(clean(s, redactor, is_url), cap, &mut budget, &mut truncated);
                 if !s.is_empty() {
                     v[key] = json!(s);
@@ -534,7 +534,8 @@ fn page_flow(flow: &Value) -> Value {
         }
     }
     if let Some(region) = flow["region"].as_str() {
-        place["region"] = json!(if region == "main" { "main" } else { "side" });
+        let known = ["main", "live"].into_iter().find(|known| *known == region);
+        place["region"] = json!(known.unwrap_or("side"));
     }
     place
 }
@@ -544,36 +545,77 @@ fn share(a: &Value, b: &Value, part: &str) -> bool {
     a["flow"][part].is_u64() && a["flow"][part] == b["flow"][part] && a["frameId"] == b["frameId"]
 }
 
-/// A link inside a card number or a key leaves pieces no rule knows, and reading puts them back on one line. Such a
-/// line becomes its first text, masked, and its other texts become empty. Their links go with them.
-fn masked_lines(
-    items: &[Value],
-    redactor: Option<&DynamicSecretRedactor>,
-) -> HashMap<usize, String> {
-    let mut masked = HashMap::new();
-    let mut at = 0;
-    while at < items.len() {
-        let first = &items[at];
-        let line = items[at..].iter().take_while(|e| share(first, e, "block"));
-        let end = at + line.count().max(1);
-        if end - at > 1 {
-            let texts: Vec<&str> = items[at..end]
-                .iter()
-                .filter_map(|e| e["text"].as_str())
+/// Whether texts hold a secret together that none of them holds alone. Rules read a line break or a tab as the end of a
+/// value, so they look at the texts as one line.
+fn hide_together(texts: &[&str], redactor: Option<&DynamicSecretRedactor>) -> bool {
+    ["", " "].into_iter().any(|gap| {
+        let whole = one_spaced(&texts.join(gap));
+        clean(&whole, redactor, false) != whole
+    })
+}
+
+/// The texts of a read by their place in raw, masked. A page may break a card number or a key with a link, a line
+/// break or a box, and a read puts the pieces next to each other again: pieces that only give it away together are
+/// masked whole.
+fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMap<usize, String> {
+    let items = raw["elements"].as_array();
+    let items = items.map(Vec::as_slice).unwrap_or_default();
+    let mut texts = HashMap::new();
+    let mut places = HashMap::new();
+    let mut order = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let Some(text) = item["text"].as_str().filter(|_| item["flow"].is_object()) else {
+            continue;
+        };
+        let mut masked = clean(text, redactor, false);
+        if hide_together(&[&masked], redactor) {
+            masked = clean(&one_spaced(&masked), redactor, false);
+        }
+        texts.insert(at, masked);
+        order.push(at);
+        places.extend(item["backendNodeId"].as_u64().map(|id| (id, at)));
+    }
+    let mut hidden: HashSet<usize> = HashSet::new();
+    for part in ["block", "pre"] {
+        for run in order.chunk_by(|a, b| share(&items[*a], &items[*b], part)) {
+            let words = |run: &[usize]| run.iter().map(|at| texts[at].as_str()).collect::<Vec<_>>();
+            if run.len() < 2 || !hide_together(&words(run), redactor) {
+                continue;
+            }
+            let pairs = run.windows(2);
+            let close: Vec<_> = pairs
+                .filter(|pair| hide_together(&words(pair), redactor))
                 .collect();
-            let hidden = ["", " "].into_iter().find_map(|gap| {
-                let whole = texts.join(gap);
-                let cleaned = clean(&whole, redactor, false);
-                (cleaned != whole).then_some(cleaned)
+            hidden.extend(close.iter().copied().flatten());
+            let mask = "[REDACTED]";
+            let left = run.iter().map(|at| {
+                if hidden.contains(at) {
+                    mask
+                } else {
+                    &texts[at]
+                }
             });
-            if let Some(cleaned) = hidden {
-                masked.extend((at + 1..end).map(|i| (i, String::new())));
-                masked.insert(at, cleaned);
+            if hide_together(&left.collect::<Vec<_>>(), redactor) {
+                hidden.extend(run);
             }
         }
-        at = end;
     }
-    masked
+    for direct in raw["directTexts"].as_array().into_iter().flatten() {
+        let own = direct["texts"].as_array().into_iter().flatten();
+        let own = own.filter_map(|text| Some(clean(text.as_str()?, redactor, false)));
+        let own: Vec<String> = own.collect();
+        if hide_together(
+            &own.iter().map(String::as_str).collect::<Vec<_>>(),
+            redactor,
+        ) {
+            let ids = direct["ids"].as_array().into_iter().flatten();
+            hidden.extend(ids.filter_map(|id| places.get(&id.as_u64()?)));
+        }
+    }
+    for at in hidden {
+        texts.insert(at, "[REDACTED]".to_owned());
+    }
+    texts
 }
 
 /// One line of a page read as text, or a whole table or code block.
@@ -831,6 +873,10 @@ pub(crate) fn build_read_page_with_options(
         "truncated": obs_truncated || has_more,
         "omitted": obs["omitted"],
     });
+    // Says that the rest of the page was left out, and that a scope can ask for it.
+    if obs["part"].is_string() {
+        out["part"] = obs["part"].clone();
+    }
     if offset > 0 || has_more {
         out["offset"] = json!(offset);
         out["hasMore"] = json!(has_more);
