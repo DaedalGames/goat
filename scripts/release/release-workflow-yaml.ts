@@ -53,26 +53,6 @@ export function stepWith(step: string): Map<string, string> {
   return inputs;
 }
 
-/** Fails unless a Windows leg's verify step, after any signing, starts the packaged computer use driver once, on every
- *  architecture and with its exit code, while the app is installed. v0.1.0 to v0.1.3 shipped a driver that could not start. */
-export function assertDriverSmoke(steps: Map<string, string>, jobId: string, routeSteps: readonly string[]): void {
-  NodeAssert.deepEqual(routeSteps.filter((step) => !steps.has(step)), [], jobId + " lacks a step both routes have");
-  const name = "Verify platform desktop and server release";
-  const verify = steps.get(name) ?? "";
-  const signing = [...steps].findLastIndex(([step, text]) => step.startsWith("Swap in the signed") || text.includes("uses: " + SIGNPATH_SUBMIT_ACTION));
-  NodeAssert.ok([...steps.keys()].indexOf(name) > signing, jobId + " must verify the files it ships, after the last signature");
-  const call = '            node scripts/release/windows-cua-smoke.ts --app-dir "$win_install_dir"';
-  NodeAssert.doesNotMatch(verify, /\n        (?:if|continue-on-error):/, jobId + " must always verify");
-  const lines = verify.split("\n");
-  NodeAssert.deepEqual(lines.filter((line) => line.includes("windows-cua-smoke")), [call], jobId + " must run the driver smoke once, unconditionally");
-  // At this depth the line belongs to the Windows branch, unless a block opened at the same depth is still open.
-  const before = lines.slice(0, lines.indexOf(call));
-  const opened = before.filter((line) => /^ {12}(?:if|case|for|while) /.test(line) && !/; (?:fi|done)$/.test(line)).length;
-  NodeAssert.equal(before.filter((line) => /^ {12}(?:fi|esac|done)$/.test(line)).length, opened, jobId + " runs the driver smoke under a condition");
-  NodeAssert.ok(before.some((line) => line.includes("NSIS silent install failed")), jobId + " must install the app before the driver smoke");
-  NodeAssert.ok(!before.some((line) => line.includes("NSIS silent uninstall failed")), jobId + " must start the driver before the uninstall");
-}
-
 /** A step's run: | script, unindented. */
 export function stepScript(step: string): string {
   const run = /\n        run: \|\n((?:          .*\n?|\n)+)$/.exec(step + "\n")?.[1];

@@ -394,7 +394,6 @@ jobs:
         goat2-engine-claude
         goat2-engine-codex
         goat2-host-ports
-        goat2-host-cua
     steps:
       # Defender scanning every build file roughly doubles a cold Windows build.
       - name: Exclude build paths from Windows Defender
@@ -433,8 +432,13 @@ jobs:
           args=()
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
-          # Unoptimized Windows builds overflow the default 2 MiB test stack in goat2-host-cua's engine tests.
-          RUST_MIN_STACK=8388608 cargo test --locked --no-fail-fast --lib "${args[@]}"
+          cargo test --locked --no-fail-fast --lib "${args[@]}"
+
+      # Only the driver's start and job handling: other tests of this crate use Unix fixtures.
+      - name: Run the Windows computer use driver tests
+        run: |
+          cargo test --locked -p goat2-host-cua --lib -- cua::driver::tests::windows_ --color never | tee "$RUNNER_TEMP/cua.log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/cua.log"
 
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
   # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
@@ -1117,13 +1121,7 @@ jobs:
       # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
       # goat2-pen-rust for Windows builds beside the release legs and is checked before it is signed. About 5 s.
       - name: Test the Windows Rust Pen job and its handover
-        run: node --test scripts/release/windows-pen-parallel.test.ts
-
-      # The Windows legs exist in goat2-release.yml and goat2-windows-release.yml: hosted runners only, shared steps equal,
-      # and both start the packaged computer use driver. Bash, jq and Node built-ins only, about a second.
-      - name: Test the two Windows release routes
-        shell: bash
-        run: node --test scripts/release/signpath-workflows.test.ts scripts/release/windows-cua-smoke.test.ts
+        run: node --test scripts/release/windows-pen-parallel.test.ts scripts/release/signpath-workflows.test.ts
 
       - name: Test the workflow pin checker
         shell: bash

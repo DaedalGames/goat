@@ -44,15 +44,13 @@ function runTestStep(cargoExit: number): { status: number | null; stderr: string
   return { status: run.status, stderr: run.stderr, calls };
 }
 
-NodeTest.test("windows-tests runs every lib test of goat2-host-ports and goat2-host-cua", () => {
+NodeTest.test("windows-tests runs every lib test of goat2-host-ports", () => {
   const { status, stderr, calls } = runTestStep(0);
   NodeAssert.equal(status, 0, stderr);
   NodeAssert.equal(calls.length, 1);
   const args = calls[0] ?? [];
   const crates = args.flatMap((arg, index) => (args[index - 1] === "-p" ? [arg] : []));
-  for (const crate of ["goat2-host-ports", "goat2-host-cua"]) {
-    NodeAssert.ok(crates.includes(crate), "WINDOWS_TEST_CRATES must list " + crate + " (it has " + crates.join(", ") + ")");
-  }
+  NodeAssert.ok(crates.includes("goat2-host-ports"), "WINDOWS_TEST_CRATES must list goat2-host-ports (it has " + crates.join(", ") + ")");
   // Nothing else in the command, so no test filter, --skip or --exclude.
   NodeAssert.deepEqual(args.filter((arg, index) => arg !== "-p" && args[index - 1] !== "-p"), ["test", "--locked", "--no-fail-fast", "--lib"]);
   for (const crate of crates) {

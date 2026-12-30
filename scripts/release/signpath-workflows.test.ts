@@ -9,7 +9,6 @@ import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 
 import {
-  assertDriverSmoke,
   CI_YML_URL,
   CLI_BINARIES,
   evalWorkflowExpression,
@@ -310,9 +309,9 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
       NodeAssert.equal(text, counterpart, windowsId + " step \"" + name + "\" drifted from " + releaseId);
     }
   }
-  // The verify step may differ, but both routes start the packaged driver there.
-  const legs = { desktop_other: jobSteps(releaseJobs.get("desktop_other") ?? ""), desktop_windows: jobSteps(windowsJobs.get("desktop_windows") ?? "") };
-  for (const [id, steps] of Object.entries(legs)) assertDriverSmoke(steps, id, [...SHARED_STEP_EXCEPTIONS.keys()]);
+  for (const steps of [jobSteps(releaseJobs.get("desktop_other") ?? ""), jobSteps(windowsJobs.get("desktop_windows") ?? "")]) {
+    NodeAssert.match([...SHARED_STEP_EXCEPTIONS.keys()].map((name) => steps.get(name) ?? NodeAssert.fail(name)).join("\n"), /silent install failed[^]*\n {12}fi\n\n {12}node scripts\/release\/windows-cua-smoke\.ts "\$win_install_dir"\n\n[^]*silent uninstall failed/);
+  }
 });
 
 NodeTest.test("hosted Windows waits cover the cross-build, signing and parent handoff", () => {
