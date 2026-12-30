@@ -229,3 +229,131 @@ impl Scanner<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pieces(text: &str) -> Vec<(&str, Option<u8>)> {
+        let mut at = 0;
+        let read = |p: InlineMarkPiece| {
+            let units = |to: usize| text[..to].encode_utf16().count();
+            assert!(
+                at <= p.bytes.start && p.bytes.start < p.bytes.end,
+                "{text:?}"
+            );
+            assert_eq!(
+                p.utf16,
+                units(p.bytes.start)..units(p.bytes.end),
+                "{text:?}"
+            );
+            at = p.bytes.end;
+            (&text[p.bytes], p.mark.map(|mark| mark.0.number()))
+        };
+        parsed_mark_pieces(text)
+            .unwrap_or_default()
+            .into_iter()
+            .map(read)
+            .collect()
+    }
+
+    #[test]
+    fn a_feed_cuts_what_the_host_cuts() {
+        const PARTS: &str = ":mark[ ] [ {rank=1} {tone=good ` \\ 가 🎉 a : … - | \n \n\n \0 \u{1}";
+        let parts: Vec<&str> = PARTS.split(' ').chain([" "]).collect();
+        let mut seed = 0x9e37_79b9_u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..12 {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                text.push_str(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            if !text.contains([KEPT_ESCAPE, MARK_BLANK]) {
+                assert_eq!(
+                    strip_feed_marks(&text, false),
+                    super::super::strip_inline_marks(&text),
+                    "{text:?}"
+                );
+            }
+            assert_eq!(keep_mark_escapes(&text).len(), text.len(), "{text:?}");
+            strip_feed_marks(&text, true);
+            hold_back_unfinished_mark(&text);
+            pieces(&text);
+        }
+    }
+
+    #[test]
+    fn excerpts_live_text_and_kept_backslashes_read_clean() {
+        for (excerpt, shown) in [
+            (
+                "ship it]{rank=1 tone=good} now :mark[and",
+                "ship it now and",
+            ),
+            ("ship :mark[it]{ra…", "ship it…"),
+            ("ship it]{ra…", "ship it…"),
+            ("Results:…", "Results:…"),
+            ("see [a]…", "see [a]…"),
+            ("it`s :mark[done]{rank=1} and :ma…", "it`s done and …"),
+        ] {
+            assert_eq!(strip_feed_marks(excerpt, true), shown);
+        }
+        for (written, shown) in [
+            ("a::mark", "a::mark"),
+            (":mark[a :ma", ":mark[a "),
+            (":mark[a]{rank=1 to", ":mark[a]{rank=1 tone=neutral}"),
+            ("5` :mark[a", "5` "),
+        ] {
+            assert_eq!(hold_back_unfinished_mark(written), shown);
+        }
+        let kept = keep_mark_escapes(r"\:mark[a] `\:mark[b]` :mark[x\]y]{rank=1} \[z\]");
+        assert_eq!(
+            kept,
+            "\u{1}:mark[a] `\\:mark[b]` :mark[x\u{1}]y]{rank=1} \\[z\\]"
+        );
+        assert_eq!(
+            restore_mark_escapes("\u{1}:mark[a] \u{1}a"),
+            "\\:mark[a] \u{1}a"
+        );
+    }
+
+    #[test]
+    fn parsed_text_gives_its_marks_and_repeats_them_around_images() {
+        assert_eq!(pieces("\u{1}:mark[a]"), [(":mark[a]", None)]);
+        assert_eq!(
+            pieces("🎉 :mark[a :mark[b]{rank=3} \0]{rank=1 \0} c"),
+            [
+                ("🎉 ", None),
+                ("a ", Some(1)),
+                ("b", Some(1)),
+                (" \0", Some(1)),
+                (" \0} c", None)
+            ]
+        );
+        assert_eq!(
+            pieces(":mark[a\n \nb]{rank=1}"),
+            [("a\n \nb]{rank=1}", None)]
+        );
+
+        let wrap = |parts: &[&str]| {
+            let parts: Vec<String> = parts.iter().map(|part| (*part).to_owned()).collect();
+            let wraps = wrap_marks_around_parts(&parts, false)?;
+            Some(
+                wraps
+                    .into_iter()
+                    .map(|w| w.before + "|" + &w.after)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            wrap(&[":mark[a :mark[b ", " c] d", "]{rank=1} e"]).expect("not deep"),
+            [
+                "|]{rank=2 tone=neutral}]{rank=1 tone=neutral}",
+                ":mark[:mark[|]{rank=1 tone=neutral}",
+                ":mark[|"
+            ]
+        );
+        assert_eq!(wrap(&[&":mark[".repeat(9), &"]".repeat(9)]), None);
+    }
+}

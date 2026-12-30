@@ -642,3 +642,114 @@ fn extract_badge(flat: &Map<String, Value>, aps: Option<&Map<String, Value>>) ->
     }
     aps.and_then(|a| a.get("badge")).and_then(parse_val)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CanonicalPushRoute as Route, NormalizedPushNotification, normalize_push_payload_json,
+    };
+    use serde_json::{Value, json};
+
+    fn read(payload: Value) -> NormalizedPushNotification {
+        normalize_push_payload_json(None, &payload.to_string())
+            .unwrap_or_else(|error| panic!("{payload}: {error}"))
+    }
+
+    #[test]
+    fn every_name_of_a_kind_opens_its_page() {
+        for (payload, route) in [
+            (json!({"category": "approval_request"}), "Decision"),
+            (
+                json!({"kind": "needs_you", "threadId": "t", "prNumber": 7}),
+                "Decision",
+            ),
+            (json!({"type": "needs_handoff"}), "Handoff"),
+            (json!({"kind": "artifact_ready"}), "Inbox"),
+            (json!({"kind": "goat-test"}), "Ignore"),
+            (
+                json!({"kind": "bot_reply", "requestId": "r", "botId": "ops"}),
+                "Bot",
+            ),
+            (json!({"prNumber": 7}), "PullRequest"),
+            (json!({"number": 5, "repo": "a/b"}), "PullRequest"),
+            // What only looks like a pull request does not change or spoil another push.
+            (
+                json!({"kind": "turn_completed", "threadId": "t", "number": 5, "repo": "a/b"}),
+                "Thread",
+            ),
+            (
+                json!({"threadId": "t", "number": -5, "repository": "??"}),
+                "Thread",
+            ),
+            // A dismissal works in either field, and whatever else the push holds.
+            (
+                json!({"kind": "needs_you", "type": "dismiss", "requestId": "a/b"}),
+                "SilentDismiss",
+            ),
+        ] {
+            let read = format!("{:?}", read(payload.clone()).route);
+            assert!(read.starts_with(route), "{payload}: {read}");
+        }
+        assert_eq!(
+            read(json!({"type": "dismiss", "aps": {"badge": -3}})).badge_count,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_push_carries_the_details_of_its_page() {
+        let pr = read(json!({
+            "kind": "pr_review", "prRepository": "group/sub/app", "pr_number": "7", "host": "gitlab.com",
+            "projectId": "p-1", "prUrl": "https://gitlab.com/x", "machineLabel": "Mac", "version": "3", "showActions": " TRUE "
+        }));
+        assert!(
+            matches!(&pr.route, Route::PullRequest { repository: Some(r), number: Some(7), host: Some(h), .. }
+            if r == "group/sub/app" && h == "gitlab.com")
+        );
+        let shown = format!("{:?}", pr.details);
+        for part in [
+            "p-1",
+            "https://gitlab.com/x",
+            "\"Mac\"",
+            "version: Some(3)",
+            "show_actions: true",
+        ] {
+            assert!(shown.contains(part), "{shown}");
+        }
+        let unusable = json!({"artifactId": "a", "machineLabel": "a\nb", "version": 0, "navigationUrl": "https://u:p@x.test/"});
+        assert_eq!(read(unusable).details, super::PushDetails::default());
+    }
+
+    #[test]
+    fn a_link_to_a_page_only_the_app_knows_keeps_its_address() {
+        for (url, address) in [
+            ("/library", "library"),
+            (
+                "goat2-dev://pull-requests/e/p/goat-si%2Fgoat/42?tab=files",
+                "pull-requests/e/p/goat-si%2Fgoat/42?tab=files",
+            ),
+            (
+                "https://goat.si/threads/env-1/t-1/git#x",
+                "threads/env-1/t-1/git",
+            ),
+        ] {
+            assert_eq!(
+                read(json!({"url": url})).route,
+                Route::Page {
+                    address: address.into()
+                }
+            );
+        }
+        for url in [
+            "goat2-evil://inbox",
+            "https://pair.goat.si/?pen=abc",
+            "/threads/e/t/files/.%2e/x",
+            "/settings/auth",
+        ] {
+            assert!(
+                normalize_push_payload_json(None, &json!({"url": url}).to_string()).is_err(),
+                "{url}"
+            );
+        }
+    }
+}

@@ -409,3 +409,108 @@ fn has_control_char(text: &str) -> bool {
 fn traversal(detail: &str) -> DeepLinkError {
     blocked(BlockedLinkReason::PathTraversal, detail)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_gives_the_path_the_apps_match() {
+        const OPENS: &str = "goat2://inbox inbox
+            goat2-preview:///Library library
+            goat2-native-preview://threads/ threads
+            https://trygoat.ai:443/bots#top bots
+            goat2://threads/env%201/t-9/files/src/a%20b.kt?line=12 threads|env 1|t-9|files|src|a b.kt
+            goat2://threads/env-1/a%25b threads|env-1|a%b
+            goat2://thread/env-1/t-9 threads|env-1|t-9
+            goat2://threads/env-1 threads
+            goat2://threads//t-9/files threads
+            goat2://threads/t-9?machine=mac threads|mac|t-9
+            goat2://threads/env/t-9?machine=mac threads|mac|t-9
+            goat2://threads/t-9?machine=a%5Cb threads
+            goat2://bots/env-1 bots
+            goat2://bot//ops bots
+            goat2://bots?env=env-1 bot
+            goat2://bot/env-1/ops/task-1 bot|env-1|ops
+            goat2://approvals/env-1/req-1 inbox
+            goat2://settings//usage settings||usage
+            goat2://share-handoff?id=h-1 share-handoff
+            goat2://no-such-page no-such-page
+            goat2://notes/env-1/folder%2Fnote.md notes|env-1|folder/note.md
+            https://goat.si/pull-requests/env/p1/group%2Fsub%2fapp/7 pull-requests|env|p1|group/sub/app|7";
+        for line in OPENS.lines() {
+            let (url, path) = line.trim().split_once(' ').expect(line);
+            assert_eq!(read_app_link(url).expect(url).path.join("|"), path, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_link_keeps_its_query_its_address_and_its_prompt() {
+        let read = |url: &str| read_app_link(url).expect(url);
+        let link = read("https://app.goat.si/new/?cwd=%2Frepo+a&cwd=x&prompt=100%25%0A%5C#end");
+        assert_eq!(link.address, "new?cwd=%2Frepo+a&cwd=x&prompt=100%25%0A%5C");
+        assert_eq!(
+            (&*link.query["cwd"], &*link.query["prompt"]),
+            ("/repo a", "100%\n\\")
+        );
+        assert_eq!(
+            read("goat2://threads/pc/t/files?cwd=C%3A%5Ca").query["cwd"],
+            "C:\\a"
+        );
+        assert_eq!(read("goat2://bots?env=e").query["rosterEnvironmentId"], "e");
+
+        let link = read("https://goat.si/threads/t-9?machine=mac&prompt=a%0Ab");
+        assert!(link.names_machine && !link.query.contains_key("prompt"));
+        assert!(matches!(link.prompt, Some(DeepLinkPrompt::Text { text, .. }) if text == "a\nb"));
+        assert_eq!(link.address, "threads/t-9?machine=mac&prompt=a%0Ab");
+
+        let long = "a".repeat(MAX_DEEP_LINK_URL_BYTES);
+        for (page, opens) in [
+            ("new?prompt", true),
+            ("new?cwd", false),
+            ("inbox?prompt", false),
+        ] {
+            assert_eq!(
+                read_app_link(&format!("goat2://{page}={long}")).is_ok(),
+                opens,
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_that_is_not_safe_opens_nothing() {
+        const PATHS: &str = r"/ approve/req-1 %61pprove/req-1 %70air x/--/approve/req-1 mesh-join?code=a web-login
+            oauth/callback?state=s OAuth/connector-callback settings/auth settings/Waitlist/ expo-sharing?uri=x
+            expo-development-client/?url=x connect-onboarding threads/env-1/../secret threads/./t-1
+            threads/env-1/t-1/files/%2e%2e/secret threads/env-1/t-1/files/.%2e/secret threads/env-1/%252e%252e
+            threads/env-1/t%2F1 threads/env-1%2ft-1 threads/env-1\t-1 threads/env-1/t%5C1 threads/env-1/t-1%00
+            threads/env-1/t-1%2500 threads/env-1/t-1%C2%85 threads/env-1/t-1%E2%80%A8 threads/env-1/t-1%zz
+            threads/env-1?machine=a%0Ab inbox?q=%0aevil bot?botId=a%5Cb new?prompt=bad%C2%85text
+            pair?relay=http%3A%2F%2Fevil.test pair?relay=https%3A%2F%2Fu%3Ap%40evil.test
+            settings/environment-new?relay=javascript%3Aalert(1) pull-requests/env%2Fx/p/a%2Fb/7
+            pull-requests/env/p/..%2Fa/7 pull-requests/env/p/a%2F%2Fb/7 pull-requests/env/p/a%2Fb/7/files
+            notes/env/..%2Fa.md notes/env%2Fa/b.md";
+        const URLS: &str = "goat2:inbox goat2-approve://inbox javascript:alert(1) javascript://inbox file:///etc/passwd
+            other://inbox http://app.goat.si/inbox goat2://user@threads/env/t goat2://threads:8443/env/t
+            https://goat.si.evil.com/inbox https://evil.goat.si/inbox https://app.goat.si:8443/inbox
+            https://user:pw@app.goat.si/inbox https://app.goat.si@evil.com/inbox https://pair.goat.si/inbox
+            https://app.goat.si//inbox https://app.goat.si/threads/env-1//t-1 https://app.goat.si/inbox?q=%250a
+            https://app.goat.si/share-handoff?id=a https://app.goat.si/x/--/share-handoff";
+        let on = |site: &'static str| {
+            PATHS
+                .split_whitespace()
+                .map(move |path| format!("{site}{path}"))
+        };
+        let urls = URLS.split_whitespace().map(str::to_owned);
+        let broken =
+            ["", "goat2://", "goat2://inbox\n", "goat2://in\u{2028}box"].map(str::to_owned);
+        for url in on("goat2://")
+            .chain(on("https://app.goat.si/"))
+            .chain(urls)
+            .chain(broken)
+        {
+            assert!(read_app_link(&url).is_err(), "{url:?} must not open");
+        }
+    }
+}
