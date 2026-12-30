@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// v1 `AuthenticatorSetup`. Its JSON is v1's (`{"secret","algorithm","digits","period"}`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthenticatorSetup {
     pub secret: String,
     pub algorithm: Algorithm,
@@ -20,6 +21,12 @@ pub struct AuthenticatorSetup {
 impl std::fmt::Debug for AuthenticatorSetup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AuthenticatorSetup(<redacted>)")
+    }
+}
+
+impl Drop for AuthenticatorSetup {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
     }
 }
 
