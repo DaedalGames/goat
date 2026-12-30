@@ -14,12 +14,17 @@ written field back, but skipped that after such an answer.
   input until it has observed again, because the text can still arrive late.
 - Anything else stays `unknown_outcome`.
 
-The Windows driver leaves an empty value out. A field counts as empty only if it takes `set_value` and neither read
-names a `provider_failure`. A value with a `secure_rule` is a fixed text, so it is not compared.
+The Windows driver leaves an empty value out. A field counts as empty only if it is an `Edit` or `Document` that takes
+`set_value` and neither read names a `provider_failure`. Empty and blank text look the same there, so an uncertain write
+of blank text stays `unknown_outcome`.
+
+A value the driver does not show proves nothing. That is a field with a `secure_rule`, and any text that holds the mask
+`[REDACTED]`, old or new. The driver's answer then stands. `evaluate_ax_value_readback` decides this for single calls and
+for `app.batch`. Before, both could say that nothing was sent when a new card number had replaced an old one.
 
 **Open**
 
-- `app.batch` keeps `unknown_outcome` here, and its own read-back does not look at `secure_rule`.
+- `app.batch` keeps `unknown_outcome` after an uncertain answer, and its own read-back does not look at `secure_rule`.
 - The driver error itself. A debug line now names it (`goat2_host::cua=debug`).
 
 NOT RUN: the real Windows file dialog, the pinned driver.

@@ -7,8 +7,9 @@ use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::cua::desktop::ax_text::{
-    apply_readback_verdict, evaluate_ax_value_readback, is_secure_ax_role_or_subrole, known_empty,
-    shows_empty_values, unchanged_after_uncertain_write,
+    AxValueReadbackVerdict, apply_readback_verdict, evaluate_ax_value_readback,
+    is_secure_ax_role_or_subrole, known_empty, same_value, shows_empty_values,
+    unchanged_after_uncertain_write,
 };
 use crate::cua::desktop::display_guard::{
     DisplayLayoutAssessment, DisplayLayoutProbe, probe_display_layout,
@@ -328,7 +329,8 @@ impl CuaAppEngine {
     /// proven unchanged on a non-degraded, untruncated readback.
     ///
     /// `uncertain`: the driver answered with an error and could not say whether it wrote. The write
-    /// may still land, so an unchanged field is reported as such, never as `NotSent`.
+    /// may still land, so an unchanged field is reported as such, never as `NotSent`. Not called for
+    /// a blank value then: the Windows driver shows blank and empty fields alike.
     #[allow(
         clippy::too_many_arguments,
         reason = "internal locked helper forwarding pre-captured input context from engine/input.rs"
@@ -356,11 +358,16 @@ impl CuaAppEngine {
             return Ok(ReadbackCheckOutcome::Continue(result));
         }
         // Idempotent write (before == requested) needs no extra readback round-trip.
-        if !uncertain && pre.before_value.as_deref() == Some(pre.requested_value.as_str()) {
-            let (updated, _) = apply_readback_verdict(
-                result,
-                crate::cua::desktop::ax_text::AxValueReadbackVerdict::IdempotentAlreadyEqual,
-            );
+        let already = evaluate_ax_value_readback(
+            pre.before_value.as_deref(),
+            &pre.requested_value,
+            None,
+            &pre.role,
+            pre.subrole.as_deref(),
+            false,
+        );
+        if !uncertain && already == AxValueReadbackVerdict::IdempotentAlreadyEqual {
+            let (updated, _) = apply_readback_verdict(result, already);
             return Ok(ReadbackCheckOutcome::Continue(updated));
         }
         if deadline_ms(ctx.deadline) - now_ms() < 1200
@@ -518,7 +525,9 @@ impl CuaAppEngine {
             pre.before_value
                 .as_deref()
                 .or((uncertain && pre.before_empty).then_some(""))
-                .filter(|before| !uncertain || *before != pre.requested_value),
+                .filter(|before| {
+                    !uncertain || !same_value(before, &pre.requested_value, live_role)
+                }),
             &pre.requested_value,
             after_val,
             live_role,

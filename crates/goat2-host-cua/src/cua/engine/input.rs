@@ -475,7 +475,6 @@ impl CuaAppEngine {
                         bound_window_id,
                     ));
                 } else if expected_intent.is_none()
-                    && pre_write_ax.is_none()
                     && !hit_close_button(tool, driver_value(&envelope))
                 {
                     return Err(app_error(&error));

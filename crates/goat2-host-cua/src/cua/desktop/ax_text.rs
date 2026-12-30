@@ -92,7 +92,8 @@ pub enum AxValueReadbackVerdict {
     /// Value changed partially/unexpectedly, was reformatted, or another row changed: cannot
     /// claim `NotSent` or `Confirmed`; stays `Unverifiable` (`Effect::Unknown`).
     TransformedOrDiverged,
-    /// Field is secure (`AXSecureTextField` role/subrole): readback is strictly skipped.
+    /// Field is secure (`AXSecureTextField` role/subrole) or the driver masked a part of its text:
+    /// nothing is compared.
     SecureSkipped,
     /// Post-write value could not be read back.
     Unreadable,
@@ -118,6 +119,16 @@ fn normalize_for_role(value: &str, role: &str) -> String {
     }
 }
 
+/// Whether two values are the same text in a field of this role.
+pub fn same_value(a: &str, b: &str, role: &str) -> bool {
+    normalize_for_role(a, role) == normalize_for_role(b, role)
+}
+
+/// The driver writes this over secrets, also inside a longer text. Its modules differ in case.
+fn is_masked(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("[redacted]")
+}
+
 /// Evaluates whether a `set_value` call actually applied to its target element.
 /// Values are compared strictly in memory and never emitted in evidence or errors.
 pub fn evaluate_ax_value_readback(
@@ -128,25 +139,21 @@ pub fn evaluate_ax_value_readback(
     subrole: Option<&str>,
     full_window_tree_unchanged: bool,
 ) -> AxValueReadbackVerdict {
-    if is_secure_ax_role_or_subrole(role, subrole) {
+    if is_secure_ax_role_or_subrole(role, subrole) || before.into_iter().chain(after).any(is_masked)
+    {
         return AxValueReadbackVerdict::SecureSkipped;
     }
-    let norm_req = normalize_for_role(requested, role);
-    if let Some(before_val) = before
-        && normalize_for_role(before_val, role) == norm_req
-    {
+    if before.is_some_and(|before| same_value(before, requested, role)) {
         return AxValueReadbackVerdict::IdempotentAlreadyEqual;
     }
     let Some(after_val) = after else {
         return AxValueReadbackVerdict::Unreadable;
     };
-    let norm_after = normalize_for_role(after_val, role);
-    if norm_after == norm_req {
+    if same_value(after_val, requested, role) {
         return AxValueReadbackVerdict::Matched;
     }
-    if let Some(before_val) = before
-        && normalize_for_role(before_val, role) == norm_after
-        && full_window_tree_unchanged
+    if full_window_tree_unchanged
+        && before.is_some_and(|before| same_value(before, after_val, role))
     {
         return AxValueReadbackVerdict::SilentDropUnchanged;
     }
@@ -251,9 +258,13 @@ pub fn shows_empty_values(state: &Map<String, Value>) -> bool {
     }
 }
 
-/// Whether the row is a field that takes a value and is empty, in a read that shows empty values.
+/// Whether the row is an empty text field, in a read that shows empty values. Other Windows controls
+/// can take a value they never show, such as a slider.
 pub fn known_empty(row: &DesktopRow, shows_empty: bool) -> bool {
-    shows_empty && row.text.is_none() && row.raw_actions.iter().flatten().any(|a| a == "set_value")
+    shows_empty
+        && matches!(row.role.as_str(), "Edit" | "Document")
+        && row.text.is_none()
+        && row.raw_actions.iter().flatten().any(|a| a == "set_value")
 }
 
 /// The same refusal after an answer that left open whether the driver wrote. The text can still
@@ -347,18 +358,18 @@ mod tests {
             AxValueReadbackVerdict::Matched
         );
 
-        // Secure subrole skips readback completely.
-        assert_eq!(
-            evaluate_ax_value_readback(
-                Some("old"),
-                "secret123",
-                Some("old"),
-                "AXTextField",
-                Some("AXSecureTextField"),
-                true
-            ),
-            AxValueReadbackVerdict::SecureSkipped
-        );
+        // A secure subrole or text the driver masked proves nothing.
+        for (shown, subrole) in [
+            ("old", Some("AXSecureTextField")),
+            ("[REDACTED]", None),
+            ("card [redacted], Kim", None),
+        ] {
+            let same = Some(shown);
+            assert_eq!(
+                evaluate_ax_value_readback(same, "new", same, "Edit", subrole, true),
+                AxValueReadbackVerdict::SecureSkipped
+            );
+        }
     }
 
     #[test]

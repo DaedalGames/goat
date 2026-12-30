@@ -458,11 +458,12 @@ impl CuaAppEngine {
         let asked = written.requested_value.as_str();
         let old = written.before_value.as_deref();
         let now = row.and_then(|row| row.text.as_deref());
+        let role = row.map_or(written.role.as_str(), |row| row.role.as_str());
         let verdict = crate::cua::desktop::ax_text::evaluate_ax_value_readback(
-            old.filter(|old| *old != asked),
+            old.filter(|old| !crate::cua::desktop::ax_text::same_value(old, asked, role)),
             asked,
             now,
-            row.map_or(written.role.as_str(), |row| row.role.as_str()),
+            role,
             subrole.or(written.subrole.as_deref()),
             unchanged,
         );
