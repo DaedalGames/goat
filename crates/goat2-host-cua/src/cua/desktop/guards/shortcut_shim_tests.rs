@@ -230,25 +230,29 @@ fn webapp_shim_windows_count_as_browser_surfaces() {
         bound.bundle_id = Some(id.into());
         assert_eq!(browser_surface::is_browser(&bound), browser, "{id}");
     }
-    // Rows as the Windows driver sends them: back button, address bar, page, field in it, dialog.
-    let tree = "- Window \"A\"\n      - [0] Button \"Back\"\n    - [1] Edit \"Address and search bar\"\n    - [2] Document \"P\"\n      - [3] Edit \"Box\"\n    - Window \"Ask\"\n        - [4] Edit \"Name\"";
-    let row = |i: usize, role: &str, label: &str| json!({"element_index":i,"element_token":i.to_string(),"role":role,"label":label,"in_web_content":i==3});
+    // Rows as the Windows driver sends them: back button, address bar, page, field in it, dialog, tab, find bar.
+    let tree = "- Window \"A\"\n  - Pane \"A\"\n      - [0] Button \"Back\"\n    - [1] Edit \"Adressleiste\"\n    - [2] Document \"P\"\n      - [3] Edit \"Box\"\n    - Window \"Ask\"\n        - [4] Edit \"Name\"\n    - [5] TabItem \"P\"\n    - Pane \"Find\n P\"\n        - [6] Edit \"Find\"";
+    let row = |i: usize, role: &str, label: &str| json!({"element_index":i,"element_token":i.to_string(),"role":role,"label":label,"automation_id":format!("view_{i}"),"in_web_content":i==3});
     let rows = [
         row(0, "Button", "Back"),
-        row(1, "Edit", "Address and search bar"),
+        row(1, "Edit", "Adressleiste"),
         row(2, "Document", "P"),
         row(3, "Edit", "Box"),
         row(4, "Edit", "Name"),
+        row(5, "TabItem", "P"),
+        row(6, "Edit", "Find"),
     ];
     let state = json!({"snapshot_id":"s","tree_markdown":tree,"elements":rows});
     bound.snapshot_id = Some("s".into());
     browser_surface::record(&mut bound, &json!({}), Some(&state));
-    let sent = [0, 1, 2, 3, 4].map(|i| {
-        let args = json!({"elementRef":{"id":i.to_string()}});
-        let find = |e: &Map<String, Value>, _: &BoundWindow| e["id"].as_str().map(str::to_owned);
-        browser_surface::guard(&bound, "click", args.as_object().unwrap(), &find).is_ok()
-    });
-    assert_eq!(sent, [true, false, false, false, true]);
+    let find = |e: &Map<String, Value>, _: &BoundWindow| e["id"].as_str().map(str::to_owned);
+    for (method, allowed) in [("click", vec![0, 4, 5, 6]), ("type_text", vec![4, 6])] {
+        let sent = (0..7).filter(|i| {
+            let args = json!({"elementRef":{"id":i.to_string()}});
+            browser_surface::guard(&bound, method, args.as_object().unwrap(), &find).is_ok()
+        });
+        assert_eq!(sent.collect::<Vec<i32>>(), allowed, "{method}");
+    }
 }
 
 #[test]

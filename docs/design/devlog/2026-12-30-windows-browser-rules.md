@@ -13,7 +13,8 @@ What the pinned 0.87 driver sends, read from Edge, Chrome and Firefox with a loc
 | --- | --- | --- |
 | Element in a page | `in_web_content: true` | refused as web content |
 | Page | role `Document` | refused as web content |
-| Address bar | `Edit`, in Firefox `ComboBox` with id `urlbar-input` | refused as address bar |
+| Address bar | `Edit` with id `view_<n>` in the main `Pane`, in Firefox `ComboBox` with id `urlbar-input` | refused as address bar |
+| Find bar in Edge and Chrome | `Edit` in a second, nested `Pane` | allowed |
 | Prompt of a page in Edge and Chrome | inside a nested `Window` | allowed |
 | Prompt of a page in Firefox, file dialog | no mark | allowed when the read is complete |
 | Buttons and tabs of the browser | no mark | allowed when the read is complete |
@@ -25,7 +26,16 @@ The programs are arc, brave, chrome, chromium, firefox and msedge, compared by t
 pages through WebView2 runs under its own exe and is not affected. Web apps installed from Edge or Chrome run in the
 browser's exe, so the rules cover them, as on macOS.
 
-The address bar is found by its label in English and Korean, as before, and in Firefox by its id. In other languages an
-agent can still type into the address bar of Edge and Chrome. Page content does not depend on the language.
+In Edge and Chrome the address bar is found by its place, in any language: an edit field of the browser's own controls,
+right in the main pane of a window with tabs. Checked with real windows in German, Japanese, French and Korean, with and
+without the find bar. The labels in English and Korean still count too.
 
-NOT RUN: Brave and Arc, which are not installed here, and input on an unlocked desktop.
+A browser window is now always read whole. After an input the next plain read asked only for the difference, and the rules
+trust only whole reads. So the last step of a file dialog was refused, and reading again did not help.
+
+Text is sent only to an edit field, because in the background the Windows driver posts it to whatever has the focus, which
+can be the page. Reads on Windows do not say what has the focus, so input without a named element is refused, and the
+message asks for the element.
+
+NOT RUN: Brave and Arc, which are not installed here, browsers in a right-to-left language, and input on an unlocked
+desktop.

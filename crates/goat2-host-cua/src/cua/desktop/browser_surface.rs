@@ -56,6 +56,9 @@ fn native(n: &Node) -> bool {
         || (bare(&n.role) == "window"
             && matches!(bare(&n.subrole).as_str(), "dialog" | "systemdialog"))
 }
+fn edit_field(role: &str) -> bool {
+    matches!(role, "textfield" | "combobox" | "searchfield" | "edit")
+}
 const WINDOWS_BROWSERS: [&str; 6] = ["arc", "brave", "chrome", "chromium", "firefox", "msedge"];
 /// The program of a Windows app, which the driver names by the path of its exe.
 fn windows_program(b: &BoundWindow) -> Option<String> {
@@ -207,6 +210,9 @@ fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
         stack.push(line);
     }
     let mut targets = HashMap::new();
+    let tabbed = entries.iter().any(|e| {
+        bare(text(e, "role")) == "tabitem" && e.get("in_web_content") != Some(&Value::Bool(true))
+    });
     for entry in &entries {
         let Some(token) = entry.get("element_token").and_then(Value::as_str) else {
             continue;
@@ -264,7 +270,16 @@ fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
             // The Windows driver leaves unnamed containers out of its tree, so depth proves nothing
             // there. It marks every element that lies in a page instead.
             target.node = windows_node(&target.node.role, false);
-            target.identifier = text(entry, "automation_id").into();
+            // Chromium calls its own controls view_<n>. Of its edit fields, only the address bar
+            // lies right in the main pane of a window with tabs. The find bar has a pane of its
+            // own, and a dialog has a window.
+            let id = text(entry, "automation_id");
+            let main_pane = chain.is_some_and(|c| {
+                let pane = |l: &&super::tree_text::TreeLine| bare(&l.role) == "pane";
+                c.0.iter().filter(pane).count() == 1
+            });
+            let address = tabbed && main_pane && id.starts_with("view_");
+            target.identifier = if address { "omnibox" } else { id }.into();
             target.ancestors = chain
                 .into_iter()
                 .flat_map(|c| c.0.iter().enumerate())
@@ -327,6 +342,8 @@ pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reason {
+    Unnamed,
+    NotAField,
     Unverified,
     Address,
     Web,
@@ -343,26 +360,24 @@ fn reason(target: Option<&Target>) -> Option<Reason> {
         return Some(Reason::Web);
     }
     let boundary = t.ancestors.iter().any(native);
-    let address = matches!(
-        role.as_str(),
-        "textfield" | "combobox" | "searchfield" | "edit"
-    ) && ([
-        "web_browser_address_and_search_field",
-        "urlbar-input",
-        "omnibox",
-    ]
-    .contains(&t.identifier.trim().to_lowercase().as_str())
-        || [
-            "address and search bar",
-            "search or enter address",
-            "search or enter website",
-            "smart search field",
-            "주소 및 검색창",
-            "주소창 및 검색창",
-            "주소 표시줄 및 검색 창",
+    let address = edit_field(&role)
+        && ([
+            "web_browser_address_and_search_field",
+            "urlbar-input",
+            "omnibox",
         ]
-        .iter()
-        .any(|s| t.label.trim().to_lowercase().contains(s)));
+        .contains(&t.identifier.trim().to_lowercase().as_str())
+            || [
+                "address and search bar",
+                "search or enter address",
+                "search or enter website",
+                "smart search field",
+                "주소 및 검색창",
+                "주소창 및 검색창",
+                "주소 표시줄 및 검색 창",
+            ]
+            .iter()
+            .any(|s| t.label.trim().to_lowercase().contains(s)));
     if !boundary && address {
         return Some(Reason::Address);
     }
@@ -379,6 +394,12 @@ fn refusal(r: Reason) -> AppError {
         }
         Reason::Address => {
             "That is the browser's address bar; screen.app() does not navigate pages."
+        }
+        Reason::Unnamed => {
+            "Name the element that gets this input. The driver does not report which element of a browser window has the focus."
+        }
+        Reason::NotAField => {
+            "That browser element is not an edit field, so the text could end up in the web page. Name the edit field."
         }
         Reason::Unverified => {
             "GOAT could not tell whether this browser element is part of a web page. Observe a browser dialog again before acting on it."
@@ -455,6 +476,7 @@ pub fn guard(
     });
     let mut candidates = Vec::new();
     let mut stale = false;
+    let windows = windows_program(bound).is_some();
     let mut add = |raw: Option<&Value>| {
         if let Some(el) = raw.and_then(Value::as_object) {
             if let Some(token) = resolve(el, bound) {
@@ -473,14 +495,25 @@ pub fn guard(
     } else if let Some(el) = args.get("elementRef").filter(|v| v.is_object()) {
         add(Some(el));
     } else if matches!(method, "type_text" | "type_secret" | "press_key") {
-        candidates.push(read.and_then(|r| r.focused.as_ref().and_then(|t| r.targets.get(t))));
+        let focused = read.and_then(|r| r.focused.as_ref());
+        if windows && read.is_some() && focused.is_none() {
+            return Err(refusal(Reason::Unnamed));
+        }
+        candidates.push(read.and_then(|r| focused.and_then(|t| r.targets.get(t))));
     } else {
         candidates.push(None);
     }
     if stale && candidates.is_empty() {
         return Ok(());
     }
-    if let Some(r) = candidates.into_iter().filter_map(reason).max() {
+    // The Windows driver posts text to whatever has the focus, which can be the page.
+    let types = windows && matches!(method, "type_text" | "type_secret");
+    let misses_field = |t: Option<&Target>| {
+        let role = bare(&t?.node.role);
+        (types && !edit_field(&role)).then_some(Reason::NotAField)
+    };
+    let judge = |t: Option<&Target>| reason(t).or_else(|| misses_field(t));
+    if let Some(r) = candidates.into_iter().filter_map(judge).max() {
         return Err(refusal(r));
     }
     if args.get("elementRef").is_some_and(Value::is_object)
