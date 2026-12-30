@@ -148,9 +148,9 @@ async fn snapshot_since_delta_scrubs_secure_fields_and_purges_on_emergency_stop(
             els = [
                 {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Auth","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
                 {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextField","label":"User","identifier":"user","value":u,"frame":{{"x":10,"y":10,"w":200,"h":30}}}},
-                {{"element_index":2,"element_token":"t2","parent_index":0,"role":"AXTextField","subrole":"AXSecureTextField","label":"Pass","identifier":"pass","value":p,"frame":{{"x":10,"y":50,"w":200,"h":30}}}}
+                {{"element_index":2,"element_token":"t2","parent_index":0,"role":"Edit","is_password":True,"label":"Pass","identifier":"pass","value":p,"frame":{{"x":10,"y":50,"w":200,"h":30}}}}
             ]
-            md = f'- [0] AXWindow "Auth"\n  - [1] AXTextField "User" value="{{u}}"\n  - [2] AXTextField "Pass" value="{{p}}"'
+            md = f'- [0] AXWindow "Auth"\n  - [1] AXTextField "User" value="{{u}}"\n  - [2] Edit "Pass" value="{{p}}"'
             if n > 1:
                 els.append({{"element_index":3,"element_token":"t3","parent_index":0,"role":"AXButton","label":"Continue","identifier":"cont","frame":{{"x":10,"y":90,"w":100,"h":30}}}})
                 md += '\n  - [3] AXButton "Continue"'
