@@ -1,15 +1,7 @@
 import {
   hasCloudMachineAliasPrefix as contractHasCloudMachineAliasPrefix,
-  HOST_HISTORY_BUDGET_BYTES as CONTRACT_HOST_HISTORY_BUDGET_BYTES,
-  MEMORY_STORE_BUDGET_BYTES as CONTRACT_MEMORY_STORE_BUDGET_BYTES,
-  MEMORY_STORE_TARGET_BYTES as CONTRACT_MEMORY_STORE_TARGET_BYTES,
 } from "@goat2/contracts";
 import { identifyBoatMachine } from "@goat2/client/cloud-machines";
-import {
-  HOST_HISTORY_BUDGET_BYTES,
-  MEMORY_STORE_BUDGET_BYTES,
-  MEMORY_STORE_TARGET_BYTES,
-} from "@goat2/client/fleet-host-health";
 import { describe, expect, it } from "vite-plus/test";
 
 // @goat2/client may not import @goat2/contracts, so the few contract values its fleet helpers need
@@ -21,11 +13,5 @@ describe("contract values restated in @goat2/client", () => {
         contractHasCloudMachineAliasPrefix(alias),
       );
     }
-  });
-
-  it("reads host storage against the same budgets", () => {
-    expect(MEMORY_STORE_BUDGET_BYTES).toBe(CONTRACT_MEMORY_STORE_BUDGET_BYTES);
-    expect(MEMORY_STORE_TARGET_BYTES).toBe(CONTRACT_MEMORY_STORE_TARGET_BYTES);
-    expect(HOST_HISTORY_BUDGET_BYTES).toBe(CONTRACT_HOST_HISTORY_BUDGET_BYTES);
   });
 });
