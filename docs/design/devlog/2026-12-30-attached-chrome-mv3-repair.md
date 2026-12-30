@@ -32,12 +32,27 @@ the record of the agent's press, so its own click counted as the person taking o
   counts stay unchanged.
 - Animations in an attached tab are stopped through the Web Animations API. No answer refuses the capture.
 - Keep does not hold the debugger (owner's coordinator, 2026-12-30).
+- An answer to a dialog has its own lane beside the tab's queue and runs nothing in the page. The payment and sign-in rule
+  is checked by the address of the page and of the frame that asks.
+- A host command that waited past its budget, or whose host went away, is never sent. This is checked when its turn comes
+  and again right before it is sent.
+- The end of a turn and the idle timer wait for an open dialog, and not for network recording: the host never sends
+  `Network.disable`, so that wait could last forever.
+- `chrome.tabs.remove` waits on "leave this page?". The agent's own tab is unloaded first, but only when Chrome reports that
+  nobody had used the page when GOAT began to watch it, it has been watched since and it has no frames (their input is not
+  seen). Any other page keeps the question,
+  because the review found that a person's unsent form would be lost otherwise. The close then ends with a timeout.
+
+## Not changed
+- Reporting an idle detach to the host. With and without the report the results in Chrome 159 were the same: the host arms
+  recording and routes again before each action, the first look finds the frames of other sites, and an element seen
+  before the detach is refused until the agent looks again.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `fix/browser-w1b-mv3-p0-repair` | W1-B | pairing, B-01, B-02, B-03, B-05, B-09, harness on the real broker | see the pull request |
-| `fix/browser-w1b-mv3-queue` | W1-B | B-04, dialogs, close, lifecycle (stacked) | not pushed yet |
+| `fix/browser-w1b-mv3-p0-repair` | W1-B | pairing, B-01, B-02, B-03, B-05, B-09, harness on the real broker | #8006 |
+| `fix/browser-w1b-mv3-queue` | W1-B | B-04, dialogs, close, lifecycle | see the pull request |
 
 ## Verification Proofs
 Recorded with exact commands in each pull request.
@@ -48,3 +63,15 @@ Recorded with exact commands in each pull request.
    two-digit expiry month in a field with only that label can show in a screenshot.
 3. Any `Page.captureScreenshot` ends the wait after a hand-back, also one the host refuses afterwards (as before).
 4. observe with a scope filter stays refused on sign-in pages until `FILTER_IDS_IN_SCOPE_FN` (`ops.rs`) can be named.
+5. A close that Chrome holds back with "leave this page?" ends in a timeout, and the tab's next command waits until the
+   person answers.
+6. A payment page known only by its headings is not recognised when one of its dialogs is answered. Clicks there are refused.
+7. A dialog the person answers in the few milliseconds before the agent's answer reaches the extension can hand that
+   answer to the next dialog. The extension refuses it from there on.
+8. The control bar stays on a page that was let go while it asked something, until the next navigation.
+9. The frame check before unloading an agent's page misses a frame in a shadow root and one the page removed again.
+10. A label counts as the secret field it names for every pointer command and for the focus check. A "Show" button inside
+    the label of a password field is refused too, and so is scrolling over that label.
+
+Checked in Chrome 159: a page back from the back/forward cache keeps `navigator.userActivation.hasBeenActive`, so a page a
+person used counts as used after the restore and after GOAT lets go of the tab and takes it up again.
