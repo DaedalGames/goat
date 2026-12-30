@@ -9,11 +9,11 @@
 //! line that comes after a pause can end a result. A line that looks like the next result may be text of this
 //! one, unless a write starts there. A pipe can hide where a write starts, and then the owner stays unknown.
 
+use std::io::{ErrorKind, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::cli::CliStreamEvent;
@@ -36,8 +36,18 @@ const LONG_PAUSE: Duration = Duration::from_millis(500);
 /// Room for all a pipe holds, so that a read takes everything there is.
 const READ_BYTES: usize = 128 * 1024;
 
-/// A pipe that held this much may have been full, and the next read then goes on with the same write.
-const FULL_PIPE_BYTES: usize = 8 * 1024;
+/// Reads that may wait for the parser.
+const QUEUED_READS: usize = 64;
+
+/// Whether the pipe may have been full, so that the next read goes on with the same write. A full pipe of macOS
+/// holds a power of two. Elsewhere only the least a full pipe can hold is known.
+fn may_end_in_a_write(read: usize) -> bool {
+    if cfg!(target_os = "macos") {
+        read.is_multiple_of(512)
+    } else {
+        read >= 8 * 1024
+    }
+}
 
 /// The start of texts that only one of Aside's tools prints, and that tool.
 const SIGNATURES: &[(&str, &str)] = &[
@@ -48,13 +58,43 @@ const SIGNATURES: &[(&str, &str)] = &[
     ("Todo list updated:", "write_todos"),
 ];
 
+/// What one read of stderr took, and when.
+pub(crate) struct StderrRead {
+    bytes: Vec<u8>,
+    at: Instant,
+}
+
+/// Reads stderr on a thread of its own. It wakes up faster than a task, so fewer writes end up in one read.
+pub(crate) fn read_stderr(mut stderr: impl Read + Send + 'static) -> mpsc::Receiver<StderrRead> {
+    let (reads, received) = mpsc::channel(QUEUED_READS);
+    std::thread::spawn(move || {
+        let mut buffer = vec![0; READ_BYTES];
+        loop {
+            let read = match stderr.read(&mut buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) | Ok(0) => return,
+                Ok(read) => read,
+            };
+            let read = StderrRead {
+                bytes: buffer[..read].to_vec(),
+                at: Instant::now(),
+            };
+            if reads.blocking_send(read).is_err() {
+                return;
+            }
+        }
+    });
+    received
+}
+
 /// The events of the stderr of a running CLI.
-pub(crate) struct StderrEvents<R> {
-    reader: BufReader<R>,
+pub(crate) struct StderrEvents {
+    reads: mpsc::Receiver<StderrRead>,
+    unread: std::io::Cursor<Vec<u8>>,
     line: Vec<u8>,
     /// The last read may have ended inside a write.
     full: bool,
-    waiting_since: Instant,
+    last_read: Instant,
     parser: Option<StderrLineParser>,
     /// Changes when the CLI prints answer text.
     answered: watch::Receiver<()>,
@@ -62,18 +102,19 @@ pub(crate) struct StderrEvents<R> {
     prompts: Arc<TurnPrompts>,
 }
 
-impl<R: AsyncRead + Unpin> StderrEvents<R> {
+impl StderrEvents {
     pub(crate) fn new(
-        stderr: R,
+        reads: mpsc::Receiver<StderrRead>,
         answered: watch::Receiver<()>,
         printed: Arc<watch::Sender<()>>,
         prompts: Arc<TurnPrompts>,
     ) -> Self {
         Self {
-            reader: BufReader::with_capacity(READ_BYTES, stderr),
+            reads,
+            unread: std::io::Cursor::default(),
             line: Vec::new(),
             full: false,
-            waiting_since: Instant::now(),
+            last_read: Instant::now(),
             parser: Some(StderrLineParser::default()),
             answered,
             printed,
@@ -84,44 +125,53 @@ impl<R: AsyncRead + Unpin> StderrEvents<R> {
     /// The next events, which may be none, until stderr ends.
     pub(crate) async fn next(&mut self) -> Option<Vec<CliStreamEvent>> {
         let parser = self.parser.as_mut()?;
-        if self.reader.buffer().is_empty() {
+        let position = usize::try_from(self.unread.position()).unwrap_or(usize::MAX);
+        let unread = self.unread.get_ref().get(position..).unwrap_or_default();
+        if unread.is_empty() {
             let pause = match parser.pause {
                 Pause::None if !self.full => Some(PAUSE),
                 Pause::None | Pause::Short => Some(LONG_PAUSE),
                 Pause::Long => None,
             }
             .filter(|_| self.line.is_empty());
+            let paused = |now: Instant| pause.filter(|pause| now >= self.last_read + *pause);
             let read = tokio::select! {
                 biased;
                 // First, so that a late wake-up is not taken for a pause of the CLI.
-                read = self.reader.fill_buf() => read.map_or(0, <[u8]>::len),
+                read = self.reads.recv() => read,
                 Ok(()) = self.answered.changed() => return Some(parser.answer_text()),
-                () = tokio::time::sleep_until(self.waiting_since + pause.unwrap_or_default()),
+                () = tokio::time::sleep_until(self.last_read + pause.unwrap_or_default()),
                     if pause.is_some() =>
                 {
                     return Some(parser.pause(pause == Some(LONG_PAUSE)));
                 }
             };
-            if read == 0 {
+            let Some(read) = read else {
                 let mut events = Vec::new();
                 if !self.line.is_empty() {
                     events = parser.feed_line(&String::from_utf8_lossy(&self.line));
                 }
                 events.extend(self.parser.take()?.finish());
                 return Some(events);
-            }
+            };
             self.printed.send_replace(());
+            // The parser may be late, but the times of the reads still show the pause.
+            let events = match paused(read.at) {
+                Some(_) => parser.pause(read.at >= self.last_read + LONG_PAUSE),
+                None => Vec::new(),
+            };
             parser.write_starts =
                 self.line.is_empty() && (!self.full || parser.pause == Pause::Long);
-            self.full = read >= FULL_PIPE_BYTES;
+            self.full = may_end_in_a_write(read.bytes.len());
+            self.last_read = read.at;
+            self.unread = std::io::Cursor::new(read.bytes);
+            return Some(events);
         }
-        let unread = self.reader.buffer();
         let end = unread.iter().position(|byte| *byte == b'\n');
         let taken = end.map_or(unread.len(), |end| end + 1);
         let kept = taken.min(MAX_LINE_BYTES - self.line.len());
         self.line.extend_from_slice(&unread[..kept]);
-        self.reader.consume(taken);
-        self.waiting_since = Instant::now();
+        self.unread.set_position((position + taken) as u64);
         if end.is_none() {
             return Some(Vec::new());
         }
@@ -178,7 +228,8 @@ enum Block {
 #[derive(Default)]
 struct Batch {
     calls: Vec<Call>,
-    results: Vec<Printed>,
+    /// Each surely starts a result. More results may hide in their text.
+    results: Vec<BoundedText>,
 }
 
 struct Call {
@@ -187,24 +238,26 @@ struct Call {
     ended: bool,
 }
 
-struct Printed {
-    text: BoundedText,
-    /// Surely the start of a result. Others may be a line within one.
-    certain: bool,
-}
-
-#[derive(Default)]
 struct BoundedText {
     text: String,
+    limit: usize,
     full: bool,
 }
 
 impl BoundedText {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+            full: false,
+        }
+    }
+
     fn push(&mut self, text: &str) {
         if self.full {
             return;
         }
-        let room = MAX_TOOL_TEXT_BYTES - self.text.len();
+        let room = self.limit - self.text.len();
         self.full = text.len() > room;
         self.text.push_str(&text[..text.floor_char_boundary(room)]);
         if self.full {
@@ -258,13 +311,10 @@ impl StderrLineParser {
         {
             self.block = Block::Output;
             let certain = !in_output || (after_empty_line && self.empty_line_starts_write);
-            // Without a bound, an output of nothing but such lines would fill the memory.
-            if self.batch.results.len() <= self.batch.calls.len() {
-                let mut result = Printed {
-                    text: BoundedText::default(),
-                    certain,
-                };
-                result.text.push(text);
+            let calls = self.batch.calls.len();
+            if certain && self.batch.results.len() <= calls {
+                let mut result = BoundedText::new(MAX_TOOL_TEXT_BYTES * calls);
+                result.push(text);
                 self.batch.results.push(result);
             } else {
                 self.output_text(line);
@@ -323,7 +373,7 @@ impl StderrLineParser {
 
     fn output_text(&mut self, line: &str) {
         if let Some(result) = self.batch.results.last_mut() {
-            result.text.push_line(line);
+            result.push_line(line);
         }
     }
 
@@ -418,7 +468,7 @@ impl StderrLineParser {
             name: call.name.clone(),
             ended: false,
         });
-        let mut preview = BoundedText::default();
+        let mut preview = BoundedText::new(MAX_TOOL_TEXT_BYTES);
         preview.push(call.args.trim());
         CliStreamEvent::ToolStart {
             id,
@@ -469,17 +519,17 @@ impl Batch {
         } else if self.calls.len() == 1 {
             vec![self.printed_text()]
         } else {
-            let fits = |(call, result): (&Call, &Printed)| {
-                let text = &result.text.text;
+            let fits = |(call, result): (&Call, &BoundedText)| {
+                let text = &result.text;
                 let signature = SIGNATURES.iter().find(|(start, _)| text.starts_with(start));
-                result.certain && signature.is_none_or(|(_, name)| call.name == *name)
+                signature.is_none_or(|(_, name)| call.name == *name)
             };
             if self.results.len() != self.calls.len()
                 || !self.calls.iter().zip(&self.results).all(fits)
             {
                 return None;
             }
-            self.results.iter().map(|r| r.text.text.clone()).collect()
+            self.results.iter().map(|r| r.text.clone()).collect()
         };
         let mut events = Vec::new();
         for (call, text) in self.calls.iter_mut().zip(texts) {
@@ -518,7 +568,7 @@ impl Batch {
 
     /// All that the calls printed, as the CLI printed it.
     fn printed_text(&self) -> String {
-        let texts: Vec<&str> = self.results.iter().map(|r| r.text.text.as_str()).collect();
+        let texts: Vec<&str> = self.results.iter().map(|r| r.text.as_str()).collect();
         texts.join("\n > ")
     }
 }
@@ -575,8 +625,6 @@ fn is_name_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncWriteExt;
-
     use super::*;
 
     /// The events of printed text, in which "|" starts a write and a form feed is a pause before one.
@@ -623,11 +671,11 @@ mod tests {
 
     #[test]
     fn parallel_results_go_to_their_calls_in_order() {
-        let printed = "\u{c}\n > A1\nA2\n|\n > B1\n|\n > Read image file [image/png]\n\u{c}";
+        let printed = "\u{c}\n > A1\n\n > A2\n|\n > B1\n|\n > Read image file [image/png]\n\u{c}";
         assert_eq!(
             tools(&format!("{THREE}{printed}")),
             [
-                tool("cli-tool-1", "bash", "A1\nA2"),
+                tool("cli-tool-1", "bash", "A1\n\n > A2"),
                 tool("t_b", "bash", "B1"),
                 tool("t_c", "read_file", "Read image file [image/png]"),
             ]
@@ -657,8 +705,6 @@ mod tests {
             // As many as calls, but the text of another tool, or one that may be a line of the one before.
             "\n > Read image file [image/png]\n|\n > two\n|\n > three\n",
             "\n > one\n|\n > two\n\n > Read image file [image/png]\n",
-            // Every start is known, but there is one more.
-            "\n > one\n\n > quoted\n|\n > two\n|\n > Read image file [image/png]\n",
             "\n > Read image file [image/png]\n",
         ] {
             let shown = tools(&format!("{THREE}{doubtful}\u{c}"));
@@ -672,40 +718,37 @@ mod tests {
         assert_eq!(unknown[2], row);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn only_a_write_that_surely_starts_ends_a_result() {
-        let long = format!("\n > {}\n", "x".repeat(FULL_PIPE_BYTES));
+        let full = format!("\n > {}\n", "x".repeat(64 * 1024 - 5));
         for (first, wait, owned) in [
-            ("\n > one\n", 1, true),
-            ("\n > one\n", 0, false),
-            ("\n > o", 1, false),
-            (&long, 200, false),
-            (&long, 600, true),
+            ("\n > one\n", 0, true),
+            ("\n > one\n\n > two\n", 0, false),
+            ("\n > o", 0, false),
+            (&full, 200, false),
+            (&full, 600, true),
         ] {
-            let (mut cli, stderr) = tokio::io::duplex(READ_BYTES);
-            let prompts = TurnPrompts::new(None, tokio::sync::mpsc::unbounded_channel().0);
-            let answered = watch::channel(()).1;
-            let printed = Arc::new(watch::channel(()).0);
-            let mut stderr = StderrEvents::new(stderr, answered, printed, prompts);
-            let read = tokio::spawn(async move {
-                let mut events = Vec::new();
-                while let Some(next) = stderr.next().await {
-                    events.extend(next);
-                }
-                events
-            });
-            let calls = "\na() [1]\n\nb() [2]\n";
-            for (text, wait) in [(calls, 1), (first, wait), ("\n > two\n", 0)] {
-                cli.write_all(text.as_bytes()).await.expect("write");
-                if wait > 0 {
-                    tokio::task::yield_now().await;
-                    tokio::time::advance(Duration::from_millis(wait)).await;
-                    tokio::task::yield_now().await;
-                }
+            let (reads, received) = mpsc::channel(QUEUED_READS);
+            let start = Instant::now();
+            let second = if first.contains("two") {
+                "\n"
+            } else {
+                "\n > two\n"
+            };
+            for (text, at) in [("\na() [1]\n\nb() [2]\n", 0), (first, 0), (second, wait)] {
+                let at = start + Duration::from_millis(at);
+                let bytes = text.as_bytes().to_vec();
+                assert!(reads.try_send(StderrRead { bytes, at }).is_ok());
             }
-            drop(cli);
-            let events = format!("{:?}", read.await.expect("events"));
-            assert_eq!(!events.contains("2 parallel calls"), owned, "{wait}");
+            drop(reads);
+            let prompts = TurnPrompts::new(None, mpsc::unbounded_channel().0);
+            let printed = Arc::new(watch::channel(()).0);
+            let mut stderr = StderrEvents::new(received, watch::channel(()).1, printed, prompts);
+            let mut shown = String::new();
+            while let Some(events) = stderr.next().await {
+                shown += &format!("{events:?}");
+            }
+            assert_eq!(!shown.contains("2 parallel calls"), owned, "{wait}");
         }
     }
 

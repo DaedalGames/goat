@@ -23,7 +23,7 @@ pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProf
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
 };
-use crate::cli_stderr::StderrEvents;
+use crate::cli_stderr::{StderrEvents, read_stderr};
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::prompt::CliPrompt;
@@ -418,6 +418,13 @@ pub async fn run_streaming_turn(
     let stderr = child
         .stderr
         .take()
+        .and_then(|stderr| {
+            #[cfg(unix)]
+            let stderr = stderr.into_owned_fd();
+            #[cfg(windows)]
+            let stderr = stderr.into_owned_handle();
+            stderr.ok()
+        })
         .ok_or_else(|| AsideError::internal("aside CLI stderr pipe unavailable"))?;
 
     let observed_session_id = Arc::new(tokio::sync::Mutex::new(
@@ -430,7 +437,8 @@ pub async fn run_streaming_turn(
     let printed = Arc::new(watch::channel(()).0);
     let (answered_tx, answered) = watch::channel(());
     let turn_prompts = Arc::clone(&steers.prompts);
-    let mut stderr_events = StderrEvents::new(stderr, answered, Arc::clone(&printed), turn_prompts);
+    let reads = read_stderr(std::fs::File::from(stderr));
+    let mut stderr_events = StderrEvents::new(reads, answered, Arc::clone(&printed), turn_prompts);
 
     let stderr_task = tokio::spawn(async move {
         while let Some(events) = stderr_events.next().await {

@@ -57,3 +57,18 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 - `cargo test --locked -p goat2-aside-acp` and clippy with `-D warnings`: exit 0.
 
 NOT RUN: a newer CLI, Windows, Linux.
+
+## More certain starts (change after the first PR)
+Measured on ordinary turns (19 calls, three to seven at once, one of them slow): 10 right, 9 neutral, none wrong. Two
+writes had ended up in one read, and a file of 16 KiB counted as a full pipe.
+1. A thread of its own reads stderr and notes the time of each read. With 10 to 20 microseconds between two writes it
+   keeps nearly all of them apart, a task does so for a few.
+2. On macOS a full pipe holds a power of two. Of 11,827 reads that ended inside a write, each had a multiple of 512
+   bytes. So only such a read may be followed by the rest of a write. Elsewhere the bound of 8 KiB stays.
+3. Results go to their calls when the certain starts are as many as the calls. A line that only looks like a start is
+   then text of the result before it.
+
+Same turns after it: 38 of 38 right in two runs. Turns with the CLI's event log: 26 right, 6 neutral, none wrong; the
+6 stand beside a call that printed nothing. The fake CLI, 1,076 calls: none wrong.
+
+NOT RUN: Windows, Linux.
