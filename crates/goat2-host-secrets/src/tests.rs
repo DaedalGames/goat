@@ -724,7 +724,8 @@ async fn fill_together(
     });
     let mut succeeded = 0;
     for task in tasks {
-        succeeded += usize::from(task.await.unwrap());
+        let used = tokio::time::timeout(std::time::Duration::from_secs(5), task).await;
+        succeeded += usize::from(used.expect("neither use waits for the other").unwrap());
     }
     (fills.load(Ordering::SeqCst), succeeded)
 }
@@ -1524,13 +1525,19 @@ async fn a_card_loses_its_security_code_after_a_minute_and_ends_after_five() {
                 done(LoginDelivery::None)
             })
     };
+    // The random request key beside the card may hold the same digits.
+    let holds_code = || {
+        let stored: serde_json::Value = serde_json::from_str(&h.store.values()[0]).unwrap();
+        let card = stored["value"].as_str().unwrap().contains("737");
+        (card, stored["securityCode"] == "737")
+    };
     h.advance(59_999);
     fill("737").await.unwrap();
-    assert!(h.store.values()[0].contains(r#""737""#));
+    assert_eq!(holds_code(), (false, true));
     h.advance(1);
     // Put back after the fill, the card has no code any more.
     fill("").await.unwrap();
-    assert!(!h.store.values()[0].contains(r#""737""#));
+    assert_eq!(holds_code(), (false, false));
     h.advance(4 * 60 * 1000 + 1);
     assert_eq!(use_reason(fill("").await), Reason::RefExpired);
     assert!(h.store.values().is_empty());

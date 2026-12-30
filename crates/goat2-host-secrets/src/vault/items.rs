@@ -128,6 +128,9 @@ impl VaultItem {
     fn checked(mut self) -> Result<Self, VaultError> {
         self.name = validate_name(&self.name)?;
         self.domain = validate_domain(self.domain.as_deref())?;
+        if matches!(self.access, VaultAgentAccessPolicy::Unknown(_)) {
+            return Err(VaultError::Refused);
+        }
         if let Some(value) = self.single_value() {
             validate_plaintext(value)?;
         }
@@ -169,6 +172,11 @@ pub(super) fn is_read_by_name(kind: &VaultItemKind) -> bool {
         kind,
         VaultItemKind::Login | VaultItemKind::PaymentCard | VaultItemKind::TotpOnly
     )
+}
+
+/// The same by the list alone.
+pub(crate) fn is_listed_by_name(entry: &ManagedSecretEntry) -> bool {
+    is_read_by_name(&Identity::listed(entry).kind)
 }
 
 /// What two items may not share.

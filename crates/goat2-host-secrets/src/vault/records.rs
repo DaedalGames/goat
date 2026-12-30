@@ -638,7 +638,7 @@ impl<'a> Unlocked<'a> {
 
     /// An item seals its own name and site, so it is not bound to what the list says about them: a crash between the
     /// record and the list never makes it unreadable, and an edited list never moves it to another site.
-    fn binding<'b>(&'b self, format: Format, record: &'b RecordRef) -> Binding<'b> {
+    pub(super) fn binding<'b>(&'b self, format: Format, record: &'b RecordRef) -> Binding<'b> {
         let (kind, origin) = match format {
             Format::Value => (record.kind.as_str(), record.origin.as_str()),
             Format::Item => ("vault-item", ""),
