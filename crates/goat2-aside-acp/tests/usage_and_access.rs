@@ -230,11 +230,10 @@ esac"#,
             ),
         );
         let script = std::fs::read_to_string(&cli).expect("script");
-        let script = script.replace(current, version);
-        let script = match version == old {
-            true => script.replace("Usage: aside usage", "Usage: aside [options]"),
-            false => script,
-        };
+        let help = ["Usage: aside usage", "Usage: aside [options]"][usize::from(version == old)];
+        let script = script
+            .replace(current, version)
+            .replace("Usage: aside usage", help);
         std::fs::write(&cli, script).expect("version");
         let cfg = AsideAcpConfig {
             account: account.map(str::to_owned),

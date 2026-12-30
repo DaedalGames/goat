@@ -845,8 +845,8 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
     entry.probe.status = ServerProviderState::Warning;
     entry.probe.auth.status = ServerProviderAuthStatus::Unknown;
     for (text, runs) in [
-        ("Aside is closed.", false),
-        ("This Aside account is signed out.", true),
+        ("closed", false),
+        ("This Aside account is signed out", true),
     ] {
         entry.probe.message = Some(text.into());
         assert_eq!(list(&entry, None)["canRunChildTask"], runs, "{text}");
