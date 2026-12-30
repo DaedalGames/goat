@@ -68,4 +68,13 @@ All checks below run fresh on final HEAD before opening the PR (updated in the P
 ## Open Gaps
 1. **P3 (follow-up, outside write scope):** Remove now-unused `hmac` and `regex` dependencies from `crates/goat2-host-kit/Cargo.toml`, move `regex` to `[dev-dependencies]` in `crates/goat2-host-service/Cargo.toml`, and update the stale `hmac::Mac::verify_slice` note in `docs/PROVENANCE.md:4084`.
 2. **P3 (optional):** Add a wall-clock-free algorithmic counter or benchmark guard if strict CI enforcement of `remote_mcp.rs` O(n) redaction performance is desired.
-3. **Unix CI proof:** Confirm Linux/macOS CI compiles and passes clippy + `goat2-host-terminal` tests (including `fake_core.rs`) before Stage 2 batching.
+3. **macOS proof:** `NOT RUN:` clippy and tests on macOS. Linux is covered by the 2026-12-31 refresh below.
+4. **Umask-dependent tests (existing, outside this PR):** `uninstall::tests::a_running_app_and_a_command_inside_the_host_block_a_real_run` and `host_restart::tests::an_installed_service_is_started_through_its_manager` fail when the shell umask is `0002`, because their temporary data folder is then group-writable and `write_host_json` refuses it. Both pass with umask `0022`.
+
+## Refresh on 2026-12-31
+- Merged `origin/goat2` at `4ce5e85045a08b0e394be08d028c54e920eb326f` as `679a34bb1c`, a normal merge commit with no conflicts. The only file this branch adds over the base is this devlog.
+- Trimmed redundant comments in `3cce453416`.
+- `close_recovers_poisoned_state_and_removes_own_host_json` failed on Linux with umask `0002`. It now sets its temporary folder to `0700`, as the neighbouring `host_process_tests.rs` test does.
+- Totals from `scripts/lib/ratchet-test-bloat.ts` on both trees, base to branch: `test-files-total` 7795 to 7795, `comment-lines-total` 372227 to 372227. `test-lines-total` rises by the unit tests this PR adds. The coordinator chose to keep them, and the total is report-only since #7950.
+- `rust-production-unwrap-expect`: 1142 to 1066 (-76).
+- Linux runs on `3cce453416` with `RUST_TEST_THREADS=4`: `goat2-host-kit` 576 passed, `goat2-host-terminal` 173 passed and 4 ignored (they need a real herdr-core binary), including the Unix-only `fake_core.rs`. The PR description holds the results for the final head.

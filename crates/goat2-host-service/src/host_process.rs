@@ -931,6 +931,11 @@ mod close_poison_tests {
     #[test]
     fn close_recovers_poisoned_state_and_removes_own_host_json() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let path = dir.path().join("host.json");
         let record = HostJson {
             instance: "inst-poison-close".to_owned(),
