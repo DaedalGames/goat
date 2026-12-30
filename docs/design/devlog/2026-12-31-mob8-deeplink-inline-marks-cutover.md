@@ -66,3 +66,33 @@ Made by the lane.
 3. Android: `GoatDeepLink.kt`, `GoatLinkMatcher.kt`, `RustDeepLinkRouterBridge.kt`, the mark files, bridges in `uniffiDirect` and `uniffiStub`.
 4. Tests that open a link, route a push or read a mark move to the lists of tests that run with the core.
 5. Checks on mac-studio (iOS) and lidge (Android), review, screenshots, pull request.
+
+## Android tests
+Without the library no link opens, no push routes and no mark is read, so every test that does one of these is in `rustListTestPatterns` and
+runs in `testPreviewDebugRustListUnitTest`. This includes the refused web links of `Beta20AppLinksBgSyncWidgetFoldTest`. They pass without the
+library too, but only because nothing opens there.
+
+Cases that repeated the Rust tests are gone. The app keeps one case for each route it maps to a page, and every address that has to be refused.
+
+| Removed cases | Rust test |
+|---|---|
+| `AndroidTF5AShellPushResilienceTest`: links of a bot, thread and dismiss push | `push_normalizer_handles_threadless_bot_reply_needs_you_and_structured_entities`, `every_name_of_a_kind_opens_its_page` |
+| `Beta18PushAuthCreditsTest`: other names of an id, a pull request known by `number`, an artifact by `nodeId` | the same two and `a_push_carries_the_details_of_its_page` |
+| `Beta19FfiWire5CloudAuthPushPairingTest`: thread, bot, decision, handoff and pull request from a stand-in for Rust | the same, and the table in `Beta18PushAuthCreditsTest` with the real library |
+| `Beta20AppLinksBgSyncWidgetFoldTest`: a second host, encoded values in a query | `a_link_gives_the_path_the_apps_match`, `a_link_keeps_its_query_its_address_and_its_prompt` |
+| `InlineMarkTest`: four excerpts | `excerpts_live_text_and_kept_backslashes_read_clean` |
+
+Changed samples: a pull request push names `owner/name`, a thread id holds no slash, and the links in two tests of the Kotlin Markdown parser use
+`example.com`. Each `BotThreadRoutingLiveTest` opens a cloud vault of its own, because the library keeps one for the whole process.
+
+Runs at `395ead4c9d` on Linux, preview debug, base `ded2ed1400`:
+
+| Task | Library | Run | Skipped | Failed |
+|---|---|---|---|---|
+| `testPreviewDebugUnitTest` | no | 4689 | 22 | 0 |
+| `testPreviewDebugComposeUnitTest` | no | 564 | 0 | 0 |
+| `testPreviewDebugRustListUnitTest` | yes | 587 | 0 | 0 |
+
+`compilePreviewDebugKotlin` passes with the flags of "Native Android fast compile".
+
+NOT RUN: the dev, dev cutover and production flavors, an emulator or a phone.
