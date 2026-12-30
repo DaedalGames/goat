@@ -412,7 +412,13 @@ pub(super) fn plan_desktop_live_input(
                     delta_x.unsigned_abs(),
                 )
             };
-            let amount = (u64::from(dominant).saturating_add(29) / 30).clamp(1, 20);
+            // The Windows driver turns the wheel one full notch per unit. A browser counts one as 100 px.
+            let units = if cfg!(windows) {
+                (u64::from(dominant) + 50) / 100
+            } else {
+                u64::from(dominant).saturating_add(29) / 30
+            };
+            let amount = units.clamp(1, 20);
             let mut args = delivery(Some(bounds));
             args.insert("target".into(), window_target);
             args.insert("x".into(), json!(cx));
