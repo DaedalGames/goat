@@ -39,8 +39,12 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 8. A thread reads stderr, because writes follow each other after as little as 5 microseconds. It sleeps in the read
    itself, which wakes up faster than a wait before it, takes what comes and only then wakes up the parser. The queue
    between them is bounded.
-9. The bridge holds the pipe of stderr too and writes an end mark once the CLI exited. Before, a process that kept the
-   output open kept the turn open as long as it lived. The answer text ends after one quiet second.
+9. The bridge holds the pipe of stderr too and writes a random end mark once the CLI exited. The reader looks for it
+   anywhere, also split over two reads, keeps what stands before it and drops what follows. So a process that keeps the
+   output open, or even writes on, does not keep the turn open. The answer text ends after one quiet second or 128 KiB,
+   and 10 seconds after the exit nothing is read any more.
+10. A line that starts like a call but cannot be read is shown as a call with its raw text, and its step is in doubt.
+11. A resumed turn knows its session from the start, so no thought can name another one.
 
 ## Known limits
 - Parallel rows close together, when the last result is in or at the next step. GOAT writes a row once, so a result is
@@ -49,6 +53,9 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   two writes still ended up in one read.
 - Two parallel calls a second or more apart would be taken for two steps. The CLI prints the calls of a step in one go:
   269 pairs were less than 5 ms apart, and the next step came after 1.28 s or more.
+- What a process that the CLI left behind writes before the end mark is shown, and so is what it writes to stdout until
+  the reading ends. When it writes to stdout slowly and without a pause, the turn ends up to 10 seconds late, and
+  the final text kept for that turn is empty, though the streamed text was shown.
 - If a full pipe were not known as one, a wrong owner needs three more things at once: the read ends exactly before an
   empty line, " > " follows in the same output, and another call of the step has no certain start.
 
@@ -70,6 +77,10 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   without the check for the start of a write had 76 wrong, one without the rule for full pipes 8.
 - Late bursts, text after a finished result, 5,000 calls with 17 KB each and 30,000 lines that could end a call: no
   output lost, none under a wrong call, and no turn delayed.
+- A process left behind that writes to stderr or stdout with gaps of 0 to 10 ms, after an exit and after a cancel: 0 of
+  180 turns hung. Before, 6 of 8 hung when it wrote to stderr without a pause.
+- After the changes of the review the event log, the replay (76,931 calls) and the late bursts were run again: none
+  wrong, none lost, none invented. The fake CLI with known owners ran with 10,512 calls, none wrong. No new real turns.
 - `cargo test --locked -p goat2-aside-acp` and clippy with `-D warnings`: exit 0.
 
 NOT RUN: Windows, a newer CLI.

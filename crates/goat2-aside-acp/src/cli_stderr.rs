@@ -72,15 +72,14 @@ pub(crate) struct StderrRead {
 pub(crate) struct StderrEnd {
     stderr: PipeWriter,
     exited: Arc<AtomicBool>,
+    mark: Vec<u8>,
 }
-
-const END_MARK: u8 = 0;
 
 impl StderrEnd {
     /// Ends the reading. All that the CLI wrote is in the pipe before the mark. Waits while the pipe is full.
     pub(crate) fn finish(mut self) {
         self.exited.store(true, Ordering::Release);
-        let _ = self.stderr.write_all(&[END_MARK]);
+        let _ = self.stderr.write_all(&self.mark);
     }
 }
 
@@ -94,14 +93,18 @@ pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Rec
     #[cfg(windows)]
     let mut stderr = File::from(std::os::windows::io::OwnedHandle::from(stderr));
     let exited = Arc::new(AtomicBool::new(false));
+    // No output can hold it by chance, and what a process left behind writes may follow it.
+    let mark = format!("\0{}\0", uuid::Uuid::new_v4()).into_bytes();
     let end = StderrEnd {
         stderr: writer.try_clone()?,
         exited: Arc::clone(&exited),
+        mark: mark.clone(),
     };
     let (sender, received) = mpsc::channel(QUEUED_READS);
     std::thread::spawn(move || {
         let mut buffer = vec![0; READ_BYTES];
         let mut reads = Vec::new();
+        let mut held = Vec::new();
         let mut open = true;
         while open {
             match stderr.read(&mut buffer) {
@@ -110,10 +113,15 @@ pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Rec
                 Ok(read) => {
                     let at = Instant::now();
                     let full = may_end_in_a_write(&stderr, read);
-                    let mut bytes = buffer[..read].to_vec();
-                    if exited.load(Ordering::Acquire) && bytes.ends_with(&[END_MARK]) {
-                        bytes.pop();
-                        open = false;
+                    let mut bytes = std::mem::take(&mut held);
+                    bytes.extend_from_slice(&buffer[..read]);
+                    if exited.load(Ordering::Acquire) {
+                        let end = bytes.windows(mark.len()).position(|part| part == mark);
+                        open = end.is_none() && !sender.is_closed();
+                        // The mark may be split over two reads.
+                        let begun = (1..mark.len()).rev().find(|n| bytes.ends_with(&mark[..*n]));
+                        let kept = end.unwrap_or(bytes.len() - begun.unwrap_or(0));
+                        held = bytes.split_off(kept);
                     }
                     reads.push(StderrRead { bytes, at, full });
                 }
@@ -169,6 +177,7 @@ impl StderrEvents {
         answered: watch::Receiver<()>,
         printed: Arc<watch::Sender<()>>,
         prompts: Arc<TurnPrompts>,
+        resumed: Option<String>,
     ) -> Self {
         Self {
             reads,
@@ -176,7 +185,10 @@ impl StderrEvents {
             line: Vec::new(),
             full: false,
             last_read: Instant::now(),
-            parser: Some(StderrLineParser::default()),
+            parser: Some(StderrLineParser {
+                session: resumed,
+                ..StderrLineParser::default()
+            }),
             answered,
             printed,
             prompts,
@@ -453,6 +465,7 @@ impl StderrLineParser {
             .as_ref()
             .map_or_else(|| opens_call(line), |call| self.can_start(call))
         {
+            self.batch.doubt |= self.calls == 0 && split_call(line).is_some();
             return None;
         }
         // Calls of one step come at once. A call after a pause means that the earlier ones are over.
@@ -474,8 +487,7 @@ impl StderrLineParser {
     /// Only the first session line counts: another one would send the next message to another session. Answer text may
     /// overtake it, as it comes through another pipe.
     fn session_line(&mut self, id: String) -> Option<CliStreamEvent> {
-        if self.session.is_none() && self.calls == 0 {
-            self.session = Some(id.clone());
+        if self.calls == 0 && self.session.get_or_insert_with(|| id.clone()) == &id {
             return Some(CliStreamEvent::SessionId(id));
         }
         if self.session.as_ref() != Some(&id) {
@@ -507,15 +519,19 @@ impl StderrLineParser {
         }
     }
 
-    /// The open lines did not become a call. One too long to be read whole still is one.
+    /// The open lines did not become a call. In a thought they can be prose. Elsewhere they are a call this parser
+    /// cannot read, so the owners of what its step prints are in doubt.
     fn abandon_call(&mut self) -> Vec<CliStreamEvent> {
         let lines = std::mem::take(&mut self.open_call);
-        if lines.len() > MAX_PARSED_CALL_BYTES
-            && let Some((name, args)) = split_call(&lines)
-        {
+        let Some((name, args)) = split_call(&lines) else {
+            return Vec::new();
+        };
+        self.batch.doubt |= self.calls == 0 || self.block == Block::None;
+        if self.block == Block::None || lines.len() > MAX_PARSED_CALL_BYTES {
+            eprintln!(r#"aside-acp: {{"level":"warn","event":"unreadable_call"}}"#);
             return vec![self.start_call(PrintedCall {
                 name: name.to_owned(),
-                args: args.to_owned(),
+                args: args.trim_end().trim_end_matches(')').to_owned(),
                 id: None,
             })];
         }
@@ -686,6 +702,12 @@ mod tests {
                 Some("one\n\nb('x-y': 1,\n  z: 2) [2]\n\n > two"),
             ),
             (format!("{one}\u{c}late\n\u{c}{two}"), 2, Some("late")),
+            // A call that cannot be read is one of them all the same.
+            (
+                "\na(n: NaN)\n\nb() [2]\n\n > one\n|\n > two\n".into(),
+                2,
+                Some("one\n\n > two"),
+            ),
             // A second call without an id is a format this parser does not know.
             ("\na()\n\n > a\n\u{c}\nb()\n\n > b\n".into(), 2, Some("b")),
         ] {
@@ -707,6 +729,24 @@ mod tests {
                 .as_ref()
                 .is_some_and(|text| text.ends_with("bytes not shown]"))
         );
+    }
+
+    #[tokio::test]
+    async fn the_mark_ends_the_reading_while_another_process_can_write() {
+        let (_left, mut end, mut reads) = open_stderr().expect("pipe");
+        end.exited.store(true, Ordering::Release);
+        let (first, rest) = end.mark.split_at(9);
+        end.stderr
+            .write_all(&[b"last\n", first].concat())
+            .expect("write");
+        let mut text = reads.recv().await.expect("first read").bytes;
+        end.stderr
+            .write_all(&[rest, b"left\n"].concat())
+            .expect("write");
+        while let Some(read) = reads.recv().await {
+            text.extend(read.bytes);
+        }
+        assert_eq!(text, b"last\n");
     }
 
     #[tokio::test]
@@ -733,7 +773,8 @@ mod tests {
             drop(reads);
             let prompts = TurnPrompts::new(None, mpsc::unbounded_channel().0);
             let printed = Arc::new(watch::channel(()).0);
-            let mut stderr = StderrEvents::new(received, watch::channel(()).1, printed, prompts);
+            let mut stderr =
+                StderrEvents::new(received, watch::channel(()).1, printed, prompts, None);
             let mut shown = String::new();
             while let Some(events) = stderr.next().await {
                 shown += &format!("{events:?}");
@@ -762,6 +803,10 @@ mod tests {
         let mut parser = StderrLineParser::default();
         parser.answer_text();
         assert_eq!(parser.feed_line("created new session: s\n").len(), 1);
+        // A resumed turn knows its session, so that a thought cannot name another one.
+        parser.session = Some("mine".into());
+        let lines = ["s", "mine"].map(|id| format!("continuing existing session: {id}\n"));
+        assert_eq!(lines.map(|line| parser.feed_line(&line).len()), [0, 1]);
         // A session line after the first call is ignored also outside of output.
         let later = feed("created new session: s\n\na() [1]\n\u{c}\ncreated new session: t\n");
         assert_eq!(later.len(), 2);
@@ -788,10 +833,11 @@ mod tests {
         assert!(matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t.contains("and more")));
         assert!(matches!(&events[2], CliStreamEvent::ThoughtDelta(t) if t.contains("prose")));
         assert!(matches!(&events[3], CliStreamEvent::ToolStart { name, .. } if name == "open"));
-        assert!(matches!(&events[4], CliStreamEvent::ErrorLine(_)));
+        assert!(matches!(&events[4], CliStreamEvent::ToolStart { name, .. } if name == "broken"));
+        assert!(matches!(&events[5], CliStreamEvent::ErrorLine(_)));
         assert!(
-            matches!(&events[6], CliStreamEvent::ToolResult { output, .. }
-            if output == "broken(text: 'x',\nnot(a, call)")
+            matches!(&events[7], CliStreamEvent::ToolResult { output, .. }
+            if output == "not(a, call)")
         );
 
         // Neither arguments nor output grow without bound.

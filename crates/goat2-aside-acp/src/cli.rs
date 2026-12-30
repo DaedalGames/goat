@@ -43,6 +43,9 @@ const DISCOVERY_TIMEOUT_SECS: u64 = 6;
 /// Longest wait for the last output of a CLI that exited.
 const LAST_OUTPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Longest time its output is read then.
+const LAST_OUTPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
 pub enum CliStreamEvent {
@@ -413,6 +416,8 @@ pub async fn run_streaming_turn(
 
     let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    // It holds stderr open too.
+    drop(cmd);
     let mut stdout = child
         .stdout
         .take()
@@ -429,7 +434,13 @@ pub async fn run_streaming_turn(
     let (answered_tx, answered) = watch::channel(());
     let turn_prompts = Arc::clone(&steers.prompts);
     let (exited_tx, mut exited) = watch::channel(false);
-    let mut stderr_events = StderrEvents::new(reads, answered, Arc::clone(&printed), turn_prompts);
+    let mut stderr_events = StderrEvents::new(
+        reads,
+        answered,
+        Arc::clone(&printed),
+        turn_prompts,
+        resume_session_id.map(str::to_owned),
+    );
 
     let stderr_task = tokio::spawn(async move {
         while let Some(events) = stderr_events.next().await {
@@ -455,13 +466,18 @@ pub async fn run_streaming_turn(
         let mut citations = CitationStreamFilter::default();
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
+        // All that the exited CLI wrote is in the pipe. A process it left behind may write on without an end.
+        let mut left_to_read: usize = 128 * 1024;
         loop {
             let n = tokio::select! {
                 biased;
                 read = stdout.read(&mut buf) => read.unwrap_or(0),
                 () = output_left_open(&mut exited) => 0,
             };
-            if n == 0 {
+            if *exited.borrow() {
+                left_to_read = left_to_read.saturating_sub(n);
+            }
+            if n == 0 || left_to_read == 0 {
                 break;
             }
             printed_stdout.send_replace(());
@@ -536,8 +552,8 @@ pub async fn run_streaming_turn(
     tokio::task::spawn_blocking(move || stderr_end.finish());
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    let _ = stderr_task.await;
-    let assistant_text = stdout_task.await.unwrap_or_default();
+    finish_reading(stderr_task).await;
+    let assistant_text = finish_reading(stdout_task).await;
     let session_id = observed_session_id.lock().await.clone();
 
     if cancelled {
@@ -667,6 +683,17 @@ async fn steer_while_running(
     Steering {
         _lent: lent,
         reached,
+    }
+}
+
+/// What a reader of the exited CLI's output has. A process the CLI left behind may write without an end.
+async fn finish_reading<T: Default>(mut reader: tokio::task::JoinHandle<T>) -> T {
+    match tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut reader).await {
+        Ok(read) => read.unwrap_or_default(),
+        Err(_) => {
+            reader.abort();
+            T::default()
+        }
     }
 }
 
