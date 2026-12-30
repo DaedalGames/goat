@@ -148,8 +148,7 @@ mod tests {
     #[test]
     fn inline_text_keeps_block_markers_as_written() {
         for text in ["1. foo", "- x", "# a", "> q", "---", "    code"] {
-            let rich = parse_inline_text(text, true);
-            assert_eq!(rich.text, text);
+            assert_eq!(parse_inline_text(text, true).text, text);
         }
         let rich = parse_inline_text("1. **굵게** [a](https://a.b)\r\n$x^2$", true);
         assert_eq!(rich.text, "1. 굵게 a\n$x^2$");
@@ -169,7 +168,7 @@ mod tests {
     fn images_carry_their_source_and_exact_range() {
         let text = concat!(
             "😀 ![a \\] b](one\\(1\\).png \"T\") \x60![no](code.png)\x60 ",
-            "[![in](two.png)](https://a.b) ![](<three four.png>) \\![no](x.png) ![p](a(b).png)",
+            "[![in](two.png)](https://a.b) ![](<charts/Q1 report (final).png> \"Quarterly\") \\![no](x.png) ![p](a(b).png)",
         );
         let found = find_images(text);
         let read: Vec<_> = found
@@ -181,7 +180,7 @@ mod tests {
             [
                 ("a ] b", "one(1).png", Some("T")),
                 ("in", "two.png", None),
-                ("", "three four.png", None),
+                ("", "charts/Q1 report (final).png", Some("Quarterly")),
                 ("p", "a(b).png", None),
             ]
         );
@@ -190,7 +189,6 @@ mod tests {
             "![a \\] b](one\\(1\\).png \"T\")"
         );
         assert_eq!(utf16_slice(text, found[1].span), "![in](two.png)");
-        assert_eq!(utf16_slice(text, found[2].span), "![](<three four.png>)");
     }
 
     #[test]

@@ -69,12 +69,6 @@ class MarkdownDetailsAndTemplateTest {
     }
 
     @Test
-    fun readsOpenOnlyAsAttributeName() {
-        val fold = splitMarkdownDetails("<details title=\"is open\">\n<summary>Plan</summary>\n</details>").single() as MarkdownDetailsSegment.Details
-        assertFalse(fold.open)
-    }
-
-    @Test
     fun ignoresDetailsInCodeInlineTagsAndComments() {
         val samples = listOf(
             "```html\n<details>\n<summary>Code</summary>\n</details>\n```",

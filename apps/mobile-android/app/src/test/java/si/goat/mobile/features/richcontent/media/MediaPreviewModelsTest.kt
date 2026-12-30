@@ -47,27 +47,6 @@ class MediaPreviewModelsTest {
     }
 
     @Test
-    fun parseMarkdownImages_angleBracketSrcAndBalancedParens() {
-        val text = "![My chart](<charts/Q1 report (final).png> \"Quarterly\") and ![Wiki](https://en.wikipedia.org/wiki/File(1).png)"
-        val images = parseMarkdownImageMatches(text).map { it.ref }
-        assertEquals(
-            listOf(
-                MarkdownImageRef(
-                    source = "charts/Q1 report (final).png",
-                    alt = "My chart",
-                    title = "Quarterly",
-                ),
-                MarkdownImageRef(
-                    source = "https://en.wikipedia.org/wiki/File(1).png",
-                    alt = "Wiki",
-                    title = null,
-                ),
-            ),
-            images,
-        )
-    }
-
-    @Test
     fun parseMarkdownImages_nestedBracketsEscapesEmptyAltAndIgnoresInlineCode() {
         val text = """
             Use `![not an image](ignored.png)` in code, but render ![fig \[1\] [draft]](fig.svg) and ![](empty.png).
