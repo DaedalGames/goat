@@ -63,6 +63,8 @@ mod client_frame_providers;
 #[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
+mod client_frame_vault;
+#[macro_use]
 mod client_frame_secret_intake;
 #[macro_use]
 mod client_frame_threads_git;
