@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use goat2_contracts::SecretPlaintext;
+use goat2_contracts::{SecretPlaintext, VaultAgentAccessPolicy};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::vault::ManagedSecretsVault;
+use crate::vault::{ManagedSecretsVault, Named};
 
 pub use address::is_public_address;
 pub use scrub::SecretScrubber;
@@ -131,18 +131,22 @@ impl fmt::Debug for ManagedSecretsVaultAdapter<'_> {
 
 impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
     fn find_binding(&self, name: &str) -> Result<Option<SecretBinding>, SecretFetchError> {
-        let entries = self
+        let named = self
             .vault
-            .list()
+            .find_named(name)
             .map_err(|_| SecretFetchError::VaultUnavailable)?;
-        Ok(entries
-            .into_iter()
-            .find(|entry| entry.name == name)
-            .map(|entry| SecretBinding {
-                domain: entry.domain.unwrap_or_default(),
-                methods: None,
-                path_prefix: None,
-            }))
+        let (saved_name, domain) = match named {
+            Some(Named::Value(entry)) => (entry.name, entry.domain),
+            Some(Named::Item(item)) if item.access != VaultAgentAccessPolicy::NeverShare => {
+                (item.name, item.domain)
+            }
+            _ => return Ok(None),
+        };
+        Ok((saved_name == name).then(|| SecretBinding {
+            domain: domain.unwrap_or_default(),
+            methods: None,
+            path_prefix: None,
+        }))
     }
 
     fn read_secret_value(&self, name: &str) -> Result<Option<SecretPlaintext>, SecretFetchError> {

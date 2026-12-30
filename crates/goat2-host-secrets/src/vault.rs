@@ -5,7 +5,7 @@
 //! that needs a value fails with [VaultError::Unavailable]; none falls back to plaintext. Values an
 //! older version stored as plaintext are sealed when the vault is opened ([crate::migration]).
 //! Metadata descriptors live separately in `<data_dir>/secrets/managed-secrets.json` (`0600`), and
-//! a record only opens with the scope and domain it was created with.
+//! a record only opens with the scope and domain it was created with. A typed item ([items]) seals its own instead.
 //!
 //! Security invariant: raw secret values are NEVER written into `managed-secrets.json`, NEVER
 //! returned from any vault method, NEVER logged, and NEVER echoed in error strings or `Debug`
@@ -20,7 +20,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
-    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultBackendKind,
+    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
+    VaultBackendKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,9 +29,12 @@ use super::keyring::{VaultBackend, VaultKeys, blocking, default_keys};
 use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
 use super::store::{FileSecretStore, write_verified};
+use envelope::Format;
+use items::{Identity, VaultItem, is_read_by_name};
 use records::{MigrationState, VaultCore};
 
 pub(crate) mod envelope;
+pub mod items;
 pub(crate) mod records;
 
 /// Metadata index filename inside `<data_dir>/secrets`.
@@ -97,6 +101,9 @@ pub enum VaultError {
     Unavailable,
     #[error("Failed to persist secret changes.")]
     Storage,
+    /// The item's kind or its owner's choice rules this use out.
+    #[error("This Vault item cannot be used that way.")]
+    Refused,
     /// Only from a master key rotation: sealed values exist that the metadata index does not list.
     #[error(
         "The vault holds secret values that its list does not name. This rotation changed nothing."
@@ -119,6 +126,7 @@ impl VaultError {
             Self::CapacityReached => "capacity_reached",
             Self::Unavailable => "unavailable",
             Self::Storage => "storage",
+            Self::Refused => "refused",
             Self::UnlistedValues => "unlisted_values",
         }
     }
@@ -171,6 +179,18 @@ fn vault_dir_lock(dir: &Path) -> Arc<Mutex<()>> {
     map.entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+/// What a new entry seals.
+enum Content {
+    Value(SecretPlaintext),
+    Item(VaultItem),
+}
+
+/// What a name stands for ([ManagedSecretsVault::find_named]).
+pub(crate) enum Named {
+    Value(ManagedSecretEntry),
+    Item(VaultItem),
 }
 
 /// Owner-only host-managed secrets vault separating metadata from raw values.
@@ -262,26 +282,43 @@ impl ManagedSecretsVault {
         &self,
         name: &str,
     ) -> Result<Option<SecretPlaintext>, VaultError> {
+        let raw;
+        let named = self.find_named(name)?;
+        let text = match &named {
+            None => return Ok(None),
+            Some(Named::Item(item)) => item.single_value().ok_or(VaultError::Refused)?.as_str(),
+            Some(Named::Value(entry)) => {
+                let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(value) = self.core.open_record(&managed_record(entry))? else {
+                    return Ok(None);
+                };
+                raw = value;
+                std::str::from_utf8(raw.expose()).map_err(|_| VaultError::Storage)?
+            }
+        };
+        let trimmed = text.trim();
+        Ok((!trimmed.is_empty()).then(|| SecretPlaintext::new(trimmed)))
+    }
+
+    /// The one entry that is read by this name. An item counts only when its sealed name agrees with the list, so an edited
+    /// list cannot pass one key off as another. Logins, cards and code generators are never found this way.
+    pub(crate) fn find_named(&self, name: &str) -> Result<Option<Named>, VaultError> {
         let name = validate_name(name)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
-        let Some(entry) = index
-            .entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(&name))
-        else {
-            return Ok(None);
-        };
-        let Some(value) = self.core.open_record(&managed_record(entry))? else {
-            return Ok(None);
-        };
-        let trimmed = std::str::from_utf8(value.expose())
-            .map_err(|_| VaultError::Storage)?
-            .trim();
-        if trimmed.is_empty() {
-            return Ok(None);
+        for entry in &index.entries {
+            if !entry.name.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            if !self.core.is_item(&managed_record(entry))? {
+                return Ok(Some(Named::Value(entry.clone())));
+            }
+            let item = self.read_item(entry)?;
+            if is_read_by_name(&item.kind()) && item.name.eq_ignore_ascii_case(&name) {
+                return Ok(Some(Named::Item(item)));
+            }
         }
-        Ok(Some(SecretPlaintext::new(trimmed.to_owned())))
+        Ok(None)
     }
 
     /// The value of secret `id` for a request from `canonical_origin` ([normalize_secret_origin]'s
@@ -301,6 +338,18 @@ impl ManagedSecretsVault {
             .iter()
             .find(|e| e.id == id)
             .ok_or(VaultError::NotFound)?;
+        if self.core.is_item(&managed_record(entry))? {
+            let item = self.read_item(entry)?;
+            if !saved_for_origin(item.domain.as_deref(), canonical_origin) {
+                return Err(ResolveSecretError::OriginMismatch);
+            }
+            return match item.single_value() {
+                Some(value) if item.access != VaultAgentAccessPolicy::NeverShare => {
+                    Ok(HostSecret::new(value.as_str().as_bytes().to_vec()))
+                }
+                _ => Err(VaultError::Refused.into()),
+            };
+        }
         if !saved_for_origin(entry.domain.as_deref(), canonical_origin) {
             return Err(ResolveSecretError::OriginMismatch);
         }
@@ -354,16 +403,14 @@ impl ManagedSecretsVault {
         self.core.verify_passphrase(candidate)
     }
 
-    /// Returns true if a secret with the given case-insensitive name is present in the vault
-    /// without reading raw value files.
+    /// Whether [Self::read_secret_value_by_name] would look for a value under this name, by the list alone.
     pub fn has_secret_by_name(&self, name: &str) -> Result<bool, VaultError> {
         let name = validate_name(name)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
-        Ok(index
-            .entries
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&name)))
+        Ok(index.entries.iter().any(|e| {
+            e.name.eq_ignore_ascii_case(&name) && is_read_by_name(&Identity::listed(e).kind)
+        }))
     }
 
     /// Creates a new secret: its value as a sealed record, only metadata in `managed-secrets.json`.
@@ -375,7 +422,45 @@ impl ManagedSecretsVault {
         let domain = validate_domain(input.domain.as_deref())?;
         let description = validate_description(input.description.as_deref())?;
         validate_plaintext(&input.value)?;
+        self.add(
+            name,
+            input.scope,
+            domain,
+            description,
+            Content::Value(input.value),
+        )
+    }
 
+    fn add(
+        &self,
+        name: String,
+        scope: SecretScope,
+        domain: Option<String>,
+        description: Option<String>,
+        content: Content,
+    ) -> Result<ManagedSecretEntry, VaultError> {
+        let entry = ManagedSecretEntry {
+            id: new_secret_id(),
+            name,
+            scope,
+            domain,
+            project_title: None,
+            description,
+            source: SecretSourceKind::LocalVault,
+            provider_hint: None,
+            created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
+            rotated_at: None,
+            last_used_at: None,
+            allow_cross_machine_auto_transfer: false,
+            vault: match &content {
+                Content::Value(_) => None,
+                Content::Item(item) => Some(item.summary()),
+            },
+        };
+        let new = match &content {
+            Content::Value(_) => Identity::listed(&entry),
+            Content::Item(item) => item.identity(),
+        };
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
             // Held until the metadata is written: a rotation elsewhere never sees half a create.
@@ -384,7 +469,7 @@ impl ManagedSecretsVault {
             if index
                 .entries
                 .iter()
-                .any(|e| e.name.eq_ignore_ascii_case(&name))
+                .any(|e| new.clashes(&Identity::listed(e)))
             {
                 return Err(VaultError::AlreadyExists);
             }
@@ -392,30 +477,37 @@ impl ManagedSecretsVault {
                 return Err(VaultError::CapacityReached);
             }
 
-            let entry = ManagedSecretEntry {
-                id: new_secret_id(),
-                name,
-                scope: input.scope,
-                domain,
-                project_title: None,
-                description,
-                source: SecretSourceKind::LocalVault,
-                provider_hint: None,
-                created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
-                rotated_at: None,
-                last_used_at: None,
-                allow_cross_machine_auto_transfer: false,
-                vault: None,
+            let mut unlocked = self.core.unlock_to_write(&held)?;
+            for listed in &index.entries {
+                let record = managed_record(listed);
+                if self.core.is_item(&record)?
+                    && match unlocked.open_item(&record) {
+                        Ok(item) => new.clashes(&item.identity()),
+                        Err(_) => new.may_clash(&Identity::listed(listed)),
+                    }
+                {
+                    return Err(VaultError::AlreadyExists);
+                }
+            }
+            let plain;
+            let (format, bytes) = match &content {
+                Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
+                Content::Item(item) => {
+                    plain = item.to_plain()?;
+                    unlocked.allow_items()?;
+                    (Format::Item, plain.as_slice())
+                }
             };
             let before = index.clone();
             index.entries.push(entry.clone());
-            self.core.unlock_to_write(&held)?.replace_record(
+            unlocked.replace_record(
+                format,
                 &managed_record(&entry),
-                input.value.as_str().as_bytes(),
+                bytes,
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
-            Ok(entry)
+            Ok(entry.clone())
         })
     }
 
@@ -438,10 +530,16 @@ impl ManagedSecretsVault {
                 .iter_mut()
                 .find(|e| e.id == id)
                 .ok_or(VaultError::NotFound)?;
+            let unlocked = self.core.unlock_to_write(&held)?;
+            let record = managed_record(entry);
+            if self.core.is_item(&record)? {
+                return Err(VaultError::Refused);
+            }
             entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
             let updated = entry.clone();
-            self.core.unlock_to_write(&held)?.replace_record(
-                &managed_record(&updated),
+            unlocked.replace_record(
+                Format::Value,
+                &record,
                 value.as_str().as_bytes(),
                 || self.write_index(&index),
                 || self.put_index_back(&before),
@@ -531,14 +629,19 @@ pub(crate) fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> 
     if normalize_secret_origin(canonical_origin).as_deref() != Some(canonical_origin) {
         return false;
     }
+    saved_site(domain).as_deref() == Some(canonical_origin)
+}
+
+/// The origin of the site that `domain` names; `None` when it names none.
+fn saved_site(domain: Option<&str>) -> Option<String> {
     let domain = domain.unwrap_or_default().trim();
     if domain.contains("://") {
-        return normalize_secret_origin(domain).as_deref() == Some(canonical_origin);
+        return normalize_secret_origin(domain);
     }
     // A bare host only: with a port, path or user in it, it is not one.
     let host = domain.trim_end_matches('.');
     let bare = !host.is_empty() && !host.contains([':', '/', '@', '?', '#', '\\']);
-    bare && normalize_secret_origin(&format!("https://{host}")).as_deref() == Some(canonical_origin)
+    bare.then(|| normalize_secret_origin(&format!("https://{host}")))?
 }
 
 fn new_secret_id() -> String {
