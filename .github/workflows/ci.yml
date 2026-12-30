@@ -1118,6 +1118,12 @@ jobs:
       - name: Test the Windows Rust Pen job and its handover
         run: node --test scripts/release/windows-pen-parallel.test.ts
 
+      # The Windows legs exist in goat2-release.yml and goat2-windows-release.yml: hosted runners only, shared steps equal,
+      # and both start the packaged computer use driver. Bash, jq and Node built-ins only, about a second.
+      - name: Test the two Windows release routes
+        shell: bash
+        run: node --test scripts/release/signpath-workflows.test.ts
+
       - name: Test the workflow pin checker
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs

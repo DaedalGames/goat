@@ -30,6 +30,7 @@ import {
   workflowJobs,
   XBUILD_PART_SETS,
 } from "./release-workflow-yaml.ts";
+import { engineSessionProblem, permissionCheckProblem } from "./windows-cua-smoke.ts";
 
 // SignPath Foundation signs only when every job of the workflow run that submits the request ran on a GitHub-hosted
 // runner ("For OSS projects: All jobs of the GitHub workflow leading up to the signing request were executed on
@@ -312,6 +313,39 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
   for (const name of SHARED_STEP_EXCEPTIONS.keys()) {
     NodeAssert.ok(jobSteps(releaseJobs.get("desktop_other") ?? "").has(name) && jobSteps(windowsJobs.get("desktop_windows") ?? "").has(name), name);
   }
+});
+
+// The verify step differs between the routes, so the parity above skips it. Both must start the packaged computer use
+// driver on the app the final installer installed: v0.1.0 to v0.1.3 shipped a Windows driver that could not start.
+NodeTest.test("both release routes start the packaged Windows computer use driver from the installed app", () => {
+  const call = '            node scripts/release/windows-cua-smoke.ts --app-dir "$win_install_dir"';
+  for (const [url, jobId] of [[RELEASE_YML_URL, "desktop_other"], [WINDOWS_YML_URL, "desktop_windows"]] as const) {
+    const steps = jobSteps(workflowJobs(NodeFS.readFileSync(url, "utf8")).get(jobId) ?? "");
+    const verify = steps.get("Verify platform desktop and server release") ?? "";
+    NodeAssert.doesNotMatch(verify, /\n        (?:if|continue-on-error):/, jobId + " must always verify");
+    const lines = verify.split("\n");
+    NodeAssert.deepEqual(lines.filter((line) => line.includes("windows-cua-smoke")), [call], jobId + " must run the driver smoke once, on every Windows leg, with its exit code");
+    // At this depth the line belongs to the Windows branch itself, not to a channel or architecture case inside it.
+    const at = lines.indexOf(call);
+    const opened = lines.slice(0, at).filter((line) => /^ {12}(?:if|case|for|while) /.test(line)).length;
+    const closed = lines.slice(0, at).filter((line) => /^ {12}(?:fi|esac|done)$/.test(line)).length + lines.slice(0, at).filter((line) => /^ {12}(?:if|for|while) .*; (?:fi|done)$/.test(line)).length;
+    NodeAssert.equal(opened, closed, jobId + " runs the driver smoke under a condition");
+    const installed = lines.findIndex((line) => line.includes("NSIS silent install failed"));
+    const removed = lines.findIndex((line, index) => index > installed && line.includes("NSIS silent uninstall failed"));
+    NodeAssert.ok(installed > 0 && installed < at && at < removed, jobId + " must start the driver between the install and the uninstall");
+  }
+  // Signed route: the installer that step installs is the one SignPath returned.
+  const signed = [...jobSteps(workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8")).get("desktop_windows") ?? "").keys()];
+  NodeAssert.ok(signed.indexOf("Swap in the signed Windows installer") >= 0);
+  NodeAssert.ok(signed.indexOf("Swap in the signed Windows installer") < signed.indexOf("Verify platform desktop and server release"));
+});
+
+NodeTest.test("the Windows driver smoke takes only an answer that a started driver gave", () => {
+  const answer = (state: string) => ({ computerUsePermissions: { state, nextStep: "The computer use driver in GOAT 2 did not answer." } });
+  NodeAssert.equal(permissionCheckProblem(answer("ready")), null);
+  for (const value of [answer("driver_unavailable"), answer("helper_unreachable"), {}]) NodeAssert.ok(permissionCheckProblem(value));
+  NodeAssert.equal(engineSessionProblem('{"ok":true,"result":{"apps":[]}}'), null);
+  for (const stdout of ['{"ok":false,"error":{"code":"computer_use_unavailable"}}', '{"ok":true,"result":null}', ""]) NodeAssert.ok(engineSessionProblem(stdout));
 });
 
 NodeTest.test("hosted Windows waits cover the cross-build, signing and parent handoff", () => {
