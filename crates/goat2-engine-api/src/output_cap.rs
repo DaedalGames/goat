@@ -16,14 +16,10 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 
 use crate::private_fs;
 
-/// Maximum single stdout JSONL / JSON-RPC line accepted from an engine child (tool output read
-/// bound plus 16 MiB envelope). Oversized lines are discarded without OOM so the live connection
-/// stays up.
+/// Longest stdout record accepted from an engine: the tool output read bound plus a 16 MiB envelope.
 pub const MAX_RECORD_BYTES: usize =
     goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
-/// Buffer capacity (64 KiB) used by [read_bounded_lines] and the cap that its reusable line buffer
-/// shrinks back to after large records so heap capacity is not permanently retained.
-pub const READER_BUF_CAPACITY: usize = 64 * 1024;
+const READER_BUF_CAPACITY: usize = 64 * 1024;
 
 /// The most one spill file holds.
 pub const MAX_SPILL_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -217,14 +213,9 @@ fn prune(dir: &Path, keep: &str) {
     }
 }
 
-/// LF-delimited bounded stdout reader using `fill_buf()` + lossy UTF-8 decoding.
-///
-/// Splits on `\n` only (never U+2028), strips one trailing `\r`, and delivers any trailing
-/// unterminated line at EOF. Oversized lines (`> max_line_bytes`) are discarded without buffering
-/// past `max_line_bytes` (calling `on_oversized` with the dropped byte count), invalid UTF-8 bytes
-/// are replaced with U+FFFD so a single bad byte never closes the live connection, and the
-/// reusable line buffer shrinks back to [READER_BUF_CAPACITY] (64 KiB) after large/oversized
-/// records to prevent permanent memory retention.
+/// Hands on each LF-delimited line (never split on U+2028) as lossy UTF-8 without its line ending,
+/// the unterminated last one included. A line over max_line_bytes is dropped unbuffered and only its
+/// size reported. The line buffer shrinks after a large record.
 pub async fn read_bounded_lines<R, F, D>(
     stdout: R,
     max_line_bytes: usize,
@@ -325,9 +316,7 @@ where
     }
 }
 
-/// Read up to `max_bytes` from `stdout` into raw bytes while draining any excess bytes until EOF
-/// via [crate::process::drain_to_eof] so finite noisy wrappers do not fail spuriously with
-/// `SIGPIPE`.
+/// Keeps the first max_bytes of stdout and drains the rest, so a noisy child never gets SIGPIPE.
 pub async fn read_bounded_stdout_bytes<R: AsyncRead + Unpin>(
     stdout: Option<R>,
     max_bytes: usize,
@@ -359,8 +348,7 @@ pub async fn read_bounded_stdout_bytes<R: AsyncRead + Unpin>(
     kept
 }
 
-/// Read up to `max_bytes` from `stdout` as lossy UTF-8 while draining any excess bytes until EOF
-/// so finite noisy wrappers do not fail spuriously with `SIGPIPE`.
+/// [read_bounded_stdout_bytes] as lossy UTF-8.
 pub async fn read_bounded_stdout<R: AsyncRead + Unpin>(
     stdout: Option<R>,
     max_bytes: usize,
@@ -379,140 +367,39 @@ mod reader_tests {
     use tokio::io::AsyncWriteExt as _;
 
     #[tokio::test]
-    async fn read_bounded_lines_shrinks_buffer_after_large_and_oversized_records() {
-        let big = "a".repeat(256 * 1024);
-        let mut payload = Vec::new();
-        payload.extend_from_slice(big.as_bytes());
-        payload.push(b'\n');
-        payload.extend_from_slice(b"small\n");
-
-        let mut line_buf = Vec::new();
-        let mut lines = Vec::new();
-        let mut oversized = Vec::new();
-        read_bounded_lines_into(
-            io::Cursor::new(payload),
-            512 * 1024,
-            &mut line_buf,
-            |line| lines.push(line.len()),
-            |dropped| oversized.push(dropped),
-        )
-        .await
-        .expect("read succeeds");
-
-        assert_eq!(lines, vec![256 * 1024, 5]);
-        assert!(oversized.is_empty());
-        assert!(
-            line_buf.capacity() <= READER_BUF_CAPACITY,
-            "line buffer capacity must shrink back to <= {READER_BUF_CAPACITY}, got {}",
-            line_buf.capacity()
-        );
-
-        // Oversized record drops capacity to 0 without allocating past the cap.
-        let mut line_buf = Vec::with_capacity(128 * 1024);
-        let mut oversized = Vec::new();
-        let mut seen = Vec::new();
-        let mut payload = vec![b'z'; 300 * 1024];
-        payload.push(b'\n');
-        read_bounded_lines_into(
-            io::Cursor::new(payload),
-            128 * 1024,
-            &mut line_buf,
-            |line| seen.push(line.to_owned()),
-            |dropped| oversized.push(dropped),
-        )
-        .await
-        .expect("oversized read succeeds");
-
-        assert!(seen.is_empty());
-        assert_eq!(oversized, vec![300 * 1024]);
-        assert!(
-            line_buf.capacity() <= READER_BUF_CAPACITY,
-            "oversized record must release excess capacity, got {}",
-            line_buf.capacity()
-        );
-    }
-
-    #[tokio::test]
-    async fn read_bounded_lines_handles_split_crlf_exact_limit_invalid_utf8_and_eof() {
-        let (mut tx, rx) = tokio::io::duplex(64);
-        let writer = tokio::spawn(async move {
-            // Exact limit (4 bytes) with CRLF split across two writes.
-            tx.write_all(b"1234\r").await.unwrap();
-            tx.flush().await.unwrap();
-            tokio::task::yield_now().await;
-            tx.write_all(b"\n").await.unwrap();
-            // Invalid UTF-8 bytes in a valid line.
-            tx.write_all(b"a\xffb\n").await.unwrap();
-            // Oversized line (6 bytes > 4).
-            tx.write_all(b"123456\n").await.unwrap();
-            // Trailing unterminated EOF line.
-            tx.write_all(b"end").await.unwrap();
-        });
-
-        let mut lines = Vec::new();
-        let mut oversized = Vec::new();
-        read_bounded_lines(
-            rx,
-            4,
-            |line| lines.push(line.to_owned()),
-            |dropped| oversized.push(dropped),
-        )
-        .await
-        .expect("read succeeds");
-        writer.await.unwrap();
-
-        assert_eq!(lines, vec!["1234", "a\u{FFFD}b", "end"]);
-        assert_eq!(oversized, vec![6]);
-
-        // Exact limit followed by trailing `\r` at EOF strips `\r` and delivers the line.
-        let mut eof_lines = Vec::new();
-        let mut eof_oversized = Vec::new();
-        read_bounded_lines(
-            io::Cursor::new(b"1234\r".as_slice()),
-            4,
-            |line| eof_lines.push(line.to_owned()),
-            |dropped| eof_oversized.push(dropped),
-        )
-        .await
-        .expect("eof cr read succeeds");
-        assert_eq!(eof_lines, vec!["1234"]);
-        assert!(eof_oversized.is_empty());
-    }
-
-    #[tokio::test]
-    async fn read_bounded_lines_reports_unterminated_oversized_eof() {
-        let mut lines = Vec::new();
-        let mut oversized = Vec::new();
-        read_bounded_lines(
-            io::Cursor::new(vec![b'x'; 20]),
-            8,
-            |line| lines.push(line.to_owned()),
-            |dropped| oversized.push(dropped),
-        )
-        .await
-        .expect("read succeeds");
-
-        assert!(lines.is_empty());
-        assert_eq!(oversized, vec![20]);
+    async fn read_bounded_lines_splits_caps_decodes_and_releases_its_buffer() {
+        let line = |len: usize| "a".repeat(len) + "\nsmall";
+        let (cap, kept, long) = (512 << 10, line(256 << 10), line(600 << 10));
+        let (kept_lines, mixed) = (kept.lines().collect(), &b"\na\xffb\n123456\nend"[..]);
+        let mixed_lines = vec!["1234", "a\u{FFFD}b", "end"];
+        for (first, rest, max, lines, oversized) in [
+            (&b"1234\r"[..], mixed, 4, mixed_lines, vec![6]),
+            (b"1234\r", b"", 4, vec!["1234"], vec![]),
+            (b"xxxxxxxxxx", b"xxxxxxxxxx", 8, vec![], vec![20]),
+            (kept.as_bytes(), b"", cap, kept_lines, vec![]),
+            (long.as_bytes(), b"", cap, vec!["small"], vec![600 << 10]),
+        ] {
+            let (mut buf, mut got, mut over) = (Vec::new(), Vec::new(), Vec::new());
+            let on_line = |line: &str| got.push(line.to_owned());
+            read_bounded_lines_into(first.chain(rest), max, &mut buf, on_line, |n| over.push(n))
+                .await
+                .unwrap();
+            assert!(got == lines, "lines of the case capped at {max}");
+            assert_eq!(over, oversized);
+            assert!(buf.capacity() <= READER_BUF_CAPACITY, "{}", buf.capacity());
+        }
     }
 
     #[tokio::test]
     async fn read_bounded_stdout_caps_and_drains_excess_to_eof() {
         let (mut tx, rx) = tokio::io::duplex(128);
-        let payload = vec![b'x'; 16 * 1024];
-        let writer = tokio::spawn(async move { tx.write_all(&payload).await });
-
-        let text = read_bounded_stdout(Some(rx), 64).await;
+        let writer = tokio::spawn(async move { tx.write_all(&[b'x'; 16 * 1024]).await });
+        assert_eq!(read_bounded_stdout(Some(rx), 64).await, "x".repeat(64));
         writer
             .await
-            .expect("writer task")
-            .expect("excess stdout must be drained to EOF without broken pipe");
-        assert_eq!(text.len(), 64);
-        assert!(text.bytes().all(|b| b == b'x'));
-        assert_eq!(read_bounded_stdout::<io::Cursor<&[u8]>>(None, 64).await, "");
-        assert_eq!(
-            read_bounded_stdout_bytes(Some(io::Cursor::new(b"abcdef".as_slice())), 0).await,
-            Vec::<u8>::new()
-        );
+            .unwrap()
+            .expect("excess is drained, no broken pipe");
+        assert_eq!(read_bounded_stdout(None::<&[u8]>, 64).await, "");
+        assert_eq!(read_bounded_stdout(Some(&b"abc"[..]), 0).await, "");
     }
 }

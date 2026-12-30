@@ -30,9 +30,6 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// v1 caps a Pi record at two image budgets plus 8 MiB. A helper item may carry a tool's whole
-/// output up to the store's read bound ([goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES], as
-/// JSON; engine-helper items.ts), so a record gets 16 MiB more for the rest of that item line.
 pub use goat2_engine_api::output_cap::MAX_RECORD_BYTES;
 
 /// [CallError::NotSent] reason of a cancellable call ([Connection::call_gated_until],
@@ -886,89 +883,3 @@ async fn write_record<W: AsyncWrite + Unpin>(stdin: &mut W, bytes: &[u8]) -> std
 #[cfg(test)]
 #[path = "jsonl_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod bounded_reader_tests {
-    use super::*;
-    use serde_json::json;
-
-    struct Passthrough;
-
-    impl Dialect for Passthrough {
-        fn response(&self, _: &Value) -> Option<(String, Result<Value, RemoteError>)> {
-            None
-        }
-    }
-
-    #[tokio::test]
-    async fn unterminated_trailing_eof_record_is_delivered_before_close() {
-        let (stdin, _child_in) = tokio::io::duplex(64);
-        let (mut child_out, stdout) = tokio::io::duplex(1024);
-        let (_conn, mut inbound) = Connection::start_io(stdin, stdout, Passthrough);
-
-        child_out
-            .write_all(br#"{"event":"final"}"#)
-            .await
-            .expect("write trailing record without newline");
-        drop(child_out);
-
-        let first = tokio::time::timeout(Duration::from_secs(5), inbound.recv())
-            .await
-            .expect("first inbound item")
-            .expect("channel open");
-        assert!(
-            matches!(first, Inbound::Record(ref v) if v == &json!({"event": "final"})),
-            "expected trailing unterminated EOF record before close, got {first:?}"
-        );
-        let second = tokio::time::timeout(Duration::from_secs(5), inbound.recv())
-            .await
-            .expect("second inbound item")
-            .expect("channel open");
-        assert!(
-            matches!(second, Inbound::Closed(_)),
-            "expected Inbound::Closed after final record, got {second:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn oversized_records_and_unterminated_oversized_eof_report_malformed_and_continue() {
-        struct Reporting(mpsc::UnboundedSender<&'static str>);
-        impl Dialect for Reporting {
-            fn response(&self, _: &Value) -> Option<(String, Result<Value, RemoteError>)> {
-                None
-            }
-            fn malformed(&self, reason: &'static str) {
-                let _ = self.0.send(reason);
-            }
-        }
-        let (stdin, _child_in) = tokio::io::duplex(64);
-        let (_child_out, stdout) = tokio::io::duplex(64);
-        let (conn, _unused_rx) = Connection::start_io(stdin, stdout, Passthrough);
-        let (mal_tx, mut mal_rx) = mpsc::unbounded_channel();
-        let (in_tx, mut in_rx) = mpsc::unbounded_channel();
-
-        let mut payload = Vec::new();
-        // 1. Oversized line terminated by \n.
-        payload.extend_from_slice(&[b'x'; 200]);
-        payload.push(b'\n');
-        // 2. Valid record after oversized line.
-        payload.extend_from_slice(br#"{"ok":1}"#);
-        payload.push(b'\n');
-        // 3. Oversized unterminated trailing line at EOF.
-        payload.extend_from_slice(&[b'y'; 200]);
-
-        let reason = conn
-            .read_loop_with_max_line_bytes(
-                std::io::Cursor::new(payload),
-                64,
-                &Reporting(mal_tx),
-                &in_tx,
-            )
-            .await;
-        assert_eq!(reason, "engine closed its output");
-        assert_eq!(mal_rx.recv().await, Some("record exceeds size limit"));
-        assert_eq!(mal_rx.recv().await, Some("record exceeds size limit"));
-        assert!(mal_rx.try_recv().is_err());
-        assert!(matches!(in_rx.recv().await, Some(Inbound::Record(v)) if v == json!({"ok": 1})));
-    }
-}

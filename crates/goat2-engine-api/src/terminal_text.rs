@@ -6,14 +6,12 @@
 //! a line a program reads in cooked mode, and a CLI may print a pasted code itself, so drivers
 //! mask the values the person typed.
 
-/// Maximum prefix of CLI version output scanned by [parse_cli_version] (64 KiB).
+/// How much CLI output [parse_cli_version] scans.
 pub const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 
-/// Advance `chars` past the body of an escape sequence whose leading `\x1b` was already consumed.
-/// Handles CSI, OSC, DCS/SOS/PM/APC, ECMA-48 nF charset designations (`ESC ( B`), and other
-/// two-character escapes, leaving `\n` and a following `\x1b` unconsumed so unterminated or
-/// doubled escapes never swallow subsequent lines or valid sequences.
+/// Skips the escape sequence after a consumed `\x1b`, leaving `\n` and a following `\x1b` so an
+/// unterminated one never swallows the next line or sequence.
 fn skip_escape<I>(chars: &mut std::iter::Peekable<I>, next_char: impl Fn(&I::Item) -> char)
 where
     I: Iterator,
@@ -83,9 +81,8 @@ where
     }
 }
 
-/// Removes ANSI CSI, OSC (an OSC 8 hyperlink keeps only its visible text), DCS/SOS/PM/APC,
-/// nF charset-designation (e.g. `ESC ( B` from `tput sgr0`), and other two-character escapes.
-/// Unterminated OSC/DCS/CSI strings stop before `\n` so subsequent lines are preserved.
+/// Removes ANSI escapes: CSI, OSC (an OSC 8 hyperlink keeps only its visible text), DCS/SOS/PM/APC,
+/// charset designations (`ESC ( B`) and other two-character escapes.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -99,13 +96,8 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// Extract a bounded semver token matching GOAT v1 `parseGenericCliVersion`
-/// (`packages/provider-core/src/server/snapshotProbe.ts:222-228 @ 916b5ccc1b2`), e.g.
-/// `2.1.332 (Claude Code)` -> `2.1.332` or `pi v0.73.1-beta.2+build.1` -> `0.73.1-beta.2+build.1`.
-///
-/// Strips ANSI CSI, OSC, and two-character escape sequences via [strip_ansi], scans at most
-/// [MAX_VERSION_SCAN_BYTES] (64 KiB), and never relays arbitrary diagnostics, escape sequences,
-/// or secrets as a provider version.
+/// The first semver token of CLI output (v1 `parseGenericCliVersion`, snapshotProbe.ts:222-228), such
+/// as `2.1.332` in `2.1.332 (Claude Code)`. Diagnostics and secrets are never relayed as a version.
 pub fn parse_cli_version(text: &str) -> Option<String> {
     if text.is_empty() {
         return None;
@@ -468,62 +460,42 @@ mod tests {
 
     #[test]
     fn parse_cli_version_strips_csi_and_osc_escapes_and_enforces_bounds() {
-        assert_eq!(
-            parse_cli_version("2.1.332 (Claude Code)").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(
-            parse_cli_version("pi v0.73.1-beta.2+build.1\n").as_deref(),
-            Some("0.73.1-beta.2+build.1")
-        );
-        assert_eq!(
-            parse_cli_version("2026-12-04T12:00:00Z WARN token=sk-secret\n\x1b[32m0.73.1\x1b[0m\n")
-                .as_deref(),
-            Some("0.73.1")
-        );
-        // OSC window title / hyperlink escapes containing bogus versions must be stripped.
-        assert_eq!(
-            parse_cli_version("\x1b]0;claude 9.9.9\x072.1.332 (Claude Code)").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(
-            parse_cli_version("\x1b]8;;https://example.com/v9.9.9\x1b\\2.1.332\x1b]8;;\x1b\\")
-                .as_deref(),
-            Some("2.1.332")
-        );
-        // `tput sgr0` on xterm-256color emits `ESC ( B` after CSI reset; DCS and unterminated
-        // OSC lines must not swallow or corrupt the version token.
-        assert_eq!(
-            parse_cli_version("\x1b[32m2.1.332\x1b(B\x1b[m").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(
-            parse_cli_version("\x1b]0;bogus 9.9.9\n2.1.332\n").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(
-            parse_cli_version("\x1bP+q544e\x1b\\2.1.332").as_deref(),
-            Some("2.1.332")
-        );
-        // Bare ESC before newline or another ESC must not swallow the next line or sequence.
-        assert_eq!(
-            parse_cli_version("foo\x1b\n2.1.332").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(
-            parse_cli_version("\x1b\x1b[32m2.1.332").as_deref(),
-            Some("2.1.332")
-        );
-        assert_eq!(parse_cli_version("Error: Bearer sk-secret-12345\n"), None);
-        assert_eq!(parse_cli_version("1.2.3.4"), None);
-        assert_eq!(parse_cli_version("node_1.2.3"), None);
-        assert_eq!(parse_cli_version(""), None);
         let overlong = format!("0.73.1-{}", "a".repeat(70));
-        assert_eq!(parse_cli_version(&overlong), None);
-        // Beyond 64 KiB scan bound is ignored, including multi-byte UTF-8 on the boundary.
-        let mut beyond = "한".repeat(MAX_VERSION_SCAN_BYTES / 3 + 1);
-        beyond.push_str(" 1.2.3");
-        assert_eq!(parse_cli_version(&beyond), None);
+        let beyond = "한".repeat(MAX_VERSION_SCAN_BYTES / 3 + 1) + " 1.2.3";
+        for (text, version) in [
+            ("2.1.332 (Claude Code)", "2.1.332"),
+            ("pi v0.73.1-beta.2+build.1\n", "0.73.1-beta.2+build.1"),
+            (
+                "12:00:00Z WARN token=sk-secret\n\x1b[32m0.73.1\x1b[0m\n",
+                "0.73.1",
+            ),
+            ("\x1b]0;claude 9.9.9\x072.1.332 (Claude Code)", "2.1.332"),
+            (
+                "\x1b]8;;a.test/v9.9.9\x1b\\2.1.332\x1b]8;;\x1b\\",
+                "2.1.332",
+            ),
+            ("\x1b[32m2.1.332\x1b(B\x1b[m", "2.1.332"),
+            ("\x1b]0;bogus 9.9.9\n2.1.332\n", "2.1.332"),
+            ("\x1bP+q544e\x1b\\2.1.332", "2.1.332"),
+            ("foo\x1b\n2.1.332", "2.1.332"),
+            ("\x1b\x1b[32m2.1.332", "2.1.332"),
+        ] {
+            assert_eq!(
+                parse_cli_version(text).as_deref(),
+                Some(version),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "Error: Bearer sk-secret-12345\n",
+            "1.2.3.4",
+            "node_1.2.3",
+            "",
+            &overlong,
+            &beyond,
+        ] {
+            assert_eq!(parse_cli_version(text), None, "{text:.80?}");
+        }
     }
 
     #[test]
@@ -535,13 +507,8 @@ mod tests {
             "\x1b]0;title\nhunter42 ok",
             "\x1b[12\nhunter42 ok",
         ] {
-            let masked = typed.mask(output, units(output));
-            let stripped = strip_ansi(&masked);
-            assert!(
-                !stripped.contains("hunter42"),
-                "secret leaked after mask+strip for {output:?}: {stripped:?}"
-            );
-            assert!(stripped.contains("******** ok"), "{stripped:?}");
+            let shown = strip_ansi(&typed.mask(output, units(output)));
+            assert_eq!(shown.trim_start(), "******** ok", "{output:?}");
         }
     }
 }

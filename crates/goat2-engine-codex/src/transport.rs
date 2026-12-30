@@ -110,9 +110,6 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
     }
 }
 
-/// Maximum single stdout JSON-RPC line accepted from Codex (matching `goat2-engine-sdk`'s
-/// `MAX_RECORD_BYTES`: tool output read bound plus 16 MiB envelope). Oversized lines are discarded
-/// without OOM so the live connection stays up.
 pub use goat2_engine_api::output_cap::MAX_RECORD_BYTES;
 
 /// v1 `finiteProviderRequest.ts`: at most 1024 abandoned calls keep waiting for a late answer.

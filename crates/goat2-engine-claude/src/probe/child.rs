@@ -188,11 +188,8 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
     Ok((ok, stdout))
 }
 
-/// RAII guard that kills the probe child's process group (Unix, via
-/// [goat2_engine_api::GroupGuard]) while the leader is still unreaped, or closes its Job Object
-/// (Windows), on `cleanup()` or drop (including timeout or cancelled futures). Once the caller has
-/// already reaped the leader (`child.id().is_none()`), Unix disarms [goat2_engine_api::GroupGuard]
-/// so a reused PGID is never signalled (closing the PGID reuse hazard).
+/// Kills the probe child's process group (Unix) or Job Object (Windows) on cleanup or drop, so a probe
+/// never orphans children. Once the leader is reaped its group id may be reused and is not signalled.
 pub(super) struct ProbeChildGuard {
     pub(super) child: tokio::process::Child,
     tree: goat2_engine_api::spawn_guard::ProcessTree,
@@ -213,8 +210,6 @@ impl ProbeChildGuard {
             self.group.kill_now();
             self.tree.kill(&mut self.child);
         } else {
-            // Leader was already reaped (e.g. `guard.child.wait().await` in `control.rs`);
-            // disarm so a reused PGID is never signalled.
             self.group.disarm();
             self.tree.close();
         }
@@ -268,99 +263,60 @@ pub(super) async fn read_capped_line<R: AsyncBufRead + Unpin>(
 mod guard_tests {
     use super::*;
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::AsyncWriteExt;
 
-    async fn spawn_in_group(
-        script: &str,
-    ) -> (
-        tokio::process::Child,
-        goat2_engine_api::spawn_guard::ProcessTree,
-    ) {
+    fn guarded(script: &str) -> ProbeChildGuard {
         let mut cmd = tokio::process::Command::new("/bin/sh");
         cmd.args(["-c", script])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .kill_on_drop(true)
             .process_group(0);
-        goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |c| {
+        let (child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |c| {
             goat2_engine_api::spawn_guard::spawn_locked(|| c.spawn())
         })
-        .expect("spawn shell in own process group")
+        .expect("spawn shell in own process group");
+        ProbeChildGuard::new(child, tree)
+    }
+
+    async fn answers(cat: &mut ProbeChildGuard) -> bool {
+        let mut reply = [0; 3];
+        let _ = cat.child.stdin.as_mut().unwrap().write_all(b"hi\n").await;
+        let read = cat.child.stdout.as_mut().unwrap().read_exact(&mut reply);
+        let read = tokio::time::timeout(Duration::from_secs(10), read).await;
+        matches!(read, Ok(Ok(_))) && &reply == b"hi\n"
     }
 
     #[tokio::test]
     async fn probe_child_guard_does_not_signal_reused_pgid_after_child_reaped() {
         for use_cleanup in [true, false] {
-            // 1. Spawn a probe child and reap it (matching `control.rs:384`).
-            let (child, tree) = spawn_in_group("exit 0").await;
-            let mut guard = ProbeChildGuard::new(child, tree);
-            let status = guard.child.wait().await.expect("reap short-lived probe");
-            assert!(status.success());
-            assert!(guard.child.id().is_none(), "reaped child has no live PID");
-
-            // 2. Spawn an unrelated bystander in its own process group and wait for proof it started.
-            let (mut bystander, _bystander_tree) =
-                spawn_in_group("printf 'ready\\n'; exec sleep 30").await;
-            let bystander_pid = bystander.id().expect("bystander pid");
-            let mut bystander_cleanup = goat2_engine_api::GroupGuard::new(Some(bystander_pid));
-            let mut ready = String::new();
-            let mut stdout = BufReader::new(bystander.stdout.take().expect("bystander stdout"));
-            tokio::time::timeout(Duration::from_secs(10), stdout.read_line(&mut ready))
-                .await
-                .expect("bystander startup timed out")
-                .expect("read bystander ready line");
-            assert_eq!(ready.trim(), "ready");
-
-            // 3. Simulate OS PGID reuse after reap: guard's old PGID now belongs to bystander.
-            guard.group.pgid = Some(bystander_pid);
+            let mut guard = guarded("exit 0");
+            guard.child.wait().await.expect("reap the probe");
+            let mut bystander = guarded("exec cat");
+            assert!(answers(&mut bystander).await, "bystander started");
+            guard.group.pgid = bystander.child.id();
             if use_cleanup {
                 guard.cleanup().await;
             } else {
                 drop(guard);
             }
-
-            // 4. Bystander must remain alive: neither `cleanup()` nor `Drop` may signal a PGID
-            // after the leader was already reaped.
-            let exited = tokio::time::timeout(Duration::from_millis(200), bystander.wait()).await;
-
-            // Always clean up bystander safely before asserting (disarm if already reaped so
-            // failure cleanup never signals a reaped PGID either).
-            if exited.is_err() {
-                bystander_cleanup.kill_now();
-                let _ = bystander.wait().await;
-            } else {
-                bystander_cleanup.disarm();
-            }
-
             assert!(
-                exited.is_err(),
-                "reaped ProbeChildGuard (cleanup={use_cleanup}) signalled reused PGID {bystander_pid}: bystander exited with {exited:?}"
+                answers(&mut bystander).await,
+                "killed, cleanup={use_cleanup}"
             );
         }
     }
 
     #[tokio::test]
-    async fn probe_child_guard_kills_unreaped_process_group_on_drop() {
-        let (child, tree) = spawn_in_group("sleep 30 & printf '%s\\n' \"$!\"; wait").await;
-        let mut guard = ProbeChildGuard::new(child, tree);
-        let mut stdout = BufReader::new(guard.child.stdout.take().expect("probe stdout"));
-        let mut pid_line = String::new();
-        tokio::time::timeout(Duration::from_secs(10), stdout.read_line(&mut pid_line))
-            .await
-            .expect("grandchild startup timed out")
-            .expect("read grandchild pid");
-        let grandchild_pid: libc::pid_t = pid_line.trim().parse().expect("numeric grandchild pid");
-
+    async fn probe_child_guard_kills_unreaped_process_group() {
+        let mut guard = guarded("sleep 60 & echo up; wait");
+        let mut stdout = guard.child.stdout.take().unwrap();
+        let limit = Duration::from_secs(10);
+        let started = tokio::time::timeout(limit, stdout.read_exact(&mut [0; 3])).await;
+        started.expect("grandchild started").unwrap();
         guard.cleanup().await;
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while unsafe { libc::kill(grandchild_pid, 0) } == 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "grandchild pid {grandchild_pid} survived ProbeChildGuard cleanup"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // The grandchild holds the pipe too, so EOF proves the whole group is gone.
+        let eof = tokio::time::timeout(limit, stdout.read(&mut [0; 1])).await;
+        assert_eq!(eof.expect("grandchild survived cleanup").unwrap(), 0);
     }
 }

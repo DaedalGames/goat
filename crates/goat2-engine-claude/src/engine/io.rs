@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Maximum single stdout JSONL line accepted from the Claude CLI (matching `goat2-engine-sdk`'s
-/// `MAX_RECORD_BYTES`: tool output read bound plus 16 MiB envelope). Oversized lines are discarded
-/// without OOM so the live session stays up.
 pub(crate) use goat2_engine_api::output_cap::MAX_RECORD_BYTES;
 pub(super) use goat2_engine_api::output_cap::read_bounded_lines;
 
