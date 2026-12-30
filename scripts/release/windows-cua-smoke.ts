@@ -154,9 +154,11 @@ async function main(): Promise<void> {
   if (host.exitCode !== 0) problems.push("goat2-host ended with " + String(host.exitCode ?? host.signalCode));
   await gone("after the host stopped");
   closeSync(log);
+  // Only the driver's own lines: the rest of a host log can hold its token.
+  const lines = readFileSync(logPath, "utf8").split(/\r?\n/u).filter((line) => line.includes("goat2_host::cua"));
+  // The host checks at its own start too, and a later check can succeed after one that failed.
+  if (lines.some((line) => line.includes("permissions check:"))) problems.push("the host logged a failed permission check");
   if (problems.length > 0) {
-    // Only the driver's own lines: the rest of a host log can hold its token.
-    const lines = readFileSync(logPath, "utf8").split(/\r?\n/u).filter((line) => line.includes("goat2_host::cua"));
     console.error(["host log (computer use lines):", ...lines.slice(-40)].join("\n"));
     for (const problem of problems) console.error("::error::Windows computer use driver: " + problem);
     process.exitCode = 1;
