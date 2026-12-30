@@ -778,6 +778,19 @@ fn push_normalizer_reads_every_name_of_a_kind_and_the_details_of_its_page() {
         read(serde_json::json!({"threadId": "t-1", "number": -5, "repository": "??"})).route,
         Route::Thread { .. }
     ));
+    let mention = |kind: &str| serde_json::json!({"kind": kind, "threadId": "t-1", "number": 5, "repo": "a/b"});
+    assert!(matches!(
+        read(mention("turn_completed")).route,
+        Route::Thread { .. }
+    ));
+    assert!(matches!(
+        read(mention("pr")).route,
+        Route::PullRequest { .. }
+    ));
+    assert!(matches!(
+        read(serde_json::json!({"number": 5, "repo": "a/b"})).route,
+        Route::PullRequest { .. }
+    ));
     assert!(matches!(
         read(serde_json::json!({"kind": "needs_you", "threadId": "t-1", "prNumber": 7})).route,
         Route::Decision {

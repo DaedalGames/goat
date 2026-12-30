@@ -469,7 +469,9 @@ fn resolve_structured_route(
             },
         };
     }
-    if is_pr || (pr_repo.is_some() && pr_number.is_some_and(|number| number > 0)) {
+    // Only a push without a kind is a pull request because it names a repository and a number.
+    let names_pr = kind.is_none() && pr_repo.is_some() && pr_number.is_some_and(|n| n > 0);
+    if is_pr || names_pr {
         return CanonicalPushRoute::PullRequest {
             environment_id,
             machine_id,
