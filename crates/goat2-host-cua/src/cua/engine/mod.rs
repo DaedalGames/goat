@@ -44,6 +44,7 @@ use super::desktop::input_plan::{
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
+use super::desktop::secure_fields::SecureFields;
 use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
@@ -86,6 +87,13 @@ use crate::screen::app_port::{
     AppAvailabilityDiagnostic, AppAvailabilityReason, AppCallCtx, AppEngine, AppError, AppImage,
     AppMethod, AppReadiness, AppReply, CuaActivityState, Effect, TurnEndReason,
 };
+
+/// Builds a step's future in a frame of its own and leaves it on the heap. Built in the caller, each step of a method
+/// holds stack there for the whole call, which overflowed the 2 MiB worker stack in unoptimized Windows builds.
+#[inline(never)]
+fn on_heap<F: Future>(step: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(step())
+}
 
 mod action_batch;
 mod activity_stop;
@@ -371,8 +379,6 @@ const RESPAWN_CAP_MAX: usize = 6;
 const RESPAWN_CAP_WINDOW: Duration = Duration::from_secs(60);
 /// Deterministic cleanup timeout for `turn_ended` daemon RPCs before escalating to process kill.
 const TURN_ENDED_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Environment variable opt-out for direct driver transport (`mcp_stdio` | `embedded_daemon`).
-const TRANSPORT_ENV: &str = "GOAT2_CUA_TRANSPORT";
 /// Ordinary input must leave background work running (v1
 /// apps/server/src/cua/ComputerUseLeases.ts `humanInput` @ aff016ec4486, owner 2026-12-03).
 /// Disable the monitor because a `human_input` hide interrupts native calls until timeout
@@ -519,6 +525,7 @@ struct Inner {
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
     snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore,
+    secure_fields: SecureFields,
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
