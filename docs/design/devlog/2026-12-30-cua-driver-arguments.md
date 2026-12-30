@@ -19,4 +19,17 @@ have the position and size it had in the screenshot. For live view the host read
 compares its size. The driver takes the window's position itself when it sends the input. Control, stop and pause are
 checked again after each added read.
 
-NOT RUN: where a point lands on an unlocked Windows or Linux desktop. The test machine's screen was locked.
+`list_windows`, the screenshot and the tree read of the Windows driver report the same bounds for a normal, moved,
+maximized and frameless window, one partly off the screen, and Edge. The invisible resize border is in none of them.
+Only the picture is 2 pixels smaller, because the driver cuts 1 pixel from each side and adds it back for a point.
+
+A resized window used to lock a person out of live view on Windows and Linux: the host kept the size of the agent's last
+screenshot, and the agent cannot take one while the person has control. Now each live picture stores the window size from
+its own driver reply. A click counts in the size handed out with control. When the window has another size, the click is
+refused and control ends, and taking control again hands out the size of the newest picture.
+
+On Windows a person's input in live view is still refused after this change. The driver trusts a connection as the host's
+only if `CUA_DRIVER_EMBEDDED_HOST_PID` names the host process, and the Windows start does not set it. That is a separate
+change.
+
+NOT RUN: where a person's click lands on an unlocked Windows desktop. The test machine's screen was locked.

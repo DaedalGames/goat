@@ -247,7 +247,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             ));
         }
 
-        let bounds = {
+        let bound = {
             let inner = engine.inner.lock().await;
             inner
                 .bound
@@ -263,27 +263,24 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                         .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
                 })
         };
-        if let Some(rect) = bounds {
-            engine
+        let bounds = {
+            let mut live = engine
                 .live_target_bounds
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert((thread_id.clone(), target.pid, target.window_id), rect);
-        } else if let Some(cached) = engine
-            .live_target_bounds
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(thread_id.clone(), target.pid, target.window_id))
-            .copied()
-        {
-            return Ok(crate::cua::live_control::AdmittedDesktopTarget {
-                pid: target.pid,
-                window_id: target.window_id,
-                app_key: candidate_key,
-                driver_app_id,
-                window_bounds: Some(cached),
-            });
-        }
+                .unwrap_or_else(|e| e.into_inner());
+            let key = (thread_id.clone(), target.pid, target.window_id);
+            let cached = live.get(&key).copied();
+            // Off macOS each live picture brings the bounds it was taken at, so those come first.
+            let bounds = if cfg!(target_os = "macos") {
+                bound.or(cached)
+            } else {
+                cached.or(bound)
+            };
+            if let Some(rect) = bounds {
+                live.insert(key, rect);
+            }
+            bounds
+        };
 
         Ok(crate::cua::live_control::AdmittedDesktopTarget {
             pid: target.pid,
@@ -549,9 +546,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             }
             check_gates(&mut inner)?;
             if !same_size && !refused {
+                // The viewer keeps counting in the size it got with control, so end the control.
+                // Taking it again hands out the size of the picture shown by then.
+                engine.live_control_state.revoke_thread(thread_id);
                 return Err(LiveViewControlError::new(
                     "stale_reference",
-                    "Desktop window changed its size.",
+                    "The window changed its size. Take control again.",
                 ));
             }
             unread = refused.then_some(read);

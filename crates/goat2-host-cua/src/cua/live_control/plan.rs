@@ -250,7 +250,8 @@ pub(super) fn require_window_bounds(
 }
 
 pub(super) fn clamp_point(x: f64, y: f64, bounds: Rect) -> (f64, f64) {
-    (x.clamp(0.0, bounds.w), y.clamp(0.0, bounds.h))
+    let last = |size: f64| (size - 1.0).max(0.0);
+    (x.clamp(0.0, last(bounds.w)), y.clamp(0.0, last(bounds.h)))
 }
 
 pub(super) fn click_button_str(button: LiveViewMouseButton) -> &'static str {
