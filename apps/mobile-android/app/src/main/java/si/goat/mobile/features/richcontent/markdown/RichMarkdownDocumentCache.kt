@@ -13,7 +13,6 @@ internal data class ParsedRichDocument(
     val images: List<MarkdownImageRef>,
 )
 
-/** Single-pass sanitized & parsed streaming assistant reply computed off the Main thread. */
 internal data class StreamingReplyProjection(
     val raw: String,
     val suppressed: Boolean,
@@ -145,10 +144,7 @@ internal class StreamingRichMarkdownParser(
         }
     }
 
-    /**
-     * Runs suppression check, protocol-tag sanitization, inline mark live-trimming, and incremental
-     * Markdown AST projection ONCE per throttled batch (intended for a background dispatcher).
-     */
+    /** Calls Rust and parses, so callers wait for [throttleRemainingMs] first and run it on a background dispatcher. */
     fun projectStreamingReply(
         raw: String,
         isStreaming: Boolean,

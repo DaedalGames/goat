@@ -552,9 +552,8 @@ private fun ThreadRequestsSlot(feedController: ThreadFeedController, viewModel: 
 }
 
 /**
- * Batches rapid streaming token updates to Choreographer frame boundaries (`withFrameNanos`) and
- * coalesces bursts to at most once per [minIntervalMs] (48ms default, leading + trailing) so
- * high-frequency deltas never drive 120Hz Rust/Markdown recomposition.
+ * Commits streaming text on frame boundaries (`withFrameNanos`), at most once per [minIntervalMs]. The first and the last
+ * update of a burst are always shown.
  */
 @Composable
 fun rememberFramePacedStreamingText(

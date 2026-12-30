@@ -370,8 +370,7 @@ private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
     val streamingParser = remember(item.id) { StreamingRichMarkdownParser() }
     val latestRaw by rememberUpdatedState(raw)
     DisposableEffect(streamingParser) { onDispose { streamingParser.close() } }
-    // Seed synchronously once when already populated (e.g. static fixtures or scrolling back into view);
-    // live deltas coalesce 48ms before Rust FFI and run off-Main without cancelling in-flight parses.
+    // Text that is already there is parsed at once, so a row that scrolls back into view is never empty for a frame.
     var projection by remember(streamingParser) {
         mutableStateOf(
             if (raw.isNotEmpty()) {

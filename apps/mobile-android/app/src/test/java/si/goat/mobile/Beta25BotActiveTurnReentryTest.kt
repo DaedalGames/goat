@@ -1,14 +1,20 @@
 package si.goat.mobile
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -22,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,6 +44,7 @@ import si.goat.mobile.core.rpc.ThreadRunState
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
@@ -50,6 +58,7 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 
 /**
  * Android Beta .25 lane A8: a bot chat that is opened, refreshed or used while its turn runs. The real client, service and view model
@@ -96,7 +105,7 @@ class Beta25BotActiveTurnReentryTest {
         pc.text("a1", "Here is")
         assertEquals(listOf("Hello", "Here is"), chat.texts())
         pc.text("a1", " the answer")
-        testScheduler.advanceTimeBy(si.goat.mobile.features.bots.LiveGoatBotFullSupport.BOT_STREAMING_TAIL_THROTTLE_MS + 1L)
+        testScheduler.advanceTimeBy(LiveGoatBotFullSupport.BOT_STREAMING_TAIL_THROTTLE_MS + 1L)
         testScheduler.runCurrent()
         assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
         pc.hold("read_page")
@@ -108,6 +117,39 @@ class Beta25BotActiveTurnReentryTest {
         pc.lines(finished(4, "run-1"))
         assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
         assertEquals(chat.snapshot().entries.size, chat.snapshot().entries.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun r4_aGrowingReplyLeavesTheSettledRowsAlone() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.text("a1", "chunk0")
+        assertEquals(GoatBotLivePhase.WRAPPING_UP, chat.phase())
+        val rows = chat.uiState.value.rows
+        val settled = chat.transcriptState.value.settledRows
+        for (i in 1..11) pc.text("a1", " chunk$i")
+        testScheduler.advanceTimeBy(LiveGoatBotFullSupport.BOT_STREAMING_TAIL_THROTTLE_MS + 1L)
+        runCurrent()
+        assertTrue(chat.streamingEntry.value!!.text.endsWith("chunk11"))
+        assertSame(rows, chat.uiState.value.rows)
+        assertSame(settled, chat.transcriptState.value.settledRows)
+        assertTrue(chat.transcriptState.value.hasStreaming && chat.snapshot().entries.none { it.id.startsWith("streaming-") })
+        val worker = Executors.newSingleThreadExecutor()
+        val parsedOn = CopyOnWriteArrayList<Thread>()
+        ThreadRemoteReportsParser.sanitizeAssistantReplyOverride = { text, _ -> parsedOn.add(Thread.currentThread()); text }
+        try {
+            pc.client.runtime.streamingDeltaFlows["$ENV::thr-other"] = MutableStateFlow("Off the main thread")
+            runBlocking { LiveGoatBotFullSupport.observeStreamingTail(MutableStateFlow("$ENV::thr-other"), pc.client.runtime, worker.asCoroutineDispatcher()).first() }
+        } finally {
+            ThreadRemoteReportsParser.sanitizeAssistantReplyOverride = null
+            worker.shutdownNow()
+        }
+        assertTrue(parsedOn.isNotEmpty() && Thread.currentThread() !in parsedOn)
+        pc.lines(message(3, "a1", "assistant_message", "Final bot reply"), finished(4, "run-1"))
+        assertNull(chat.streamingEntry.value)
+        assertFalse(chat.transcriptState.value.hasStreaming)
+        assertEquals(listOf("Hello", "Final bot reply"), chat.texts())
     }
 
     /** After a reconnect the page can bring the finished reply before the live lines do. */

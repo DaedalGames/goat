@@ -54,11 +54,10 @@ import si.goat.mobile.navigation.open
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
 
-/** Single-concurrency off-Main worker for streaming Markdown parsing. */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal val DefaultStreamingMarkdownDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 
-/** Dispatcher for streaming Markdown sanitization & parsing; defaults to single-concurrency background worker. */
+/** Where streaming Markdown is sanitized and parsed. One at a time, so an older parse never finishes after a newer one. */
 internal val LocalStreamingMarkdownDispatcher = staticCompositionLocalOf<CoroutineDispatcher> {
     DefaultStreamingMarkdownDispatcher
 }
