@@ -433,7 +433,7 @@ async fn a_running_bridge_offers_a_model_added_later_without_asking_for_usage_ag
     let after = option(&client.new_session().await, "model");
     assert!(ids(&after).contains(&"opencodex/new".to_owned()), "{after}");
     assert_eq!(after["_meta"]["usage"], before["_meta"]["usage"]);
-    assert_eq!(fx.calls("usage").len(), 1);
+    assert_eq!(fx.calls("usage --json").len(), 1);
 }
 
 #[tokio::test]
