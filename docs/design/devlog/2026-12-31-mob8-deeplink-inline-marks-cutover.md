@@ -76,6 +76,16 @@ Plan audit by gemini-4-hydrogen at high effort. Round 1 was NO-GO: folders of Wi
 two checks of message links that opened without the core, and excerpts that the native check skipped. Round 2 was GO-WITH-FIXES: pairing
 relays, `/--/share-handoff`, foreign schemes and unsafe web addresses in a push, and lost machine names. All were fixed.
 
+Code review by the same model at `c8a70677fe`, round 1: NO-GO. Fixed:
+
+- An address of GOAT's own sites that Rust refuses (`https://goat.si//pair`, `/x/../pair`, `pair.goat.si/?pen=`) went from a message to the browser,
+  on Android and in part on iOS, as before this change. It opens nowhere now. The home page and pages only the site has still open.
+- A push could open a prepared Git action, a new computer or the deletion of the account. Rust refuses these pages in a push.
+- `files//etc/passwd` gave an absolute path. Rust refuses every empty segment that is left.
+
+Not changed: a push that names the scheme of another build of the app opens its page on iOS, as before. It already reached this app. A pairing
+link with a bad code opens the pairing page, whose parser refuses the code. Thread ids with a slash do not exist on the host.
+
 ## Verification
 iOS and Rust at `c8a70677fe`, on mac-studio.
 
@@ -88,3 +98,33 @@ iOS and Rust at `c8a70677fe`, on mac-studio.
 - The static text of a whole message (macOS, `ImageRenderer`) draws no marks, before and after this change. The images use the paragraph view.
 - NOT RUN: `Build26NewTaskListInboxTests.testALinkIn...` (3 tests). They hang on this Mac, on the base too.
 - NOT RUN: a paired simulator or emulator.
+
+## Android tests
+Without the library no link opens, no push routes and no mark is read, so every test that does one of these is in `rustListTestPatterns` and
+runs in `testPreviewDebugRustListUnitTest`. This includes the refused web links of `Beta20AppLinksBgSyncWidgetFoldTest`. They pass without the
+library too, but only because nothing opens there.
+
+Cases that repeated the Rust tests are gone. The app keeps one case for each route it maps to a page, and every address that has to be refused.
+
+| Removed cases | Rust test |
+|---|---|
+| `AndroidTF5AShellPushResilienceTest`: links of a bot, thread and dismiss push | `push_normalizer_handles_threadless_bot_reply_needs_you_and_structured_entities`, `every_name_of_a_kind_opens_its_page` |
+| `Beta18PushAuthCreditsTest`: other names of an id, a pull request known by `number`, an artifact by `nodeId` | the same two and `a_push_carries_the_details_of_its_page` |
+| `Beta19FfiWire5CloudAuthPushPairingTest`: thread, bot, decision, handoff and pull request from a stand-in for Rust | the same, and the table in `Beta18PushAuthCreditsTest` with the real library |
+| `Beta20AppLinksBgSyncWidgetFoldTest`: a second host, encoded values in a query | `a_link_gives_the_path_the_apps_match`, `a_link_keeps_its_query_its_address_and_its_prompt` |
+| `InlineMarkTest`: four excerpts | `excerpts_live_text_and_kept_backslashes_read_clean` |
+
+Changed samples: a pull request push names `owner/name`, a thread id holds no slash, and the links in two tests of the Kotlin Markdown parser use
+`example.com`. Each `BotThreadRoutingLiveTest` opens a cloud vault of its own, because the library keeps one for the whole process.
+
+Runs at `395ead4c9d` on Linux, preview debug, base `ded2ed1400`:
+
+| Task | Library | Run | Skipped | Failed |
+|---|---|---|---|---|
+| `testPreviewDebugUnitTest` | no | 4689 | 22 | 0 |
+| `testPreviewDebugComposeUnitTest` | no | 564 | 0 | 0 |
+| `testPreviewDebugRustListUnitTest` | yes | 587 | 0 | 0 |
+
+`compilePreviewDebugKotlin` passes with the flags of "Native Android fast compile".
+
+NOT RUN: the dev, dev cutover and production flavors, an emulator or a phone.
