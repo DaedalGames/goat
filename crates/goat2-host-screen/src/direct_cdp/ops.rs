@@ -342,7 +342,12 @@ async fn observe_value_filtered(
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        let opts = json!({"maxElements": walk_cap});
+        let mut opts = json!({"maxElements": walk_cap});
+        if filters.read {
+            opts["read"] = json!(true);
+            // A scope may begin in the middle of a line.
+            opts["join"] = json!(filters.scope.is_none());
+        }
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
             None => {
@@ -453,6 +458,9 @@ async fn observe_value_filtered(
             id.is_some_and(|id| kept.contains(&id))
         });
     }
+    if filters.read && filters.scope.is_none() {
+        redact::ObserveLimits::keep_main(&mut observation);
+    }
     if let Some(query) = query {
         filter_observation_by_query(&mut observation, query);
     }
@@ -560,6 +568,8 @@ struct ObserveFilters<'a> {
     interactive_only: bool,
     viewport_only: bool,
     scope: Option<&'a str>,
+    /// Texts in the order and the places they are read in, for [read_page].
+    read: bool,
 }
 
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
@@ -718,6 +728,7 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         interactive_only,
         viewport_only,
         scope,
+        read: false,
     };
     let observed = tokio::select! {
         biased;
@@ -798,6 +809,7 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         interactive_only: false,
         viewport_only: false,
         scope,
+        read: true,
     };
     let mut grant_watcher = handle
         .browser

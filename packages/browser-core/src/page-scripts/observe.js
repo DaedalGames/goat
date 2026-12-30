@@ -213,6 +213,31 @@
       return null;
     }
 
+    function addText(node, parentId, raw) {
+      // Whole characters, so that no part ends in half of one.
+      (raw.match(/[\s\S]{1,3000}/gu) || []).forEach(function (part) { addPiece(node, parentId, readPiece(part)); });
+    }
+    function addPiece(node, parentId, piece) {
+      if (!piece) return;
+      if (elements.length >= maxElements) {
+        omittedCap += 1;
+        return;
+      }
+      piece.frameId = frame.id;
+      piece.backendNodeId = getOrAssignId(node);
+      piece.parentBackendNodeId = parentId;
+      elements.push(piece);
+    }
+
+    function walk(node, parentId, inField, depth, fromSlot) {
+      var leave = reading && node && node.nodeType === 1 ? enterFlow(node) : null;
+      try {
+        walkComposed(node, parentId, inField, depth, fromSlot);
+      } finally {
+        if (leave) leave();
+      }
+    }
+
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
     // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
@@ -221,7 +246,8 @@
       visitedNodes.add(node);
 
       if (node.nodeType === 3) {
-        if (!fromSlot || inField) return;
+        if (reading && !inField) addText(node, parentId, node.nodeValue);
+        if (reading || !fromSlot || inField) return;
         var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
         if (!slottedText) return;
         var textBounds = null;
@@ -253,7 +279,7 @@
       if (node.nodeType === 11) {
         var fragKids = node.childNodes || [];
         for (var fi = 0; fi < fragKids.length; fi += 1) {
-          walkComposed(fragKids[fi], parentId, inField, depth + 1, false);
+          walk(fragKids[fi], parentId, inField, depth + 1, false);
         }
         return;
       }
@@ -274,13 +300,13 @@
         var assigned = current.assignedNodes({ flatten: true });
         if (assigned && assigned.length > 0) {
           for (var ai = 0; ai < assigned.length; ai += 1) {
-            walkComposed(assigned[ai], parentId, inField, depth + 1, !hiddenSelf);
+            walk(assigned[ai], parentId, inField, depth + 1, !hiddenSelf);
           }
           return;
         }
         var fallbackKids = current.childNodes || [];
         for (var si = 0; si < fallbackKids.length; si += 1) {
-          walkComposed(fallbackKids[si], parentId, inField, depth + 1, !hiddenSelf);
+          walk(fallbackKids[si], parentId, inField, depth + 1, !hiddenSelf);
         }
         return;
       }
@@ -317,20 +343,7 @@
       var fInfo = inField ? null : fieldInfo(current, style);
       var hasShadow = Boolean(current.shadowRoot);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
-      var isInteractive =
-        fInfo !== null ||
-        role === "button" ||
-        role === "link" ||
-        role === "heading" ||
-        role === "img" ||
-        role === "canvas" ||
-        role === "checkbox" ||
-        role === "radio" ||
-        role === "tab" ||
-        role === "menuitem" ||
-        role === "dialog" ||
-        current.hasAttribute("onclick") ||
-        current.tabIndex >= 0;
+      var isInteractive = fInfo !== null || isActing(current, role);
 
       var nextParentId = parentId;
       var nextInField = inField;
@@ -339,7 +352,13 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
+      if (reading && !fInfo) {
+        var label = inField || hiddenSelf ? "" : readName(current, tag, role);
+        if (label) {
+          addText(current, parentId, " " + label + " ");
+          return;
+        }
+      } else if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -377,6 +396,7 @@
             if (tag === "A" && current.href) entry.href = current.href;
           }
 
+          if (reading) entry.flow = flowRecord();
           elements.push(entry);
           nextParentId = backendNodeId;
           if (entry.name) namesById.set(backendNodeId, entry.name);
@@ -388,7 +408,7 @@
         frame = inner;
         try {
           trackDocument(inner.doc);
-          walkComposed(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
+          walk(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
         } catch (e) {
           // The frame's document went away under the walk: report it as unread, never half read.
           frameEntry.omitted = "unresolved";
@@ -399,16 +419,16 @@
       }
       if (hasShadow) {
         watch(current.shadowRoot);
-        walkComposed(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
+        walk(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
       } else {
-        var childEls = current.children || [];
+        var childEls = (reading ? current.childNodes : current.children) || [];
         for (var ci = 0; ci < childEls.length; ci += 1) {
-          walkComposed(childEls[ci], nextParentId, nextInField, depth + 1, false);
+          walk(childEls[ci], nextParentId, nextInField, depth + 1, false);
         }
       }
     }
 
-    walkComposed(root, null, false, 0, false);
+    walk(root, null, false, 0, false);
   }
 
   return {

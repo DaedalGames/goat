@@ -6,6 +6,7 @@ use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +60,23 @@ impl ObserveLimits {
                     }
                 }
             }
+        }
+    }
+
+    /// Leaves the main part of a page that has one with words, and otherwise everything but its navigation and footer.
+    /// What no part is known for stays: frames of other sites and closed shadow roots.
+    pub(crate) fn keep_main(observation: &mut Value) {
+        let speaks = |el: &Value| {
+            let mut words = ["text", "name"].iter().filter_map(|key| el[*key].as_str());
+            words.any(|words| words.chars().any(char::is_alphanumeric))
+        };
+        let is_in = |el: &Value, region: &str| el["flow"]["region"] == region;
+        let all = observation["elements"].as_array();
+        let all = all.map(Vec::as_slice).unwrap_or_default();
+        if all.iter().any(|el| is_in(el, "main") && speaks(el)) {
+            Self::retain(observation, |el| el["flow"].is_null() || is_in(el, "main"));
+        } else if all.iter().any(|el| !is_in(el, "side") && speaks(el)) {
+            Self::retain(observation, |el| !is_in(el, "side"));
         }
     }
 
@@ -285,6 +303,7 @@ pub(crate) fn finalize_observation(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut elements = Vec::new();
+    let masked_lines = masked_lines(items, redactor);
     for (i, e) in items.iter().enumerate() {
         if i >= limits.max_elements {
             truncated = true;
@@ -391,7 +410,11 @@ pub(crate) fn finalize_observation(
             ("text", limits.max_run_chars, false),
             ("href", limits.max_url_chars, true),
         ] {
-            if let Some(s) = e[key].as_str() {
+            let line = masked_lines.get(&i).map(String::as_str);
+            if line.is_some() && key != "text" {
+                continue;
+            }
+            if let Some(s) = line.or_else(|| e[key].as_str()) {
                 let s = clamp(clean(s, redactor, is_url), cap, &mut budget, &mut truncated);
                 if !s.is_empty() {
                     v[key] = json!(s);
@@ -448,6 +471,9 @@ pub(crate) fn finalize_observation(
             }
             v["field"] = Value::Object(field);
         }
+        if e["flow"].is_object() {
+            v["flow"] = page_flow(&e["flow"]);
+        }
         elements.push(v);
     }
     if let Some(redactor) = redactor {
@@ -497,36 +523,218 @@ fn field_kind(v: &Value) -> &str {
         .unwrap_or("other")
 }
 
-/// One line of a page read as text.
+/// Where a text of a read is on its page: ids and numbers only, so that no word gets past the redaction in here.
+fn page_flow(flow: &Value) -> Value {
+    let mut place = json!({});
+    for key in [
+        "block", "link", "item", "depth", "ordinal", "table", "row", "col", "pre",
+    ] {
+        if let Some(n) = flow[key].as_u64() {
+            place[key] = json!(n);
+        }
+    }
+    if let Some(region) = flow["region"].as_str() {
+        place["region"] = json!(if region == "main" { "main" } else { "side" });
+    }
+    place
+}
+
+/// Whether two elements of a read share this part of the page.
+fn share(a: &Value, b: &Value, part: &str) -> bool {
+    a["flow"][part].is_u64() && a["flow"][part] == b["flow"][part] && a["frameId"] == b["frameId"]
+}
+
+/// A link inside a card number or a key leaves pieces no rule knows, and reading puts them back on one line. Such a
+/// line becomes its first text, masked, and its other texts become empty. Their links go with them.
+fn masked_lines(
+    items: &[Value],
+    redactor: Option<&DynamicSecretRedactor>,
+) -> HashMap<usize, String> {
+    let mut masked = HashMap::new();
+    let mut at = 0;
+    while at < items.len() {
+        let first = &items[at];
+        let line = items[at..].iter().take_while(|e| share(first, e, "block"));
+        let end = at + line.count().max(1);
+        if end - at > 1 {
+            let texts: Vec<&str> = items[at..end]
+                .iter()
+                .filter_map(|e| e["text"].as_str())
+                .collect();
+            let hidden = ["", " "].into_iter().find_map(|gap| {
+                let whole = texts.join(gap);
+                let cleaned = clean(&whole, redactor, false);
+                (cleaned != whole).then_some(cleaned)
+            });
+            if let Some(cleaned) = hidden {
+                masked.extend((at + 1..end).map(|i| (i, String::new())));
+                masked.insert(at, cleaned);
+            }
+        }
+        at = end;
+    }
+    masked
+}
+
+/// One line of a page read as text, or a whole table or code block.
 struct PageRow<'a> {
     frame: &'a Value,
-    body: &'a str,
+    body: Cow<'a, str>,
+    /// What a list puts before the line.
+    lead: String,
     /// The level of a heading.
     heading: Option<usize>,
     is_link: bool,
     href: Option<&'a str>,
 }
 
-impl<'a> PageRow<'a> {
-    fn of(element: &'a Value) -> Option<Self> {
-        if element.get("omitted").is_some() {
-            return None;
-        }
-        let words = |key: &str| {
-            let text = element[key].as_str().map(str::trim);
-            text.filter(|text| !text.is_empty())
+fn words_of(element: &Value) -> &str {
+    let words = |key: &str| {
+        let text = element[key].as_str();
+        text.filter(|text| !text.trim().is_empty())
+    };
+    let name = || words("name").filter(|_| element["role"] != "text");
+    words("text").or_else(name).unwrap_or_default()
+}
+
+fn level_of(element: &Value) -> usize {
+    element["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize
+}
+
+fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The texts of one line in a row, each link around its own words.
+fn inline_text(line: &[&Value], markdown: bool) -> String {
+    let mut out = String::new();
+    for (at, element) in line.iter().enumerate() {
+        let words = words_of(element);
+        let (inner, name) = (words.trim(), element["text"].is_null());
+        let repeats = |before: &&Value| {
+            element["href"].is_string()
+                && before["href"] == element["href"]
+                && words_of(before).trim() == inner
         };
-        let role = &element["role"];
-        let level = || element["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize;
-        Some(Self {
+        if at > 0 && repeats(&line[at - 1]) {
+            continue;
+        }
+        match element["href"].as_str().filter(|_| markdown) {
+            Some(href) if !inner.is_empty() => {
+                let start = words.len() - words.trim_start().len();
+                let end = words.trim_end().len();
+                out += &format!("{}[{inner}]({href}){}", &words[..start], &words[end..]);
+            }
+            _ if name => out += &format!(" {inner} "),
+            _ => out += words,
+        }
+    }
+    one_spaced(&out)
+}
+
+fn code_block(code: &[&Value], markdown: bool) -> String {
+    let mut text = String::new();
+    for (at, element) in code.iter().enumerate() {
+        if at > 0 && !share(code[at - 1], element, "block") {
+            text.push('\n');
+        }
+        text += element["text"].as_str().unwrap_or_default();
+    }
+    let text = text.trim_matches('\n');
+    if !markdown || text.trim().is_empty() {
+        return text.to_owned();
+    }
+    let ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(ticks.max(2) + 1);
+    format!("{fence}\n{text}\n{fence}")
+}
+
+fn table_text(cells: &[&Value], markdown: bool) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for (at, element) in cells.iter().enumerate() {
+        let before = at.checked_sub(1).map(|before| cells[before]);
+        if !before.is_some_and(|before| share(before, element, "row")) {
+            rows.push(Vec::new());
+        }
+        let Some(row) = rows.last_mut() else { continue };
+        let col = element["flow"]["col"].as_u64().unwrap_or(0).min(255) as usize;
+        if row.len() <= col {
+            row.resize(col + 1, String::new());
+        }
+        if !before.is_some_and(|before| share(before, element, "block")) {
+            row[col].push(' ');
+        }
+        row[col] += &inline_text(&[element], markdown);
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lines = Vec::new();
+    for mut row in rows {
+        row.resize(width, String::new());
+        let cells: Vec<String> = row.iter().map(|cell| one_spaced(cell)).collect();
+        if !markdown {
+            lines.push(cells.join("\t"));
+            continue;
+        }
+        let cells: Vec<String> = cells.iter().map(|cell| cell.replace('|', "\\|")).collect();
+        lines.push(format!("| {} |", cells.join(" | ")));
+        if lines.len() == 1 {
+            lines.push(format!("|{}", " --- |".repeat(width)));
+        }
+    }
+    lines.join("\n")
+}
+
+impl<'a> PageRow<'a> {
+    /// The row an element is that says nothing about its place.
+    fn of(element: &'a Value) -> Self {
+        let is = |role: &str| element["role"] == role;
+        Self {
             frame: &element["frameId"],
-            body: words("text").or_else(|| words("name").filter(|_| role != "text"))?,
-            heading: (role == "heading").then(level),
-            is_link: role == "link",
+            body: Cow::Borrowed(words_of(element).trim()),
+            lead: String::new(),
+            heading: is("heading").then(|| level_of(element)),
+            is_link: is("link"),
             href: element["href"]
                 .as_str()
-                .filter(|h| role == "link" && !h.is_empty()),
-        })
+                .filter(|h| is("link") && !h.is_empty()),
+        }
+    }
+
+    fn of_line(line: &[&'a Value], markdown: bool, items: &mut HashSet<u64>) -> Self {
+        let first = line[0];
+        let href = first["href"].as_str();
+        // A line that is one link stays apart from its address, so that a repeated title is recognised.
+        let one_link = href.is_some() && line.iter().all(|e| share(first, e, "link"));
+        let depth = first["flow"]["depth"].as_u64().unwrap_or(0).min(32) as usize;
+        let mut lead = "  ".repeat(depth);
+        if let Some(item) = first["flow"]["item"].as_u64()
+            && items.insert(item)
+        {
+            lead.truncate(lead.len().saturating_sub(2));
+            lead += &match first["flow"]["ordinal"].as_u64() {
+                Some(n) => format!("{n}. "),
+                None => "- ".to_owned(),
+            };
+        }
+        Self {
+            frame: &first["frameId"],
+            body: Cow::Owned(inline_text(line, markdown && !one_link)),
+            lead,
+            heading: first["level"].is_u64().then(|| level_of(first)),
+            is_link: one_link,
+            href: href.filter(|_| one_link),
+        }
+    }
+
+    fn of_block(first: &'a Value, body: String) -> Self {
+        Self {
+            frame: &first["frameId"],
+            body: Cow::Owned(body),
+            lead: String::new(),
+            heading: None,
+            is_link: false,
+            href: None,
+        }
     }
 
     /// Whether the next row only repeats this one: a heading that is a link comes as both, one inside the other, and
@@ -547,17 +755,54 @@ impl<'a> PageRow<'a> {
 
     fn line(&self, markdown: bool) -> String {
         if !markdown {
-            return self.body.to_owned();
+            return self.body.clone().into_owned();
         }
         let label = match self.href {
             Some(href) => format!("[{}]({href})", self.body),
-            None => self.body.to_owned(),
+            None => self.body.clone().into_owned(),
         };
         match self.heading {
-            Some(level) => format!("{} {label}", "#".repeat(level)),
-            None => label,
+            Some(level) => format!("{}{} {label}", self.lead, "#".repeat(level)),
+            None => format!("{}{label}", self.lead),
         }
     }
+}
+
+/// The rows of a read, tables and code blocks whole.
+fn page_rows(elements: &[Value], markdown: bool) -> Vec<PageRow<'_>> {
+    let elements: Vec<&Value> = elements
+        .iter()
+        .filter(|element| element.get("omitted").is_none())
+        .collect();
+    let mut rows: Vec<PageRow> = Vec::new();
+    let mut items = HashSet::new();
+    let mut rest = elements.as_slice();
+    while let Some(first) = rest.first() {
+        let flow = &first["flow"];
+        let part = ["row", "pre", "block"]
+            .into_iter()
+            .find(|part| flow[*part].is_u64());
+        let whole = if part == Some("row") {
+            "table"
+        } else {
+            part.unwrap_or("block")
+        };
+        let same =
+            |e: &&&Value| share(first, e, whole) && part.is_none_or(|p| e["flow"][p].is_u64());
+        let count = rest.iter().take_while(same).count().max(1);
+        let (run, after) = rest.split_at(count);
+        rest = after;
+        let row = match part {
+            None => PageRow::of(first),
+            Some("row") => PageRow::of_block(first, table_text(run, markdown)),
+            Some("pre") => PageRow::of_block(first, code_block(run, markdown)),
+            Some(_) => PageRow::of_line(run, markdown, &mut items),
+        };
+        if !row.body.trim().is_empty() && !rows.last_mut().is_some_and(|last| last.absorbs(&row)) {
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 pub(crate) fn build_read_page_with_options(
@@ -567,17 +812,8 @@ pub(crate) fn build_read_page_with_options(
     max_chars: Option<u32>,
 ) -> Value {
     let markdown = format == "markdown";
-    let mut rows: Vec<PageRow> = Vec::new();
-    for row in obs["elements"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(PageRow::of)
-    {
-        if !rows.last_mut().is_some_and(|last| last.absorbs(&row)) {
-            rows.push(row);
-        }
-    }
+    let elements = obs["elements"].as_array();
+    let rows = page_rows(elements.map(Vec::as_slice).unwrap_or_default(), markdown);
     let lines: Vec<String> = rows.iter().map(|row| row.line(markdown)).collect();
     let text = lines.join("\n");
     let total_chars = text.chars().count();

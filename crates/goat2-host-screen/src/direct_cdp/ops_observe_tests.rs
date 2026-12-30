@@ -500,11 +500,60 @@ async fn text_that_only_repeats_its_parent_comes_once() {
     assert_eq!(texts, ["Buy", "now", "Echo", "Echo"], "{seen}");
     let base = page.server.url("");
     let expected = format!(
-        "Save\n[Read more]({base}/a)\nBuy\nnow\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)\n[Photo]({base}/q)\nEcho\nEcho"
+        "Save\n[Read more]({base}/a)\nBuy now\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)[Photo]({base}/q)\nEcho\nEcho"
     );
     assert_eq!(page.read("markdown").await, expected);
-    let plain = "Save\nRead more\nBuy\nnow\nFirst post\nSecond post\nPhoto\nPhoto\nEcho\nEcho";
+    let plain = "Save\nRead more\nBuy now\nFirst post\nSecond post\nPhotoPhoto\nEcho\nEcho";
     assert_eq!(page.read("text").await, plain);
+    page.port.shutdown().await;
+}
+
+/// A read keeps what the page's layout says: links in their sentence, lists, tables, code, and the main part alone.
+#[tokio::test]
+async fn a_page_reads_as_the_document_it_shows() {
+    let body = r#"<nav><a href=/home>Home</a></nav><main><h1 style="display:contents">Title</h1>
+<p>Hello <b>bold</b> and <a href=/x>a <i>link</i></a>, tail<br>next <span style="visibility:hidden">hidden</span></p>
+<ul><li>One<ol start=3><li>Deep</li></ol></li><li><p>Two</p><p>more</p></li></ul>
+<table><tr><th>A<th>B<th>C<tr><td>1<td><td>x|<a href=/y>y</a></table>
+<pre>fn a() {
+    b(```)
+}</pre><div id=host> slotted</div><button aria-label=Close></button><img alt=Logo></main><footer>Foot</footer>
+<script>host.attachShadow({mode: "open"}).innerHTML = "Light<slot></slot>"</script>"#;
+    let Some(page) = page(body).await else { return };
+    let base = page.server.url("");
+    let expected = format!(
+        "# Title\nHello bold and [a link]({base}/x), tail\nnext\n- One\n  3. Deep\n- Two\n  more\n| A | B | C |\n| --- | --- | --- |\n| 1 |  | x\\|[y]({base}/y) |\n````\nfn a() {{\n    b(```)\n}}\n````\nLight slotted\nClose Logo"
+    );
+    assert_eq!(page.read("markdown").await, expected);
+    let plain = "Title\nHello bold and a link, tail\nnext\nOne\nDeep\nTwo\nmore\nA\tB\tC\n1\t\tx|y\nfn a() {\n    b(```)\n}\nLight slotted\nClose Logo";
+    assert_eq!(page.read("text").await, plain);
+    let nav = json!({"op": "read_page", "scope": "nav"});
+    assert_eq!(page.op(nav).await["text"], format!("[Home]({base}/home)"));
+    let part = json!({"op": "read_page", "scope": "p i"});
+    assert_eq!(page.op(part).await["text"], format!("[link]({base}/x)"));
+    page.port.shutdown().await;
+}
+
+/// Reading puts the pieces of a line back together, so what only the whole line gives away is masked in it.
+#[tokio::test]
+async fn a_read_never_joins_the_pieces_of_a_secret() {
+    let filler = "word ".repeat(5000);
+    let body = format!(
+        "<input type=password value=zebrafish><nav>{filler}<p>zebra</p></nav><main><p>fish</p>
+<p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Safe <a href=/c>words</a></p></main>"
+    );
+    let Some(page) = page(&body).await else {
+        return;
+    };
+    let request = json!({"op": "read_page", "maxChars": 200});
+    let read = page.op(request).await;
+    let text = read["text"].as_str().unwrap();
+    for gone in ["zebra", "bra", "fish", "1111", "/a)", "/b)", "word "] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    let base = page.server.url("");
+    assert!(text.ends_with(&format!("Safe [words]({base}/c)")), "{text}");
+    assert_eq!(read["truncated"], false);
     page.port.shutdown().await;
 }
 
