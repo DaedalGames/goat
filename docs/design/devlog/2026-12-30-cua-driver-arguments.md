@@ -28,8 +28,15 @@ screenshot, and the agent cannot take one while the person has control. Now each
 its own driver reply. A click counts in the size handed out with control. When the window has another size, the click is
 refused and control ends, and taking control again hands out the size of the newest picture.
 
-On Windows a person's input in live view is still refused after this change. The driver trusts a connection as the host's
-only if `CUA_DRIVER_EMBEDDED_HOST_PID` names the host process, and the Windows start does not set it. That is a separate
-change.
+One gap stays. The host knows which picture it queued for a viewer, but not which one the person sees. When a window
+changes its size and the person takes control before the next picture arrives, control can hand out the new size while the
+old picture is still shown. A click then lands in the wrong place of the same window. A probe that forced this before every
+click sent 2 of 60 clicks on another size with fast picture writes, and 16 of 40 with writes of 700 ms. Handing out the size
+of the picture before the last made it 5 of 60 and 3 of 40, and more than doubled the refused clicks, so it was dropped. A
+real fix needs the size or number of the picture sent back with each click, which changes the wire.
+
+A person's input also needs the driver to trust the host's connection. On Windows that comes from the change in
+[2026-12-30-windows-driver-host-id.md](./2026-12-30-windows-driver-host-id.md), which this one builds on. The size is read
+before the input, as an ordinary read, and only the input itself goes out as the person's.
 
 NOT RUN: where a person's click lands on an unlocked Windows desktop. The test machine's screen was locked.
