@@ -1,9 +1,41 @@
 //! An ACP client that talks to the bridge in this process.
 
-use goat2_aside_acp::config::AsideAcpConfig;
+use std::path::{Path, PathBuf};
+
+use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::server::run_server;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+/// A CLI without an account, a token or a data folder.
+pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
+    AsideAcpConfig {
+        aside_bin,
+        api_token: None,
+        api_url: DEFAULT_ASIDE_API_URL.to_owned(),
+        account: None,
+        profile: None,
+        host: None,
+        caller_agent: "other".to_owned(),
+        state_dir: dir.join("state"),
+        models_config_path: dir.join("missing-models.toml"),
+        aside_home: None,
+        local_app: None,
+    }
+}
+
+/// What GOAT asks every CLI first.
+#[cfg(unix)]
+const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
+
+#[cfg(unix)]
+pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-aside");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}\n")).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
 
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
@@ -101,6 +133,9 @@ impl TestClient {
 
     pub async fn shutdown(self) {
         drop(self.writer);
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.server_task).await;
+        let wait = std::time::Duration::from_secs(5);
+        if let Ok(ended) = tokio::time::timeout(wait, self.server_task).await {
+            ended.expect("join").expect("server");
+        }
     }
 }
