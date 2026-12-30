@@ -16,7 +16,8 @@ for that.
   for a busy window before that check, so giving back control during the wait stops the input.
 - A removed phone loses control at once, also while its connection is busy writing. This covers every live view input.
 - Giving back control ends the right at once, although the release itself waits behind the inputs before it. Text typed before
-  that still arrives, such as a Korean syllable that the same click commits.
+  that still arrives in the background, such as a Korean syllable that the same click commits. Typing that needs the foreground by
+  then is not sent, and the person reads that control was given back before it was typed.
 - A wheel turn that comes while another input is under way is dropped. None is queued, so none plays after the hand stopped.
 - The driver refuses with `foreground_user_active` when someone used that machine in the last second. The viewer reads that
   someone is using the computer. There is no retry, and wheel turns in the next second are dropped.
@@ -34,11 +35,13 @@ So the host reads the focus of the window right before each typed input (window_
 goes to the app.
 
 - After a foreground turn, plain keys and text go to the front, one turn each and without a try in the background, while no control
-  has the focus. With the focus back they go to the background. In the first 100 ms after a turn a found focus does not count,
-  because Windows can still be taking it away.
+  has the focus, or Windows tells nothing about it, as it may do for a console. With the focus back they go to the background. In
+  the first 100 ms after a turn a found focus does not count, because Windows can still be taking it away.
+- A refusal because someone uses that computer is no turn: the driver refuses before it touches a window.
 - The next click of the person ends this state.
-- Nothing is sent and the person reads to click into the text field first when a control had the focus during this control and it is
-  gone without a foreground turn, or when the focus cannot be read after such a turn.
+- Nothing is sent and the person reads to click into the text field first when a control had the focus since their last click and it
+  is gone without a foreground turn. The next click decides anew, so clicking always helps. The first key within 100 ms after a click
+  waits for the focus, because a posted click arrives a little later.
 - A focus on the window itself does not count for that message. A console or a game gets a posted key without the focus too.
 - A repeat of a held key that comes while another input is under way is dropped, as a wheel turn is. Otherwise a held Backspace
   goes on deleting after it is let go.
@@ -73,8 +76,8 @@ pointer and the window that was in front back.
 ## Limits
 
 - A dropped wheel turn loses its distance. With a window that needs 150 ms per input, 60 turns over two seconds gave 11.
-- Typing without a click since taking control can still be lost without a message, as before. No control had the focus then, and a
-  window that takes its keys itself looks the same.
+- Typing without a click since taking control, or after a click that gave no control the focus, can still be lost without a message,
+  as before. A window that takes its keys itself looks the same.
 - After a wheel turn in a console, keys bring it to the front until the next click, although it takes them in the background too.
 - Waiting characters are not joined into one turn. A paste is one turn, however long it is, and that time is not measured.
 - Alt with a letter opens the menu for only 13 to 18 ms, because giving the front back closes it.

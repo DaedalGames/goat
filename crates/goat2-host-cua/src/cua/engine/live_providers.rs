@@ -1,6 +1,7 @@
 //! The live frames and desktop live control providers over the engine.
 
 use super::*;
+use crate::cua::live_control::TypingFocus;
 use crate::cua::window_focus::{self, Way};
 
 #[async_trait]
@@ -600,10 +601,18 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             if forwarded["delivery_mode"] == "foreground"
                 && !leases.may_take_front(conn_id, thread_id)
             {
-                return Err(LiveViewControlError::new(
-                    "overloaded",
-                    "Control was given back before this input went out.",
-                ));
+                // The viewer does not show "overloaded". Typing must not get lost without a word.
+                return Err(if typing {
+                    LiveViewControlError::new(
+                        "input_failed",
+                        "Control was given back before this was typed, so it was not sent.",
+                    )
+                } else {
+                    LiveViewControlError::new(
+                        "overloaded",
+                        "Control was given back before this input went out.",
+                    )
+                });
             }
             let Some(driver) = inner.driver.as_ref() else {
                 return Err(LiveViewControlError::new(
@@ -634,15 +643,20 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 ?refusal,
                 "the driver answered a person's input"
             );
+            let now = Some(tokio::time::Instant::now());
             if delivery == Some("foreground") {
-                let now = tokio::time::Instant::now();
-                leases.typing_focus(conn_id, thread_id, |f| f.front_turn = Some(now));
+                // The driver refuses with this code before it touches any window.
+                if driver_refusal_code(&reply.envelope) != Some("foreground_user_active") {
+                    leases.typing_focus(conn_id, thread_id, |f| f.front_turn = now);
+                }
             } else if refusal.is_none() && matches!(tool, "click" | "drag") {
-                let now = window_focus::keyboard_focus(target.window_id);
-                let in_control = now == Some(window_focus::Focus::Control);
+                let found = window_focus::keyboard_focus(target.window_id);
                 leases.typing_focus(conn_id, thread_id, |f| {
-                    f.front_turn = None;
-                    f.seen |= in_control;
+                    *f = TypingFocus {
+                        seen: found == Some(window_focus::Focus::Control),
+                        clicked: now,
+                        front_turn: None,
+                    };
                 });
             }
             let next = second_try(tool, &forwarded, &reply.envelope);

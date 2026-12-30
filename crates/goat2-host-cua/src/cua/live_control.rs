@@ -69,8 +69,9 @@ impl AdmittedDesktopTarget {
 /// What is known about the keyboard focus inside the controlled window.
 #[derive(Clone, Copy, Default)]
 pub(super) struct TypingFocus {
-    /// A control inside it had the focus since the person took control.
+    /// A control inside it had the focus since the person's last click, or since they took control.
     pub(super) seen: bool,
+    pub(super) clicked: Option<tokio::time::Instant>,
     /// When an input of the person last gave the front back, which takes the focus away. Their next
     /// click ends it.
     pub(super) front_turn: Option<tokio::time::Instant>,

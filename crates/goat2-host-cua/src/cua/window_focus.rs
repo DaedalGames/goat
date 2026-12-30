@@ -9,11 +9,16 @@ use std::time::Duration;
 
 use super::live_control::TypingFocus;
 
-/// Windows takes the focus away up to a few ms after the front was given back.
-const LEAVES_LATE: Duration = Duration::from_millis(100);
+/// Windows takes the focus away up to a few ms after the front was given back, and a click that was posted gives it a
+/// little later too.
+const SETTLES: Duration = Duration::from_millis(100);
 
 /// Where the keyboard focus of a window is.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows tells where it is")
+)]
 pub(super) enum Focus {
     Nowhere,
     /// The window itself. It gets a posted key without the focus too, as a console or a game does.
@@ -33,17 +38,16 @@ pub(super) enum Way {
 pub(super) async fn way_to_type(window_id: u64, focus: TypingFocus) -> Way {
     let mut now = keyboard_focus(window_id);
     if let Some(given_back) = focus.front_turn {
-        match now {
-            None => return Way::ClickFirst,
-            Some(Focus::Nowhere) => return Way::Foreground,
-            Some(_) if given_back.elapsed() < LEAVES_LATE => return Way::Foreground,
-            Some(_) => {}
+        let is_back = matches!(now, Some(Focus::Frame | Focus::Control));
+        if !is_back || given_back.elapsed() < SETTLES {
+            return Way::Foreground;
         }
-    } else if focus.seen && now == Some(Focus::Nowhere) {
-        // The click before this key may still be on its way.
-        tokio::time::sleep(LEAVES_LATE).await;
+    } else if now == Some(Focus::Nowhere)
+        && (focus.seen || focus.clicked.is_some_and(|at| at.elapsed() < SETTLES))
+    {
+        tokio::time::sleep(SETTLES).await;
         now = keyboard_focus(window_id);
-        if now == Some(Focus::Nowhere) {
+        if focus.seen && now == Some(Focus::Nowhere) {
             return Way::ClickFirst;
         }
     }
