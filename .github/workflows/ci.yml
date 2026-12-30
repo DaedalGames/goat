@@ -394,6 +394,7 @@ jobs:
         goat2-engine-claude
         goat2-engine-codex
         goat2-host-ports
+        goat2-host-cua
     steps:
       # Defender scanning every build file roughly doubles a cold Windows build.
       - name: Exclude build paths from Windows Defender
