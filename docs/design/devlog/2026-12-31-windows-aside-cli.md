@@ -53,6 +53,10 @@ From the CLI source, the same on macOS and Windows. Linux has no Aside app, so n
   prints a warning and refuses only Aside's own models, with or without `aside login` (CLI source, 2.26.1229.110). GOAT reads
   no credentials, so it cannot tell that a person has no connected provider. The row says "signed out" and that connected
   providers still work. A refused token and a sign-out for a remote host still block.
+- Work that names no account passes over a signed-out Aside account while another one is ready. `provider.list` and the thread move
+  accept such an account, as child tasks do. They know it by the text of the check, one constant, because older hosts report
+  a closed Aside with the same states. A closed Aside stays "not ready".
+- Whether a run left behind can be stopped is asked for 8 s at most, then the run stays in the journal.
 - Only `usage` waits for a CLI that is new enough. `skills list`, `account list` and `host list` are in the help of 1.26.906.1630
   already.
 - Without a CLI the bridge starts nothing. A bare `aside` would let a relative PATH entry choose the program.
