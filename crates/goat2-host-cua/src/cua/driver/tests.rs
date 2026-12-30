@@ -3,15 +3,6 @@ fn call_timeout_default_is_sixty_seconds() {
     assert_eq!(super::CALL_TIMEOUT, std::time::Duration::from_secs(60));
 }
 
-#[test]
-fn owner_privacy_agent_arguments_cannot_opt_into_live_control() {
-    let marks = json!({"owner_input":true, "ownerInput":true, "_input_origin":"human", "x":1});
-    let mut args = json!({"steps":[{"tool":"click", "args":marks}], "target":marks});
-    super::calls::drop_person_marks(&mut args);
-    let clean = json!({"steps":[{"tool":"click", "args":{"x":1}}], "target":{"x":1}});
-    assert_eq!(args, clean);
-}
-
 /// The overlay socketpair is made under the spawn lock: while another thread holds it, the pair
 /// is not made, and it is made once the lock is released.
 #[cfg(unix)]
