@@ -523,7 +523,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         };
         let forwarded = with_cursor_session_for(args, &session);
         let mut reply = driver
-            .call_envelope(tool, forwarded.clone(), deadline)
+            .call_person_input(tool, forwarded.clone(), deadline)
             .await;
         drop(span);
         let mut person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
@@ -561,7 +561,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     "Computer use driver is unavailable.",
                 ));
             };
-            reply = live_driver.call_envelope(tool, forwarded, deadline).await;
+            reply = live_driver
+                .call_person_input(tool, forwarded, deadline)
+                .await;
             person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
             CuaAppEngine::record_driver_call_outcome_for_tool(
                 &mut inner,
