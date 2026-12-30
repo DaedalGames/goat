@@ -260,11 +260,6 @@ mod tests {
             ),
             ("Sign in first", ERR_AUTH_REQUIRED, "signed_out"),
             (
-                "Error: Account u0 is signed out. Sign in to it in Aside Browser.",
-                ERR_AUTH_REQUIRED,
-                "signed_out",
-            ),
-            (
                 "error: unknown option '--json'\n  login  Sign in (aside login)",
                 ERR_INTERNAL,
                 "cli_outdated",

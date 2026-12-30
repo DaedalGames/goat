@@ -229,23 +229,15 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
     );
     let (open, server) = serve(health).await;
     let closed = "http://127.0.0.1:9";
+    let (current, old) = ("2.26.1229.110", "1.26.906.1630");
+    let (first, chosen) = (json!("other_account_signed_in"), Value::Null);
+    let ask_first = "account list --json|usage --json --account u0";
+    let ask_chosen = "usage --json --account u1";
     for (app, version, account, kind, asked) in [
-        (closed, "2.26.1229.110", None, json!("browser_closed"), ""),
-        (&open, "1.26.906.1630", None, json!("cli_outdated"), ""),
-        (
-            &open,
-            "2.26.1229.110",
-            None,
-            json!("other_account_signed_in"),
-            "account list --json|usage --json --account u0",
-        ),
-        (
-            &open,
-            "2.26.1229.110",
-            Some("u1"),
-            Value::Null,
-            "usage --json --account u1",
-        ),
+        (closed, current, None, json!("browser_closed"), ""),
+        (&open, old, None, json!("cli_outdated"), ""),
+        (&open, current, None, first, ask_first),
+        (&open, current, Some("u1"), chosen, ask_chosen),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("argv.log");
@@ -262,8 +254,8 @@ esac"#,
             ),
         );
         let script = std::fs::read_to_string(&cli).expect("script");
-        let script = script.replace("2.26.1229.110", version);
-        let script = match version.starts_with("1.") {
+        let script = script.replace(current, version);
+        let script = match version == old {
             true => script.replace("Usage: aside usage", "Usage: aside [options]"),
             false => script,
         };
