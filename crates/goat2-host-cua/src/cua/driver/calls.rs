@@ -28,10 +28,12 @@ enum CallFor {
 impl CuaDriver {
     /// Makes sure a call that is not a person's does not look like one. The embedded driver keeps
     /// the last origin for a session and hides the agent cursor after a person's input, so it is
-    /// told when an agent acts again.
-    fn mark_as_agent(&self, args: &mut Value) {
+    /// told when an agent acts again. A window read says nothing: the live pictures and the size check
+    /// during a person's control must not bring the cursor back.
+    fn mark_as_agent(&self, tool: &str, args: &mut Value) {
         drop_person_marks(args);
         if !cfg!(target_os = "macos")
+            && tool != "get_window_state"
             && matches!(self.backend, DriverBackend::EmbeddedDaemon(_))
             && let Some(fields) = args.as_object_mut()
         {
@@ -74,7 +76,7 @@ impl CuaDriver {
     /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
     /// Refused here, before anything is sent, when the manifest does not allow it.
     pub async fn call_raw(&self, tool: &str, mut args: Value) -> Result<ToolReply, CuaError> {
-        self.mark_as_agent(&mut args);
+        self.mark_as_agent(tool, &mut args);
         let flags = self.mcp_flags();
         if !flags.allows_tool(tool, &args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
@@ -328,7 +330,7 @@ impl CuaDriver {
     ) -> EnvelopeReply {
         use base64::Engine as _;
         if call_for != CallFor::Person {
-            self.mark_as_agent(&mut args);
+            self.mark_as_agent(tool, &mut args);
         }
         let host_only_type_secret = call_for == CallFor::SecretFill;
         let refused = |detail: &str, message: String| EnvelopeReply {

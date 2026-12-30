@@ -17,9 +17,10 @@ An agent must not pass for a person. Only the planned inputs dropped the two mar
 it leaves the host, nested ones too, and live view uses one separate function that keeps them.
 
 The driver remembers a person's input for the session and then hides the agent cursor. All threads share a session, so the
-cursor would have stayed hidden until the driver restarts. Off macOS the host now says `_input_origin: agent` on every
-other call to the embedded driver, which clears that. All tools of the 0.87 drivers but `end_session`, which was left out,
-gave the same reply with and without it, 66 on Windows and 69 on Linux.
+cursor would have stayed hidden until the driver restarts. Off macOS the host now says `_input_origin: agent` on the other
+calls to the embedded driver, which clears that. Window reads carry no mark, so the live pictures and the size check before
+a person's click leave the cursor hidden. All tools of the 0.87 drivers but `end_session`, which was left out, gave the same
+reply with and without the mark, 66 on Windows and 69 on Linux.
 
 The process id could be given to another process after the host is gone. The driver does not live that long: it ends when
 its stdin closes, and Windows ends it with the job when the host's handles close. With the host killed, the driver was gone
