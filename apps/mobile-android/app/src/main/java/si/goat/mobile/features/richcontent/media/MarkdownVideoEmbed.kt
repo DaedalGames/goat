@@ -126,7 +126,8 @@ internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String
     if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return false
     if ('\\' in trimmed) return false
     val isVideoData = trimmed.startsWith("data:video/", ignoreCase = true)
-    if (!isVideoData && DirectRichMarkdownUniFfi.isDangerousAddress(trimmed)) return false
+    val isRefused = if (isVideoData) trimmed.any { it.code > 0x7E } else DirectRichMarkdownUniFfi.isDangerousAddress(trimmed)
+    if (isRefused) return false
 
     val hasExplicitVideoMime = explicitMimeType?.trim()?.lowercase(Locale.US)
         ?.let { it.startsWith("video/") && it != "video/mp2t" && it != "video/vnd.dlna.mpeg-tts" } == true
@@ -159,13 +160,15 @@ internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String
  */
 fun splitMarkdownParagraphMedia(paragraph: String): List<MarkdownParagraphSegment> {
     if (paragraph.isEmpty()) return emptyList()
-    val images = parseMarkdownImageMatchesOrNull(paragraph) ?: return listOf(MarkdownParagraphSegment.Text(paragraph))
+    if (!DirectRichMarkdownUniFfi.isAvailable) return listOf(MarkdownParagraphSegment.Text(paragraph))
     val matches = mutableListOf<ParagraphMediaMatch>()
 
     // 1. Collect Markdown `![alt](src)` matches (already skips escaped chars and backtick code spans).
-    for (img in images) {
+    for (img in parseMarkdownImageMatches(paragraph)) {
         val src = unwrapAngleSource(img.ref.source)
-        val segment = if (isMarkdownVideoSource(src) && isAllowedMarkdownVideoHref(src)) {
+        val isVideo = isMarkdownVideoSource(src)
+        if (isVideo && !isAllowedMarkdownVideoHref(src)) continue
+        val segment = if (isVideo) {
             MarkdownParagraphSegment.Video(
                 source = src,
                 label = img.ref.alt.trim().ifEmpty {
@@ -238,7 +241,7 @@ private fun tryParseStandaloneVideoLink(trimmed: String): MarkdownParagraphSegme
     // Case A: Bare standalone direct video URL (`https://.../clip.mp4` or `<https://.../clip.mp4>`).
     if (!trimmed.any { it.isWhitespace() }) {
         val candidate = unwrapAngleSource(trimmed)
-        if (isDirectRemoteVideoUrl(candidate) && isMarkdownVideoSource(candidate)) {
+        if (isDirectRemoteVideoUrl(candidate) && isAllowedMarkdownVideoHref(candidate)) {
             return MarkdownParagraphSegment.Video(
                 source = candidate,
                 label = videoFileNameFromSource(candidate),

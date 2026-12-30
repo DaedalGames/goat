@@ -13,6 +13,7 @@ import si.goat.mobile.features.richcontent.markdown.RustStreamingMarkdownSession
  */
 internal object DirectRichMarkdownUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = false
+    const val isAvailable: Boolean = false
 
     fun parseRichMarkdownOrNull(
         markdown: String,

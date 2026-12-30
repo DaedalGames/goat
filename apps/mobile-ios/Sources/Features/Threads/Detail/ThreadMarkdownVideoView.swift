@@ -112,6 +112,7 @@ enum ThreadMarkdownStandaloneVideoParser {
     }
 
     private static func isPlayableVideoDestination(_ destination: String) -> Bool {
+        if case .blocked = RustRichMarkdownBridge.classifyMarkdownLink(destination) { return false }
         if let url = URL(string: destination),
            let scheme = url.scheme?.lowercased(),
            (scheme == "https" || scheme == "http"),
