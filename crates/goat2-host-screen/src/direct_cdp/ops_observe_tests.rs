@@ -545,15 +545,19 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <table><tr><th>a<th>b<tr><td><div>4111 1111</div><div>1111 1111</div><td><div>Bearer</div><div>opaqueTokenValue12345</div></table>
 <p>token = Bearer<br>opaqueTokenValue12345</p><p>Bearer<br>opa<b>queTokenValue12345</b></p>
 <div style='display:flex'><i>Bearer</i><i>opaqueTokenValue12345</i></div><ol><meter role=listitem max=9e15 value=4111111111111111>x</meter></ol>
-<p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
+<p>Key<code><i>sk-ABCDEFGHIJ</i><i>KLMNOP1234</i></code></p><p>Send <code>Cookie: <span>sid=abc123def</span></code></p>
+<pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
+<div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
     let Some(page) = page(&body).await else {
         return;
     };
-    let request = json!({"op": "read_page", "maxChars": 900});
+    let request = json!({"op": "read_page", "maxChars": 2000});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
-    for gone in "zebra|bra|fish|1111|opaque|queTok|zq81|hunter2|sk-proj|abc123|word word".split('|')
+    for gone in
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|2Yotn|word word"
+            .split('|')
     {
         assert!(!text.contains(gone), "{gone}: {text}");
     }

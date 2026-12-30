@@ -123,14 +123,20 @@ impl ObserveLimits {
                 clip(url, limits.max_url_chars);
             }
         }
+        let mut last_link = None;
         if let Some(elements) = observation["elements"].as_array_mut() {
             for element in elements.iter_mut().filter_map(Value::as_object_mut) {
+                let link = element.get("flow").and_then(|flow| flow["link"].as_u64());
+                // Every text of a link has its address, which counts once.
+                let counted = link.is_some() && link == last_link;
+                last_link = link;
                 for (key, cap) in [
                     ("name", limits.max_name_chars),
                     ("text", limits.max_run_chars),
                     ("href", limits.max_url_chars),
                 ] {
-                    if let Some(value) = element.get_mut(key) {
+                    if let Some(value) = element.get_mut(key).filter(|_| key != "href" || !counted)
+                    {
                         clip(value, cap);
                     }
                     if element.get(key).is_some_and(|value| value == "") {
@@ -219,6 +225,11 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
     }
 }
 
+const STATES: &str = "active checked mixed disabled expanded collapsed pressed selected focused pointer \
+    occluded offscreen readonly required invalid modal";
+const KINDS: &str = "text password email number tel url search date textarea contenteditable select checkbox \
+    radio range file other";
+
 pub(crate) fn finalize_observation(
     raw: &Value,
     limits: &ObserveLimits,
@@ -240,22 +251,11 @@ pub(crate) fn finalize_observation(
         truncated = true;
         add("cap", omitted);
     }
-    let title = clamp(
-        clean(raw["title"].as_str().unwrap_or(""), redactor, false),
-        limits.max_name_chars,
-        &mut budget,
-        &mut truncated,
-    );
-    let url = clamp(
-        clean(raw["url"].as_str().unwrap_or(""), redactor, true),
-        limits.max_url_chars,
-        &mut budget,
-        &mut truncated,
-    );
-    let frames_raw = raw["frames"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let title = clean(raw["title"].as_str().unwrap_or(""), redactor, false);
+    let title = clamp(title, limits.max_name_chars, &mut budget, &mut truncated);
+    let url = clean(raw["url"].as_str().unwrap_or(""), redactor, true);
+    let url = clamp(url, limits.max_url_chars, &mut budget, &mut truncated);
+    let frames_raw = raw["frames"].as_array().map_or(&[][..], Vec::as_slice);
     let extra = frames_raw.len().saturating_sub(limits.max_frames);
     if extra > 0 {
         truncated = true;
@@ -294,19 +294,12 @@ pub(crate) fn finalize_observation(
             add(reason, 1);
             v["omitted"] = json!(reason);
         } else if let Some(u) = f["url"].as_str() {
-            v["url"] = json!(clamp(
-                clean(u, redactor, true),
-                limits.max_url_chars,
-                &mut budget,
-                &mut truncated
-            ));
+            let u = clean(u, redactor, true);
+            v["url"] = json!(clamp(u, limits.max_url_chars, &mut budget, &mut truncated));
         }
         frames.push(v);
     }
-    let items = raw["elements"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let items = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
     let mut elements = Vec::new();
     let masked_texts = masked_texts(raw, redactor);
     for (i, e) in items.iter().enumerate() {
@@ -343,27 +336,7 @@ pub(crate) fn finalize_observation(
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|s| {
-                [
-                    "active",
-                    "checked",
-                    "mixed",
-                    "disabled",
-                    "expanded",
-                    "collapsed",
-                    "pressed",
-                    "selected",
-                    "focused",
-                    "pointer",
-                    "occluded",
-                    "offscreen",
-                    "readonly",
-                    "required",
-                    "invalid",
-                    "modal",
-                ]
-                .contains(s)
-            })
+            .filter(|s| STATES.split(' ').any(|known| known == *s))
             .take(16)
             .collect();
         if !states.is_empty() {
@@ -443,12 +416,8 @@ pub(crate) fn finalize_observation(
                 && let Some(raw_num) = f.get("value").and_then(Value::as_str)
                 && !raw_num.is_empty()
             {
-                let safe_num = clamp(
-                    clean(raw_num, redactor, false),
-                    limits.max_name_chars,
-                    &mut budget,
-                    &mut truncated,
-                );
+                let safe_num = clean(raw_num, redactor, false);
+                let safe_num = clamp(safe_num, limits.max_name_chars, &mut budget, &mut truncated);
                 if !safe_num.is_empty() {
                     field.insert("value".into(), json!(safe_num));
                 }
@@ -462,12 +431,8 @@ pub(crate) fn finalize_observation(
                     .take(limits.max_selected)
                     .filter_map(Value::as_str)
                     .map(|s| {
-                        json!(clamp(
-                            clean(s, redactor, false),
-                            limits.max_name_chars,
-                            &mut budget,
-                            &mut truncated
-                        ))
+                        let s = clean(s, redactor, false);
+                        json!(clamp(s, limits.max_name_chars, &mut budget, &mut truncated))
                     })
                     .collect();
                 field.insert("selected".into(), json!(labels));
@@ -501,29 +466,10 @@ pub(crate) fn finalize_observation(
 }
 
 fn field_kind(v: &Value) -> &str {
-    v.as_str()
-        .filter(|s| {
-            [
-                "text",
-                "password",
-                "email",
-                "number",
-                "tel",
-                "url",
-                "search",
-                "date",
-                "textarea",
-                "contenteditable",
-                "select",
-                "checkbox",
-                "radio",
-                "range",
-                "file",
-                "other",
-            ]
-            .contains(s)
-        })
-        .unwrap_or("other")
+    let known = v
+        .as_str()
+        .filter(|s| KINDS.split(' ').any(|kind| kind == *s));
+    known.unwrap_or("other")
 }
 
 /// Where a text of a read is on its page: ids and numbers only, so that no word gets past the redaction in here.
@@ -562,9 +508,14 @@ fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<
     const MASK: &str = "[REDACTED]";
     let cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
     let kept: Vec<&str> = cleaned.split(MASK).collect();
-    let [first, middle @ .., last] = kept.as_slice() else {
+    // The rule for addresses takes a password or a fragment out and leaves no mark.
+    let parts = |s: &str| s.matches(['@', '#']).count();
+    if kept.len() == 1 && parts(&cleaned) >= parts(text) {
         return Vec::new();
-    };
+    }
+    let (first, last) = (kept[0], kept[kept.len() - 1]);
+    // Each part costs a search through the text, so a text with very many is hidden from there on.
+    let middle = kept.iter().take(kept.len() - 1).skip(1).take(100);
     let same = |(a, b): &(char, char)| a == b;
     let size = |(c, _): (char, char)| c.len_utf8();
     let start = text.chars().zip(first.chars()).take_while(same);
@@ -572,7 +523,7 @@ fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<
     let end = text[at..].chars().rev().zip(last.chars().rev());
     let end = text.len() - end.take_while(same).map(size).sum::<usize>();
     let mut hidden = Vec::new();
-    for part in middle.iter().filter(|part| !part.is_empty()) {
+    for part in middle.filter(|part| !part.is_empty()) {
         let rest = &text[at..end];
         if let Some(found) = rest.find(part)
             && rest.rfind(part) == Some(found)
@@ -586,11 +537,14 @@ fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<
 }
 
 /// Texts put together, and for each byte the text and the place it comes from. Way 0 keeps the texts as they are. Rules
-/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown.
-fn put_together(texts: &[(&str, bool)], way: usize) -> (String, Vec<(usize, usize)>) {
+/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown, and
+/// 4 with only the space the page has. Each text comes with the gap before it: 1 for space the page has, 2 for space
+/// only the read shows, 0 for none.
+fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize)>) {
     let (mut whole, mut from) = (String::new(), Vec::new());
-    for (n, (text, apart)) in texts.iter().enumerate() {
-        if n > 0 && (way == 2 || way == 3 && *apart) {
+    for (n, (text, gap)) in texts.iter().enumerate() {
+        let apart = way == 2 || way == 3 && *gap > 0 || way == 4 && *gap == 1;
+        if n > 0 && apart {
             whole.push(' ');
             from.push((usize::MAX, 0));
         }
@@ -610,12 +564,36 @@ fn put_together(texts: &[(&str, bool)], way: usize) -> (String, Vec<(usize, usiz
     (whole, from)
 }
 
+/// Where to search texts that were put together: from the start, and from where a text goes on in the middle of a word or
+/// begins with the name of a header. Rules find both only at the start of a word or a line.
+fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
+    const HEADERS: [&str; 4] = ["cookie", "set-cookie", "authorization", "proxy-"];
+    let in_word = |c: char| c.is_alphanumeric() || "_*.-".contains(c);
+    let starts = (1..whole.len()).filter(|at| {
+        if from[*at].0 == from[at - 1].0 || from[*at].0 == usize::MAX {
+            return false;
+        }
+        let (before, after) = whole.split_at(*at);
+        let begins = |name: &&str| {
+            let start = after.trim_start().get(..name.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(name))
+        };
+        before.ends_with(in_word) && after.starts_with(in_word) || HEADERS.iter().any(begins)
+    });
+    let part = |at: usize| at..whole.floor_char_boundary(at + 2048);
+    std::iter::once(0..whole.len())
+        .chain(starts.map(part))
+        .collect()
+}
+
 /// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
-fn counts_up(texts: &[(&str, bool)]) -> bool {
+fn counts_up(texts: &[(&str, u64)]) -> bool {
     let numbers = texts.iter().map(|text| text.0.trim().parse().ok());
     let numbers: Option<Vec<u32>> = numbers.collect();
     let next = |n: &[u32]| n[0].checked_add(1) == Some(n[1]) || n[0] >= 28 && n[1] == 1;
-    numbers.is_some_and(|all| all.len() > 2 && all.windows(2).all(next))
+    // Fewer digits make no card, and what else hides them is right.
+    let digits: usize = texts.iter().map(|text| text.0.trim().len()).sum();
+    digits >= 13 && numbers.is_some_and(|all| all.windows(2).all(next))
 }
 
 /// The texts of a read by their place in raw, masked. A page may break a card number or a key with a link, a line
@@ -645,18 +623,26 @@ fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMa
         let mut before = &Value::Null;
         let text = |at: &usize| {
             let item = &items[*at];
-            let apart = is_apart(item) || before["text"].is_null() || !share(before, item, "block");
+            let shown = is_apart(item) || before["text"].is_null() || !share(before, item, "block");
             before = item;
-            (words(*at), apart)
+            let gap = item["flow"]["gap"].as_u64().filter(|gap| *gap == 1);
+            (words(*at), gap.unwrap_or(if shown { 2 } else { 0 }))
         };
-        let texts: Vec<(&str, bool)> = places.iter().map(text).collect();
+        let texts: Vec<(&str, u64)> = places.iter().map(text).collect();
         let mut searched = HashSet::new();
-        for way in 0..4 {
+        for way in 0..5 {
             let (whole, from) = put_together(&texts, way);
             if !searched.insert(whole.clone()) {
                 continue;
             }
-            for span in hidden_in(&whole, redactor) {
+            let mut parts = searches(&whole, &from);
+            // Where all space is taken out or put in, every text would seem to go on in a word.
+            parts.truncate(if matches!(way, 1 | 2) { 1 } else { parts.len() });
+            let spans = parts.into_iter().flat_map(|part| {
+                let found = hidden_in(&whole[part.clone()], redactor).into_iter();
+                found.map(move |span| part.start + span.start..part.start + span.end)
+            });
+            for span in spans {
                 let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
                 let bytes: Vec<_> = bytes.collect();
                 let ends = bytes.first().zip(bytes.last());
@@ -731,7 +717,11 @@ fn inline_text(line: &[&Value], markdown: bool) -> String {
         }
         match link.0.filter(|_| markdown && !link.1.is_empty()) {
             Some(href) => {
-                let (start, end) = (space(words.starts_with(' ')), space(words.ends_with(' ')));
+                let blank = char::is_whitespace;
+                let (start, end) = (
+                    space(words.starts_with(blank)),
+                    space(words.ends_with(blank)),
+                );
                 out += &format!("{start}[{}]({href}){end}", link.1);
             }
             None => out += &words,

@@ -216,7 +216,8 @@
     function addText(node, parentId, raw) {
       var piece = readPiece(raw);
       if (!piece) return;
-      if (elements.length >= maxElements) {
+      charsLeft -= raw.length;
+      if (elements.length >= maxElements || charsLeft < 0) {
         omittedCap += 1;
         return;
       }

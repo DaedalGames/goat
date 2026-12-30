@@ -4,8 +4,10 @@
   var flow = {};
   var lineNow = 1;
   var flowIds = 0;
-  // Whether something without words of its own stood between two texts of a line.
-  var gap = false;
+  // What stood between two texts of a line: 1 for space the page has, 2 for the edge of a box, 0 for nothing.
+  var gap = 0;
+  // More than any read delivers. It bounds what the host has to search.
+  var charsLeft = 2000000;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
   function newFlowId() {
@@ -75,7 +77,7 @@
     var before = flow;
     function step() {
       if (breaks) lineNow += 1;
-      gap = !breaks && (gap || style.display.indexOf("inline-") === 0);
+      gap = breaks ? 0 : gap || (style.display.indexOf("inline-") === 0 ? 2 : 0);
     }
     step();
     flow = next;
@@ -85,27 +87,26 @@
     };
   }
   function flowRecord() {
-    return Object.assign({}, flow, { block: lineNow, gap: gap ? 1 : undefined, cells: undefined, count: undefined });
+    return Object.assign({}, flow, { block: lineNow, gap: gap || undefined, cells: undefined, count: undefined });
   }
   // The new element for a text node, or null when it says nothing. Each comes alone and whole: only the host may join
   // or cut texts, once it has searched them for secrets.
   function readPiece(raw) {
     if (flow.hidden || !raw) return null;
-    var text = flow.pre ? raw : raw.replace(/\s+/g, " ");
-    if (!flow.pre && !text.trim()) {
-      gap = true;
+    if (!flow.pre && !raw.trim()) {
+      gap = 1;
       return null;
     }
-    var piece = { role: "text", text: text, flow: flowRecord() };
-    gap = false;
+    var piece = { role: "text", text: raw, flow: flowRecord() };
+    gap = 0;
     if (flow.href) piece.href = flow.href;
     if (flow.level) piece.level = flow.level;
-    if (text.trim()) said += 1;
+    if (raw.trim()) said += 1;
     return piece;
   }
   function readField(entry) {
     entry.flow = flowRecord();
-    gap = false;
+    gap = 0;
     said += 1;
   }
   // A page can name a form's field childNodes, and the form answers with that.

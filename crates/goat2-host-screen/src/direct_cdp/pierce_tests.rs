@@ -177,10 +177,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
         parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], 1.0).unwrap();
     assert_eq!(fenced.elements.len(), 1);
     assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
-    assert_eq!(
-        fenced.elements[0]["backendNodeId"],
-        CLOSED_SHADOW_ID_OFFSET + 11
-    );
+    let id = &fenced.elements[0]["backendNodeId"];
+    assert_eq!(*id, CLOSED_SHADOW_ID_OFFSET + 11);
     assert!(fenced.secrets.is_empty());
     assert!(fenced.admitted_backend_ids.is_empty());
 }
@@ -188,10 +186,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
 #[test]
 fn listed_hosts_and_their_subdomains_are_fenced() {
     for host in ["js.stripe.network", "api.checkout.com", "pay.kakao.com"] {
-        assert!(
-            is_sensitive_origin(&format!("https://{host}/"), &[]),
-            "{host}"
-        );
+        let url = format!("https://{host}/");
+        assert!(is_sensitive_origin(&url, &[]), "{host}");
     }
 }
 
