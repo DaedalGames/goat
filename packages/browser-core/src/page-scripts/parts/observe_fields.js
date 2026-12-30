@@ -95,15 +95,15 @@
   function fieldInfo(el, style) {
     var tag = el.tagName.toUpperCase();
     var native = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-    var roleField = !native && el.isContentEditable !== true && el.getAttribute("role") === "textbox";
-    if (!native && el.isContentEditable !== true && !roleField) return null;
+    var editable = el.isContentEditable === true || el.getAttribute("role") === "textbox";
+    if (!native && !editable) return null;
     var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
     var tracked = isTracked(el);
     if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) return null;
-    var value = tag === "SELECT" ? "" : native ? safeReadFieldValue(el, tag) : el.textContent || "";
+    var value = native && tag !== "SELECT" ? safeReadFieldValue(el, tag) : editable ? el.textContent || "" : "";
     var sensitive = tracked || (!NON_SENSITIVE_INPUT_TYPES[type] && holdsSecret(el, style, type, value));
     // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
-    if (roleField && !sensitive) return null;
+    if (!native && el.isContentEditable !== true && !sensitive) return null;
     var chosen = (tracked ? null : chosenState(el, tag, type)) || { filled: (native ? value : value.trim()).length > 0 };
     var state = { kind: fieldKind(tag, type, tracked), filled: chosen.filled };
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;

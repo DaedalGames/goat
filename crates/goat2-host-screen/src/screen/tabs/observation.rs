@@ -17,6 +17,13 @@ pub(super) fn row_metadata_sig(element: &Value) -> String {
     serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 
+/// What an element says besides its words, which a cut may have shortened.
+fn state_of(element: &Value) -> String {
+    let field = &element["field"];
+    let flags = ["kind", "filled", "checked", "required"].map(|key| &field[key]);
+    json!([element["role"], element["states"], flags]).to_string()
+}
+
 pub(super) struct BuiltObservation {
     pub(super) shown: Value,
     /// Every row, numbered and joined by newlines, whatever the mode shows.
@@ -379,6 +386,10 @@ pub(super) fn build_observation(
         }
     }
 
+    let truncated = cut || value["truncated"] == true;
+    // How many of the first elements the backend's text budget left as they are.
+    let whole_elements = value["wholeElements"].as_u64();
+    let comparable = !truncated || whole_elements.is_some();
     let mut reset_reason: Option<&'static str> = None;
     let diff_base = if meta.want_diff || meta.base_observation_id.is_some() {
         match previous {
@@ -396,6 +407,10 @@ pub(super) fn build_observation(
                     None
                 } else if prev.truncated {
                     reset_reason = Some("base_truncated");
+                    None
+                } else if !comparable {
+                    // Nobody can say which rows still hold all their words.
+                    reset_reason = Some("page_truncated");
                     None
                 } else if prev.surface_generation != current_surface_gen
                     || current_surface_gen.is_none()
@@ -425,10 +440,6 @@ pub(super) fn build_observation(
         None
     };
 
-    let truncated = cut || value["truncated"] == true;
-    // How many of the first elements the backend's text budget left as they are.
-    let whole_elements = value["wholeElements"].as_u64();
-    let comparable = !truncated || whole_elements.is_some();
     let is_whole =
         |at: usize| !truncated || whole_elements.is_some_and(|whole| (at as u64) < whole);
     let left_out = value
@@ -494,6 +505,7 @@ pub(super) fn build_observation(
             let number = old.map(|old| old.index).or(partial.map(|old| old.index));
             let index = number.unwrap_or(next_index);
             let whole = is_whole(at);
+            let state = state_of(element);
             let body = writer.push(index, element);
             let shown_body = &writer.text[body.clone()];
             let changed_or_added = if number.is_none() {
@@ -501,11 +513,15 @@ pub(super) fn build_observation(
                 note(format_args!("+ [{index}] {shown_body}"));
                 true
             } else {
-                // What was not read whole then has nothing to compare with, and now nothing to say.
-                let changed = whole
-                    && old.is_none_or(|old| {
+                // Words that were cut then or now say nothing, but a box may still have been ticked.
+                let changed = if whole {
+                    old.is_none_or(|old| {
                         prev.body(old) != shown_body || old.metadata_sig != metadata_sig
-                    });
+                    })
+                } else {
+                    let before = old.map(|old| &old.state);
+                    before.or(partial.map(|old| &old.state)) != Some(&state)
+                };
                 if changed {
                     note(format_args!("~ [{index}] {shown_body}"));
                 }
@@ -529,10 +545,16 @@ pub(super) fn build_observation(
                     key,
                     body,
                     metadata_sig,
+                    state,
                     shown,
                 });
             } else {
-                partial_rows.push(PartialRow { index, key, shown });
+                partial_rows.push(PartialRow {
+                    index,
+                    key,
+                    state,
+                    shown,
+                });
             }
             let entry =
                 make_element_entry(index, element, &target_id, &observation_id, ref_generation);
@@ -555,14 +577,19 @@ pub(super) fn build_observation(
             .iter()
             .filter(|old| !current_keys_seen.contains(&old.key));
         let gone = gone_rows
-            .map(|old| (old.index, &old.key, old.shown, prev.body(old)))
-            .chain(gone_partial.map(|old| (old.index, &old.key, old.shown, "")));
+            .map(|old| (old.index, &old.key, &old.state, old.shown, prev.body(old)))
+            .chain(gone_partial.map(|old| (old.index, &old.key, &old.state, old.shown, "")));
         // A row the agent was never shown may have gone: that is not named, and not called "no change".
         let mut unseen_gone = false;
-        for (index, key, shown, body) in gone {
+        for (index, key, state, shown, body) in gone {
             if rows_missing {
-                let key = key.clone();
-                partial_rows.push(PartialRow { index, key, shown });
+                let (key, state) = (key.clone(), state.clone());
+                partial_rows.push(PartialRow {
+                    index,
+                    key,
+                    state,
+                    shown,
+                });
                 continue;
             }
             if !shown {
@@ -589,8 +616,8 @@ pub(super) fn build_observation(
         } else if diff.is_empty() {
             format!(
                 "no change{} since {}; numbers as in that observation",
-                match (rows_missing, unseen_gone) {
-                    (true, _) => " in the rows read",
+                match (truncated, unseen_gone) {
+                    (true, _) => " in the rows read whole",
                     (_, true) => " in the rows shown",
                     _ => "",
                 },
@@ -614,17 +641,23 @@ pub(super) fn build_observation(
                     .get("frameId")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let (key, shown) = ((frame_id, node_id), true);
+                let (key, state, shown) = ((frame_id, node_id), state_of(element), true);
                 if is_whole(i) {
                     stored_rows.push(StoredTabObservationRow {
                         index,
                         key,
                         body,
                         metadata_sig,
+                        state,
                         shown,
                     });
                 } else {
-                    partial_rows.push(PartialRow { index, key, shown });
+                    partial_rows.push(PartialRow {
+                        index,
+                        key,
+                        state,
+                        shown,
+                    });
                 }
             }
             let entry =
@@ -724,6 +757,7 @@ pub(super) fn build_observation(
         rows: if comparable { stored_rows } else { Vec::new() },
         partial_rows: if comparable { partial_rows } else { Vec::new() },
         next_index,
+        cut: truncated,
         truncated: !comparable,
     };
     BuiltObservation {
