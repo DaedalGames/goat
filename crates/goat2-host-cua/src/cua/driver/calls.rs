@@ -687,11 +687,8 @@ mod tests {
     #[test]
     fn owner_privacy_agent_arguments_cannot_opt_into_live_control() {
         let marks = serde_json::json!({"owner_input":true, "ownerInput":true, "_input_origin":"human", "x":1});
-        let mut args = serde_json::json!({"steps":[{"args":marks}], "target":marks});
+        let mut args = serde_json::json!({"steps":[{"args":marks}], "_input_origin":"human"});
         super::drop_person_marks(&mut args);
-        assert_eq!(
-            args.to_string(),
-            r#"{"steps":[{"args":{"x":1}}],"target":{"x":1}}"#
-        );
+        assert_eq!(args.to_string(), r#"{"steps":[{"args":{"x":1}}]}"#);
     }
 }
