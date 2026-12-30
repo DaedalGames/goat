@@ -1,6 +1,6 @@
 // node scripts/release/windows-cua-smoke.ts --app-dir <installed app folder>
 // Has the host of an installed Windows GOAT 2 start its packaged computer use driver both ways it does in use (the
-// permission check over stdio, an engine session on the embedded daemon) and stop it. goat2-release.yml and
+// permission check of Settings, an engine session of an agent) and stop it. goat2-release.yml and
 // goat2-windows-release.yml run it on the app their final installer installed.
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -131,8 +131,8 @@ async function main(): Promise<void> {
       if (check !== null && !check.includes("still checking")) break;
     }
     socket.close();
-    if (check !== null) problems.push("permission check (stdio): " + check);
-    else console.log("PASS permission check: the packaged driver answered over stdio");
+    if (check !== null) problems.push("permission check: " + check);
+    else console.log("PASS permission check: the packaged driver answered");
     await gone("after the permission check");
 
     const repl = spawnSync(join(binDir, "goat2.exe"), ["repl", "return await screen.list_apps({})", "--timeout", "60000", "--json"], {
@@ -140,8 +140,8 @@ async function main(): Promise<void> {
     });
     const session = engineSessionProblem(repl.stdout ?? "");
     const running = driverProcesses(binDir);
-    if (session !== null) problems.push("engine session (embedded daemon): " + session);
-    else if (running.length === 0) problems.push("engine session (embedded daemon): list_apps answered, but no driver of this install runs");
+    if (session !== null) problems.push("engine session: " + session);
+    else if (running.length === 0) problems.push("engine session: list_apps answered, but no driver of this install runs");
     else console.log("PASS engine session: the packaged driver listed the apps (" + running.join(", ") + ")");
   } catch (error) {
     problems.push(String(error));
