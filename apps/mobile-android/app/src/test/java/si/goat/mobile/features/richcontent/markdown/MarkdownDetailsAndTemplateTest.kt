@@ -10,7 +10,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.R
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -66,19 +65,6 @@ class MarkdownDetailsAndTemplateTest {
         assertEquals("Inner", inner.summary)
         assertFalse(inner.open)
         assertEquals("x", (inner.children.single() as RichBlock.Paragraph).text)
-    }
-
-    @Test
-    fun defaultsMissingOrBlankSummaryToDetails() {
-        val defaultSummary = ApplicationProvider.getApplicationContext<Context>()
-            .getString(R.string.rich_details_default_summary)
-        val noSummary = splitMarkdownDetails("<details>\n\nBody text\n</details>", defaultSummary)
-            .single() as MarkdownDetailsSegment.Details
-        assertEquals("Details", noSummary.summary)
-
-        val blankSummary = splitMarkdownDetails("<details><summary>   </summary>Body</details>", defaultSummary)
-            .single() as MarkdownDetailsSegment.Details
-        assertEquals("Details", blankSummary.summary)
     }
 
     @Test

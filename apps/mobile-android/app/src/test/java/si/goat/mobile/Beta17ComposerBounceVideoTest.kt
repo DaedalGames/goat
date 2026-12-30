@@ -329,6 +329,13 @@ class Beta17ComposerBounceVideoTest {
     }
 
     @Test
+    fun aVideoLinkPlaysOnlyFromAPathOrTheWeb() {
+        fun plays(href: String) = splitMarkdownParagraphMedia("[x]($href)").any { it is MarkdownParagraphSegment.Video }
+        for (href in listOf("javascript:alert(1)/a.mp4", "file:///a.mp4", "file%3A///a.mp4")) assertFalse(href, plays(href))
+        for (href in listOf("clips/a.mp4", "https://a.b/c.mp4")) assertTrue(href, plays(href))
+    }
+
+    @Test
     fun collectMarkdownImagesExcludesVideoEmbedsFromLightboxGallery() {
         val blocks = listOf(
             RichBlock.Paragraph(

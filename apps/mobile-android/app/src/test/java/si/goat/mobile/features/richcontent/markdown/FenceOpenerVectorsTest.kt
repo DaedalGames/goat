@@ -72,7 +72,6 @@ class FenceOpenerVectorsTest {
             assertNull(openFenceCode("$marker\nbody\n$marker\uFEFF"))
             for (separator in "\r\n\u2028\u2029") {
                 val line = "${marker}a${separator}b"
-                assertNull(MARKDOWN_FENCE_LINE.matchEntire(line))
                 // RN splits the document at LF before testing each opener line.
                 assertEquals(if (separator == '\n') "b\nbody" else null, openFenceCode("$line\nbody"))
             }

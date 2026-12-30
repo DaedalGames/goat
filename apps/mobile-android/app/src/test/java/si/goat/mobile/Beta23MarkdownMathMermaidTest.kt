@@ -608,6 +608,11 @@ class Beta23MarkdownRenderTest {
     }
 
     @Test
+    fun aFoldWithoutASummaryIsCalledDetails() {
+        for (fold in listOf("<details>\n\nBody text\n</details>", "<details><summary>   </summary>Body</details>")) draw(fold).text("Details")
+    }
+
+    @Test
     fun rm26_aTableHasACopyButton() {
         val labels = draw("| a | b |\n|---|---|\n| 1 | 2 |").nodes.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
         assertTrue("$labels", "Copy" in labels)
