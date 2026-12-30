@@ -60,7 +60,7 @@ A Swift or Kotlin test that makes a list needs the Rust library. In CI:
 
 - iOS runs in two parts as well. `apps/mobile-ios/Tests/rust-list-tests.txt` names the tests that make a list. The run without the library
   leaves them out, and a second run with the library for macOS runs exactly these. Linking the library for every test would turn
-  the job red: 32 tests of other areas fail and some hang on macOS with it, at the base too.
+  the job red: 27 more tests of other areas fail and some hang on macOS with it, at the base too.
 - Android runs in two parts. `rustListTestPatterns` in `apps/mobile-android/app/build.gradle.kts` names the tests that make a list. The
   run without the library leaves them out, and `:app:testPreviewDebugRustListUnitTest` runs exactly these with it. A name in it that
   matches no test fails that run. The library is an input of the test tasks, so a change that is only in Rust runs them again.
