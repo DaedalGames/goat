@@ -25,8 +25,12 @@ if (asUser === undefined) {
     Add-LocalGroupMember -SID S-1-5-32-545 -Member cua-smoke
     icacls.exe $env:APP /grant 'cua-smoke:(OI)(CI)RX' | Out-Null
     $out = (New-TemporaryFile).FullName
-    $p = Start-Process $env:NODE "\`"$env:SCRIPT\`" \`"$env:APP\`" as-user" -Credential ([pscredential]::new('cua-smoke', $password)) -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    $p = Start-Process $env:NODE "\`"$env:SCRIPT\`" \`"$env:APP\`" as-user" -Credential ([pscredential]::new('cua-smoke', $password)) -LoadUserProfile -WorkingDirectory $env:SystemRoot -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    $null = $p.Handle # keeps the exit code readable
+    # -Wait would also wait for a driver that was left running, so the failure would never be reported.
+    $ended = $p.WaitForExit(480000)
     Get-Content $out, "$out.err"
+    if (-not $ended) { throw 'the smoke did not end within 8 minutes' }
     Remove-LocalUser cua-smoke
     exit $p.ExitCode`);
   console.log(run.stdout + run.stderr);
@@ -51,11 +55,14 @@ try {
     try { record = JSON.parse(readFileSync(join(data, "host.json"), "utf8")); } catch {}
   }
   const socket = await HostSocket.connect(record.port, record.token);
+  const deadline = Date.now() + 90_000; // the host itself gives a check up after 25 s
   let check: Record<string, unknown>;
-  do check = (await socket.command({ type: "computer_use_permissions" }))["computerUsePermissions"] as typeof check;
-  while (String(check["nextStep"]).includes("still checking"));
+  do {
+    assert.ok(Date.now() < deadline, "permission check: still no answer after 90 s");
+    check = (await socket.command({ type: "computer_use_permissions" }))["computerUsePermissions"] as typeof check;
+  } while (String(check["nextStep"]).includes("still checking"));
   assert.equal(check["state"], "ready", "permission check: " + String(check["nextStep"]));
-  if (process.arch === "arm64") console.log("::warning::win-arm64: no engine session was started, because screen cells do not run on this runner. Only the permission check started the driver.");
+  if (process.arch === "arm64") console.log("::warning::win-arm64: no engine session was started, because screen cells do not run on this runner. Only the permission check started the driver, so a pass does not show that computer use works on arm64.");
   else {
     const repl = spawnSync(join(bin, "goat2.exe"), ["repl", "await screen.list_apps({})"], { env, encoding: "utf8", timeout: 90_000 });
     assert.equal(repl.status, 0, "engine session: " + repl.stdout + repl.stderr);
