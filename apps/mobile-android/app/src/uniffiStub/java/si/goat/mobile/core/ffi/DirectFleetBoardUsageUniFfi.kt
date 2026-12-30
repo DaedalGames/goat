@@ -56,14 +56,12 @@ internal object DirectFleetBoardUsageUniFfi {
     @Volatile internal var shellKvStoreFactoryOverride: ((NativeClientBridge) -> RustShellKvStore?)? = null
     @Volatile internal var threadBaselineStoreFactoryOverride: ((NativeClientBridge) -> RustThreadBaselineStore?)? = null
     @Volatile internal var usageProjectLedgerOverride: ((String, String, String, String, String, Long, String?) -> RustUsageQueueEnvelope?)? = null
-    @Volatile internal var usageAggregateFleetOverride: ((String, String?, Long) -> RustUsageQueueEnvelope?)? = null
 
     internal fun resetForTests() {
         fleetProjectorFactoryOverride = null
         shellKvStoreFactoryOverride = null
         threadBaselineStoreFactoryOverride = null
         usageProjectLedgerOverride = null
-        usageAggregateFleetOverride = null
     }
 
     fun createFleetProjector(): RustFleetProjectorHandle? = fleetProjectorFactoryOverride?.invoke()
@@ -84,10 +82,4 @@ internal object DirectFleetBoardUsageUniFfi {
     ): RustUsageQueueEnvelope? = usageProjectLedgerOverride?.invoke(
         environmentId, label, rawLedgerJson, sinceDay, untilDay, nowEpochMs, fallbackLimitsJson,
     )
-
-    fun usageAggregateFleetJson(
-        environmentsJson: String,
-        fleetOverviewJson: String?,
-        nowEpochMs: Long,
-    ): RustUsageQueueEnvelope? = usageAggregateFleetOverride?.invoke(environmentsJson, fleetOverviewJson, nowEpochMs)
 }

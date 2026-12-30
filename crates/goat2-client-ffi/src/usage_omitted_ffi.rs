@@ -14,6 +14,7 @@ mod usage_types;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use goat2_client_core::domains::usage_queue as usage;
 use goat2_client_core::usage_omitted as core;
 
 pub use omitted_types::{
@@ -30,7 +31,7 @@ pub use usage_types::{
     FfiFleetUsageCollapseResult, FfiMachineLedgerRow, FfiMachineLedgerStatus, FfiPairedNodeMapping,
     FfiPeerScopedUsageResult, FfiPeerScopedUsageStatus, FfiScopedFleetUsageParseResult,
     FfiUsageFleetTotals, FfiUsageOmittedError, FfiUsagePeerCollapseResult,
-    FfiUsagePeerCollapseScope, FfiUsagePeerLimitCard,
+    FfiUsagePeerCollapseScope, FfiUsagePeerLimitCard, FfiUsageRangeDays,
 };
 
 fn contain_result<T, F>(f: F) -> Result<T, FfiUsageOmittedError>
@@ -176,6 +177,48 @@ pub fn usage_aggregate_fleet_with_collapse(
         core::aggregate_fleet_usage_with_collapse(&core_input)
             .map(Into::into)
             .map_err(Into::into)
+    })
+}
+
+/// The days a range (`1d`, `7d`, `30d`, `all`) asks for. `today` is the date on the phone (`YYYY-MM-DD`),
+/// because the core has no time zone database.
+#[uniffi::export]
+pub fn usage_range_days(
+    range: String,
+    today: String,
+) -> Result<FfiUsageRangeDays, FfiUsageOmittedError> {
+    contain_result(|| {
+        let (since_day, until_day) =
+            usage::usage_range_days(usage::UsageRange::parse(&range)?, &today)?;
+        Ok(FfiUsageRangeDays {
+            since_day,
+            until_day,
+        })
+    })
+}
+
+/// Merges a JSON array of `UsageEnvironmentSummary` and lays out its totals, rows, chart columns, bands and
+/// calendar for one range and metric (`tokens`, `cost`). Answers a `UsageSeries` as JSON.
+#[uniffi::export]
+pub fn usage_project_series_json(
+    environments_json: String,
+    range: String,
+    metric: String,
+    today: String,
+) -> Result<String, FfiUsageOmittedError> {
+    let invalid = |err: serde_json::Error| FfiUsageOmittedError::InvalidJson {
+        reason: err.to_string(),
+    };
+    contain_result(|| {
+        let environments: Vec<usage::UsageEnvironmentSummary> =
+            serde_json::from_str(&environments_json).map_err(invalid)?;
+        let series = usage::project_usage_series(
+            &environments,
+            usage::UsageRange::parse(&range)?,
+            usage::UsageMetric::parse(&metric)?,
+            &today,
+        )?;
+        serde_json::to_string(&series).map_err(invalid)
     })
 }
 

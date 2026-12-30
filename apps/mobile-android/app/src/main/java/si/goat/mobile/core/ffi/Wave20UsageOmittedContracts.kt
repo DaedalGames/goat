@@ -1,7 +1,7 @@
 package si.goat.mobile.core.ffi
 
 /**
- * Pure-Kotlin Wave 20-R contracts for `usage_omitted_ffi` (19 exports):
+ * Pure-Kotlin Wave 20-R contracts for `usage_omitted_ffi` (22 exports):
  * R-20E (usage peer collapse & omitted machines) and R-20F (deferred work pages, omitted output
  * hydration, turn diff stats & bounded inline diffs).
  */
@@ -90,6 +90,8 @@ data class RustPeerScopedUsageResult(
     val summaryJson: String?,
     val omittedMachines: Long,
 )
+
+data class RustUsageRangeDays(val sinceDay: String, val untilDay: String)
 
 data class RustFleetHubUsageInput(
     val hubEnvironmentId: String,
@@ -336,6 +338,23 @@ interface Wave20UsageOmittedFfi {
         untilDay: String,
         nowEpochMs: Long,
     ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError>
+
+    fun usageParseDirectMachinePayload(
+        nodeId: String,
+        machineName: String,
+        rawJson: String,
+        sinceDay: String,
+        untilDay: String,
+        nowEpochMs: Long,
+    ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError>
+
+    fun usageRangeDays(range: String, today: String): RustFfiOutcome<RustUsageRangeDays, RustUsageOmittedError>
+    fun usageProjectSeriesJson(
+        environmentsJson: String,
+        range: String,
+        metric: String,
+        today: String,
+    ): RustFfiOutcome<String, RustUsageOmittedError>
 
     fun usageAggregateFleetWithCollapse(
         input: RustFleetUsageCollapseInput,

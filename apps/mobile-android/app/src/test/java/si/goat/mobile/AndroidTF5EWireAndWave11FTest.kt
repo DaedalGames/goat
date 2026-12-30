@@ -1103,6 +1103,7 @@ class AndroidTF5EWireAndWave11FTest {
             clock = { 1_797_645_300_000L },
             zoneId = ZoneId.of("UTC"),
             autoLoad = false,
+            seriesDispatcher = dispatcher,
         )
         vm.load(refresh = false)
         advanceUntilIdle()

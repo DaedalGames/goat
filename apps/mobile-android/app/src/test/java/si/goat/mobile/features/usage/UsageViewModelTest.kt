@@ -55,6 +55,7 @@ class UsageViewModelTest {
             clock = { currentMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
         assertEquals("2026-12-19", observedWindows.last().untilDay)
 
@@ -62,14 +63,11 @@ class UsageViewModelTest {
         currentMs = ZonedDateTime.of(2026, 12, 20, 0, 5, 0, 0, utc).toInstant().toEpochMilli()
         vm.selectRange(UsageRange.DAY_1)
         assertEquals("2026-12-20", observedWindows.last().untilDay)
-        assertEquals("2026-12-20T00:00:00Z", observedWindows.last().sinceTimeIso)
-        assertEquals("2026-12-20T00:05:00Z", observedWindows.last().untilTimeIso)
         assertEquals(currentMs, vm.uiState.value.nowEpochMs)
 
         // Advance another 10 minutes and call refresh -> fresh window sent.
         currentMs += 10 * 60_000L
         vm.refresh()
-        assertEquals("2026-12-20T00:15:00Z", observedWindows.last().untilTimeIso)
         assertEquals(currentMs, vm.uiState.value.nowEpochMs)
     }
 
@@ -93,6 +91,7 @@ class UsageViewModelTest {
             clock = { fixedMorningMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
         assertEquals(1, loadCount)
         assertTrue(vm.uiState.value.isLoading)
@@ -111,7 +110,7 @@ class UsageViewModelTest {
                 ),
             ),
         )
-        assertEquals(2_000L, vm.uiState.value.mergedSeries?.totalTokens)
+        assertEquals(2_000L, vm.uiState.value.environments.single().totalTokens)
 
         val staleWin = usageRangeWindow(UsageRange.DAYS_7, fixedMorningMs, utc)
         firstCall.complete(
@@ -122,7 +121,7 @@ class UsageViewModelTest {
                 ),
             ),
         )
-        assertEquals(2_000L, vm.uiState.value.mergedSeries?.totalTokens)
+        assertEquals(2_000L, vm.uiState.value.environments.single().totalTokens)
 
         // Start a refresh that suspends; a second refresh() while in-flight is ignored.
         val thirdCall = CompletableDeferred<CoreValueResult<UsageSnapshotData>>()
@@ -141,6 +140,7 @@ class UsageViewModelTest {
             clock = { fixedMorningMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
         gatedVm.refresh()
         assertTrue(gatedVm.uiState.value.isRefreshing)
@@ -176,6 +176,7 @@ class UsageViewModelTest {
             clock = { fixedMorningMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
 
         vm.selectAllMachines()
@@ -207,6 +208,7 @@ class UsageViewModelTest {
             clock = { fixedMorningMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
         assertEquals(UsageTab.USAGE, unboundVm.uiState.value.tab)
         assertEquals(UsageScope.Connected, unboundVm.uiState.value.scope)
@@ -225,6 +227,7 @@ class UsageViewModelTest {
             clock = { fixedMorningMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = testDispatcher,
         )
         assertFalse(transientVm.uiState.value.isNotAttached)
         assertNull(transientVm.uiState.value.snapshot)
