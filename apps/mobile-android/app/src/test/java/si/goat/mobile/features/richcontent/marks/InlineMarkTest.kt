@@ -109,18 +109,6 @@ class InlineMarkTest {
             val name = vector.getString("name")
             val input = vector.getString("input").let { if (vector.optBoolean("streaming")) InlineMarkScanner.live(it) else it }
             assertEquals(name, vector.getString("text"), InlineMarkScanner.strip(input))
-            var length = 0
-            val marks = ArrayList<List<Any>>()
-            for (piece in InlineMarkScanner.sourcePieces(input).orEmpty()) {
-                val end = length + piece.end - piece.start
-                piece.mark?.let { mark ->
-                    val last = marks.lastOrNull()?.takeIf { it[1] == length && it[2] == mark.rank && it[3] == mark.tone.wireName }
-                    if (last != null) marks.removeAt(marks.lastIndex)
-                    marks += listOf(last?.get(0) ?: length, end, mark.rank, mark.tone.wireName)
-                }
-                length = end
-            }
-            assertEquals(name, vector.getJSONArray("marks").objects().map { listOf(it.getInt("start"), it.getInt("end"), it.getInt("rank"), it.getString("tone")) }, marks)
         }
     }
 

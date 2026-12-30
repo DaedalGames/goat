@@ -442,7 +442,6 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
 
     @Test
     fun pushDeepLinkAndFcmServiceDelegateToRustNormalizePushPayloadMapAcrossAllRoutes() {
-        GoatDeepLink.directPushAvailableProbe = { true }
         var seenPlatform: RustPushPlatform? = null
 
         fun setRustRoute(

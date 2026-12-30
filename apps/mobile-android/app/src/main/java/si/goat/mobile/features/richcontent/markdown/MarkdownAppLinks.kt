@@ -43,6 +43,10 @@ internal fun messageAppLink(href: String): GoatDeepLink? =
 internal fun isWebLinkNeverFromAMessage(url: String): Boolean {
     val address = url.trim()
     val https = if (address.startsWith("http://", ignoreCase = true)) "https://" + address.substring("http://".length) else address
+    if (!GoatDeepLink.isReadable) {
+        val host = https.substringAfter("://").takeWhile { it !in "/?#" }.substringAfterLast('@').substringBefore(':')
+        return host.trimEnd('.').lowercase() in GoatDeepLink.ownSites
+    }
     return GoatDeepLink.parseHttpsAppLink(https)?.isNeverFromAMessage() == true
 }
 

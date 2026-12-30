@@ -113,7 +113,8 @@ public enum InAppWebLinkOpener {
     /// address counts too, because the site sends it on to `https`. The same rule as Android's `isWebLinkNeverFromAMessage`.
     static func actsOnTheApp(_ url: URL) -> Bool {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = parts.host?.lowercased(),
-              GoatDeepLink.universalLinkAllowedHosts.contains(host.hasSuffix(".") ? String(host.dropLast()) : host) else { return false }
+              GoatDeepLink.ownSites.contains(host.hasSuffix(".") ? String(host.dropLast()) : host) else { return false }
+        guard GoatDeepLink.isReadable else { return true }
         // Read as the app would read it, whatever the address adds around the page.
         parts.scheme = "https"
         parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
@@ -137,7 +138,7 @@ public enum InAppWebLinkOpener {
         if let first = segments.first, ["approve", "web-login", "mesh-join", "connect-onboarding", "oauth", "pair"].contains(first) { return true }
         if segments.starts(with: ["settings", "auth"]) { return true }
         // Only the page counts, not what a query or a doubled slash does to the strict parser.
-        guard let page = GoatDeepLink.parse(path: segments.joined(separator: "/")) ?? parts.url.flatMap({ GoatDeepLink.parseUniversalLink($0) }) else { return false }
+        guard let page = GoatDeepLink.parse(path: segments.joined(separator: "/")) ?? parts.url.flatMap(GoatDeepLink.parse) else { return false }
         let route: GoatRoute? = switch page {
         case .route(let route), .detail(let route), .settingsPage(let route): route
         default: nil
