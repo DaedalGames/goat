@@ -72,8 +72,8 @@ pub(super) struct TypingFocus {
     /// A control inside it had the focus since the person's last click, or since they took control.
     pub(super) seen: bool,
     pub(super) clicked: Option<tokio::time::Instant>,
-    /// When an input of the person last gave the front back, which takes the focus away. Their next
-    /// click ends it.
+    /// When an input of the person last gave the front back, which takes the focus away. A click
+    /// ends it, unless nothing in the window has the focus after it: a toolbar button takes none.
     pub(super) front_turn: Option<tokio::time::Instant>,
 }
 
@@ -96,6 +96,9 @@ pub struct DesktopLiveControlState {
     signal: Arc<LiveStateSignal>,
     generation: AtomicU64,
     leases: Mutex<HashMap<ThreadId, DesktopLease>>,
+    /// The last window whose focus went with a foreground turn. Who takes control of it again types
+    /// into the same window without a focus.
+    front_turn: Mutex<Option<(u64, tokio::time::Instant)>>,
 }
 
 impl DesktopLiveControlState {
@@ -104,6 +107,7 @@ impl DesktopLiveControlState {
             signal,
             generation: AtomicU64::new(1),
             leases: Mutex::new(HashMap::new()),
+            front_turn: Mutex::new(None),
         })
     }
 
@@ -216,6 +220,12 @@ impl DesktopLiveControlState {
         let lease = leases.get_mut(thread_id).filter(|l| l.conn_id == conn_id);
         lease.map_or_else(TypingFocus::default, |lease| {
             change(&mut lease.typing_focus);
+            let window = lease.target.window_id;
+            let mut last = self.front_turn.lock().unwrap_or_else(|e| e.into_inner());
+            match lease.typing_focus.front_turn {
+                Some(at) => *last = Some((window, at)),
+                None => *last = last.filter(|(of, _)| *of != window),
+            }
             lease.typing_focus
         })
     }
@@ -493,6 +503,14 @@ impl DesktopLiveControl {
                 ));
             }
             let generation = self.state.next_generation();
+            let last = *self
+                .state
+                .front_turn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let front_turn = last
+                .filter(|(of, _)| *of == target.window_id)
+                .map(|(_, at)| at);
             leases.insert(
                 thread_id.clone(),
                 DesktopLease {
@@ -503,7 +521,10 @@ impl DesktopLiveControl {
                     on_revoked,
                     pending_press: None,
                     may_take_front: true,
-                    typing_focus: TypingFocus::default(),
+                    typing_focus: TypingFocus {
+                        front_turn,
+                        ..TypingFocus::default()
+                    },
                 },
             );
             generation

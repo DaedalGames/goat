@@ -655,7 +655,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     *f = TypingFocus {
                         seen: found == Some(window_focus::Focus::Control),
                         clicked: now,
-                        front_turn: None,
+                        front_turn: f
+                            .front_turn
+                            .filter(|_| found == Some(window_focus::Focus::Nowhere)),
                     };
                 });
             }

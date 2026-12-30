@@ -38,10 +38,12 @@ goes to the app.
   has the focus, or Windows tells nothing about it, as it may do for a console. With the focus back they go to the background. In
   the first 100 ms after a turn a found focus does not count, because Windows can still be taking it away.
 - A refusal because someone uses that computer is no turn: the driver refuses before it touches a window.
-- The next click of the person ends this state.
+- A click ends this state when something in the window has the focus after it, or when Windows tells nothing about it. A click on a
+  toolbar button or an empty area gives the box no focus back, so typing goes on in the front.
+- The state stays with the window. Who gives control back and takes it again can go on typing without a click.
 - Nothing is sent and the person reads to click into the text field first when a control had the focus since their last click and it
-  is gone without a foreground turn. The next click decides anew, so clicking always helps. The first key within 100 ms after a click
-  waits for the focus, because a posted click arrives a little later.
+  is gone without a foreground turn. The next click decides anew, so clicking always helps.
+- The first key within 100 ms after a click waits for the focus, because a posted click arrives a little later.
 - A focus on the window itself does not count for that message. A console or a game gets a posted key without the focus too.
 - A repeat of a held key that comes while another input is under way is dropped, as a wheel turn is. Otherwise a held Backspace
   goes on deleting after it is let go.
@@ -70,15 +72,17 @@ There is no setting for the whole machine that forbids foreground input. The que
 ## What a person at that machine sees
 
 For each wheel turn or key with a modifier the window comes to the front for a moment. After one, each typed key or text does the
-same until the viewer clicks into the window again. A wheel turn also moves the mouse pointer there. The driver then puts the
+same until a click of the viewer gives something in the window the focus. A wheel turn also moves the mouse pointer there. The driver then puts the
 pointer and the window that was in front back.
 
 ## Limits
 
 - A dropped wheel turn loses its distance. With a window that needs 150 ms per input, 60 turns over two seconds gave 11.
-- Typing without a click since taking control, or after a click that gave no control the focus, can still be lost without a message,
-  as before. A window that takes its keys itself looks the same.
-- After a wheel turn in a console, keys bring it to the front until the next click, although it takes them in the background too.
+- Without a foreground turn, typing can still be lost without a message when nothing in the window has the focus: no click since taking
+  control, or a click on an area that takes none after the focus went away by itself. This is as before. A window that takes its keys
+  itself looks the same.
+- A window that never shows a focus keeps coming to the front for each key after a foreground turn, also after clicks. A flash is
+  better than a lost key. A console that Windows tells nothing about goes back to the background with a click.
 - Waiting characters are not joined into one turn. A paste is one turn, however long it is, and that time is not measured.
 - Alt with a letter opens the menu for only 13 to 18 ms, because giving the front back closes it.
 - A wheel turn can get lost although the driver says it was sent: 2 of 17 checked turns in one run, none of 48 in another. The host

@@ -37,19 +37,19 @@ pub(super) enum Way {
 
 pub(super) async fn way_to_type(window_id: u64, focus: TypingFocus) -> Way {
     let mut now = keyboard_focus(window_id);
-    if let Some(given_back) = focus.front_turn {
-        let is_back = matches!(now, Some(Focus::Frame | Focus::Control));
-        if !is_back || given_back.elapsed() < SETTLES {
-            return Way::Foreground;
-        }
-    } else if now == Some(Focus::Nowhere)
-        && (focus.seen || focus.clicked.is_some_and(|at| at.elapsed() < SETTLES))
-    {
+    let clicked = focus.clicked.is_some_and(|at| at.elapsed() < SETTLES);
+    let gone = focus.seen && focus.front_turn.is_none();
+    if now == Some(Focus::Nowhere) && (clicked || gone) {
         tokio::time::sleep(SETTLES).await;
         now = keyboard_focus(window_id);
-        if focus.seen && now == Some(Focus::Nowhere) {
-            return Way::ClickFirst;
+    }
+    let there = matches!(now, Some(Focus::Frame | Focus::Control));
+    if let Some(given_back) = focus.front_turn {
+        if !there || given_back.elapsed() < SETTLES {
+            return Way::Foreground;
         }
+    } else if gone && now == Some(Focus::Nowhere) {
+        return Way::ClickFirst;
     }
     Way::Background {
         in_control: now == Some(Focus::Control),
