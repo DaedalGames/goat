@@ -3,14 +3,20 @@
 //! moved out of goat2-host (PART_HOT Wave 2 W2-catalog, `docs/lanes/PART_HOT_W2.md`).
 //! goat2-host re-exports it at `goat2_host::mcp`, so a tool change rebuilds this crate and the
 //! crates above it instead of every feature crate.
-use serde_json::{Value, json};
-use std::sync::OnceLock;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 pub mod catalog;
+mod registry;
 pub mod sanitizer;
 pub mod shapes;
 
 pub use catalog::SOURCES;
+pub use registry::{
+    entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
+    unknown_name_search, unknown_path_message, version,
+};
 pub use sanitizer::{
     MAX_NESTING_DEPTH, MAX_OBJECT_KEYS, MAX_PAYLOAD_NODES, MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH,
     MAX_SCHEMA_NODES, PayloadSanitizeOptions, PayloadSanitizeReport, SchemaSanitizeError,
@@ -94,7 +100,7 @@ interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?:
   otherWindows?: { window_id: number; title: string }[]; title?: string; url?: string; image?: Shot }
 interface TargetBase { kind: "app" | "tab"; identity: string; environment: string; generation: number;
   owner?: string; capabilities: string[]; note?: string;
-  observe(o?: { diff?: boolean; screenshot?: boolean | ShotOptions; interactiveOnly?: boolean; fullPage?: boolean; scope?: string; selector?: string; baseObservationId?: string }): Promise<Observation>; // diff: true after first; { diff: false } for full; fullPage/scope/selector/baseObservationId tabs only
+  observe(o?: { diff?: boolean; screenshot?: boolean | ShotOptions; interactiveOnly?: boolean; compact?: boolean; fullPage?: boolean; scope?: string; selector?: string; baseObservationId?: string }): Promise<Observation>; // diff: true after first; { diff: false } for full; fullPage/scope/selector/baseObservationId tabs only
   screenshot(o?: ShotOptions): Promise<ReadTime & Shot>; // tabs: numbers then need new observe()
   click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // tabs: count 1-3, timeoutMs (5s), checked; apps: action, verify relists windows up to 3x (100ms). Never pass foreground/delivery_mode to click (use bringToFront()).
   type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // text FIRST, target SECOND (opposite of phone.type(target, text)); apps: replace
@@ -225,7 +231,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // openTab({ url, engine?: "builtin" | "chrome", profile?, profileId? | incognito? }): http(s) only (local files via http://127.0.0.1); failed connect throws & closes tab. profileId: user profile; incognito: builtin in-memory. engine "chrome": Chrome MV3 extension, no fallback (profile if several).
 // User tabs: listTabs() marks owner "unclaimed" (id, site, title); screen.claimTab({ engine: "builtin" | "chrome", tabId, profile?, expectedOrigin?, expectedUrl? }) binds/borrows until turn end. Chrome listTabs({ engine: "chrome", profile? }): non-incognito, no untrusted titles. Refusals: unclaimed_tab, user_in_control, restricted_url, user_owned_tab, stale_tab_mention, extension_not_connected, profile_selection_required, version_mismatch, tab_discarded, file_access_not_enabled, unsupported_oopif_upload.
 // Locators (.first(), .nth(i), .filter({ hasText })): getByRole(role, { name?: string | RegExp, exact?, checked?, disabled?, expanded?, selected?, pressed?, level?, includeHidden? }), locator, getByText, getByLabel, getByPlaceholder, getByTestId.
-// Tab.observe({ diff?, screenshot?, interactiveOnly?, fullPage?, scope?, selector? (= scope), baseObservationId? }): +/~/- diffs after first; { diff: false } for full.
+// Tab.observe({ diff?, screenshot?, interactiveOnly?, compact? (= interactiveOnly + fullPage: false), fullPage?, scope?, selector? (= scope), baseObservationId? }): +/~/- diffs after first; { diff: false } for full.
 // Condition: { text } (visible, not title) | { url } (substring or * glob) | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? } | { download: true | { filename?, url? } } (post-action, 120s max); target/role also take enabled?, value?, checked?, selected?, state?: "attached" | "detached" | "visible" | "hidden".
 // After goto/back/forward/reload the tab acts on the new page. Never click a file input: upload(target, files) (button/label triggers caught via Page.fileChooserOpened). <select>: tab.select(target, value | string[] | { value?, label?, values? }); custom dropdown: click, observe(), click option.
 // Dialogs never block: observe() returns { dialog: { seq, type, message }, recentAlerts? }; answer via tab.dialog("accept" | "dismiss", promptText?), never by re-clicking.
@@ -340,251 +346,26 @@ pub fn screen_target_api_topic(topic: &str) -> Option<&'static str> {
 /// Supported topic names for `goat_describe { path: "screen.run", topic }`.
 pub const SCREEN_TARGET_API_TOPICS: &[&str] = &["core", "tab", "app", "phone", "errors", "all"];
 
-pub fn registry() -> &'static Vec<Value> {
-    static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
-    VALUE.get_or_init(|| {
-        let mut entries = catalog::load(catalog::SOURCES).expect("valid embedded registry");
-        let screen = entries
-            .iter_mut()
-            .find(|e| e["path"] == "screen.run")
-            .expect("registry has screen.run");
-        // The contracts generator is the single owner of the public request schema.
-        screen["inputSchema"] = listed_contract_schema(goat2_contracts::codegen::schema_value::<
-            goat2_contracts::ScreenRunRequest,
-        >());
-        let base_guide = screen["guide"].as_str().unwrap_or("");
-        screen["guide"] = if base_guide.is_empty() {
-            json!(SCREEN_TARGET_API_CORE)
-        } else {
-            json!(format!("{base_guide}\n\n{SCREEN_TARGET_API_CORE}"))
-        };
-        let code = entries
-            .iter_mut()
-            .find(|e| e["path"] == "code.run")
-            .expect("registry has code.run");
-        code["inputSchema"] = listed_contract_schema(goat2_contracts::codegen::schema_value::<
-            goat2_contracts::CodeRunRequest,
-        >());
-        // goat2-contracts owns the argument shape; inlined so signatures and shape hints read it.
-        for (path, schema) in [
-            (
-                "pull_request.action",
-                goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestActionMcpInput>(),
-            ),
-            (
-                "pull_request.create",
-                goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestCreateMcpInput>(),
-            ),
-        ] {
-            let tool = entries
-                .iter_mut()
-                .find(|e| e["path"] == path)
-                .unwrap_or_else(|| panic!("missing registry entry for {path}"));
-            tool["inputSchema"] = inline_schema_defs(schema);
-        }
-        for e in &mut entries {
-            if e["effect"].as_str().is_some_and(|eff| eff != "read")
-                && e["capability"].as_str().is_some_and(|cap| cap != "none")
-            {
-                e["requiresApproval"] = json!(true);
-            }
-        }
-        entries
-    })
-}
-/// The listed (tools/list and goat_describe) form of a generated request schema: `$defs` inlined,
-/// `$schema`, the root `title` and every `format` annotation dropped. Types, bounds, lengths,
-/// patterns, `required` and `additionalProperties` stay, so it accepts exactly what the full
-/// schema accepts (`format` is an annotation in draft 2020-12 and every integer keeps its explicit
-/// `minimum`/`maximum`). The full schema stays in `packages/contracts-rs/schema`; the
-/// prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts` `listedContractSchema`) applies the
-/// same steps to those files.
-pub fn listed_contract_schema(schema: Value) -> Value {
-    fn drop_format(value: &mut Value) {
-        match value {
-            Value::Object(object) => {
-                // The keyword is a string; a property named `format` (an object) is kept.
-                if object.get("format").is_some_and(Value::is_string) {
-                    object.remove("format");
-                }
-                object.values_mut().for_each(drop_format);
-            }
-            Value::Array(items) => items.iter_mut().for_each(drop_format),
-            _ => {}
-        }
-    }
-    let mut schema = inline_schema_defs(schema);
-    if let Some(object) = schema.as_object_mut() {
-        object.remove("title");
-    }
-    drop_format(&mut schema);
-    schema
-}
-/// A generated root schema with its `$defs` copied into each `$ref` and `$schema` dropped, so
-/// the top-level properties carry their own shapes. A recursive reference (or one past
-/// [MAX_INLINE_REF_DEPTH]) becomes its definition's bare `type`, so expansion ends and no
-/// `$ref` is left pointing at the dropped `$defs`.
-fn inline_schema_defs(mut schema: Value) -> Value {
-    fn walk(value: &mut Value, defs: &Value, active: &mut Vec<String>) {
-        match value {
-            Value::Object(object) => {
-                let name = object
-                    .get("$ref")
-                    .and_then(Value::as_str)
-                    .and_then(|r| r.strip_prefix("#/$defs/"))
-                    .map(str::to_owned);
-                let mut expanded = false;
-                if let Some(name) = name {
-                    if active.contains(&name) || active.len() >= MAX_INLINE_REF_DEPTH {
-                        object.remove("$ref");
-                        if let Some(kind) = defs.get(&name).and_then(|def| def.get("type")) {
-                            object.insert("type".into(), kind.clone());
-                        }
-                        return;
-                    }
-                    if let Some(def) = defs.get(&name).and_then(Value::as_object) {
-                        object.remove("$ref");
-                        active.push(name);
-                        expanded = true;
-                        for (key, item) in def {
-                            object.entry(key.clone()).or_insert_with(|| item.clone());
-                        }
-                    }
-                }
-                for item in object.values_mut() {
-                    walk(item, defs, active);
-                }
-                if expanded {
-                    active.pop();
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, defs, active)),
-            _ => {}
-        }
-    }
-    let defs = schema
-        .as_object_mut()
-        .and_then(|object| {
-            object.remove("$schema");
-            object.remove("$defs")
-        })
-        .unwrap_or_default();
-    walk(&mut schema, &defs, &mut Vec::new());
-    schema
-}
-
-/// How many nested `$ref` expansions [inline_schema_defs] follows.
-const MAX_INLINE_REF_DEPTH: usize = 32;
-
-#[cfg(test)]
-mod inline_tests {
-    use super::*;
-
-    #[test]
-    fn recursive_schema_expansion_is_bounded_and_leaves_no_dangling_ref() {
-        let schema = serde_json::json!({
-            "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
-            "$ref": "#/$defs/Node"
-        });
-        let expanded = inline_schema_defs(schema);
-        assert_eq!(expanded["type"], "object");
-        assert_eq!(
-            expanded["properties"]["next"],
-            serde_json::json!({"type": "object"})
-        );
-        assert!(!expanded.to_string().contains("$ref"), "{expanded}");
-    }
-}
-
-struct CatalogIndex {
-    by_name: std::collections::HashMap<String, &'static Value>,
-    paths: std::collections::HashSet<&'static str>,
-    resources: std::collections::HashSet<&'static str>,
-}
-
-fn catalog_index() -> &'static CatalogIndex {
-    static INDEX: OnceLock<CatalogIndex> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let entries = registry();
-        let mut by_name = std::collections::HashMap::with_capacity(entries.len() * 3);
-        let mut paths = std::collections::HashSet::with_capacity(entries.len());
-        let mut resources = std::collections::HashSet::new();
-        for e in entries {
-            if let Some(p) = e["path"].as_str() {
-                paths.insert(p);
-                if let Some(res) = p.split('.').next() {
-                    resources.insert(res);
-                }
-                by_name.entry(p.to_owned()).or_insert(e);
-                by_name
-                    .entry(format!("goat_{}", p.replace('.', "_")))
-                    .or_insert(e);
-            }
-            if let Some(n) = e["name"].as_str() {
-                by_name.entry(n.to_owned()).or_insert(e);
-            }
-            if let Some(aliases) = e["aliases"].as_array() {
-                for alias in aliases.iter().filter_map(Value::as_str) {
-                    by_name.entry(alias.to_owned()).or_insert(e);
-                }
-            }
-        }
-        CatalogIndex {
-            by_name,
-            paths,
-            resources,
-        }
-    })
-}
-
-pub fn entry(name: &str) -> Option<&'static Value> {
-    catalog_index().by_name.get(name).copied()
-}
-/// Whether this host's agent surface lists `path` (registry and catalog; core::instructions).
-pub fn listed(path: &str) -> bool {
-    catalog_index().paths.contains(path)
-}
-pub fn version() -> String {
-    catalog::fingerprint(catalog::SOURCES)
-}
-/// Whether `name` is a resource: the part before the first dot of some path.
-pub fn is_resource(name: &str) -> bool {
-    catalog_index().resources.contains(name)
-}
-/// goat_describe's refusal of `query` with a `path` that is not a resource (GOAT 1 describe.ts:184).
-pub fn not_a_resource(name: &str) -> String {
-    format!(
-        "With query, path narrows the search to one resource, and {name} is not a resource name. Call goat_describe without arguments for the resource names."
-    )
-}
-/// goat_call's answer for a path no entry has: names it (capped) and points at search (GOAT 1
-/// handlers.ts:39-49).
-pub fn unknown_path_message(path: &str) -> String {
-    let shown: String = path.chars().take(200).collect();
-    format!("No GOAT path or tool is named {shown}. Search with goat_describe {{ query }}.")
-}
-/// The search goat_describe runs for a name that is no path or resource (GOAT 1
-/// describe.ts:316-327): full detail becomes summary; limit and cursor carry over.
-pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
-    let detail = if detail == "full" { "summary" } else { detail };
-    let mut search = json!({"query": name, "detail": detail});
-    for key in ["limit", "cursor"] {
-        if let Some(value) = args.get(key) {
-            search[key] = value.clone();
-        }
-    }
-    search
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{registry::inline_schema_defs, *};
 
     /// Most bytes of one tool as an engine lists it (name, description, input schema; what the
     /// Full tool listing sends per tool). Codex cuts the middle out of a resident entry over
     /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
     /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
     const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn recursive_schema_expansion_is_bounded_and_leaves_no_dangling_ref() {
+        let expanded = inline_schema_defs(json!({
+            "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
+            "$ref": "#/$defs/Node"
+        }));
+        assert_eq!(expanded["type"], "object");
+        assert_eq!(expanded["properties"]["next"], json!({"type": "object"}));
+        assert!(!expanded.to_string().contains("$ref"), "{expanded}");
+    }
 
     #[test]
     fn indexed_lookup_matches_linear_scan_for_every_entry_and_unknown() {
