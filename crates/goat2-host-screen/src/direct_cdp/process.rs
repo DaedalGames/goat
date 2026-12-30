@@ -406,7 +406,7 @@ impl BrowserProcess {
                 Err(CdpError::Closed) => {
                     let said = tokio::time::timeout(LAST_WORDS, last_words).await;
                     let said = said.ok().and_then(Result::ok).unwrap_or_default();
-                    let problem = diagnostics::diagnose(&said, &spec.executable).await;
+                    let problem = diagnostics::diagnose(&said, &spec.executable, deadline).await;
                     Err(LaunchError::Exited(problem))
                 }
                 Err(error) => Err(error.into()),
@@ -446,7 +446,7 @@ impl BrowserProcess {
         let url = match found {
             Ok(Some(url)) => url,
             Ok(None) => {
-                let problem = diagnostics::diagnose(&heard, &spec.executable).await;
+                let problem = diagnostics::diagnose(&heard, &spec.executable, deadline).await;
                 return Err(LaunchError::Exited(problem));
             }
             Err(_) => return Err(LaunchError::Timeout),

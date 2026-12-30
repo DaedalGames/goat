@@ -51,11 +51,51 @@ fn the_host_runs_its_browser_command_itself() {
     ] {
         assert_eq!(run(&format!("browser {wrong}")), Some(2), "{wrong}");
     }
-    let data = tempfile::tempdir().unwrap();
-    let line = |action| format!("browser {action} --data-dir {}", data.path().display());
-    assert_eq!(run(&line("remove")), Some(EXIT_OK));
     assert_eq!(run("chrome-bridge no-such-command"), Some(2));
     assert_eq!(run("serve"), None);
+}
+
+/// It runs in a process of its own, without settings that name this computer's real browsers.
+#[cfg(unix)]
+#[test]
+fn an_update_keeps_the_old_browser_until_the_new_one_starts() {
+    use goat2_host_kit::chromium;
+    use std::os::unix::fs::PermissionsExt;
+    const ALONE: &str = "CLI_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "cli::tests::an_update_keeps_the_old_browser_until_the_new_one_starts";
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        alone.args(["--exact", name]).env(ALONE, "1");
+        for key in [chromium::ENV_CACHE_DIR, chromium::ENV_MANAGED_CHROME] {
+            alone.env_remove(key);
+        }
+        let said = String::from_utf8(alone.output().unwrap().stdout).unwrap();
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let root = chromium::default_cache_root(data.path());
+    let chrome = chromium::current_shell_platform().unwrap();
+    let browsers = [chromium::legacy_shell(chrome), chrome].map(|kind| {
+        let path = chromium::pinned_shell(&root, kind);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    });
+    let run = |action: &str| {
+        let args = [
+            "browser",
+            action,
+            "--data-dir",
+            data.path().to_str().unwrap(),
+        ];
+        super::try_run_host_subcommand(&args.map(str::to_owned))
+    };
+    assert_eq!(run("update"), Some(EXIT_ERROR));
+    assert!(browsers.iter().all(|path| path.exists()));
+    assert_eq!(run("remove"), Some(EXIT_OK));
+    assert!(!browsers.iter().any(|path| path.exists()));
 }
 
 #[test]
@@ -254,79 +294,59 @@ async fn version_flags_render_text_and_json_cleanly() {
 
 #[test]
 fn global_flags_work_in_any_position() {
-    let leading = parse_slice(&[
-        "--json",
-        "--data-dir",
-        "/tmp/goat-a",
-        "settings",
-        "get",
-        "computerUseEnabled",
-    ])
-    .unwrap();
-    assert!(leading.json);
-    assert_eq!(leading.data_dir, Some(PathBuf::from("/tmp/goat-a")));
-    assert_eq!(
-        leading.command,
-        CliCommand::SettingsGet {
-            key: Some("computerUseEnabled".into()),
-        }
-    );
-
-    let middle = parse_slice(&[
-        "provider",
-        "--data-dir=/tmp/goat-b",
-        "check",
-        "--json",
-        "--refresh-models",
-        "codex",
-    ])
-    .unwrap();
-    assert!(middle.json);
-    assert_eq!(middle.data_dir, Some(PathBuf::from("/tmp/goat-b")));
-    assert_eq!(
-        middle.command,
-        CliCommand::ProviderCheck {
-            instance_id: Some("codex".into()),
-            refresh_models: true,
-        }
-    );
-
-    let trailing =
-        parse_slice(&["computer-use", "off", "--json", "--data-dir", "/tmp/goat-c"]).unwrap();
-    assert!(trailing.json);
-    assert_eq!(trailing.data_dir, Some(PathBuf::from("/tmp/goat-c")));
-    assert_eq!(trailing.command, CliCommand::ComputerUse { enabled: false });
+    let key = Some("computerUseEnabled".into());
+    let (instance_id, refresh_models) = (Some("codex".into()), true);
+    for (line, dir, expected) in [
+        (
+            "--json --data-dir /tmp/goat-a settings get computerUseEnabled",
+            "/tmp/goat-a",
+            CliCommand::SettingsGet { key },
+        ),
+        (
+            "provider --data-dir=/tmp/goat-b check --json --refresh-models codex",
+            "/tmp/goat-b",
+            CliCommand::ProviderCheck {
+                instance_id,
+                refresh_models,
+            },
+        ),
+        (
+            "computer-use off --json --data-dir /tmp/goat-c",
+            "/tmp/goat-c",
+            CliCommand::ComputerUse { enabled: false },
+        ),
+    ] {
+        let parsed = parse(line.split_whitespace()).unwrap();
+        assert!(parsed.json, "{line}");
+        assert_eq!(parsed.data_dir, Some(PathBuf::from(dir)));
+        assert_eq!(parsed.command, expected);
+    }
 }
 
 #[test]
 fn rejects_invalid_arguments_without_echoing_secret_values() {
-    let empty = parse_slice(&[]).unwrap_err();
-    assert_eq!(empty.code, "missing_command");
-    assert!(!empty.json);
-
-    let unknown = parse_slice(&["bogus", "--json"]).unwrap_err();
-    assert_eq!(unknown.code, "unknown_command");
-    assert!(unknown.json);
-
-    let missing_dir = parse_slice(&["--data-dir"]).unwrap_err();
-    assert_eq!(missing_dir.code, "invalid_arguments");
-
-    let empty_dir = parse_slice(&["--data-dir=", "provider", "list"]).unwrap_err();
-    assert_eq!(empty_dir.code, "invalid_arguments");
-
-    let bad_cu = parse_slice(&["computer-use", "maybe", "--json"]).unwrap_err();
-    assert_eq!(bad_cu.code, "invalid_arguments");
-    assert!(bad_cu.json);
-
-    let bad_interest =
-        parse_slice(&["machines", "connect", "node-1", "--interest", "invalid"]).unwrap_err();
-    assert_eq!(bad_interest.code, "invalid_interest");
-
-    let bad_pen = parse_slice(&["machines", "trust", "TOO_SHORT", "dev-1"]).unwrap_err();
-    assert_eq!(bad_pen.code, "invalid_pen_node_id");
-
-    let bad_provider = parse_slice(&["provider", "enable", "../escape"]).unwrap_err();
-    assert_eq!(bad_provider.code, "invalid_instance_id");
+    for (line, code, json) in [
+        ("", "missing_command", false),
+        ("bogus --json", "unknown_command", true),
+        ("--data-dir", "invalid_arguments", false),
+        ("--data-dir= provider list", "invalid_arguments", false),
+        ("computer-use maybe --json", "invalid_arguments", true),
+        (
+            "machines connect node-1 --interest invalid",
+            "invalid_interest",
+            false,
+        ),
+        (
+            "machines trust TOO_SHORT dev-1",
+            "invalid_pen_node_id",
+            false,
+        ),
+        ("provider enable ../escape", "invalid_instance_id", false),
+    ] {
+        let error = parse(line.split_whitespace()).unwrap_err();
+        assert_eq!(error.code, code, "{line}");
+        assert_eq!(error.json, json, "{line}");
+    }
 
     // Extra arg on settings set must not echo secret payloads back in the error.
     let extra_secret = parse_slice(&[
@@ -955,34 +975,31 @@ fn parses_all_connect_subcommands_and_flags() {
 
 #[test]
 fn rejects_invalid_connect_arguments_without_echoing_join_tokens() {
-    assert!(parse_slice(&["connect", "status", "extra"]).is_err());
-    assert!(parse_slice(&["connect", "unknown"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "5"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "999999"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "abc"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl"]).is_err());
-    assert!(parse_slice(&["connect", "join"]).is_err());
-    assert!(parse_slice(&["connect", "join", "--unknown"]).is_err());
-    assert!(parse_slice(&["connect", "login", "--provider", "twitter"]).is_err());
-    assert!(
-        parse_slice(&[
-            "connect",
-            "login",
-            "--login-url",
-            "http://remote.example.com"
-        ])
-        .is_err()
-    );
-    assert!(parse_slice(&["connect", "login", "--login-url", "javascript:alert(1)"]).is_err());
-    assert!(parse_slice(&["connect", "logout", "--bogus"]).is_err());
-    assert!(parse_slice(&["connect", "logout", "--confirm-delete"]).is_err());
-    assert!(parse_slice(&["connect", "unbind", "extra"]).is_err());
-    assert!(parse_slice(&["connect", "leave", "--bogus"]).is_err());
-    assert!(parse_slice(&["connect", "revoke"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "--compromised"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "id-1", "id-2"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "../bad"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "--flag"]).is_err());
+    for line in [
+        "status extra",
+        "unknown",
+        "invite --ttl 5",
+        "invite --ttl 999999",
+        "invite --ttl abc",
+        "invite --ttl",
+        "join",
+        "join --unknown",
+        "login --provider twitter",
+        "login --login-url http://remote.example.com",
+        "login --login-url javascript:alert(1)",
+        "logout --bogus",
+        "logout --confirm-delete",
+        "unbind extra",
+        "leave --bogus",
+        "revoke",
+        "revoke --compromised",
+        "revoke id-1 id-2",
+        "revoke ../bad",
+        "revoke --flag",
+    ] {
+        let line = format!("connect {line}");
+        assert!(parse(line.split_whitespace()).is_err(), "{line}");
+    }
 
     // Invalid join token (contains space) must not be echoed in ParseError.
     let bad_tok = parse_slice(&["connect", "join", "SECRET_JOIN_CANARY with space"]).unwrap_err();
@@ -1416,29 +1433,8 @@ fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
     );
 
     // Flags after `--` belong to the child command, not to `goat2` or `slot run`.
-    let full = parse_slice(&[
-        "--json",
-        "slot",
-        "run",
-        "--slot",
-        "worker_1.a-b",
-        "--dir=/tmp/work",
-        "--max-slots",
-        "8",
-        "--timeout-secs=60",
-        "--wait-secs",
-        "10",
-        "--env",
-        "FOO=bar=baz",
-        "--env=SECOND=2",
-        "--",
-        "echo",
-        "--slot",
-        "ignored",
-        "-h",
-        "--json",
-    ])
-    .unwrap();
+    let line = "--json slot run --slot worker_1.a-b --dir=/tmp/work --max-slots 8 --timeout-secs=60 --wait-secs 10 --env FOO=bar=baz --env=SECOND=2 -- echo --slot ignored -h --json";
+    let full = parse(line.split_whitespace()).unwrap();
     assert!(full.json);
     assert_eq!(
         full.command,
@@ -1495,28 +1491,23 @@ fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
     }
 
     // Malformed --env errors MUST never echo secret values.
-    let no_eq = parse_slice(&[
-        "slot",
-        "run",
-        "--env",
-        "SUPER_SECRET_CANARY_NO_EQUALS",
-        "--",
-        "true",
-    ])
-    .unwrap_err();
-    assert_eq!(no_eq.code, "invalid_arguments");
-    assert!(!no_eq.message.contains("SUPER_SECRET_CANARY_NO_EQUALS"));
-
-    let bad_key = parse_slice(&[
-        "slot",
-        "run",
-        "--env=1BAD=secret-token-canary-998877",
-        "--",
-        "true",
-    ])
-    .unwrap_err();
-    assert_eq!(bad_key.code, "invalid_arguments");
-    assert!(!bad_key.message.contains("secret-token-canary-998877"));
+    for (env, secret) in [
+        (
+            "SUPER_SECRET_CANARY_NO_EQUALS",
+            "SUPER_SECRET_CANARY_NO_EQUALS",
+        ),
+        (
+            "1BAD=secret-token-canary-998877",
+            "secret-token-canary-998877",
+        ),
+    ] {
+        for flag in [&["--env", env][..], &[&format!("--env={env}")]] {
+            let args = [&["slot", "run"][..], flag, &["--", "true"]].concat();
+            let error = parse_slice(&args).unwrap_err();
+            assert_eq!(error.code, "invalid_arguments");
+            assert!(!error.message.contains(secret));
+        }
+    }
 }
 
 #[cfg(unix)]

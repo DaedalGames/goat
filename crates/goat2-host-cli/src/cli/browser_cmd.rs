@@ -49,11 +49,20 @@ pub fn run_in_host(args: &[String]) -> i32 {
     let result = runtime.map_err(|e| e.to_string()).and_then(|runtime| {
         let data_dir = crate::config::resolve_data_dir(data_dir)?;
         runtime.block_on(async {
-            match action {
-                "status" => status(&data_dir).await,
-                "remove" => remove(&data_dir, false).await,
-                _ => install(&data_dir, action == "update").await,
+            let work = async {
+                match action {
+                    "status" => status(&data_dir).await,
+                    "remove" => remove(&data_dir, false).await,
+                    _ => install(&data_dir, action == "update").await,
+                }
+            };
+            tokio::select! {
+                result = work => return result,
+                _ = tokio::signal::ctrl_c() => {}
             }
+            // The browser is gone with the work. A thread still deletes its profile folder.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            Err("Stopped.".to_owned())
         })
     });
     match result {
@@ -78,7 +87,7 @@ async fn status(data_dir: &Path) -> Result<String, String> {
     }
     let Some(browser) = browser_in_use(data_dir) else {
         return Err(
-            text + "\nAgent tabs have no browser on this computer. Run `goat2-host browser install`, or install Google Chrome or Chromium."
+            text + "\nAgent tabs have no browser on this computer. If GOAT2_BROWSER_HELPER or GOAT2_BROWSER_HELPER_EXECUTABLE is set, check it first. Otherwise run `goat2-host browser install`, or install Google Chrome or Chromium."
         );
     };
     text += &format!("\nAgent tabs use: {}", browser.display());
@@ -121,7 +130,7 @@ async fn remove(data_dir: &Path, only_shells: bool) -> Result<String, String> {
         .map(|folder| folder.display().to_string())
         .collect();
     Err(format!(
-        "Still in use: {}. Close GOAT's tabs and run this command again.",
+        "Not removed: {}. A browser may still run from there, so close GOAT's tabs and run this command again.",
         folders.join(", ")
     ))
 }

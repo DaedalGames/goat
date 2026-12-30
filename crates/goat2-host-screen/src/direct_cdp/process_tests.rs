@@ -393,7 +393,7 @@ fn a_failed_start_names_its_cause_and_the_packages_to_install() {
         ("DevTools listening on ws://x", true, true, None, ""),
     ] {
         assert_eq!(LaunchProblem::find(said, root, apparmor), problem, "{said}");
-        let told = problem.and_then(|problem| LaunchProblem::step(problem.reason()));
+        let told = problem.and_then(|problem| LaunchProblem::step(problem.words().0));
         assert!(told.unwrap_or_default().contains(step), "{told:?}");
     }
     let ldd = "\tlibcups.so.2 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x1)\n\tlibnss3.so => not found\n\t/tmp/x => not found\n";
@@ -404,6 +404,7 @@ fn a_failed_start_names_its_cause_and_the_packages_to_install() {
     assert!(help().ends_with("apt-get install libcups2 libnss3"));
     std::fs::write(dpkg.path().join("libssl3t64.list"), "").unwrap();
     assert!(help().ends_with("apt-get install libcups2t64 libnss3"));
+    assert!(diagnostics::library_help(&[], dpkg.path()).contains("could not name"));
     let other = diagnostics::library_help(&missing, Path::new("/nonexistent"));
     assert!(other.contains("libcups.so.2, libnss3.so") && !other.contains("apt-get"));
 }

@@ -598,7 +598,8 @@ async fn install_staged(
         }
         rename(&unpacked, &destination)
             .map_err(|e| format!("Cannot publish browser installation: {e}"))?;
-        prune_old_versions(&cache_root, platform, &staging);
+        let older = chromium::older_versions(&cache_root, platform);
+        set_aside(&cache_root, platform, older, &staging);
         chromium::installed(&cache_root, platform, VERSION)
             .ok_or_else(|| "Installed browser is missing or not executable.".to_owned())
     })
@@ -620,16 +621,7 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Moves the versions older than the pinned one into `staging`, which is deleted next. A failure costs only disk space.
-fn prune_old_versions(cache_root: &Path, platform: chromium::ShellPlatform, staging: &Path) {
-    let older = chromium::older_versions(cache_root, platform);
-    let kept = set_aside(cache_root, platform, older, staging);
-    if !kept.is_empty() {
-        tracing::info!(count = kept.len(), "browser install: old versions stay");
-    }
-}
-
-/// Moves versions into `staging` and returns the folders of those that stay, because a browser runs from them.
+/// Moves versions into `staging` and returns the folders of those that stay, mostly because a browser runs from them.
 fn set_aside(
     cache_root: &Path,
     platform: chromium::ShellPlatform,
@@ -653,11 +645,19 @@ fn set_aside(
 /// Installs the pinned Chrome because a person asked, also with GOAT2_BROWSER_AUTO_INSTALL=0. With `replace` an earlier
 /// host's shell does not count as installed.
 pub async fn install_now(data_dir: &Path, replace: bool) -> Result<PathBuf, String> {
-    if Managed::from_env() == Managed::Off {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    install_into(helper_roots(roots), release, replace, Managed::from_env()).await
+}
+
+async fn install_into(
+    roots: Vec<PathBuf>,
+    release: Release,
+    replace: bool,
+    managed: Managed,
+) -> InstallResult {
+    if managed == Managed::Off {
         return Err(MANAGED_OFF.to_owned());
     }
-    let (release, roots) = pinned_release_and_roots(data_dir)?;
-    let roots = helper_roots(roots);
     match cached_executable(&roots, release) {
         Some(path) if !replace => Ok(path),
         _ => install(&install_root(roots, release)?, release, &release.url()).await,
@@ -671,24 +671,32 @@ pub fn installed(data_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(roots.iter().flat_map(browsers).collect())
 }
 
-/// Deletes the browsers that GOAT installed, or only an earlier host's shells. Returns the folders that stay because a
-/// browser runs from them.
+/// Deletes the browsers that GOAT installed, or only an earlier host's shells. Returns the folders that stay.
 pub async fn remove(data_dir: &Path, only_shells: bool) -> Result<Vec<PathBuf>, String> {
     let (release, roots) = pinned_release_and_roots(data_dir)?;
-    let chrome = release.platform;
+    remove_from(roots, release.platform, only_shells).await
+}
+
+async fn remove_from(
+    roots: Vec<PathBuf>,
+    chrome: chromium::ShellPlatform,
+    only_shells: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let shell = chromium::legacy_shell(chrome);
     let mut kept = Vec::new();
     for root in roots {
-        if chromium::cached_browsers(&root, chrome).is_empty() {
+        let folder = root.join(chrome.key);
+        if !folder.exists() && chromium::versions(&root, shell).is_empty() {
             continue;
         }
         create_plain_dirs(&root, Path::new(chrome.key))
             .map_err(|e| format!("Cannot open the browser folder: {e}"))?;
-        let folder = root.join(chrome.key);
         let _lock = lock_installs(&folder, Duration::from_secs(5)).await?;
+        let left_over = remove_stale_dirs(&folder, STAGING).await;
+        left_over.map_err(|e| format!("Cannot remove an unfinished download: {e}"))?;
         let staging = folder.join(format!("{STAGING}{}", uuid::Uuid::new_v4()));
         let stay = tokio::task::spawn_blocking(move || {
             std::fs::create_dir(&staging)?;
-            let shell = chromium::legacy_shell(chrome);
             let kinds = [shell, chrome]
                 .into_iter()
                 .take(if only_shells { 1 } else { 2 });

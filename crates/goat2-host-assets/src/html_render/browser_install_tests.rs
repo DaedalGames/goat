@@ -398,20 +398,28 @@ async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
 async fn a_shell_stays_until_it_is_removed_and_no_browser_goes_while_it_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let (data, root) = (tmp.path(), chromium::default_cache_root(tmp.path()));
-    let chrome = chromium::current_shell_platform().unwrap();
-    let [shell, chrome] = [chromium::legacy_shell(chrome), chrome]
+    let platform = chromium::current_shell_platform().unwrap();
+    let [shell, chrome] = [chromium::legacy_shell(platform), platform]
         .map(|kind| place(chromium::pinned_shell(&root, kind)));
     let cached = managed_executable(data, Managed::CachedOnly).unwrap();
     assert_eq!(cached, shell);
     let off = managed_executable(data, Managed::Off).unwrap_err();
     assert!(off.contains("GOAT2_MANAGED_CHROME=0"), "{off}");
+    let release = release(std::env::consts::OS, std::env::consts::ARCH).unwrap();
+    let install = |replace, managed| install_into(vec![root.clone()], release, replace, managed);
+    assert_eq!(install(false, Managed::CachedOnly).await.unwrap(), shell);
+    assert_eq!(install(true, Managed::CachedOnly).await.unwrap(), chrome);
+    assert_eq!(install(true, Managed::Off).await.unwrap_err(), off);
     let running = chromium::use_lock(&shell).unwrap();
-    assert_eq!(remove(data, true).await.unwrap(), [shell.parent().unwrap()]);
+    let remove = |only_shells| remove_from(vec![root.clone()], platform, only_shells);
+    assert_eq!(remove(true).await.unwrap(), [shell.parent().unwrap()]);
     drop(running);
-    assert!(remove(data, true).await.unwrap().is_empty());
-    assert_eq!(installed(data).unwrap(), [chrome]);
-    assert!(remove(data, false).await.unwrap().is_empty());
-    assert!(installed(data).unwrap().is_empty());
+    assert!(remove(true).await.unwrap().is_empty());
+    assert_eq!(chromium::cached_browsers(&root, platform), [chrome]);
+    let unfinished = root.join(platform.key).join(".download-left");
+    std::fs::create_dir(&unfinished).unwrap();
+    assert!(remove(false).await.unwrap().is_empty());
+    assert!(chromium::cached_browsers(&root, platform).is_empty() && !unfinished.exists());
 }
 
 /// The helper sees only the first root, so a browser in the data directory's root behind an empty override does
