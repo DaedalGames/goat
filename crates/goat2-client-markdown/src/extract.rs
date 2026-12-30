@@ -156,6 +156,13 @@ mod tests {
         assert_eq!(rich.links.len(), 1);
         assert_eq!(rich.math_ranges.len(), 1);
         assert!(parse_inline_text("$x^2$", false).math_ranges.is_empty());
+        let artifact = "goat-artifact://v1/art_0123456789abcdef0123456789abcdef";
+        for label in ["", " "] {
+            let rich = parse_inline_text(&format!("See [{label}]({artifact})."), false);
+            assert_eq!(rich.text, format!("See {artifact}."));
+            assert_eq!(rich.links.len(), 1);
+        }
+        assert_eq!(parse_inline_text("[](https://a.b) x", false).text, " x");
     }
 
     #[test]
