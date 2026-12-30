@@ -62,6 +62,13 @@ Made by the lane.
   both apps. Rust now gives it its address as label, which the apps replace with the word for an artifact. The other tests had expected what only the
   Kotlin copy did and now expect the Rust result: lazy continuation lines, code indented by four spaces, a blank line inside `$$`, joined bold spans.
 - Known gap that ships on the base: for a fence line that contains a lone CR, the GenUI budget counts a card that the parsed blocks do not have.
+- Second review round on `74f325d225..b43e1d449f`: GO, no findings.
 
 ## Verification
-- NOT RUN: everything, until the work is done.
+The counts of the final commit are in the pull request.
+
+- iOS without the core as in `native-ios.yml`, with the core only `rust-list-tests.txt`, and the whole package with the core compared with the base:
+  the same 15 XCTest tests and one Swift Testing test fail on both.
+- Android without the library, and with it only `rustListTestPatterns`, compared with the base.
+- NOT RUN: `Build26NewTaskListInboxTests.testALinkIn...` (3 tests). They hang on the Mac that ran the tests, on the base too.
+- NOT RUN: a paired simulator or emulator.
