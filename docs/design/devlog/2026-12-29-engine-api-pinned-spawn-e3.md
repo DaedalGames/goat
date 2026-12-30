@@ -29,6 +29,9 @@ copy of that unsafe code, and the copies had drifted. They now share `goat2-engi
   adding one would be a new behavior.
 - The fork fallback holds the spawn lock for the fork and the child's branch only. Its error pipe is made under the lock
   before. Until now the parent also read that pipe under the lock. The child never leaves the closure.
+- The tests of the lookup, the candidate order and the fork fallback are in `pinned_spawn.rs`, with the code they cover. The two
+  callers keep only the tests of their own behavior, so the lookup and the fallback are private and neither caller takes a PATH
+  parameter for a test.
 - Both `Command::new` calls stay in `sandbox.rs`, because `vault_fence_starts.rs` counts them there. The split moved code
   without a change. Only imports and the visibility of two functions differ.
 
@@ -38,6 +41,8 @@ copy of that unsafe code, and the copies had drifted. They now share `goat2-engi
 |---|---|---|
 | `feat/engine-api-pinned-spawn-and-sandbox-split` | shared module, both callers, sandbox split | `bb257e44e2` |
 | same | visibility fix for a Windows-only test, review round 1 | `988d1d2c6c` |
+| same | merge of `goat2` at `4ce5e85045` | `fae20c39c4` |
+| same | tests of the shared start moved to `pinned_spawn.rs` | `a443183e39` |
 
 ## Verification Proofs
 
@@ -59,6 +64,15 @@ All on `988d1d2c6c` unless another commit is named.
 - Plan audit and review by `gemini-4-hydrogen` (high). The audit failed once on the wording about the forked child and on a
   parameter name, and passed after the correction. Review round 1 found one P1, a Windows-only test that no longer
   compiled, fixed in `988d1d2c6c`. Round 2: PASS.
+
+### After the merge of `goat2` (2026-12-31)
+
+- Linux (x86_64), on `a443183e39`: `cargo test --locked` for the three crates passes. Tests: `goat2-engine-api` 334 unit and 27 integration,
+  `goat2-host-worktree` 405, `goat2-host-projects` 433 (12 ignored).
+- With relative PATH entries let through, `candidates_are_absolute_files_only` fails. With the check for a file removed too,
+  `a_program_that_cannot_run_passes_the_turn_and_eacces_wins` runs the planted program and fails.
+- Against `4ce5e85045`: 39 fewer test lines, 1 fewer comment line, the same number of test files.
+- NOT RUN: macOS and Windows on `a443183e39`.
 
 ## Open Gaps
 
