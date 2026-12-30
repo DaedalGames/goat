@@ -352,11 +352,11 @@ impl<'a> Scanner<'a> {
         let attributes = self.attributes(at + 1, end);
         let Some(mark) = open.last_mut() else {
             // The end of a mark whose start the excerpt has lost.
-            if !attributes.recognized && !(attributes.cut_off && end - at > 2) {
-                return at + 1;
+            if attributes.recognized || (attributes.cut_off && end - at > 2) {
+                self.cut(at..attributes.end);
+                return attributes.end;
             }
-            self.cut(at..attributes.end);
-            return attributes.end;
+            return at + 1;
         };
         // `]{rank=1}` ends the mark even when the label left a bracket open.
         if mark.brackets > 0 && !attributes.recognized {
