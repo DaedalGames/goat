@@ -777,6 +777,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         val refused = listOf(
             "https://goat.si/pair?pen=${"a".repeat(43)}", "HTTPS://GOAT.SI/pair", "http://goat.si/pair", "https://app.goat.si/connections/new",
             "https://trygoat.ai/settings/environment-new", "https://app.trygoat.ai/threads/env-1/t2/git-confirm?confirmAction=push",
+            "https://goat.si//pair", "https://goat.si./pair", "https://goat.si/x/../pair", "https://goat.si/approve/r", "https://pair.goat.si/?pen=a",
         )
         val harmless = listOf("https://goat.si/threads/env-1/t2", "https://goat.si/blog", "https://example.com/pair")
         fun links(markdown: String) = inlineMarkdown(markdown, colors, canOpenAppLink = { true }, canOpenThreadLink = { true })

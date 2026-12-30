@@ -51,6 +51,9 @@ sealed interface GoatDeepLink {
 
         /** GOAT's own sites, as in Rust `links/parser.rs`. */
         internal val ownSites = setOf("app.trygoat.ai", "nightly.app.trygoat.ai", "trygoat.ai", "app.goat.si", "goat.si", "www.goat.si")
+
+        /** Sites that only pair, as in Rust `PEN_PAIRING_HOSTS`. */
+        internal val pairingSites = setOf("goat2.app", "pair.goat.si")
         val appScheme: String get() = BuildConfig.APP_SCHEME
         internal val PAIRING_ROUTES = setOf(GoatRouteName.Pair, GoatRouteName.ConnectionsNew, GoatRouteName.SettingsEnvironmentNew)
         private val PAIRING_TARGET_KEYS = setOf("routeFor", "preferRoute", "intent", "replaceEnvironmentId")
@@ -75,6 +78,9 @@ sealed interface GoatDeepLink {
         fun parseAppLink(url: String): GoatDeepLink? = parse(url) ?: parseHttpsAppLink(url)
 
         fun parseHttpsAppLink(url: String): GoatDeepLink? = if (schemeOf(url) == "https") DirectAppLinkUniFfi.read(url)?.let(::link) else null
+
+        /** Whether Rust refuses the web address of a page of [ownSites]. Without the core it is always so. */
+        internal fun isRefused(url: String): Boolean = DirectAppLinkUniFfi.read(url) == null
 
         /** The same page under [appScheme], or null for a web link that opens nothing here. */
         fun normalizeHttpsAppLink(rawUrl: String): String? {

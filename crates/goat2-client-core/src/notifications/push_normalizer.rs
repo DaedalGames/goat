@@ -750,6 +750,10 @@ mod tests {
             "https://pair.goat.si/?pen=abc",
             "/threads/e/t/files/.%2e/x",
             "/settings/auth",
+            "/threads/e/t/git-confirm?confirmAction=push",
+            "goat2://connections/New?pen=a",
+            "/settings/environment-new",
+            "https://goat.si/settings/account/delete",
         ] {
             assert!(
                 normalize_push_payload_json(None, &json!({"url": url}).to_string()).is_err(),

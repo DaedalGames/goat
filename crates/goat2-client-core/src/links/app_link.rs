@@ -72,8 +72,8 @@ const MAX_NESTED_SEGMENT_BYTES: usize = 1024;
 /// A link that passed the checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppLink {
-    /// The decoded path, never empty. A link that names a thread or a bot only in part is the path of its list, and an
-    /// empty segment stays in any other path, so that no route matches it.
+    /// The decoded path. Neither it nor a part of it is empty. A link that names a thread or a bot only in part is the path
+    /// of its list.
     pub path: Vec<String>,
     /// The decoded query. The first value of a name counts.
     pub query: HashMap<String, String>,
@@ -158,6 +158,10 @@ fn read_strict(raw_url: &str) -> Result<AppLink, DeepLinkError> {
         if path[0] == "bot" {
             path[0] = "bots".into();
         }
+    }
+    // In front of the name of a file it would make the path absolute.
+    if path.iter().any(String::is_empty) {
+        return Err(malformed("URL has an empty segment"));
     }
     Ok(AppLink {
         path,
@@ -433,7 +437,6 @@ mod tests {
             goat2://bots?env=env-1 bot
             goat2://bot/env-1/ops/task-1 bot|env-1|ops
             goat2://approvals/env-1/req-1 inbox
-            goat2://settings//usage settings||usage
             goat2://share-handoff?id=h-1 share-handoff
             goat2://no-such-page no-such-page
             goat2://notes/env-1/folder%2Fnote.md notes|env-1|folder/note.md
@@ -490,7 +493,7 @@ mod tests {
             pair?relay=http%3A%2F%2Fevil.test pair?relay=https%3A%2F%2Fu%3Ap%40evil.test
             settings/environment-new?relay=javascript%3Aalert(1) pull-requests/env%2Fx/p/a%2Fb/7
             pull-requests/env/p/..%2Fa/7 pull-requests/env/p/a%2F%2Fb/7 pull-requests/env/p/a%2Fb/7/files
-            notes/env/..%2Fa.md notes/env%2Fa/b.md";
+            notes/env/..%2Fa.md notes/env%2Fa/b.md threads/e/t/files//etc/passwd settings//usage";
         const URLS: &str = "goat2:inbox goat2-approve://inbox javascript:alert(1) javascript://inbox file:///etc/passwd
             other://inbox http://app.goat.si/inbox goat2://user@threads/env/t goat2://threads:8443/env/t
             https://goat.si.evil.com/inbox https://evil.goat.si/inbox https://app.goat.si:8443/inbox

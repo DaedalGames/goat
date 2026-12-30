@@ -25,6 +25,8 @@ public enum GoatDeepLink: Equatable, Sendable {
         "www.goat.si",
         "app.goat.si",
     ]
+    /// Sites that only pair, as in Rust `PEN_PAIRING_HOSTS`.
+    static let pairingSites: Set<String> = ["goat2.app", "pair.goat.si"]
 
     public static func registeredSchemes(infoDictionary: [String: Any]?) -> Set<String> {
         Set(((infoDictionary?["CFBundleURLTypes"] as? [[String: Any]]) ?? []).flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })

@@ -38,6 +38,12 @@ pub(super) fn parse_push_url_route(
             reason: "push deep link URL blocked by security policy".into(),
         })?;
 
+    if acts_on_the_app(&link.path) {
+        return Err(NotificationError::InvalidPayload {
+            reason: "push deep link opens a page that needs the person".into(),
+        });
+    }
+
     let url = Url::parse(&canonical_for_core).map_err(|_| NotificationError::InvalidPayload {
         reason: "malformed push deep link URL".into(),
     })?;
@@ -188,6 +194,18 @@ pub(super) fn parse_push_url_route(
         }),
         _ => Ok(page),
     }
+}
+
+/// Pages that prepare a Git action, add a computer or delete the account. A person goes there, a push does not lead there.
+fn acts_on_the_app(path: &[String]) -> bool {
+    let is = |index: usize, name: &str| {
+        path.get(index)
+            .is_some_and(|segment| segment.eq_ignore_ascii_case(name))
+    };
+    is(path.len() - 1, "git-confirm")
+        || (is(0, "connections") && is(1, "new"))
+        || (is(0, "settings")
+            && (is(1, "environment-new") || (is(1, "account") && is(2, "delete"))))
 }
 
 fn route_from_deep_link_target(

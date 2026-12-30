@@ -57,7 +57,11 @@ Made by the lane.
 - Scanner modes live beside `parse.rs` in `goat2-contracts`, so host, web fixtures and feeds keep one scanner.
 - The look of a mark (`GoatMarkTheme`) stays native. It is not part of the scanner, and it picks a line or ink that is readable on the surfaces
   of the app, which `resolve_mark_palette` does not know. The host palette vectors keep checking it.
-- One cheap native check stays in front of the calls: text without `k[` or U+0001 holds no mark.
+- A cheap native check stays in front of the calls. It skips text without `k[` or U+0001, except a cut excerpt (`]`, or `:m` before
+  "…") and live text that ends in the start of `:mark[`.
+- `pair.goat.si` and `goat2.app` stay with the pairing parser. They are no address of a page.
+- Android reads sign-in callbacks before it reads a link as a page, as before.
+- A page name written with percent escapes (`https://goat.si/%70air`) is refused, so it cannot pass a check on the written address.
 - Without the core: `nil` or `null` for links and pushes, unchanged text for marks.
 
 ## Work
@@ -66,3 +70,21 @@ Made by the lane.
 3. Android: `GoatDeepLink.kt`, `GoatLinkMatcher.kt`, `RustDeepLinkRouterBridge.kt`, the mark files, bridges in `uniffiDirect` and `uniffiStub`.
 4. Tests that open a link, route a push or read a mark move to the lists of tests that run with the core.
 5. Checks on mac-studio (iOS) and lidge (Android), review, screenshots, pull request.
+
+## Review
+Plan audit by gemini-4-hydrogen at high effort. Round 1 was NO-GO: folders of Windows computers in a query, sign-in callbacks on Android,
+two checks of message links that opened without the core, and excerpts that the native check skipped. Round 2 was GO-WITH-FIXES: pairing
+relays, `/--/share-handoff`, foreign schemes and unsafe web addresses in a push, and lost machine names. All were fixed.
+
+## Verification
+iOS and Rust at `c8a70677fe`, on mac-studio.
+
+- `cargo test` for `goat2-client-ffi`, `goat2-client-core` (links, notifications) and `goat2-contracts` (inline marks), and Clippy with
+  `-D warnings`: pass.
+- iOS without the core, clean build, without `rust-list-tests.txt`: 4,000 tests, 13 skipped, 0 failed.
+- iOS with the core, only `rust-list-tests.txt`: 698 passed, 0 failed, and then the merged push test, which passed by itself.
+- 60,000 generated texts through the old Swift scanner and the Rust scanner: they differ only in live text and escaped braces. The comparison
+  is not committed.
+- The static text of a whole message (macOS, `ImageRenderer`) draws no marks, before and after this change. The images use the paragraph view.
+- NOT RUN: `Build26NewTaskListInboxTests.testALinkIn...` (3 tests). They hang on this Mac, on the base too.
+- NOT RUN: a paired simulator or emulator.
