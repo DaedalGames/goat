@@ -13,9 +13,9 @@ Eliminate cross-provider coupling in `crates/goat2-host-cloud/src/drivers/` wher
 - Added `crates/goat2-host-cloud/src/drivers/shared/`:
   - `mod.rs`: neutral shared module wiring (`access`, `cli`, `input`, `reservation`, and Unix `testkit`).
   - `access.rs` & `access_tests.rs`: moved verbatim from `drivers/codex/access{,_tests}.rs` (`may_cost`, `only_linux`, `only_one`, `Tools`, `Facts`, `Branch`, `default_branch_only`).
-  - `cli.rs` & `cli_windows_tests.rs`: moved provider-neutral CLI helpers (`missing`, `not_prepared`, `Scratch`, `write_repository`, `address`, `command`, `Group`, `spawn`, `Output`, `RunError`, `run`, `run_keeping`, `run_for_work`, `forget`) and Windows process-tree/scratch tests from `drivers/codex/cli{,_windows_tests}.rs`.
-  - `input.rs`: moved `not_reported`, `model_of`, `effort_of`, `with_levels`, `not_offered` out of `drivers/codex.rs` with cross-platform unit tests.
-  - `reservation.rs`: extracted generic `ReservationTable<P = ()>` + `Reserved<P = ()>` + `SessionKey` + `session_key` with cross-platform unit tests.
+  - `cli.rs`: moved provider-neutral CLI helpers (`missing`, `not_prepared`, `Scratch`, `write_repository`, `address`, `command`, `Group`, `spawn`, `Output`, `RunError`, `run`, `run_keeping`, `run_for_work`, `forget`) and, inline, the Windows process-tree/scratch tests from `drivers/codex/cli{,_windows_tests}.rs`.
+  - `input.rs`: moved `not_reported`, `model_of`, `effort_of`, `with_levels`, `not_offered` out of `drivers/codex.rs`.
+  - `reservation.rs`: extracted generic `ReservationTable<P = ()>` + `Reserved<P = ()>` + `SessionKey` + `session_key`.
   - `kit_tests.rs`: moved provider-neutral test harness out of `drivers/codex/kit_tests.rs`.
 - Rewired all drivers onto `drivers/shared::*`:
   - `drivers/mod.rs`: registered `mod shared;`.
@@ -32,7 +32,7 @@ Eliminate cross-provider coupling in `crates/goat2-host-cloud/src/drivers/` wher
 4. **Read-only allowlists preserved:** `crates/goat2-host/tests/vault_fence_starts.rs` pins `("goat2-host-cloud/src/drivers/codex/cli.rs", 1, Asks)` and `scripts/lib/spawn-guard-allowlist.ts` pins `"crates/goat2-host-cloud/src/drivers/codex/cli.rs": { maxMatches: 1 }`. The two minimal primitives (`new_command` with `.no_console_window()` and `spawn_fenced` via `fenced_start::fenced_like(...).spawn()?`) stay pinned in `drivers/codex/cli.rs` and are invoked only by `drivers/shared/cli.rs`, keeping all allowlists 100% green with zero edits outside write scope. Follow-up PR can move those 2 primitives into `drivers/shared/cli.rs` alongside the allowlist updates.
 5. **Replacement check:** `codex/access.rs`, `codex/access_tests.rs`, and `codex/kit_tests.rs` deleted; 0 duplicate/shadow helpers in `drivers/codex/*`; 0 imports from `drivers/codex` across `claude`, `antigravity`, `grok`, and `devin`.
 
-## Verification
+## Verification (first head, `a87ed2e4b1`, Windows)
 
 - Disk preflight: `344.6 GB` free on `C:`.
 - `git grep -n 'codex' -- crates/goat2-host-cloud/src/drivers/{claude.rs,claude/,antigravity.rs,antigravity/,grok/,devin/}`: 0 matches (exit 1).
@@ -48,3 +48,11 @@ Eliminate cross-provider coupling in `crates/goat2-host-cloud/src/drivers/` wher
 - Every modified/new `.rs` file <= 1,000 lines (largest touched: `codex/tests.rs` 775 lines; largest modified prod file: `grok/send.rs` 654 lines; largest new file: `shared/cli.rs` 315 lines).
 - Cross-model C3/C4 pre-PR review (`codex` / `anthropic/claude-opus-5-6`, `high`, `full-access`, R1): **0 P0/P1 findings — APPROVED** (addressed optional P3 `Entry` simplification in `shared/reservation.rs`).
 - `NOT RUN:` Unix-only `#[cfg(unix)]` / `#[cfg(all(test, unix))]` compilation and test execution (local host is Windows; verified by static review and covered by Linux/macOS CI in `ci:train`).
+
+## Refresh onto `4ce5e85045a` (2026-12-31)
+
+- `origin/goat2` merged forward without conflicts. No file that `goat2` deleted came back.
+- `shared/cli_windows_tests.rs` is inlined into `shared/cli.rs`. `codex/cli_windows_tests.rs` uses its `git` helper.
+- The unit tests this branch had added to `shared/input.rs` and `shared/reservation.rs` are removed. The Codex, Claude and
+  Antigravity driver tests cover the same behaviour, but only on Unix. The Codex effort test now also
+  refuses a model name with a control character.

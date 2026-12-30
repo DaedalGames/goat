@@ -142,7 +142,6 @@ impl Position {
     }
 }
 
-/// Sessions with an in-flight send or stop step.
 static RESERVED: LazyLock<ReservationTable> = LazyLock::new(ReservationTable::default);
 
 /// Sessions whose last message had no clear answer: it may run, and sending it again would pay twice.

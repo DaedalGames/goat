@@ -1,27 +1,15 @@
-//! Windows: a followed Codex program ends with the host's runtime.
-
-use std::process::Command;
 use std::time::Duration;
 
 use goat2_host_testkit::held_git::HeldGit;
 
 use crate::drivers::codex::follow;
-use crate::drivers::shared::cli::{Scratch, command};
-
-fn git(held: &HeldGit) -> Command {
-    let args = held.args().map(str::to_owned);
-    command("git".as_ref(), &args, held.dir())
-}
+use crate::drivers::shared::cli::{Scratch, windows_tests::git};
 
 /// The task that follows a program is dropped when the host's runtime ends.
 #[test]
 fn a_followed_program_ends_with_the_hosts_runtime() {
     let held = HeldGit::waiting();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     let start = follow::Start {
         command: git(&held),
         input: String::new(),

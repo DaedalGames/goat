@@ -1,10 +1,4 @@
-//! Codex-specific CLI launch (`codex` binary resolution + `CODEX_HOME` layout), plus the two
-//! low-level process-creation primitives pinned to this path by read-only repo allowlists:
-//! - `crates/goat2-host/tests/vault_fence_starts.rs` (`("goat2-host-cloud/src/drivers/codex/cli.rs", 1, Asks)`)
-//! - `scripts/lib/spawn-guard-allowlist.ts` (`FencedCommand::spawn` name match = 1)
-//!
-//! Only `drivers::shared::cli` calls those two pinned primitives; no other provider driver imports
-//! from `drivers::codex`.
+//! The codex program, and the two starts for shared::cli that vault_fence_starts.rs and spawn-guard-allowlist.ts allow here.
 
 use std::ffi::OsString;
 use std::io;
@@ -22,18 +16,12 @@ use tokio::process::Child;
 use crate::drivers::DriverError;
 use crate::drivers::shared::cli as shared_cli;
 
-/// Constructs a `Command` with Windows console hiding. Pinned in `drivers/codex/cli.rs` because
-/// `crates/goat2-host/tests/vault_fence_starts.rs` allowlists `Command::new` at this file path.
-/// Callers use `drivers::shared::cli::command` instead.
 pub(in crate::drivers) fn new_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.no_console_window();
     command
 }
 
-/// Starts a fenced child via `FencedCommand::spawn`. Pinned in `drivers/codex/cli.rs` because
-/// `scripts/lib/spawn-guard-allowlist.ts` and `crates/goat2-host/tests/vault_fence_starts.rs`
-/// allowlist this site by file path. Callers use `drivers::shared::cli::run_for_work` instead.
 pub(in crate::drivers) async fn spawn_fenced(
     request: FenceRequest,
     program: &Path,
