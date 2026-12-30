@@ -204,15 +204,21 @@ pub(super) fn map_web_key_to_driver(key: &str) -> Option<String> {
     Some(mapped.to_owned())
 }
 
-/// Whether a key event types the character it names. Alt with an ASCII letter or digit opens a menu.
-/// Every other character with Alt comes from the Option key of a Mac, or with Ctrl as well from AltGr.
+/// Whether a key event goes out as the character it names. Without a modifier a key works in more
+/// windows, but the Windows driver presses "A" as "a", which Caps Lock can send. With Alt, an ASCII
+/// letter or digit is a shortcut. Any other character comes from Option on a Mac, or with Ctrl from AltGr.
 fn types_character(key: &str, modifiers: u8) -> bool {
     let mut chars = key.chars();
     let (Some(ch), None) = (chars.next(), chars.next()) else {
         return false;
     };
-    let (alt, chord) = ((modifiers & 1) != 0, !matches!(modifiers & 7, 0 | 1 | 3));
-    !(ch.is_control() || chord || alt && ch.is_ascii_alphanumeric())
+    !ch.is_control()
+        && match modifiers {
+            0 => ch.is_ascii_uppercase(),
+            8 => true,
+            1 | 3 | 9 | 11 => !ch.is_ascii_alphanumeric(),
+            _ => false,
+        }
 }
 
 fn type_text(target: Value, text: &str) -> PlannedDesktopCall {
@@ -437,7 +443,7 @@ pub(super) fn plan_desktop_live_input(
             if *action != LiveViewKeyAction::Down {
                 return Ok(None);
             }
-            // The Windows driver presses keys, and the layout and Caps Lock there choose the character.
+            // With a modifier held, the layout of the Windows computer would choose the character.
             if cfg!(windows) && types_character(key, *modifiers) {
                 return Ok(Some(type_text(window_target, key)));
             }

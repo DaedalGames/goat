@@ -23,14 +23,17 @@ for that.
 
 ## Typed characters
 
-The Windows driver presses a character as a key with the held modifiers. The keyboard layout and Caps Lock of that computer then
-decide what arrives, so / from a German keyboard became ? on a US one. A key event that types a character now goes out as that
-text, in the background only.
+The Windows driver presses a character as a key with the held modifiers. The keyboard layout of that computer then decided what
+arrived, so / from a German keyboard became ? on a US one. A character typed with a modifier now goes out as that text, in the
+background only.
 
-- A character counts as typed with no modifier, with Shift, or with Alt. Alt with an ASCII letter or digit stays a shortcut.
-  Any other character with Alt comes from the Option key of a Mac, such as @ from Option+L on a German one. The same holds for
-  Ctrl and Alt together, which is how AltGr arrives from a Windows or Linux keyboard.
-- The viewer's device has already applied its layout, Shift and Caps Lock. With Caps Lock on, the A key gives A, and with Shift a.
+- Without a modifier a character stays a key press. Terminals always refuse background text, and WPF windows refuse it without an
+  element, but both take keys. The driver itself sends the character as text when the layout there has no plain key for it.
+- With Shift, every character is text. With Alt, or Ctrl and Alt together, an ASCII letter or digit stays a shortcut. Any other
+  character is text: it comes from the Option key of a Mac, such as @ from Option+L on a German one, or from AltGr.
+- An uppercase A to Z without Shift comes from Caps Lock. It goes out as text, because the driver presses A as a.
+- Some windows, such as LibreOffice, refuse a key in the background but take text. When the driver refuses a plain character there
+  and proves that nothing was sent, the host sends it once as text, also in the background and after the same checks.
 - The web view sends a typed key as one key event that also carries the text. The host uses the key and ignores that text, so the
   character arrives once. Composed text, such as a Korean syllable, comes as a text event without a key event.
 
@@ -45,7 +48,11 @@ pointer there. The driver then puts the pointer and the window that was in front
 
 - A dropped wheel turn loses its distance. With a window that needs 150 ms per input, 60 turns over two seconds gave 11.
 - The time per turn with a real window is not measured yet.
-- A window that refuses text in the background gets none, and the person gets the refusal. It does not come to the front for that.
+- A terminal or a WPF window refuses a capital letter or a sign typed with a modifier, and the person gets the refusal. No window
+  comes to the front for a typed character.
+- A character held down with a modifier can keep typing for a moment after it is let go, because text takes longer than a key.
+- Caps Lock on the Windows computer still changes a plain letter, because that letter is a key press.
+- Polish AltGr+C is blocked, because live view blocks Ctrl+Alt+C as a developer tools shortcut.
 - Alt with a sign, such as Alt+. from a Windows keyboard, types the sign and is no shortcut any more.
 - macOS and Linux still press a typed character as a key, so with another keyboard layout a wrong one can arrive there.
 - The driver call asks once more whether the window answers. A window that gets busy right after the check can still take the one

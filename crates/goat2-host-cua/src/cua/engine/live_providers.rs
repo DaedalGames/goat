@@ -512,7 +512,8 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             bound.frames_outdated = true;
         }
         let mut forwarded = with_cursor_session_for(args, &session);
-        // The background first. Only [may_go_to_front] lets the same input go out once more, in front.
+        // The background first. Only [second_try] lets the input go out once more.
+        let (mut tool, mut again) = (tool, false);
         let (mut reply, mut person_stopped) = loop {
             // Off macOS the driver places a point in its last screenshot of the window and does not
             // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
@@ -559,7 +560,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 }
                 unread = refused.then_some(read);
             }
-            if forwarded["delivery_mode"] == "foreground" {
+            if again {
                 // The driver call waits for a busy window. Wait here first, so the checks come after it.
                 if let Some(driver) = inner.driver.as_ref()
                     && driver.hung_unless_stopped(target.window_id, deadline).await == Some(true)
@@ -570,7 +571,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     });
                 }
                 check_gates(&mut inner)?;
-                if !engine.live_control_state.may_take_front(conn_id, thread_id) {
+                if forwarded["delivery_mode"] == "foreground"
+                    && !engine.live_control_state.may_take_front(conn_id, thread_id)
+                {
                     return Err(LiveViewControlError::new(
                         "overloaded",
                         "Control was given back before this input went out.",
@@ -606,10 +609,11 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 ?refusal,
                 "the driver answered a person's input"
             );
-            if person_stopped || !may_go_to_front(tool, &forwarded, &reply.envelope) {
+            let next = second_try(tool, &forwarded, &reply.envelope);
+            let Some((next_tool, next)) = next.filter(|_| !person_stopped) else {
                 break (reply, person_stopped);
-            }
-            forwarded["delivery_mode"] = "foreground".into();
+            };
+            (tool, forwarded, again) = (next_tool, next, true);
         };
         drop(span);
 
@@ -783,23 +787,36 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
     }
 }
 
-/// Whether an input of the person in control may go out once more, in the foreground. On Windows a
-/// wheel turn and a held modifier only arrive there. A typed character is text and never gets here, so
-/// Shift alone means a named key. Windows takes a chord with its own key itself, and other apps
-/// register Ctrl+Alt chords for the whole system.
-fn may_go_to_front(tool: &str, sent: &Value, reply: &Value) -> bool {
-    let held = |name: &str| {
-        let names = sent["modifiers"].as_array();
-        names.is_some_and(|names| names.iter().any(|held| held == name))
-    };
-    let (ctrl, alt) = (held("control"), held("option"));
-    let chord = (ctrl || alt || held("shift")) && !(ctrl && alt) && !held("command");
-    let wanted = tool == "scroll" || tool == "press_key" && chord;
-    cfg!(windows)
-        && wanted
+/// How an input of the person in control goes out once more, after the driver refused it in the
+/// background and proved that nothing was sent. On Windows a wheel turn and a held modifier only
+/// arrive in the foreground. Windows takes a chord with its own key itself, and other apps register
+/// Ctrl+Alt chords for the whole system. A window that takes no keys may still take the character.
+fn second_try(tool: &'static str, sent: &Value, reply: &Value) -> Option<(&'static str, Value)> {
+    let unsent = cfg!(windows)
         && sent["delivery_mode"] == "background"
         && driver_refusal_code(reply) == Some("background_unavailable")
-        && !driver_outcome_safety(Some(tool), reply, Some(sent)).possible_commit
+        && !driver_outcome_safety(Some(tool), reply, Some(sent)).possible_commit;
+    if !unsent {
+        return None;
+    }
+    let mut next = sent.clone();
+    let names = sent["modifiers"].as_array();
+    let held = |name: &str| names.is_some_and(|names| names.iter().any(|held| held == name));
+    let (ctrl, alt) = (held("control"), held("option"));
+    let chord = (ctrl || alt || held("shift")) && !(ctrl && alt) && !held("command");
+    if tool == "scroll" || tool == "press_key" && chord {
+        next["delivery_mode"] = "foreground".into();
+        return Some((tool, next));
+    }
+    let text = match sent["key"].as_str().filter(|_| names.is_none())? {
+        "space" => " ",
+        key if key.chars().count() == 1 => key,
+        _ => return None,
+    };
+    next["text"] = text.into();
+    next["literal"] = true.into();
+    next.as_object_mut()?.remove("key");
+    Some(("type_text", next))
 }
 
 fn live_input_safety_code<'a>(envelope: &'a Value, classified: Option<&'a str>) -> Option<&'a str> {
