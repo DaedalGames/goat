@@ -237,9 +237,9 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
                 if mode == "png2x":
                     reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={png_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
                 elif mode == "jpeg15x":
-                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={jpeg_b64:?}, mime="image/jpeg", sw=150, sh=120, extra_sc={{"screenshot_scale":2.0}})
+                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r2", md="", elems=[], shot=True, img_b64={jpeg_b64:?}, mime="image/jpeg", sw=150, sh=120, extra_sc={{"screenshot_scale":2.0}})
                 elif mode == "corrupt":
-                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={corrupt_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
+                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", md="", elems=[], shot=True, img_b64={corrupt_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
             else:
                 reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1",
                     md='- [0] AXWindow "Vault Form"\n  - [1] AXSecureTextField "Secret"\n  - [2] AXTextField "Note"',

@@ -546,6 +546,11 @@ pub(super) fn collect_bound_window_secure_state(
     if let (Some(frames), Some(elements)) =
         (bound.frames.as_ref(), bound.elements_by_token.as_ref())
     {
+        // Only a partial read, or one a picture retired, lists a field without a proven place.
+        basis_unknown_with_secure |= bound.read_partial
+            && elements.iter().any(|(token, e)| {
+                is_secure_role_or_subrole(&e.role, &e.subrole) && frames.get(token).is_none()
+            });
         for (token, placed) in frames.iter() {
             let Some(elem) = elements.get(token) else {
                 continue;

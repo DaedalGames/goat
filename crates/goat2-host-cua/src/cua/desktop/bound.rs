@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::frames::{ElementFrames, Rect};
+use super::frames::{ElementFrames, Rect, bounds_of};
 use super::guards::GuardElement;
 use super::observe_read::{DesktopPages, DesktopReadReason, DesktopRow};
 use super::target_points::{PointsStale, ScreenshotBasis};
@@ -16,6 +16,7 @@ use super::windows::WindowEntry;
 use crate::cua::action_outcome::{
     ActionOutcomeInput, ActionOutcomeSafety, EffectKind, OutcomeStatus, classify_action_outcome,
 };
+use crate::cua::private_mode::is_secure_role_or_subrole;
 
 /// v1 DesktopKeptTree: the latest whole read's raw tree, for observe({within}).
 #[derive(Debug, Clone, PartialEq)]
@@ -239,6 +240,27 @@ impl BoundWindow {
     /// Apply host policy before input planning.
     pub fn apply_input_guard_policy(&mut self, strict: Option<bool>) {
         self.strict_input_guards = strict;
+    }
+
+    /// The password fields of the last read and their proven places, for a window now at `now`. A place
+    /// measured from a remembered corner holds only while the window still stands there.
+    pub fn kept_secure(&self, now: Option<Rect>) -> (HashMap<String, GuardElement>, ElementFrames) {
+        let mut fields = self.elements_by_token.clone().unwrap_or_default();
+        fields.retain(|_, e| is_secure_role_or_subrole(&e.role, &e.subrole));
+        let stands = |b: &Rect| now.is_some_and(|n| (b.x - n.x).hypot(b.y - n.y) <= 1.0);
+        let read_at = |t: &KeptTree| bounds_of(t.state.get("window_bounds")?);
+        let read = self.last_tree.as_ref().and_then(read_at);
+        let corner = read.or(self.frames_basis).filter(stands);
+        let mut places = ElementFrames::default();
+        for (token, placed) in self.frames.iter().flat_map(ElementFrames::iter) {
+            let mut placed = *placed;
+            placed.window = placed.window.or(corner);
+            let shown = placed.window.is_some() && placed.frame.w > 0.0 && placed.frame.h > 0.0;
+            if shown && fields.contains_key(token) {
+                places.insert(token.to_owned(), placed);
+            }
+        }
+        (fields, places)
     }
 }
 

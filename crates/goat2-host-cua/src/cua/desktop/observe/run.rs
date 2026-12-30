@@ -457,6 +457,9 @@ pub async fn run_observe(
             bound.full_rows = bound.rows.clone();
             bound.rows_carried = false;
         }
+        // A picture without a tree retires the read, but the window still shows its password fields.
+        let known = (capture && !window_switched && whole.elements.is_empty())
+            .then(|| bound.kept_secure(state.get("window_bounds").and_then(bounds_of)));
         bound.elements_by_token = Some(inspect_tree_elements(
             &whole.elements,
             &whole.rows,
@@ -465,6 +468,9 @@ pub async fn run_observe(
         ));
         let basis = tree_window_basis(&frames, next_bounds);
         bound.frames = Some(frames);
+        if let Some((fields, places)) = known {
+            (bound.elements_by_token, bound.frames) = (Some(fields), Some(places));
+        }
         bound.frames_outdated = false;
         // A driver-side filter, or a picture that came without a tree.
         bound.read_partial = filtered
