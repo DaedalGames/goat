@@ -32,6 +32,7 @@ async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_swee
             r#"#!/bin/sh
 echo "ARGV: $*" >> "{log}"
 case "$1" in
+  --version) echo 2.26.1229.110 ;;
   usage)
     echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}'
     exit 0
@@ -122,6 +123,7 @@ speeds = ["standard", "fast", "ultrafast"]
         state_dir: state_dir.clone(),
         models_config_path: models_path,
         aside_home: None,
+        local_app: None,
     };
 
     let mut client = TestClient::start(cfg);

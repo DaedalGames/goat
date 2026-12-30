@@ -98,6 +98,10 @@ pub fn derive_login_state(probe: &ProviderProbeResult, driver: &str) -> Provider
             _ => ProviderLoginState::SignedIn,
         };
     }
+    // The Aside check says so when it knows of a sign-out. The rest is a closed app, an old CLI or no answer.
+    if driver == "aside" {
+        return ProviderLoginState::Error;
+    }
     ProviderLoginState::LoggedOut
 }
 
@@ -265,6 +269,8 @@ mod tests {
         p.auth = ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown);
         p.status = ServerProviderState::Error;
         assert_eq!(derive_login_state(&p, "codex"), ProviderLoginState::Error);
+        p.status = ServerProviderState::Warning;
+        assert_eq!(derive_login_state(&p, "aside"), ProviderLoginState::Error);
 
         p.installed = false;
         p.cli = Some(ServerProviderCli::Missing);

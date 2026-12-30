@@ -889,6 +889,7 @@ mod tests {
             state_dir: "unused".into(),
             models_config_path: "unused".into(),
             aside_home: None,
+            local_app: None,
         })
         .expect("client")
     }

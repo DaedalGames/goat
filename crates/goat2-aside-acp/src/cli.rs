@@ -30,8 +30,7 @@ use crate::prompt::CliPrompt;
 use crate::steer::{CANCELLED, END_TURN, SteerIntake, raised};
 use crate::usage::AsideUsageSummary;
 
-/// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
-/// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
+/// Longest wait for `aside usage`: its billing reply can take 15 s.
 const USAGE_TIMEOUT_SECS: u64 = 19;
 
 /// Longest wait for `aside skills list`.
@@ -78,7 +77,11 @@ pub struct CliTurnResult {
 fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Command, AsideError> {
     goat2_engine_api::vault_fence::refuse_unasked()
         .map_err(|e| AsideError::internal(e.to_string()))?;
-    let mut cmd = Command::new(&cfg.aside_bin);
+    let start = goat2_engine_api::aside_cli::launch(&cfg.aside_bin, &|name| std::env::var_os(name));
+    let (program, first) =
+        start.map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    let mut cmd = Command::new(program);
+    cmd.args(first);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
@@ -184,10 +187,15 @@ pub fn build_turn_args(
 }
 
 /// Probe `aside usage --json` for the plan and what is left of it; an error says why there is no answer.
-pub async fn probe_usage(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+pub(crate) async fn probe_usage(
+    cfg: &AsideAcpConfig,
+    account: Option<&str>,
+) -> Result<AsideUsageSummary, AsideError> {
     let mut args = vec!["usage".to_owned(), "--json".to_owned()];
-    push_account_flag(cfg, &mut args);
-    let output = run_short_command(cfg, &args, USAGE_TIMEOUT_SECS).await?;
+    if let Some(account) = account {
+        args.extend(["--account".to_owned(), account.to_owned()]);
+    }
+    let output = run_query(cfg, &args, USAGE_TIMEOUT_SECS).await?;
     let reply: Value = serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside usage did not answer with JSON"))?;
     AsideUsageSummary::from_cli(&reply)
@@ -284,15 +292,14 @@ fn push_checked_host_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Resul
 pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideError> {
     let mut args = ["skills", "list", "--json"].map(str::to_owned).to_vec();
     push_account_flag(cfg, &mut args);
-    let mut cmd = build_aside_command(cfg, None)?;
-    // It only reads, so a slow one is stopped.
-    cmd.args(args).kill_on_drop(true);
-    let output = finish_short_command(cfg, cmd, SKILLS_TIMEOUT_SECS).await?;
+    crate::status::may_ask(cfg).await?;
+    let output = run_query(cfg, &args, SKILLS_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
 }
 
 async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
+    crate::status::may_ask(cfg).await?;
     let mut cmd = build_aside_command(cfg, None)?;
     // Scrub ambient Aside credentials/routing so discovery strictly reflects `cfg` alone.
     for key in [
@@ -333,6 +340,17 @@ pub async fn list_profiles(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredProfile
     push_checked_account_flag(cfg, &mut args)?;
     push_checked_host_flag(cfg, &mut args)?;
     Ok(parse_profiles_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// A command that only reads, so a slow one is stopped.
+pub(crate) async fn run_query(
+    cfg: &AsideAcpConfig,
+    args: &[String],
+    timeout_secs: u64,
+) -> Result<String, AsideError> {
+    let mut cmd = build_aside_command(cfg, None)?;
+    cmd.args(args).kill_on_drop(true);
+    finish_short_command(cfg, cmd, timeout_secs).await
 }
 
 async fn run_short_command(
@@ -764,20 +782,25 @@ pub fn tool_kind_for_name(name: &str) -> &'static str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn always_passes_explicit_permission_on_exec() {
-        let cfg = AsideAcpConfig {
+    fn config() -> AsideAcpConfig {
+        AsideAcpConfig {
             aside_bin: "aside".into(),
             api_token: None,
             api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
             account: Some("u0".to_owned()),
             profile: Some("prof1".to_owned()),
-            host: None,
+            host: Some("local".to_owned()),
             caller_agent: "other".to_owned(),
             state_dir: "/tmp/s".into(),
             models_config_path: "/tmp/m.toml".into(),
             aside_home: None,
-        };
+            local_app: None,
+        }
+    }
+
+    #[test]
+    fn always_passes_explicit_permission_on_exec() {
+        let cfg = config();
         let sel = SessionSelection {
             model: "opencodex/gpt-6.1-terra".to_owned(),
             effort: "ultrabrowse".to_owned(),
@@ -796,18 +819,8 @@ mod tests {
 
     #[test]
     fn a_token_replaces_the_account_selector_in_flags_and_environment() {
-        let mut cfg = AsideAcpConfig {
-            aside_bin: "aside".into(),
-            api_token: Some("test-rc-token".to_owned()),
-            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
-            account: Some("u0".to_owned()),
-            profile: None,
-            host: Some("local".to_owned()),
-            caller_agent: "other".to_owned(),
-            state_dir: "/tmp/s".into(),
-            models_config_path: "/tmp/m.toml".into(),
-            aside_home: None,
-        };
+        let mut cfg = config();
+        cfg.api_token = Some("test-rc-token".to_owned());
         let selection = SessionSelection::default();
         let has_account = |cfg: &AsideAcpConfig, resume: Option<&str>| {
             let args = build_turn_args(cfg, &selection, resume, "hello");

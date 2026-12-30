@@ -117,6 +117,7 @@ async fn each_upgrade_sends_the_token_in_a_header_and_a_refused_one_asks_for_a_s
         state_dir: dir.path().join("state"),
         models_config_path: dir.path().join("missing.toml"),
         aside_home: None,
+        local_app: None,
     });
     let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
     let session = created["result"]["sessionId"].as_str().expect("session");

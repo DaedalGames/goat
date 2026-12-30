@@ -1,0 +1,182 @@
+//! What GOAT may ask the Aside CLI by itself, and which account a local turn uses.
+//!
+//! With the app closed, most commands of the CLI open it. A CLI that is too old reads an unknown word
+//! as a task. So a command nobody asked for runs only after both were ruled out.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+use tokio::sync::Mutex;
+
+use crate::cli;
+use crate::cli_discovery::DiscoveredAccount;
+use crate::config::AsideAcpConfig;
+use crate::errors::AsideError;
+use crate::usage::AsideUsageSummary;
+
+/// The first CLI with `aside usage --json`, the newest command GOAT needs (Aside's changelog).
+const OLDEST_CLI: [u32; 4] = [2, 26, 1224, 1901];
+const VERSION_TIMEOUT_SECS: u64 = 5;
+/// Windows needs two seconds to report a closed loopback port.
+const APP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_HEALTH_BYTES: usize = 64 * 1024;
+/// All questions of one check. The billing reply alone can take 15 s, and the host's status check
+/// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(19);
+
+type SeenFile = (PathBuf, Option<SystemTime>, u64);
+
+/// The version of the CLI, asked once per file.
+pub(crate) async fn cli_version(cfg: &AsideAcpConfig) -> Result<String, AsideError> {
+    static SEEN: Mutex<Option<HashMap<SeenFile, String>>> = Mutex::const_new(None);
+    let file = std::fs::metadata(&cfg.aside_bin)
+        .ok()
+        .map(|meta| (cfg.aside_bin.clone(), meta.modified().ok(), meta.len()));
+    let mut seen = SEEN.lock().await;
+    if let Some(file) = &file
+        && let Some(version) = seen.as_ref().and_then(|seen| seen.get(file))
+    {
+        return Ok(version.clone());
+    }
+    let args = ["--version".to_owned()];
+    let output = cli::run_query(cfg, &args, VERSION_TIMEOUT_SECS).await?;
+    let version = output.trim().to_owned();
+    if parts(&version).is_none() {
+        return Err(AsideError::internal(
+            "The Aside CLI did not say its version, so GOAT asked it nothing else.",
+        ));
+    }
+    if let Some(file) = file {
+        seen.get_or_insert_default().insert(file, version.clone());
+    }
+    Ok(version)
+}
+
+fn parts(version: &str) -> Option<Vec<u32>> {
+    let parts: Option<Vec<u32>> = version.split('.').map(|part| part.parse().ok()).collect();
+    parts.filter(|parts| parts.len() >= 3)
+}
+
+async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
+    let version = cli_version(cfg).await?;
+    if parts(&version).is_some_and(|parts| parts.as_slice() >= OLDEST_CLI.as_slice()) {
+        return Ok(());
+    }
+    let oldest = OLDEST_CLI.map(|part| part.to_string()).join(".");
+    Err(AsideError::CliOutdated {
+        message: format!(
+            "Aside CLI {version} is too old. GOAT needs {oldest} or newer. Update the CLI in Aside under Settings > Developers, then check again."
+        ),
+    })
+}
+
+/// Whether the Aside app runs here, from the loopback address the CLI itself asks. Opens nothing.
+/// Fine too where there is no Aside app (Linux), since no command can open one.
+pub(crate) async fn app_open(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
+    let Some(app) = &cfg.local_app else {
+        return Ok(());
+    };
+    let unknown = || AsideError::internal("GOAT could not tell whether Aside is running.");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(APP_TIMEOUT)
+        .build()
+        .map_err(|_| unknown())?;
+    let mut reply = match client.get(format!("{app}/health")).send().await {
+        Ok(reply) => reply,
+        Err(error) if error.is_connect() && !error.is_timeout() => {
+            return Err(AsideError::BrowserClosed {
+                message: "Aside is not running.".to_owned(),
+            });
+        }
+        Err(_) => return Err(unknown()),
+    };
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| unknown())? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_HEALTH_BYTES {
+            return Err(unknown());
+        }
+    }
+    // Any program can listen there.
+    let health: Value = serde_json::from_slice(&body).map_err(|_| unknown())?;
+    match health.get("ready").and_then(Value::as_bool) {
+        Some(true) => Ok(()),
+        Some(false) => Err(AsideError::internal("Aside is still starting.")),
+        None => Err(unknown()),
+    }
+}
+
+/// Whether GOAT may send a command that opens a closed app.
+pub(crate) async fn may_ask(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
+    current_cli(cfg).await?;
+    app_open(cfg).await
+}
+
+/// The plan of the account that turns use, or why it is not known.
+pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+    let check = async {
+        // A token and a remote host do not use the app on this machine.
+        if cfg.active_token().is_some() || !cfg.on_this_machine() || cfg.local_app.is_none() {
+            current_cli(cfg).await?;
+            return cli::probe_usage(cfg, cfg.account_selector()).await;
+        }
+        may_ask(cfg).await?;
+        check_local_account(cfg).await
+    };
+    let late = || AsideError::internal("The Aside CLI did not answer in time.");
+    let checked = tokio::time::timeout(CHECK_TIMEOUT, check).await;
+    checked.unwrap_or_else(|_| Err(late()))
+}
+
+/// Without `--account`, `aside usage` prefers the account of `aside login`, which local turns do not
+/// use. With it, the CLI reads that account from the running app.
+async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+    let (account, known) = match cfg.account_selector() {
+        Some(account) => (account.to_owned(), None),
+        None => {
+            let accounts = cli::list_accounts(cfg).await?;
+            let active = accounts.iter().find(|account| account.active);
+            let Some(account) = active.map(|account| account.selector.clone()) else {
+                return Err(AsideError::internal(
+                    "Aside did not say which of its accounts it uses.",
+                ));
+            };
+            (account, Some(accounts))
+        }
+    };
+    let error = match cli::probe_usage(cfg, Some(&account)).await {
+        Err(error) => error,
+        usage => return usage,
+    };
+    if error.to_string().contains("needs Aside Browser running") {
+        return Err(AsideError::internal(
+            "Aside is running, but its CLI could not reach it. Restart Aside, then check again.",
+        ));
+    }
+    if !matches!(error, AsideError::SignedOut { .. }) {
+        return Err(error);
+    }
+    let accounts = match known {
+        Some(accounts) => accounts,
+        None => cli::list_accounts(cfg).await.unwrap_or_default(),
+    };
+    if another_is_signed_in(&accounts, &account) {
+        return Err(AsideError::OtherAccountSignedIn);
+    }
+    Err(error)
+}
+
+fn another_is_signed_in(accounts: &[DiscoveredAccount], used: &str) -> bool {
+    // `u0:<profile>`, `u0` and `0` name the same account.
+    let id = |selector: &str| {
+        let account = selector.split(':').next().unwrap_or_default().trim();
+        account.trim_start_matches(['u', 'U']).to_owned()
+    };
+    accounts
+        .iter()
+        .any(|account| account.has_session && id(&account.selector) != id(used))
+}

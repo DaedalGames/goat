@@ -728,6 +728,7 @@ async fn client_for_app(
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     });
     (client, srv)
 }

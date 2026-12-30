@@ -7,6 +7,8 @@ use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacemen
 use serde::Deserialize;
 
 pub const DEFAULT_ASIDE_API_URL: &str = "https://api.aside.com";
+/// The local service of the Aside app, at the address its CLI has built in.
+const LOCAL_ASIDE_APP: &str = "http://127.0.0.1:21420";
 pub const DEFAULT_CALLER_AGENT: &str = "other";
 
 /// Runtime configuration resolved from CLI flags and environment variables.
@@ -34,6 +36,8 @@ pub struct AsideAcpConfig {
     pub models_config_path: PathBuf,
     /// Aside Desktop's data folder (`ASIDE_HOME`, default `~/.aside`), read for local models only.
     pub aside_home: Option<PathBuf>,
+    /// Where the Aside app of this machine listens. None where there is no such app (Linux).
+    pub local_app: Option<String>,
 }
 
 impl fmt::Debug for AsideAcpConfig {
@@ -49,6 +53,7 @@ impl fmt::Debug for AsideAcpConfig {
             .field("state_dir", &self.state_dir)
             .field("models_config_path", &self.models_config_path)
             .field("aside_home", &self.aside_home)
+            .field("local_app", &self.local_app)
             .finish()
     }
 }
@@ -106,10 +111,9 @@ impl AsideAcpConfig {
 
     /// Resolve defaults and environment variables without CLI overrides.
     pub fn from_env() -> Self {
-        let home = home_dir();
-        let aside_bin = env_non_empty("ASIDE_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| resolve_default_aside_bin(home.as_deref()));
+        let home = goat2_engine_api::home::host_home();
+        let aside_bin = goat2_engine_api::aside_cli::find(&|name| std::env::var_os(name))
+            .unwrap_or_else(|| PathBuf::from("aside"));
         let api_token = env_non_empty("ASIDE_API_TOKEN");
         let api_url = env_non_empty("ASIDE_API_URL")
             .unwrap_or_else(|| DEFAULT_ASIDE_API_URL.to_owned())
@@ -141,6 +145,7 @@ impl AsideAcpConfig {
             state_dir,
             models_config_path,
             aside_home,
+            local_app: cfg!(any(windows, target_os = "macos")).then(|| LOCAL_ASIDE_APP.to_owned()),
         }
     }
 
@@ -244,22 +249,6 @@ fn env_non_empty(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env_non_empty("HOME")
-        .or_else(|| env_non_empty("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
-fn resolve_default_aside_bin(home: Option<&Path>) -> PathBuf {
-    if let Some(home) = home {
-        let local_bin = home.join(".local").join("bin").join("aside");
-        if local_bin.is_file() {
-            return local_bin;
-        }
-    }
-    PathBuf::from("aside")
-}
-
 fn default_state_dir(home: Option<&Path>) -> PathBuf {
     if let Some(home) = home {
         home.join(".cache").join("aside-acp")
@@ -293,6 +282,7 @@ mod tests {
             state_dir: PathBuf::from("/tmp/state"),
             models_config_path: PathBuf::from("/tmp/models.toml"),
             aside_home: None,
+            local_app: None,
         };
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("secret-token-should-not-appear"));
@@ -345,6 +335,7 @@ speeds = ["standard", "fast", "ultrafast"]
             state_dir: PathBuf::from("/tmp/state"),
             models_config_path: PathBuf::from("/tmp/models.toml"),
             aside_home: None,
+            local_app: None,
         };
         let scrubbed =
             cfg.without_token("failed with opaque_aside_tok_8877 and Bearer abcdefgh12345678");

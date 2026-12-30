@@ -30,6 +30,7 @@ fn config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     }
 }
 
@@ -78,11 +79,15 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
     serde_json::from_str(&line).expect("json")
 }
 
+/// Each question starts with this one.
+#[cfg(unix)]
+const VERSION: &str = "[ \"$1\" != --version ] || exec echo 2.26.1229.110";
+
 #[cfg(unix)]
 fn fake_cli(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}\n")).expect("write script");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
 }
@@ -211,6 +216,78 @@ async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
         assert_eq!(meta["catalogVerified"], json!(false), "{script}: {meta}");
         assert_eq!(meta["diagnostic"]["kind"], kind, "{script}: {meta}");
     }
+}
+
+/// A closed app and an old CLI are asked nothing. In a running one the account of turns counts, which
+/// `aside usage` alone does not name after `aside login`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
+    let health = Router::new().route("/health", get(|| async { Json(json!({"ready": true})) }));
+    let (open, server) = serve(health).await;
+    let closed = "http://127.0.0.1:9";
+    for (app, version, account, kind, asked) in [
+        (closed, "2.26.1229.110", None, json!("browser_closed"), ""),
+        (&open, "1.26.906.1630", None, json!("cli_outdated"), ""),
+        (
+            &open,
+            "2.26.1229.110",
+            None,
+            json!("other_account_signed_in"),
+            "account list --json|usage --json --account u0",
+        ),
+        (
+            &open,
+            "2.26.1229.110",
+            Some("u1"),
+            Value::Null,
+            "usage --json --account u1",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("argv.log");
+        let cli = fake_cli(
+            dir.path(),
+            &format!(
+                r#"echo "$*" >> "{}"
+case "$*" in
+  "account list --json") echo '{{"currentAccountId":0,"accounts":[{{"id":0}},{{"id":1,"hasSession":true}}]}}' ;;
+  *u0) echo 'Error: Account u0 is signed out. Sign in to it in Aside Browser.' >&2; exit 1 ;;
+  *) echo '{{"plan":{{"name":"Pro"}}}}' ;;
+esac"#,
+                log.display()
+            ),
+        );
+        let script = std::fs::read_to_string(&cli).expect("script");
+        std::fs::write(&cli, script.replace("2.26.1229.110", version)).expect("version");
+        let cfg = AsideAcpConfig {
+            account: account.map(str::to_owned),
+            local_app: Some(app.to_owned()),
+            ..config(dir.path(), cli)
+        };
+        let meta = new_session_model_meta(cfg.clone()).await;
+        assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
+        assert_eq!(meta["cliVersion"], version, "{meta}");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        // The skills are asked for beside the account.
+        let calls: Vec<_> = calls
+            .lines()
+            .filter(|call| !call.starts_with("skills"))
+            .collect();
+        assert_eq!(calls.join("|"), asked);
+        if asked.is_empty() {
+            let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
+            assert!(
+                report
+                    .discovery_errors
+                    .iter()
+                    .all(|error| error.kind == kind)
+            );
+            assert_eq!(report.discovery_errors.len(), 3);
+            assert!(!log.exists(), "nothing was asked");
+        }
+    }
+    server.abort();
 }
 
 /// The CLI refuses an account selector beside a token, which names its own account.

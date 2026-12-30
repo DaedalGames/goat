@@ -24,6 +24,7 @@ pub mod server;
 mod session_delete;
 mod session_options;
 pub mod state;
+mod status;
 mod steer;
 mod turn;
 mod turn_id;

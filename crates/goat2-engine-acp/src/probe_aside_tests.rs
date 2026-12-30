@@ -99,20 +99,21 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
     }
 }
 
+/// A bridge whose model option carries `meta_json`, with an Aside CLI on PATH.
 #[cfg(unix)]
-#[tokio::test]
-async fn probe_fails_closed_on_unverified_fallback_and_rejected_token_with_redaction() {
+fn fake_bridge(
+    dir: &std::path::Path,
+    name: &str,
+    meta_json: &str,
+    token: &str,
+) -> (AcpEngineFactory, ProbeConfig) {
     use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let fake_aside_cli = dir.path().join("aside");
-    std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let write_fake_bridge = |name: &str, meta_json: &str| {
-        let path = dir.path().join(name);
-        let script = format!(
-            r#"#!/bin/sh
+    let executable = || std::fs::Permissions::from_mode(0o755);
+    std::fs::write(dir.join("aside"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(dir.join("aside"), executable()).unwrap();
+    let path = dir.join(name);
+    let script = format!(
+        r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
   [ -n "$id" ] || continue
@@ -129,135 +130,82 @@ while IFS= read -r line; do
   esac
 done
 "#
-        );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    };
-
-    // 1. Unverified fallback without token must report Warning / Unauthenticated, never Ready.
-    let unverified_bridge = write_fake_bridge(
-        "aside-acp-unverified",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false}"#,
     );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, executable()).unwrap();
     let factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(unverified_bridge),
+        binary_path: Some(path),
         ..Aside::default()
     }))
     .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let env = BTreeMap::from([
+        ("PATH".into(), format!("{}:/usr/bin:/bin", dir.display())),
+        ("ASIDE_API_TOKEN".into(), token.into()),
+    ]);
     let config = ProbeConfig {
         launch: Some(LaunchSpec {
             binary: None,
             args: Vec::new(),
-            env: BTreeMap::from([
-                (
-                    "PATH".into(),
-                    format!("{}:/usr/bin:/bin", dir.path().display()),
-                ),
-                ("ASIDE_API_TOKEN".into(), String::new()),
-            ]),
+            env,
         }),
         ..ProbeConfig::default()
     };
-    let res = check_aside_provider_status(&factory, &config).await;
-    assert!(res.installed, "msg={:?}", res.message);
-    assert_eq!(
-        res.status,
-        ServerProviderState::Warning,
-        "msg={:?}",
-        res.message
-    );
-    assert_eq!(res.auth.status, ServerProviderAuthStatus::Unauthenticated);
-    assert_eq!(
-        res.catalog_freshness,
-        Some(CatalogFreshness::CuratedFallback)
-    );
+    (factory, config)
+}
 
-    // 2. Configured opaque token that fell back to CLI must fail closed and redact the token.
+#[cfg(unix)]
+#[tokio::test]
+async fn probe_is_ready_only_when_verified_and_signed_out_only_when_told() {
+    let dir = tempfile::tempdir().unwrap();
+    // Only a refused token is a proven sign-out. The other answers prove nothing, and are never Ready.
     let opaque_token = "opaque_test_token_77665544";
-    let rejected_bridge = write_fake_bridge(
-        "aside-acp-rejected",
-        &format!(
-            r#"{{"providerSources":[{{"id":"aside","label":"Aside","available":true}}],"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
-        ),
+    let source = r#""providerSources":[{"id":"aside","label":"Aside","available":true}]"#;
+    let rejected = format!(
+        r#"{{{source},"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
     );
-    let factory_rejected = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(rejected_bridge),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let config_rejected = ProbeConfig {
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: BTreeMap::from([
-                (
-                    "PATH".into(),
-                    format!("{}:/usr/bin:/bin", dir.path().display()),
-                ),
-                ("ASIDE_API_TOKEN".into(), opaque_token.into()),
-            ]),
-        }),
-        ..ProbeConfig::default()
+    let unverified = format!(r#"{{{source},"transport":"cli_fallback","catalogVerified":false}}"#);
+    let unsaid = format!(r#"{{{source},"transport":"cli_fallback"}}"#);
+    let empty = r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#;
+    let check = async |name: &str, meta: &str, token: &str| {
+        let (factory, config) = fake_bridge(dir.path(), name, meta, token);
+        check_aside_provider_status(&factory, &config).await
     };
-    let res_rejected = check_aside_provider_status(&factory_rejected, &config_rejected).await;
-    assert_eq!(res_rejected.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_rejected.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-    let msg = res_rejected.message.unwrap_or_default();
-    assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
-    assert!(
-        msg.contains("[REDACTED]"),
-        "expected redaction marker: {msg}"
-    );
+    for (name, meta, token, auth) in [
+        (
+            "unverified",
+            unverified.as_str(),
+            "",
+            ServerProviderAuthStatus::Unknown,
+        ),
+        ("unsaid", &unsaid, "", ServerProviderAuthStatus::Unknown),
+        (
+            "empty",
+            empty,
+            opaque_token,
+            ServerProviderAuthStatus::Unknown,
+        ),
+        (
+            "rejected",
+            &rejected,
+            opaque_token,
+            ServerProviderAuthStatus::Unauthenticated,
+        ),
+    ] {
+        let res = check(name, meta, token).await;
+        assert!(res.installed, "{name}: {:?}", res.message);
+        assert_eq!(res.status, ServerProviderState::Warning, "{name}");
+        assert_eq!(res.auth.status, auth, "{name}");
+        assert_eq!(
+            res.catalog_freshness,
+            Some(CatalogFreshness::CuratedFallback)
+        );
+        let msg = res.message.unwrap_or_default();
+        assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
+        assert_eq!(msg.contains("[REDACTED]"), name == "rejected", "{msg}");
+    }
 
-    // 3. Missing catalogVerified must also fail closed (never treated as verified).
-    let missing_verified_bridge = write_fake_bridge(
-        "aside-acp-missing-verified",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback"}"#,
-    );
-    let factory_missing = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(missing_verified_bridge),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let res_missing = check_aside_provider_status(&factory_missing, &config).await;
-    assert_eq!(res_missing.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_missing.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-
-    // 4. Empty providerSources must fail closed even when catalogVerified is true.
-    let empty_sources_bridge = write_fake_bridge(
-        "aside-acp-empty-sources",
-        r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#,
-    );
-    let factory_empty = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(empty_sources_bridge),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let res_empty = check_aside_provider_status(&factory_empty, &config_rejected).await;
-    assert_eq!(res_empty.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_empty.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-
-    // 5. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
-    let verified_bridge = write_fake_bridge(
-        "aside-acp-verified",
-        r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
-    );
-    let factory_ok = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(verified_bridge),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let res_ok = check_aside_provider_status(&factory_ok, &config_rejected).await;
+    let verified = r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#;
+    let res_ok = check("verified", verified, opaque_token).await;
     assert_eq!(res_ok.status, ServerProviderState::Ready);
     assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);
     assert_eq!(res_ok.catalog_freshness, Some(CatalogFreshness::Live));
@@ -517,141 +465,74 @@ fn aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_cr
 #[cfg(unix)]
 #[tokio::test]
 async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthenticated_states() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
-    let fake_aside_cli = dir.path().join("aside");
-    std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let run_with_meta = |name: &str, meta_json: &str| {
-        let session_path = dir.path().join(format!("{name}.json"));
-        let session_json = format!(
-            r#"{{"sessionId":"acp_probe_u","configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"value":"aside/normal","name":"Normal"}}],"_meta":{meta_json}}}]}}"#
-        );
-        std::fs::write(&session_path, session_json).unwrap();
-        let path = dir.path().join(name);
-        let script = format!(
-            r#"#!/bin/sh
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-*'"initialize"'*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}}}\n' "$id"
-  ;;
-*'"session/new"'*)
-  result=$(cat "{}")
-  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
-  ;;
-*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-  ;;
-  esac
-done
-"#,
-            session_path.display()
-        );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    };
-
     let id = ProviderInstanceId::new("aside");
-    let base_config = ProbeConfig {
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: BTreeMap::from([
-                (
-                    "PATH".into(),
-                    format!("{}:/usr/bin:/bin", dir.path().display()),
-                ),
-                ("ASIDE_API_TOKEN".into(), String::new()),
-            ]),
-        }),
-        ..ProbeConfig::default()
-    };
-
-    // 1. Browser closed -> Unknown auth, Unchanged usage (never wipes cached dashboard).
-    let closed_bin = run_with_meta(
-        "aside-acp-closed",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"Aside isn't running"}}"#,
-    );
-    let closed_factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(closed_bin),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let closed = check_aside_provider_status_with_usage(&closed_factory, &base_config, &id).await;
-    assert_eq!(closed.probe.auth.status, ServerProviderAuthStatus::Unknown);
-    assert_eq!(closed.usage, ProbeUsageUpdate::Unchanged);
-
-    // 2. Signed out -> Unauthenticated, Clear usage.
-    let signed_out_bin = run_with_meta(
-        "aside-acp-signed-out",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}}"#,
-    );
-    let signed_out_factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(signed_out_bin),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+    // The host keeps its cached dashboard on Unchanged and wipes it on Clear.
+    let aside = r#"{"id":"aside","label":"Aside","available":true}"#;
+    let anthropic = r#"{"id":"anthropic","label":"Anthropic","available":true}"#;
+    let closed =
+        r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"not running"}"#;
     let signed_out =
-        check_aside_provider_status_with_usage(&signed_out_factory, &base_config, &id).await;
-    assert_eq!(
-        signed_out.probe.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-    assert_eq!(signed_out.usage, ProbeUsageUpdate::Clear);
-
-    // 3. Ready without `usage` object -> Unchanged (preserves prior snapshot on omitted billing).
-    let no_usage_bin = run_with_meta(
-        "aside-acp-no-usage",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true}"#,
-    );
-    let no_usage_factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(no_usage_bin),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let no_usage =
-        check_aside_provider_status_with_usage(&no_usage_factory, &base_config, &id).await;
-    assert_eq!(no_usage.probe.status, ServerProviderState::Ready);
-    assert_eq!(no_usage.usage, ProbeUsageUpdate::Unchanged);
-
-    // 4. Ready with empty `usage: {}` -> Clear (account explicitly reports no weekly/credit quota).
-    let empty_usage_bin = run_with_meta(
-        "aside-acp-empty-usage",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{}}"#,
-    );
-    let empty_usage_factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(empty_usage_bin),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let empty_usage =
-        check_aside_provider_status_with_usage(&empty_usage_factory, &base_config, &id).await;
-    assert_eq!(empty_usage.probe.status, ServerProviderState::Ready);
-    assert_eq!(empty_usage.usage, ProbeUsageUpdate::Clear);
-
-    // 5. Ready with exhausted built-in Free · Weekly and no add-on credits -> Ready + Authenticated,
-    //    Clear usage (never emits blocking weekly window; clears stale windows from older host runs).
-    let free_exhausted_bin = run_with_meta(
-        "aside-acp-free-exhausted",
-        r#"{"providerSources":[{"id":"anthropic","label":"Anthropic","available":true},{"id":"aside","label":"Aside Free","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}}"#,
-    );
-    let free_exhausted_factory = AcpEngineFactory::new(Arc::new(Aside {
-        binary_path: Some(free_exhausted_bin),
-        ..Aside::default()
-    }))
-    .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let free_exhausted =
-        check_aside_provider_status_with_usage(&free_exhausted_factory, &base_config, &id).await;
-    assert_eq!(free_exhausted.probe.status, ServerProviderState::Ready);
-    assert_eq!(
-        free_exhausted.probe.auth.status,
-        ServerProviderAuthStatus::Authenticated
-    );
-    assert_eq!(free_exhausted.usage, ProbeUsageUpdate::Clear);
+        r#""catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}"#;
+    let odd =
+        r#""catalogVerified":false,"diagnostic":{"kind":"internal","message":"odd a@b.co answer"}"#;
+    // The plan is used up, with no add-on credits: no blocking weekly window.
+    let exhausted = r#""catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}"#;
+    let both = format!("{anthropic},{aside}");
+    for (name, sources, meta, auth, usage) in [
+        (
+            "closed",
+            aside,
+            closed,
+            "unknown",
+            ProbeUsageUpdate::Unchanged,
+        ),
+        (
+            "signed-out",
+            aside,
+            signed_out,
+            "unauthenticated",
+            ProbeUsageUpdate::Clear,
+        ),
+        ("odd", aside, odd, "unknown", ProbeUsageUpdate::Unchanged),
+        (
+            "no-usage",
+            aside,
+            r#""catalogVerified":true"#,
+            "authenticated",
+            ProbeUsageUpdate::Unchanged,
+        ),
+        (
+            "empty-usage",
+            aside,
+            r#""catalogVerified":true,"usage":{}"#,
+            "authenticated",
+            ProbeUsageUpdate::Clear,
+        ),
+        (
+            "exhausted",
+            &both,
+            exhausted,
+            "authenticated",
+            ProbeUsageUpdate::Clear,
+        ),
+    ] {
+        let meta =
+            format!(r#"{{"providerSources":[{sources}],"transport":"cli_fallback",{meta}}}"#);
+        let (factory, config) = fake_bridge(dir.path(), name, &meta, "");
+        let checked = check_aside_provider_status_with_usage(&factory, &config, &id).await;
+        let probe = checked.probe;
+        assert_eq!(serde_json::json!(probe.auth.status), auth, "{name}");
+        assert_eq!(
+            probe.status == ServerProviderState::Ready,
+            auth == "authenticated",
+            "{name}"
+        );
+        assert_eq!(checked.usage, usage, "{name}");
+        let message = probe.message.unwrap_or_default();
+        assert!(
+            name != "odd" || message.ends_with("odd [redacted] answer"),
+            "{message}"
+        );
+    }
 }

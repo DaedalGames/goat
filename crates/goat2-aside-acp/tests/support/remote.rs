@@ -28,6 +28,7 @@ pub fn config(dir: &Path, aside_bin: PathBuf, api_url: Option<String>) -> AsideA
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     }
 }
 

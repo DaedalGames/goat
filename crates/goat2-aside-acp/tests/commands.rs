@@ -29,6 +29,7 @@ root="{}"
 call=$(printf '%s' "$*" | tr '\n' ' ')
 printf '%s \n' "$call" >> "$root/argv.log"
 case "$1" in
+  --version) echo 2.26.1229.110 ;;
   usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   skills) if [ -f "$root/skills.json" ]; then cat "$root/skills.json"; else echo "unknown command" >&2; exit 1; fi ;;
   exec) echo "created new session: ses_1" >&2; printf done ;;
@@ -51,6 +52,7 @@ esac
             state_dir: dir.path().join("state"),
             models_config_path: dir.path().join("models.toml"),
             aside_home: Some(dir.path().join("aside-home")),
+            local_app: None,
         };
         Self { dir, config }
     }

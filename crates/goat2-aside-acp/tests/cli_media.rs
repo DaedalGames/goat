@@ -54,6 +54,7 @@ impl Run {
             state_dir: dir.path().join("state"),
             models_config_path: dir.path().join("missing.toml"),
             aside_home: Some(dir.path().join("home")),
+            local_app: None,
         });
         let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
         let session = created["result"]["sessionId"]

@@ -418,6 +418,7 @@ mod tests {
                 state_dir: dir.path().to_path_buf(),
                 models_config_path: dir.path().join("none.toml"),
                 aside_home: None,
+                local_app: None,
             },
             writer,
         );

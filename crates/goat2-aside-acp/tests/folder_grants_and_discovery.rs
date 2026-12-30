@@ -32,6 +32,7 @@ fn base_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     }
 }
 
@@ -44,11 +45,15 @@ async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://{addr}"), task)
 }
 
+/// Each question starts with this one.
+#[cfg(unix)]
+const VERSION: &str = "[ \"$1\" != --version ] || exec echo 2.26.1229.110";
+
 #[cfg(unix)]
 fn fake_cli(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}\n")).expect("write script");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
 }

@@ -27,6 +27,12 @@ pub enum AsideError {
     /// No Aside account is signed in.
     #[error("{message}")]
     SignedOut { message: String },
+    /// The account that turns use is signed out, and another one of this machine is signed in.
+    #[error("This Aside account is signed out. Another account on this machine is signed in.")]
+    OtherAccountSignedIn,
+    /// The CLI lacks commands GOAT needs; says nothing about the sign-in.
+    #[error("{message}")]
+    CliOutdated { message: String },
     /// A sign-in was refused: Aside's own, or that of a provider connected to it.
     #[error("{message}")]
     Auth { message: String },
@@ -86,7 +92,14 @@ impl AsideError {
     pub fn classify(raw: &str) -> Self {
         let cleaned = sanitize_error_text(raw);
         let lower = cleaned.to_lowercase().replace('\u{2019}', "'");
-        // First: the closed browser's text also tells the person to sign in.
+        // First: an old CLI prints its whole help after this.
+        if lower.starts_with("error: unknown option") || lower.starts_with("error: unknown command")
+        {
+            return Self::CliOutdated {
+                message: "The Aside CLI does not know a command that GOAT needs. Update the CLI in Aside under Settings > Developers, then check again.".to_owned(),
+            };
+        }
+        // Before the sign-in: the closed browser's text also tells the person to sign in.
         if lower.contains("aside isn't running")
             || lower.contains("aside is not running")
             || lower.contains("aside browser isn't running")
@@ -100,6 +113,7 @@ impl AsideError {
             || lower.contains("not signed in")
             || lower.contains("aside login")
             || lower.contains("signed out of aside")
+            || (lower.contains("account u") && lower.contains(" is signed out"))
         {
             return Self::SignedOut { message: cleaned };
         }
@@ -153,6 +167,8 @@ impl AsideError {
         match self {
             Self::BrowserClosed { .. } => (ERR_INTERNAL, "browser_closed"),
             Self::SignedOut { .. } => (ERR_AUTH_REQUIRED, "signed_out"),
+            Self::OtherAccountSignedIn => (ERR_AUTH_REQUIRED, "other_account_signed_in"),
+            Self::CliOutdated { .. } => (ERR_INTERNAL, "cli_outdated"),
             Self::Auth { .. } => (ERR_AUTH_REQUIRED, "auth_required"),
             Self::RateLimit { .. } => (ERR_RATE_LIMITED, "rate_limited"),
             Self::InvalidSelection { .. } => (ERR_INVALID_PARAMS, "invalid_selection"),
@@ -243,6 +259,16 @@ mod tests {
                 "browser_closed",
             ),
             ("Sign in first", ERR_AUTH_REQUIRED, "signed_out"),
+            (
+                "Error: Account u0 is signed out. Sign in to it in Aside Browser.",
+                ERR_AUTH_REQUIRED,
+                "signed_out",
+            ),
+            (
+                "error: unknown option '--json'\n  login  Sign in (aside login)",
+                ERR_INTERNAL,
+                "cli_outdated",
+            ),
             (
                 "The openai-codex sign-in has expired.",
                 ERR_AUTH_REQUIRED,

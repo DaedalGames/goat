@@ -121,6 +121,9 @@ fn fixed_discovery_message(kind: &str) -> &'static str {
     match kind {
         "browser_closed" => "Aside browser is not running.",
         "signed_out" => "Aside CLI is signed out.",
+        "cli_outdated" => {
+            "The Aside CLI is too old. Update it in Aside under Settings > Developers."
+        }
         "auth_required" => "Aside authentication is required.",
         "invalid_selection" => "Aside account or host selector is invalid.",
         "aside_offline" => "Aside host is offline.",
