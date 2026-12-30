@@ -307,6 +307,7 @@ async fn proactive_during_a_turn_is_a_command() {
 #[cfg(unix)]
 mod cli {
     use super::*;
+    use crate::support::write_cli;
 
     /// An Aside CLI that logs its calls. A run opens its session once the file "open" is there, then waits
     /// for one of the files "print" (prints and exits), "quit" (exits) or "fail" (exits with an error).
@@ -317,7 +318,6 @@ mod cli {
     impl FakeCli {
         /// `steer` is what `aside session steer` does after it was logged.
         fn new(steer: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().expect("tempdir");
             let script = format!(
                 r#"#!/bin/sh
@@ -341,9 +341,7 @@ esac
 "#,
                 dir = dir.path().display()
             );
-            let path = dir.path().join("fake-aside");
-            std::fs::write(&path, script).expect("write script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            write_cli(dir.path(), &script);
             Self { dir }
         }
 

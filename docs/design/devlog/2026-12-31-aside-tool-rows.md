@@ -102,3 +102,16 @@ or GOAT refused its `goatTurn`.
 
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
 host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
+
+## Images (third change)
+1. A `display()` in the REPL: the result names a file `repl-display-<random>.<ext>` in the `.internal` folder of the
+   session. GOAT opens just that file, and only when the result surely belongs to a `repl` call, the file lies directly in
+   the folder of this turn's session, is new or changed in this turn, a regular file with one link, reached without
+   following a link, and an image by its bytes. The folder is never listed, as it also holds saved command output.
+2. A file read as an image: the row is named as a read, and GOAT shows the file under its existing rules for files of the
+   workspace. Not when the file changed since the call started. No new folder became readable.
+3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
+
+Not shown: images of MCP tools, since the CLI prints only `[image image/png 0 bytes]` for them. Such a line reads
+`[image image/png]` now, so that it does not look like a broken image. HEIC files. Images of a result in doubt. On Windows
+no displayed image, as there is no open relative to a folder.

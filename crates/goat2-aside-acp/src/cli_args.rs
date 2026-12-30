@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES};
+
 const MAX_DEPTH: usize = 32;
 
 /// The arguments between the parentheses of a call, or None when the text is anything else.
@@ -154,6 +156,15 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
     let code = u32::from_str_radix(hex, 16).ok()?;
     chars.nth(digits - 1);
     Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// The fields with long texts cut. None when another value is as long.
+pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
+    let bounded = fields.into_iter().map(|(key, value)| match value {
+        Value::String(text) => Some((key, Value::String(BoundedText::arguments(&text)))),
+        value => (value.to_string().len() <= MAX_ARGUMENT_BYTES).then_some((key, value)),
+    });
+    bounded.collect()
 }
 
 /// The kind and the input of a call, in the fields other agents use. A call to an MCP server names the server and

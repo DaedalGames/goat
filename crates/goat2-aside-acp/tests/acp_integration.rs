@@ -12,8 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
-use tokio::net::TcpListener;
+use support::{TestClient, cli_config, serve};
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Default)]
@@ -711,14 +710,10 @@ async fn client_for_app(
     dir: &std::path::Path,
     app: Router,
 ) -> (TestClient, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (api_url, srv) = serve(app).await;
     let client = TestClient::start(AsideAcpConfig {
         api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
+        api_url,
         ..cli_config(dir, "nonexistent-aside-cli".into())
     });
     (client, srv)

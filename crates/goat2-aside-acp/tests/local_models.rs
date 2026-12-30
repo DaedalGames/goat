@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use goat2_aside_acp::catalog::AsideCatalog;
@@ -11,7 +11,7 @@ use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::local_models::load_local_models;
 use goat2_aside_acp::usage::AsideUsageSummary;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
+use support::{TestClient, cli_config, write_cli};
 
 const SECRET: &str = "opaque-credential-55443322";
 
@@ -24,10 +24,9 @@ impl Fixture {
     /// A signed-in CLI that logs its arguments and names every new session differently.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cli = dir.path().join("fake-aside");
-        std::fs::write(
-            &cli,
-            format!(
+        let cli = write_cli(
+            dir.path(),
+            &format!(
                 r#"#!/bin/sh
 root="{}"
 # One write per call: the bridge runs some calls at the same time.
@@ -46,9 +45,7 @@ esac
 "#,
                 dir.path().display()
             ),
-        )
-        .expect("write cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let config = AsideAcpConfig {
             aside_home: Some(dir.path().join("aside-home")),
             models_config_path: dir.path().join("models.toml"),

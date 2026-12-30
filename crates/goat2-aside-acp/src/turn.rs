@@ -6,9 +6,10 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::catalog::{SessionSelection, TransportMode};
-use crate::cli::{self, CliStreamEvent, CliTurnRequest, cli_event_to_acp_update};
+use crate::cli::{self, CliStreamEvent, CliTurnRequest, ResultImages, cli_event_to_acp_update};
 use crate::errors::AsideError;
-use crate::local_media::ArtifactWatch;
+use crate::local_media::{ArtifactWatch, is_unchanged};
+use crate::media::tool_images;
 use crate::prompt::ExtractedPrompt;
 use crate::remote::{HostLocality, RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::server::ServerContext;
@@ -578,6 +579,14 @@ async fn run_cli_turn(
             })?;
     }
 
+    let (config, resumed) = (ctx.config.clone(), resume_id.clone());
+    let artifacts =
+        tokio::task::spawn_blocking(move || ArtifactWatch::start(&config, resumed.as_deref()))
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new);
+    let shown = artifacts.clone();
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<CliStreamEvent>();
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
@@ -613,19 +622,18 @@ async fn run_cli_turn(
                     .await;
                 reached.send_replace(true);
             }
-            if let Some(update) = cli_event_to_acp_update(&ev) {
+            if let Some(mut update) = cli_event_to_acp_update(&ev) {
+                if let (CliStreamEvent::ToolResult { images, .. }, Some(sid), Some(watch)) =
+                    (ev, &recorded_sid, &shown)
+                {
+                    update = with_images(update, images, sid, watch).await;
+                }
                 fwd_ctx.send_session_update(&acp_sid, update);
             }
         }
         recorded_sid
     });
 
-    let (config, resumed) = (ctx.config.clone(), resume_id.clone());
-    let artifacts =
-        tokio::task::spawn_blocking(move || ArtifactWatch::start(&config, resumed.as_deref()))
-            .await
-            .ok()
-            .flatten();
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let (ready_tx, ready) = mpsc::channel(1);
     let (over_tx, over) = watch::channel(false);
@@ -690,6 +698,30 @@ async fn run_cli_turn(
     }
 
     result.map(|r| (r.assistant_text, r.stop_reason))
+}
+
+/// Adds the images a result speaks of. A file that was read is named to GOAT as a read image, which shows it
+/// under its own rules for files of the workspace.
+async fn with_images(
+    mut update: Value,
+    images: ResultImages,
+    session_id: &str,
+    watch: &Arc<ArtifactWatch>,
+) -> Value {
+    let (sid, watch) = (session_id.to_owned(), Arc::clone(watch));
+    let found = tokio::task::spawn_blocking(move || match images {
+        ResultImages::None => (Vec::new(), false),
+        ResultImages::Displayed(paths) => (watch.displayed(&sid, &paths), false),
+        ResultImages::Read(path, started) => (Vec::new(), is_unchanged(&path, started)),
+    });
+    let (displayed, was_read) = found.await.unwrap_or_default();
+    if let Some(content) = update["content"].as_array_mut() {
+        content.extend(tool_images(&displayed));
+    }
+    if was_read {
+        update["kind"] = json!("read");
+    }
+    update
 }
 
 fn format_workspace_context(cwd: &str, working_dirs: &[String]) -> String {

@@ -3,12 +3,12 @@
 
 mod support;
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
+use support::{TestClient, cli_config, write_cli};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -19,10 +19,9 @@ impl Fixture {
     /// A signed-in CLI. `aside skills list` prints `skills.json` beside it and fails without that file.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cli = dir.path().join("fake-aside");
-        std::fs::write(
-            &cli,
-            format!(
+        let cli = write_cli(
+            dir.path(),
+            &format!(
                 r#"#!/bin/sh
 root="{}"
 # One write per call: the bridge asks for usage and skills at the same time.
@@ -37,9 +36,7 @@ esac
 "#,
                 dir.path().display()
             ),
-        )
-        .expect("write cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let config = AsideAcpConfig {
             account: Some("u3".to_owned()),
             aside_home: Some(dir.path().join("aside-home")),

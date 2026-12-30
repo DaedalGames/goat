@@ -15,19 +15,16 @@ use goat2_aside_acp::server::run_server;
 #[cfg(unix)]
 use serde_json::Value;
 use serde_json::json;
-use support::cli_config;
+#[cfg(unix)]
+use support::write_cli;
+use support::{cli_config, serve};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
-async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}"), task)
+#[cfg(unix)]
+fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    write_cli(dir, &format!("#!/bin/sh\n{body}\n"))
 }
 
 /// The `_meta` of the model option a new session answers with.
@@ -64,15 +61,6 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
     let line = lines.next_line().await.expect("read").expect("a line");
     server.abort();
     serde_json::from_str(&line).expect("json")
-}
-
-#[cfg(unix)]
-fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    path
 }
 
 /// Waits (bounded) until the fake child wrote `path`.

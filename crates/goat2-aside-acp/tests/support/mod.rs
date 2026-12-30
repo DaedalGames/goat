@@ -23,6 +23,30 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
     }
 }
 
+/// Writes a script that stands in for the CLI.
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn write_cli(dir: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-aside");
+    std::fs::write(&path, script).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// Serves a mock Aside API and answers its URL.
+#[allow(dead_code)]
+pub async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), task)
+}
+
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
     reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
@@ -115,6 +139,12 @@ impl TestClient {
     pub async fn call(&mut self, method: &str, params: Value) -> (Value, Vec<Value>) {
         self.call_with_handler(method, params, |_, _| json!({}))
             .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn new_session(&mut self) -> String {
+        let (new, _) = self.call("session/new", json!({ "cwd": "" })).await;
+        new["result"]["sessionId"].as_str().expect("id").to_owned()
     }
 
     pub async fn shutdown(self) {

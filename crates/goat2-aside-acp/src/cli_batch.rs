@@ -3,11 +3,13 @@
 //!
 //! No output is lost. What has no certain owner is shown in a row of its own.
 
-use crate::cli::CliStreamEvent;
+use std::time::SystemTime;
+
+use crate::cli::{CliStreamEvent, ResultImages};
 
 /// Most bytes kept of one tool's arguments, and of its output. Aside itself ends an output near 16,000 characters,
 /// which can take four bytes each.
-const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_TOOL_TEXT_BYTES: usize = 64 * 1024;
 /// About what the outputs of one step may take together, and what a row without an owner shows of them.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
@@ -15,10 +17,13 @@ const MAX_APART_BYTES: usize = 256 * 1024;
 const MAX_APART_PIECES: usize = 1024;
 const MAX_APART_NAMES: usize = 8;
 
+const READ_IMAGE: &str = "Read image file [";
+const DISPLAYED: &str = "Displayed image saved to: ";
+
 /// The start of texts that only one of Aside's tools prints, and that tool.
 const SIGNATURES: &[(&str, &str)] = &[
-    ("Read image file [", "read_file"),
-    ("Displayed image saved to: ", "repl"),
+    (READ_IMAGE, "read_file"),
+    (DISPLAYED, "repl"),
     ("Successfully wrote '", "write_file"),
     ("Successfully replaced ", "edit_file"),
     ("Todo list updated:", "write_todos"),
@@ -37,7 +42,39 @@ pub(crate) struct Batch {
 struct Call {
     id: String,
     name: String,
+    /// The path in its arguments.
+    path: Option<String>,
+    started: SystemTime,
     ended: bool,
+}
+
+impl Call {
+    fn images(&self, output: &str) -> ResultImages {
+        if self.name == "repl" {
+            let saved = output
+                .lines()
+                .filter_map(|line| line.strip_prefix(DISPLAYED));
+            let paths = saved.filter_map(|line| Some(line.rsplit_once(" [")?.0.to_owned()));
+            return ResultImages::Displayed(paths.collect());
+        }
+        match &self.path {
+            Some(path) if self.name == "read_file" && output.starts_with(READ_IMAGE) => {
+                ResultImages::Read(path.clone(), self.started)
+            }
+            _ => ResultImages::None,
+        }
+    }
+
+    /// The CLI prints "[image image/png 0 bytes]" for an image it leaves out, which reads like a broken one.
+    fn shown(&self, output: &str) -> String {
+        let line = |line: &str| match line.strip_suffix(" 0 bytes]") {
+            Some(image) if self.name != "bash" && image.starts_with("[image ") => {
+                format!("{image}]")
+            }
+            _ => line.to_owned(),
+        };
+        output.split('\n').map(line).collect::<Vec<_>>().join("\n")
+    }
 }
 
 /// A part of the output, up to the next line that looks like the start of a result.
@@ -111,10 +148,12 @@ impl BoundedText {
 }
 
 impl Batch {
-    pub(crate) fn call(&mut self, id: String, name: String) {
+    pub(crate) fn call(&mut self, id: String, name: String, path: Option<String>) {
         self.calls.push(Call {
             id,
             name,
+            path,
+            started: SystemTime::now(),
             ended: false,
         });
     }
@@ -189,7 +228,12 @@ impl Batch {
         self.pieces.clear();
         let shown = self.calls.iter_mut().zip(results).map(|(call, text)| {
             call.ended = true;
-            result(&call.id, text.shown())
+            let output = text.shown();
+            CliStreamEvent::ToolResult {
+                id: call.id.clone(),
+                output: call.shown(&output),
+                images: call.images(&output),
+            }
         });
         Some(shown.collect())
     }
@@ -251,5 +295,6 @@ fn result(id: &str, output: String) -> CliStreamEvent {
     CliStreamEvent::ToolResult {
         id: id.to_owned(),
         output,
+        images: ResultImages::None,
     }
 }

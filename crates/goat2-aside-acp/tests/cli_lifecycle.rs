@@ -3,31 +3,18 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
-
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
 use serde_json::json;
-use support::{TestClient, cli_config};
-
-fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, body).expect("write script");
-    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).expect("chmod");
-    path
-}
+use support::{TestClient, cli_config, write_cli};
 
 #[tokio::test]
 async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_sweep() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log_path = dir.path().join("cli.log");
     let started_flag = dir.path().join("hang-started");
-    let fake_cli = write_executable_script(
+    let fake_cli = write_cli(
         dir.path(),
-        "fake-aside",
         &format!(
             r#"#!/bin/sh
 echo "ARGV: $*" >> "{log}"

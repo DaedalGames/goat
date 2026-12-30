@@ -516,12 +516,14 @@ impl StderrLineParser {
         let id = call
             .id
             .unwrap_or_else(|| format!("cli-tool-{}", self.calls));
-        self.batch.call(id.clone(), call.name.clone());
+        let path = call.fields.as_ref().and_then(|fields| fields.get("path"));
+        let path = path.and_then(Value::as_str).map(str::to_owned);
+        self.batch.call(id.clone(), call.name.clone(), path);
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
             args_preview: BoundedText::arguments(call.args.trim()),
-            fields: call.fields,
+            fields: call.fields.and_then(cli_args::bounded),
         }
     }
 
@@ -646,7 +648,7 @@ mod tests {
         for event in feed(text) {
             match event {
                 CliStreamEvent::ToolStart { id, name, .. } => tools.push((id, name, None)),
-                CliStreamEvent::ToolResult { id, output } => {
+                CliStreamEvent::ToolResult { id, output, .. } => {
                     tools.iter_mut().find(|t| t.0 == id).expect("started").2 = Some(output);
                 }
                 _ => {}
@@ -885,6 +887,6 @@ mod tests {
         assert!(parser.answer_text().is_empty(), "written before the call");
         parser.pause(true);
         assert!(matches!(&parser.answer_text()[..],
-            [CliStreamEvent::ToolResult { id, output }] if id == "1" && output.is_empty()));
+            [CliStreamEvent::ToolResult { id, output, .. }] if id == "1" && output.is_empty()));
     }
 }
