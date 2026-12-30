@@ -56,6 +56,26 @@ fn native(n: &Node) -> bool {
         || (bare(&n.role) == "window"
             && matches!(bare(&n.subrole).as_str(), "dialog" | "systemdialog"))
 }
+const WINDOWS_BROWSERS: [&str; 6] = ["arc", "brave", "chrome", "chromium", "firefox", "msedge"];
+/// The program of a Windows app, which the driver names by the path of its exe.
+fn windows_program(b: &BoundWindow) -> Option<String> {
+    let id = b.bundle_id.as_deref().unwrap_or(&b.app_id);
+    let name = id.trim().rsplit(['\\', '/']).next()?.to_lowercase();
+    name.strip_suffix(".exe").map(str::to_owned)
+}
+/// A row of a Windows tree in the terms of the rules below. A Document shows a page, and a window
+/// inside the browser window is one of its dialogs.
+fn windows_node(role: &str, nested: bool) -> Node {
+    let (role, subrole) = match bare(role).as_str() {
+        "document" => ("AXWebArea", ""),
+        "window" if nested => ("AXWindow", "dialog"),
+        _ => (role, ""),
+    };
+    Node {
+        role: role.into(),
+        subrole: subrole.into(),
+    }
+}
 pub fn is_browser(b: &BoundWindow) -> bool {
     // A web app shim shows web pages too; it is refused before binding, and if one ever slips
     // through it gets the browser surface rules as well.
@@ -72,18 +92,19 @@ pub fn is_browser(b: &BoundWindow) -> bool {
         .trim()
         .to_lowercase();
     let name = b.app_id.trim().to_lowercase();
-    [
-        "com.google.chrome",
-        "com.google.chrome.canary",
-        "com.brave.browser",
-        "com.microsoft.edgemac",
-        "company.thebrowser.browser",
-        "com.apple.safari",
-        "com.apple.safaritechnologypreview",
-        "org.mozilla.firefox",
-        "org.chromium.chromium",
-    ]
-    .contains(&id.as_str())
+    windows_program(b).is_some_and(|p| WINDOWS_BROWSERS.contains(&p.as_str()))
+        || [
+            "com.google.chrome",
+            "com.google.chrome.canary",
+            "com.brave.browser",
+            "com.microsoft.edgemac",
+            "company.thebrowser.browser",
+            "com.apple.safari",
+            "com.apple.safaritechnologypreview",
+            "org.mozilla.firefox",
+            "org.chromium.chromium",
+        ]
+        .contains(&id.as_str())
         || [
             "google chrome",
             "google chrome canary",
@@ -138,7 +159,7 @@ pub fn guarded(method: &str) -> bool {
             | "select_option"
     )
 }
-fn read(state: &Map<String, Value>, whole: bool) -> Read {
+fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
     let entries: Vec<Map<String, Value>> = state
         .get("elements")
         .and_then(Value::as_array)
@@ -232,16 +253,31 @@ fn read(state: &Map<String, Value>, whole: bool) -> Read {
                 subrole: String::new(),
             });
         }
-        targets.insert(
-            token.into(),
-            Target {
-                node: node(entry),
-                label: text(entry, "label").into(),
-                identifier: text(entry, "identifier").into(),
-                ancestors,
-                complete,
-            },
-        );
+        let mut target = Target {
+            node: node(entry),
+            label: text(entry, "label").into(),
+            identifier: text(entry, "identifier").into(),
+            ancestors,
+            complete,
+        };
+        if windows {
+            // The Windows driver leaves unnamed containers out of its tree, so depth proves nothing
+            // there. It marks every element that lies in a page instead.
+            target.node = windows_node(&target.node.role, false);
+            target.identifier = text(entry, "automation_id").into();
+            target.ancestors = chain
+                .into_iter()
+                .flat_map(|c| c.0.iter().enumerate())
+                .map(|(at, line)| windows_node(&line.role, at > 0))
+                .collect();
+            if entry.get("in_web_content") == Some(&Value::Bool(true)) {
+                target.ancestors.push(windows_node("Document", false));
+            }
+            target.complete = whole
+                && state.get("degraded") != Some(&Value::Bool(true))
+                && !target.label.is_empty();
+        }
+        targets.insert(token.into(), target);
     }
     let focused: Vec<_> = entries
         .iter()
@@ -282,6 +318,7 @@ pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
             args.get("query").is_none()
                 && args.get("since").is_none()
                 && args.get("diff_from_snapshot_id").is_none(),
+            windows_program(bound).is_some(),
         ),
     ));
     if bound.browser_surface.len() > 4 {
@@ -306,22 +343,26 @@ fn reason(target: Option<&Target>) -> Option<Reason> {
         return Some(Reason::Web);
     }
     let boundary = t.ancestors.iter().any(native);
-    let address = matches!(role.as_str(), "textfield" | "combobox" | "searchfield")
-        && ([
-            "web_browser_address_and_search_field",
-            "urlbar-input",
-            "omnibox",
+    let address = matches!(
+        role.as_str(),
+        "textfield" | "combobox" | "searchfield" | "edit"
+    ) && ([
+        "web_browser_address_and_search_field",
+        "urlbar-input",
+        "omnibox",
+    ]
+    .contains(&t.identifier.trim().to_lowercase().as_str())
+        || [
+            "address and search bar",
+            "search or enter address",
+            "search or enter website",
+            "smart search field",
+            "주소 및 검색창",
+            "주소창 및 검색창",
+            "주소 표시줄 및 검색 창",
         ]
-        .contains(&t.identifier.trim().to_lowercase().as_str())
-            || [
-                "address and search bar",
-                "search or enter address",
-                "search or enter website",
-                "smart search field",
-                "주소 및 검색창",
-            ]
-            .iter()
-            .any(|s| t.label.trim().to_lowercase().contains(s)));
+        .iter()
+        .any(|s| t.label.trim().to_lowercase().contains(s)));
     if !boundary && address {
         return Some(Reason::Address);
     }

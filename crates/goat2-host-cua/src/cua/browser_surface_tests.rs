@@ -98,25 +98,10 @@ async fn browser_refused(method: AppMethod, args: Value, expected: &str, tool: &
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_web_selection_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::SelectText,
-        json!("web"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "select_text",
-    )
-    .await;
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_web_click_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::Click,
-        json!("web"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "click",
-    )
-    .await;
+async fn browser_web_selection_and_click_are_refused_before_driver() {
+    let web = "That element is web content in a browser; screen.app() does not drive pages.";
+    browser_refused(AppMethod::SelectText, json!("web"), web, "select_text").await;
+    browser_refused(AppMethod::Click, json!("web"), web, "click").await;
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -132,20 +117,9 @@ async fn browser_address_is_refused_before_driver() {
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_drag_web_endpoint_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::Drag,
-        json!("drag"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "drag",
-    )
-    .await;
-    browser_refused(
-        AppMethod::Drag,
-        json!("drag_from"),
-        "That element is web content in a browser; screen.app() does not drive pages.",
-        "drag",
-    )
-    .await;
+    let web = "That element is web content in a browser; screen.app() does not drive pages.";
+    browser_refused(AppMethod::Drag, json!("drag"), web, "drag").await;
+    browser_refused(AppMethod::Drag, json!("drag_from"), web, "drag").await;
 }
 #[cfg(unix)]
 #[tokio::test]
