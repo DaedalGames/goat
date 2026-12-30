@@ -325,17 +325,27 @@ where
         let mut sent: Option<SecretBytes> = None;
         let mut redirects = 0;
         let (response, secret_bytes) = loop {
-            let addresses = public_addresses(resolver, &url, address_policy).await?;
             // The person can replace the secret while the name resolves, and the list can be edited. The value only goes
             // where the record it came from allows, and one value covers every hop, because one is scrubbed.
-            let (saved, secret) = vault
-                .read_secret_value(&request.secret)?
-                .ok_or(SecretFetchError::SecretUnavailable)?;
-            validate_binding(&url, &saved, method.as_str())?;
-            let secret = SecretBytes::new(secret.as_str().as_bytes());
-            if sent.is_some_and(|sent| sent.as_slice() != secret.as_slice()) {
-                return Err(SecretFetchError::RedirectRefused);
-            }
+            let ready = async {
+                let addresses = public_addresses(resolver, &url, address_policy).await?;
+                let (saved, secret) = vault
+                    .read_secret_value(&request.secret)?
+                    .ok_or(SecretFetchError::SecretUnavailable)?;
+                validate_binding(&url, &saved, method.as_str())?;
+                let secret = SecretBytes::new(secret.as_str().as_bytes());
+                let same = |sent: &SecretBytes| sent.as_slice() == secret.as_slice();
+                if !sent.as_ref().is_none_or(same) {
+                    return Err(SecretFetchError::HostNotAllowed);
+                }
+                Ok((addresses, saved, secret))
+            };
+            // After the first hop a site has the value. The error must not say that nothing was sent, because then the
+            // same approval would allow the call again.
+            let (addresses, saved, secret) = ready.await.map_err(|error| match redirects {
+                0 => error,
+                _ => SecretFetchError::RedirectRefused,
+            })?;
             let response = hop.send(&url, &addresses, &secret, &configure).await?;
             if !response.status().is_redirection() {
                 break (response, secret);

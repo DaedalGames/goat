@@ -21,7 +21,7 @@ use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
     ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
-    VaultBackendKind,
+    VaultBackendKind, VaultItemKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -329,7 +329,7 @@ impl ManagedSecretsVault {
     }
 
     /// The value of secret `id` for a request from `canonical_origin` ([normalize_secret_origin]'s
-    /// output), only when the secret is saved for exactly that site: a domain that is an origin
+    /// output), only when the secret is saved for exactly that site or an API key allows its host: a domain that is an origin
     /// must equal it, a bare host matches https on its default port, and a secret without a domain
     /// matches nothing. The value stays in the host and never goes to a client.
     pub fn resolve_for_origin(
@@ -521,11 +521,30 @@ impl ManagedSecretsVault {
         })
     }
 
-    /// Replaces the value of an existing secret, or the one value of an item, and updates its `rotatedAt` timestamp.
+    /// Replaces the value of an existing secret and updates its `rotatedAt` timestamp. Refuses a login, so a key that is
+    /// set by its name never becomes the password of a login with the same name.
     pub fn rotate(
         &self,
         id: &str,
         value: SecretPlaintext,
+    ) -> Result<ManagedSecretEntry, VaultError> {
+        self.replace_value(id, value, false)
+    }
+
+    /// Gives a login a new password and keeps the earlier ones in the item.
+    pub fn change_password(
+        &self,
+        id: &str,
+        password: SecretPlaintext,
+    ) -> Result<ManagedSecretEntry, VaultError> {
+        self.replace_value(id, password, true)
+    }
+
+    fn replace_value(
+        &self,
+        id: &str,
+        value: SecretPlaintext,
+        of_login: bool,
     ) -> Result<ManagedSecretEntry, VaultError> {
         let id = validate_id(id)?;
         validate_plaintext(&value)?;
@@ -545,6 +564,9 @@ impl ManagedSecretsVault {
             let plain;
             let (format, bytes) = if self.core.is_item(&record)? {
                 let mut item = unlocked.open_item(&record)?;
+                if (item.kind() == VaultItemKind::Login) != of_login {
+                    return Err(VaultError::Refused);
+                }
                 item.replace_value(value)?;
                 entry.vault = Some(item.summary());
                 plain = item.to_plain()?;

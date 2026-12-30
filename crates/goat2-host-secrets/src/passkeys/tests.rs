@@ -712,7 +712,9 @@ mod unix_socket_bridge_tests {
                 "request_id mismatch",
                 bridge_at("ver.sock"),
                 |_| {
-                    let payload = assertion_reply(sample_assertion_response());
+                    let mut response = sample_assertion_response();
+                    response.user_handle_b64url = None;
+                    let payload = assertion_reply(response);
                     ok_line("wrong-request-id".to_owned(), payload)
                 },
                 "bridge_protocol_mismatch",

@@ -339,7 +339,9 @@ async fn tls_server_for(
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let key = rcgen::generate_simple_self_signed(vec!["api.example".to_owned()]).unwrap();
+    let key =
+        rcgen::generate_simple_self_signed(["api.example", "files.example"].map(str::to_owned))
+            .unwrap();
     let root = reqwest::Certificate::from_der(key.cert.der()).unwrap();
     let certs = vec![rustls_pki_types::CertificateDer::from(
         key.cert.der().to_vec(),
@@ -364,7 +366,12 @@ async fn tls_server_for(
             let mut stream = acceptor.accept(socket).await.ok()?;
             *task_sni.lock().await = stream.get_ref().1.server_name().map(str::to_owned);
             let mut request = vec![0u8; 4096];
-            let _ = stream.read(&mut request).await.unwrap();
+            let read = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            assert!(
+                request.contains("Bearer marker-secret"),
+                "every hop sends the key"
+            );
             stream.write_all(response).await.unwrap();
             stream.shutdown().await.unwrap();
         }
@@ -468,7 +475,6 @@ const DONE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nmarker-secret
 
 #[tokio::test]
 async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
-    use SecretFetchError::{PrivateAddress, RedirectRefused, RequestFailed};
     let to_listed =
         b"HTTP/1.1 307 Moved\r\nLocation: https://files.example/a\r\nContent-Length: 0\r\n\r\n";
     let to_other =
@@ -478,134 +484,59 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     let to_user =
         b"HTTP/1.1 302 Found\r\nLocation: https://u@files.example/a\r\nContent-Length: 0\r\n\r\n";
     let nowhere = b"HTTP/1.1 304 Not Modified\r\nLocation: /next\r\n\r\n";
-    // Each case ends with an error, or with the text after the last hop, and names how often a name was looked up.
-    for (case, responses, method, hosts, last_is_private, lookups, error) in [
-        (
-            "same site",
-            vec![TO_SELF, DONE],
-            "GET",
-            true,
-            false,
-            2,
-            None,
-        ),
+    // How often a name is looked up, and whether the last hop answers. Everything else is refused.
+    for (case, responses, lookups, answered) in [
+        ("same site", vec![TO_SELF, DONE], 2, true),
+        ("listed host", vec![to_listed, DONE], 2, true),
         (
             "five times",
-            vec![TO_SELF, TO_SELF, TO_SELF, TO_SELF, TO_SELF, DONE],
-            "HEAD",
-            true,
-            false,
+            [vec![TO_SELF; 5], vec![DONE]].concat(),
             6,
-            None,
-        ),
-        (
-            "six times",
-            vec![TO_SELF; 6],
-            "GET",
             true,
-            false,
-            6,
-            Some(RedirectRefused),
         ),
-        // Nothing listens there. The lookup shows that the hop was allowed.
-        (
-            "listed host",
-            vec![to_listed],
-            "GET",
-            true,
-            false,
-            2,
-            Some(RequestFailed),
-        ),
-        (
-            "private address",
-            vec![to_listed],
-            "GET",
-            true,
-            true,
-            2,
-            Some(PrivateAddress),
-        ),
-        (
-            "other host",
-            vec![to_other],
-            "GET",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "no https",
-            vec![to_http],
-            "GET",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "user name",
-            vec![to_user],
-            "GET",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "not a redirect to follow",
-            vec![nowhere],
-            "GET",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "changes something",
-            vec![TO_SELF],
-            "POST",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "with a body",
-            vec![TO_SELF],
-            "GET",
-            true,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
-        (
-            "no allowed hosts",
-            vec![TO_SELF],
-            "GET",
-            false,
-            false,
-            1,
-            Some(RedirectRefused),
-        ),
+        ("six times", vec![TO_SELF; 6], 6, false),
+        ("private address", vec![to_listed], 2, false),
+        ("other host", vec![to_other], 1, false),
+        ("no https", vec![to_http], 1, false),
+        ("user name", vec![to_user], 1, false),
+        ("not a redirect to follow", vec![nowhere], 1, false),
+        ("changes something", vec![TO_SELF], 1, false),
+        ("with a body", vec![TO_SELF], 1, false),
+        ("no allowed hosts", vec![TO_SELF], 1, false),
     ] {
         let (address, root, server) = tls_server_for(responses).await;
         let (mut vault, resolver, mut request) = local_request(address, "/v1");
+        let method = match case {
+            "five times" => "HEAD",
+            "changes something" => "POST",
+            _ => "GET",
+        };
         request.method = Some(method.into());
         request.body = (case == "with a body").then(|| "text".into());
-        if hosts {
+        if case != "no allowed hosts" {
             vault.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
         }
         let calls = resolver.calls.clone();
-        let looked_up = calls.clone();
-        let public = move |_| !(last_is_private && looked_up.load(Ordering::SeqCst) == 2);
+        let public = |_| case != "private address" || calls.load(Ordering::SeqCst) == 1;
         let result = fetch_with_policy(&vault, &resolver, request, &public, trust(root)).await;
         assert_eq!(calls.load(Ordering::SeqCst), lookups, "{case}");
-        assert_eq!(result.as_ref().err(), error.as_ref(), "{case}");
-        if let Ok(response) = result {
-            assert!(response.final_url.ends_with("/next"), "{case}");
-            assert!(!response.body.contains("marker"), "{case}");
+        let end = if case == "listed host" {
+            "https://files.example/a"
+        } else {
+            "/next"
+        };
+        match result {
+            Ok(response) => {
+                assert!(answered && response.status == 200, "{case}");
+                assert!(response.final_url.ends_with(end), "{case}");
+                assert!(!response.body.contains("marker"), "{case}");
+            }
+            // Never an error that says nothing was sent.
+            Err(error) => assert_eq!(
+                (error, answered),
+                (SecretFetchError::RedirectRefused, false),
+                "{case}"
+            ),
         }
         server.abort();
     }
@@ -629,10 +560,7 @@ impl SecretFetchVault for ChangedVault {
 
 #[tokio::test]
 async fn a_secret_changed_between_two_hops_is_not_sent_again() {
-    for (value, moved, error) in [
-        ("another-secret", false, SecretFetchError::RedirectRefused),
-        ("marker-secret", true, SecretFetchError::HostNotAllowed),
-    ] {
+    for (value, moved) in [("another-secret", false), ("marker-secret", true)] {
         let (address, root, server) = tls_server_for(vec![TO_SELF, DONE]).await;
         let (mut first, resolver, request) = local_request(address, "/v1");
         first.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
@@ -643,7 +571,8 @@ async fn a_secret_changed_between_two_hops_is_not_sent_again() {
         }
         let vault = ChangedVault(first, second);
         let result = fetch_with_policy(&vault, &resolver, request, |_| true, trust(root)).await;
-        assert_eq!(result.unwrap_err(), error);
+        // Not host_not_allowed: that says nothing was sent, and the first site has the key.
+        assert_eq!(result.unwrap_err(), SecretFetchError::RedirectRefused);
         server.abort();
     }
 }

@@ -849,11 +849,18 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
         unreachable!()
     };
     payload.totp = Some(totp(setup));
+    payload.previous_passwords = vec!["old".into()];
+    let mut with_hosts = api_key("Shop", "shop.example");
+    let VaultPayload::ApiKey(payload) = &mut with_hosts.payload else {
+        unreachable!()
+    };
+    payload.allowed_hosts = vec!["files.example".into()];
     // These texts are on people's disks.
     for (item, payload) in [
-        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup}}}}}"#)),
+        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup},"previousPasswords":["old"]}}}}"#)),
         (card("Shop"), r#"{"payment_card":{"number":"4242424242424242","expiryMonth":"7","expiryYear":"2031","name":"A Person"}}"#.into()),
         (api_key("Shop", "shop.example"), format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}"}}}}"#)),
+        (with_hosts, format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}","allowedHosts":["files.example"]}}}}"#)),
         (item("Shop", Some("shop.example"), VaultPayload::TotpOnly(totp(setup))), format!(r#"{{"totp_only":{setup}}}"#)),
         (item("Shop", Some("shop.example"), VaultPayload::Secret("s3cret".into())), r#"{"secret":"s3cret"}"#.into()),
     ] {
@@ -900,7 +907,7 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
     let shop = place
         .save(login("Shop", Some("shop.example"), "ann"))
         .unwrap();
-    let rotate = |value: &str| place.vault.rotate(&shop.id, value.into()).unwrap();
+    let rotate = |value: &str| place.vault.change_password(&shop.id, value.into()).unwrap();
     let kept = || {
         let VaultPayload::Login(login) = place.vault.read_item(&shop).unwrap().payload else {
             panic!("a login")
@@ -930,6 +937,11 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
     assert_eq!(filled.expose().as_slice(), b"canary-password-7");
     no_file_holds(place.dir.path(), "canary-password");
 
+    // A key that is set by its name does not become the password of a login.
+    let set = place.vault.rotate(&shop.id, "a-provider-key".into());
+    assert_eq!(set.unwrap_err(), VaultError::Refused);
+    assert_eq!(kept().0, "canary-password-7");
+
     // A new login keeps no more of them than an old one.
     let mut other = login("Other", Some("shop.example"), "bob");
     let VaultPayload::Login(payload) = &mut other.payload else {
@@ -949,6 +961,8 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
     };
     payload.allowed_hosts = vec!["files.example".into()];
     let key = place.save(key).unwrap();
+    let set = place.vault.change_password(&key.id, "a-password".into());
+    assert_eq!(set.unwrap_err(), VaultError::Refused);
     let listed = place.vault.rotate(&key.id, "new-key-value".into()).unwrap();
     assert_eq!(listed.vault.unwrap().allowed_hosts, ["files.example"]);
     let named = place.vault.read_named("API").unwrap().unwrap();
@@ -960,6 +974,7 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
 
 #[test]
 fn an_allowed_host_is_one_exact_name() {
+    use crate::secret_fetch::SecretFetchVault as _;
     let place = Place::new();
     let with_hosts = |name: &str, hosts: &[&str]| {
         let mut key = api_key(name, "api.example");
@@ -988,6 +1003,16 @@ fn an_allowed_host_is_one_exact_name() {
         let resolved = place.vault.resolve_for_origin(&key.id, origin);
         assert_eq!(resolved.is_ok(), allowed, "{origin}");
     }
+    let adapter = crate::secret_fetch::ManagedSecretsVaultAdapter::new(&place.vault);
+    assert_eq!(
+        adapter.find_binding("API").unwrap().unwrap().allowed_hosts,
+        stored
+    );
+    let (binding, _) = adapter.read_secret_value("API").unwrap().unwrap();
+    assert_eq!(
+        (binding.domain.as_str(), &binding.allowed_hosts[..]),
+        ("api.example", &stored.map(str::to_owned)[..])
+    );
     // The sealed hosts decide, whatever the list says.
     place.edit_list(|list| {
         list["entries"][0]["vault"]["allowedHosts"] = serde_json::json!(["evil.example"])
