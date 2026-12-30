@@ -66,6 +66,16 @@ impl AdmittedDesktopTarget {
     }
 }
 
+/// What is known about the keyboard focus inside the controlled window.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TypingFocus {
+    /// A control inside it had the focus since the person took control.
+    pub(super) seen: bool,
+    /// When an input of the person last gave the front back, which takes the focus away. Their next
+    /// click ends it.
+    pub(super) front_turn: Option<tokio::time::Instant>,
+}
+
 struct DesktopLease {
     conn_id: u64,
     /// Taken by the person at this host (local UI): their own keyboard and mouse never revoke it.
@@ -76,6 +86,7 @@ struct DesktopLease {
     pending_press: Option<PendingMousePress>,
     /// False once the person let go, while their last inputs may still wait in the queue.
     may_take_front: bool,
+    typing_focus: TypingFocus,
 }
 
 /// Shared synchronous lease table owned by `CuaAppEngine` and referenced by `DesktopLiveControl`
@@ -191,6 +202,21 @@ impl DesktopLiveControlState {
         leases
             .get(thread_id)
             .is_some_and(|l| l.conn_id == conn_id && l.may_take_front)
+    }
+
+    /// The state after "change". The default when the person lost control meanwhile.
+    pub(super) fn typing_focus(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        change: impl FnOnce(&mut TypingFocus),
+    ) -> TypingFocus {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let lease = leases.get_mut(thread_id).filter(|l| l.conn_id == conn_id);
+        lease.map_or_else(TypingFocus::default, |lease| {
+            change(&mut lease.typing_focus);
+            lease.typing_focus
+        })
     }
 
     /// Synchronously releases a single thread's lease held by `conn_id` (no revocation callback
@@ -476,6 +502,7 @@ impl DesktopLiveControl {
                     on_revoked,
                     pending_press: None,
                     may_take_front: true,
+                    typing_focus: TypingFocus::default(),
                 },
             );
             generation

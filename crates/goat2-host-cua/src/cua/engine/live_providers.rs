@@ -1,6 +1,7 @@
 //! The live frames and desktop live control providers over the engine.
 
 use super::*;
+use crate::cua::window_focus::{self, Way};
 
 #[async_trait]
 impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider {
@@ -512,8 +513,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             bound.frames_outdated = true;
         }
         let mut forwarded = with_cursor_session_for(args, &session);
-        // The background first. Only [second_try] lets the input go out once more.
-        let (mut tool, mut again) = (tool, false);
+        let typing = matches!(tool, "press_key" | "type_text");
+        let leases = &engine.live_control_state;
+        let focus = leases.typing_focus(conn_id, thread_id, |_| {});
+        // The background first, but for typing after a foreground turn. Only [second_try] lets the
+        // input go out once more.
+        let (mut tool, mut again) = (tool, typing && focus.front_turn.is_some());
         let (mut reply, mut person_stopped) = loop {
             // Off macOS the driver places a point in its last screenshot of the window and does not
             // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
@@ -570,15 +575,35 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                         images: Vec::new(),
                     });
                 }
-                check_gates(&mut inner)?;
-                if forwarded["delivery_mode"] == "foreground"
-                    && !engine.live_control_state.may_take_front(conn_id, thread_id)
-                {
-                    return Err(LiveViewControlError::new(
-                        "overloaded",
-                        "Control was given back before this input went out.",
-                    ));
+            }
+            // A modifier needs the foreground anyway.
+            if typing
+                && forwarded["delivery_mode"] == "background"
+                && forwarded["modifiers"].is_null()
+            {
+                match window_focus::way_to_type(target.window_id, focus).await {
+                    Way::Background { in_control } => {
+                        leases.typing_focus(conn_id, thread_id, |f| f.seen |= in_control);
+                    }
+                    Way::Foreground => forwarded["delivery_mode"] = "foreground".into(),
+                    Way::ClickFirst => {
+                        return Err(LiveViewControlError::new(
+                            "input_failed",
+                            "Nothing was sent. Click into the text field first, then type.",
+                        ));
+                    }
                 }
+            }
+            if typing || again {
+                check_gates(&mut inner)?;
+            }
+            if forwarded["delivery_mode"] == "foreground"
+                && !leases.may_take_front(conn_id, thread_id)
+            {
+                return Err(LiveViewControlError::new(
+                    "overloaded",
+                    "Control was given back before this input went out.",
+                ));
             }
             let Some(driver) = inner.driver.as_ref() else {
                 return Err(LiveViewControlError::new(
@@ -609,6 +634,17 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 ?refusal,
                 "the driver answered a person's input"
             );
+            if delivery == Some("foreground") {
+                let now = tokio::time::Instant::now();
+                leases.typing_focus(conn_id, thread_id, |f| f.front_turn = Some(now));
+            } else if refusal.is_none() && matches!(tool, "click" | "drag") {
+                let now = window_focus::keyboard_focus(target.window_id);
+                let in_control = now == Some(window_focus::Focus::Control);
+                leases.typing_focus(conn_id, thread_id, |f| {
+                    f.front_turn = None;
+                    f.seen |= in_control;
+                });
+            }
             let next = second_try(tool, &forwarded, &reply.envelope);
             let Some((next_tool, next)) = next.filter(|_| !person_stopped) else {
                 break (reply, person_stopped);
@@ -635,12 +671,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use driver disconnected.",
             ));
         } else if !person_stopped
-            && forwarded["delivery_mode"] != "foreground"
             && live_input_safety_code(&reply.envelope, None).is_none()
             && engine
                 .recover_dead_session_locked(&mut inner, &reply.envelope, Some(thread_id), deadline)
                 .await
                 == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && forwarded["delivery_mode"] != "foreground"
             && !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded)).possible_commit
         {
             check_gates(&mut inner)?;

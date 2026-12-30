@@ -114,6 +114,7 @@ impl LiveViewControlQueue {
         tokio::spawn(async move {
             // When the last input was done. A wheel turn from before that is not played any more.
             let mut input_free = Instant::now();
+            let mut held_key = None;
             while let Some(op) = op_rx.recv().await {
                 match op {
                     LiveViewControlOp::Take {
@@ -342,11 +343,23 @@ impl LiveViewControlQueue {
                             );
                             continue;
                         }
-                        // On Windows a wheel turn takes the front for a moment. One that came while an input was
-                        // under way is dropped, so none plays after the person's hand stopped.
+                        // On Windows a wheel turn or a key can take the front for a moment. A turn or a repeat of a
+                        // held key that came while an input was under way is dropped, so none plays after the
+                        // person's hand stopped.
+                        let repeats = match &event {
+                            goat2_contracts::LiveViewInputEvent::Wheel { .. } => true,
+                            goat2_contracts::LiveViewInputEvent::Key { action, key, .. } => {
+                                let down = (*action == goat2_contracts::LiveViewKeyAction::Down)
+                                    .then(|| key.clone());
+                                let repeats = down.is_some() && held_key == down;
+                                held_key = down;
+                                repeats
+                            }
+                            _ => false,
+                        };
                         if cfg!(windows)
                             && surface == goat2_contracts::PreviewFrameSurface::Desktop
-                            && matches!(event, goat2_contracts::LiveViewInputEvent::Wheel { .. })
+                            && repeats
                             && arrived < input_free
                         {
                             let late =
