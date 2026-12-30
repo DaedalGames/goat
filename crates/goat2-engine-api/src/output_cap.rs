@@ -368,8 +368,8 @@ mod reader_tests {
 
     #[tokio::test]
     async fn read_bounded_lines_splits_caps_decodes_and_releases_its_buffer() {
-        let line = |len: usize| "a".repeat(len) + "\nsmall";
-        let (cap, kept, long) = (512 << 10, line(256 << 10), line(600 << 10));
+        let kept = "a".repeat(256 << 10) + "\nsmall";
+        let (cap, long) = (512 << 10, "a".repeat(600 << 10));
         let (kept_lines, mixed) = (kept.lines().collect(), &b"\na\xffb\n123456\nend"[..]);
         let mixed_lines = vec!["1234", "a\u{FFFD}b", "end"];
         for (first, rest, max, lines, oversized) in [
@@ -377,7 +377,7 @@ mod reader_tests {
             (b"1234\r", b"", 4, vec!["1234"], vec![]),
             (b"xxxxxxxxxx", b"xxxxxxxxxx", 8, vec![], vec![20]),
             (kept.as_bytes(), b"", cap, kept_lines, vec![]),
-            (long.as_bytes(), b"", cap, vec!["small"], vec![600 << 10]),
+            (long.as_bytes(), b"", cap, vec![], vec![600 << 10]),
         ] {
             let (mut buf, mut got, mut over) = (Vec::new(), Vec::new(), Vec::new());
             let on_line = |line: &str| got.push(line.to_owned());

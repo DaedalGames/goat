@@ -65,6 +65,21 @@ Consolidate duplicated bounded stdout/JSONL readers, `ProbeChildGuard`, and 128-
   - Windows `cargo xwin clippy --target x86_64-pc-windows-msvc` / `#[cfg(windows)]` tests (macOS host without `cargo-xwin`; verify via Windows CI lane).
   - 50-run busy-loop load proof for `guard_tests` (`AGENTS.md` forbids busy-loop load proofs on the owner's MacBook Pro; still owed on an idle lane machine).
 
+## Refresh onto `4ce5e85045` (2026-12-31)
+- Normal merge commit `d8030b3fc3` (no conflicts). No file deleted on `goat2` came back: the only file added against the base is this devlog.
+- The discipline check now limits test growth, so the new tests were compacted into tables. Tests that repeated the shared
+  `engine-api` reader and version parser from the Claude and SDK crates were deleted, and repeated setup in the touched test files moved into helpers.
+- The `guard_tests` no longer sleep: an echo reply proves a bystander is alive, and EOF on the shared pipe proves the group is gone.
+- `READER_BUF_CAPACITY` is private: nothing outside `output_cap.rs` used it.
+- Fault injection: each of these made its test fail: no buffer shrink after a kept or a dropped line, no stdout drain, a lost last line,
+  a signal after the leader was reaped, a process group left alive.
+- Measured against the base: test files 7795 (equal), test lines 2717231 to 2717224, comment lines 372227 to 372214.
+- Four tests fail on this machine and fail the same way on unmodified `4ce5e85045`:
+  `startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security` (engine-api),
+  `linked_worktrees_share_project_plugins_only_with_valid_backlinks` and
+  `plugins_are_scoped_and_declared_paths_cannot_escape_install` (engine-claude),
+  `muse_pin_auth_protocol_and_post_init_failures_are_terminal` (engine-sdk).
+
 ## Open Gaps (Out of Scope Follow-ups)
 - **P2 follow-up**: Update `crates/goat2-engine-claude/src/probe/control.rs:384` (outside this PR's write scope) to observe leader exit with `waitid(WNOWAIT)` before signalling the group and reaping, matching `goat2-engine-acp/src/registry/install.rs:386-392`. Note: once `control.rs:384` reaps the leader before `cleanup()`, Unix descendants that redirected stdout now survive until `control.rs` adopts `waitid(WNOWAIT)` (trading off against the PGID reuse hazard).
 - **P3 follow-ups**: Consolidate remaining out-of-scope duplicates in `crates/goat2-engine-acp/src/probe_support.rs:139` (version parser) and `crates/goat2-host-service/src/service/runtime_install_parse.rs:216` (`strip_ansi`).
