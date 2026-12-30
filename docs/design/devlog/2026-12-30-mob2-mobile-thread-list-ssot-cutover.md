@@ -58,31 +58,55 @@ guards the wire, the row actions, the pin keys, the view models and the renders.
 
 A Swift or Kotlin test that makes a list needs the Rust library. In CI:
 
-- iOS builds the library for macOS before `swift test`.
+- iOS runs in two parts as well. `apps/mobile-ios/Tests/rust-list-tests.txt` names the tests that make a list. The run without the library
+  leaves them out, and a second run with the library for macOS runs exactly these. Linking the library for every test would turn
+  the job red: 32 tests of other areas fail and some hang on macOS with it, at the base too.
 - Android runs in two parts. `rustListTestPatterns` in `apps/mobile-android/app/build.gradle.kts` names the tests that make a list. The
   run without the library leaves them out, and `:app:testPreviewDebugRustListUnitTest` runs exactly these with it. A name in it that
   matches no test fails that run. The library is an input of the test tasks, so a change that is only in Rust runs them again.
 
 ## Replacement Check
-Android, deleted at `f8a19cc06f` and found in no file under `app/src` outside tests: `ThreadsBotVisibility`, `SharedProjectSections`,
-`rankThreadsForSearch`, `retainPageOneNeedsYouAndRunning`, `staysFoldedUnderLauncher`, `computeLaunchLifts`, `placeInPriority`,
-`buildMarkAllReadPlan`, `buildClearReadPlan`, `orderedForShelf`, `launchedGroupOf`, `withoutJobThreads`,
-`resolveLauncherChildCounts`, and the bridge calls `placePriorityRows`, `orderThreads` and `projectSections` with their stand-ins.
-The word `projectSections` is left in one comment, which names the web function. Android production code: 791 lines added, 1710 deleted.
+Each name below was searched as a whole word in the production sources of both apps after the last merge of `goat2`. None has a
+consumer, and none is defined any more.
 
-iOS: open.
+- iOS, deleted files: `ThreadGoatBotVisibility`, `ThreadListPartition+LaunchFold`, `ThreadListPartition+Order`, `ThreadsSearchRanking`,
+  `ThreadsSearchRankingText`. Deleted from other files: `ThreadLaunchPageResolver`, `dispatchingBot`, `PriorityReadPlanBuilder`,
+  `unreadGroups`, `withoutJobThreads`, `projectSectionsRule`, `placeInPriority`, `ThreadLookupIndex`, `FoldResult`, `summarizeLaunchGroup`.
+- Android, deleted files: `ThreadsBotVisibility`, `SharedProjectSections`. Deleted from other files: `ProjectSectionsSource`,
+  `rankThreadsForSearch`, `retainPageOneNeedsYouAndRunning`, `staysFoldedUnderLauncher`, `computeLaunchLifts`, `placeInPriority`,
+  `buildMarkAllReadPlan`, `buildClearReadPlan`, `orderedForShelf`, `launchedGroupOf`, `withoutJobThreads`, `resolveLauncherChildCounts`,
+  and the bridge calls `placePriorityRows`, `orderThreads` and `projectSections` with their stand-ins. The word `projectSections` is left
+  in one comment, which names the web function.
+
+| Lines against `goat2` | Added | Deleted | Net |
+|---|---|---|---|
+| Swift, production | 685 | 3137 | -2452 |
+| Kotlin, production | 810 | 1714 | -904 |
+| Swift, tests | 263 | 964 | -701 |
+| Kotlin, tests | 117 | 548 | -431 |
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/mob2-mobile-thread-list-ssot-cutover-2` | MOB-2 lane | Rust, Android, iOS | `f8a19cc06f` (2026-12-30), Android not compiled yet |
+| `feat/mob2-mobile-thread-list-ssot-cutover-2` | MOB-2 lane | Rust, Android, iOS | see the pull request |
 
 ## Verification Proofs
-- Rust, working tree before `f8a19cc06f`: `cargo test --locked -p goat2-client-core --lib` -> 1000 passed, 0 failed.
-- NOT RUN on the final commit yet: every check of the lane.
+The results for the final commit are in the pull request. Before it:
+
+- Android on Linux at `1190ade13b`, compared by name with `1ad71be510`: no new failure. With the library 6545 tests, 459 failed at both. Without it
+  6894 tests, 296 failed, all of them also at the base.
+- iOS on macOS: 479 list tests with the library, 0 failed. Without it 4189 XCTest cases, 7 failed, the same 7 at the base, and 440 Swift Testing
+  tests, 0 failed.
+- Review by gemini-4-hydrogen at high effort of `a8c4a76314`: one P1. Mark all as read on Android sent nothing for a child whose
+  group could not be read as a whole, while its row left Priority. Such a child is now read alone, as before this change and as on iOS.
+  `ThreadsPriorityReadsTest` fails without the fix.
 
 ## Open Gaps
-1. Android has not been compiled or tested after the change.
-2. The iOS change is not committed.
-3. The opt-in Android job of `native-android.yml` runs without the library, so it needs a second run for the list tests.
-4. The base failures of the library-linked Android suite stay. They need a sign-in registry that tests can reset.
+1. Android does not send `keeps_reads`, so a thread that this phone may not operate is left out of the read plans. That is what it did before. iOS
+   reads it.
+2. When the library fails before the first list of a view, Android shows the ordinary empty screen. iOS says that loading failed.
+3. iOS makes some list calls on the main thread (`ThreadsTabView`, `ThreadListBotsFoldView`), as it did with the Swift rules.
+4. The base failures of the Android suite with the library stay. They need a sign-in registry that tests can reset, and they can turn the opt-in
+   Android job red.
+5. On the machine of this lane, seven iOS tests fail and two classes hang without the library, at `23c360e4e4` and here alike. The iOS job of CI
+   passed on the train before.
