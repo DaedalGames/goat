@@ -42,12 +42,17 @@ const READ_BYTES: usize = 128 * 1024;
 /// Reads that may wait for the parser.
 const QUEUED_READS: usize = 64;
 
-/// Whether the pipe may have been full, so that the next read goes on with the same write. A full pipe of macOS
-/// holds a power of two. Elsewhere only the least a full pipe can hold is known.
-fn may_end_in_a_write(read: usize) -> bool {
-    if cfg!(target_os = "macos") {
-        read.is_multiple_of(512)
-    } else {
+/// Whether the pipe may have been full, so that the next read goes on with the same write. macOS tells the size of a
+/// pipe, which is a multiple of 512. Elsewhere only the least a full pipe can hold is known.
+fn may_end_in_a_write(_stderr: &File, read: usize) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        let size = _stderr.metadata().map_or(0, |pipe| pipe.st_blksize());
+        read as u64 >= size || read.is_multiple_of(512)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
         read >= 8 * 1024
     }
 }
@@ -56,6 +61,8 @@ fn may_end_in_a_write(read: usize) -> bool {
 pub(crate) struct StderrRead {
     bytes: Vec<u8>,
     at: Instant,
+    /// It may have ended inside a write.
+    full: bool,
 }
 
 /// Reads stderr on a thread of its own. The CLI can start its next write some 20 microseconds after the last one, so
@@ -76,6 +83,7 @@ pub(crate) fn read_stderr(mut stderr: File) -> mpsc::Receiver<StderrRead> {
                     Ok(read) => reads.push(StderrRead {
                         bytes: buffer[..read].to_vec(),
                         at: Instant::now(),
+                        full: may_end_in_a_write(&stderr, read),
                     }),
                 }
             }
@@ -189,7 +197,7 @@ impl StderrEvents {
             };
             parser.write_starts =
                 self.line.is_empty() && (!self.full || parser.pause == Pause::Long);
-            self.full = may_end_in_a_write(read.bytes.len());
+            self.full = read.full;
             self.last_read = read.at;
             self.unread = std::io::Cursor::new(read.bytes);
             return Some(events);
@@ -676,13 +684,12 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_write_that_surely_starts_ends_a_result() {
-        let full = format!("\n > {}\n", "x".repeat(64 * 1024 - 5));
-        for (first, wait, owned) in [
-            ("\n > one\n", 0, true),
-            ("\n > one\n\n > two\n", 0, false),
-            ("\n > o", 0, false),
-            (&full, 200, false),
-            (&full, 1000, true),
+        for (first, full, wait, owned) in [
+            ("\n > one\n", false, 0, true),
+            ("\n > one\n\n > two\n", false, 0, false),
+            ("\n > o", false, 0, false),
+            ("\n > one\n", true, 200, false),
+            ("\n > one\n", true, 1000, true),
         ] {
             let (reads, received) = mpsc::channel(QUEUED_READS);
             let start = Instant::now();
@@ -694,7 +701,7 @@ mod tests {
             for (text, at) in [("\na() [1]\n\nb() [2]\n", 0), (first, 0), (second, wait)] {
                 let at = start + Duration::from_millis(at);
                 let bytes = text.as_bytes().to_vec();
-                assert!(reads.try_send(StderrRead { bytes, at }).is_ok());
+                assert!(reads.try_send(StderrRead { bytes, at, full }).is_ok());
             }
             drop(reads);
             let prompts = TurnPrompts::new(None, mpsc::unbounded_channel().0);
@@ -767,12 +774,12 @@ mod tests {
         );
 
         // Neither arguments nor output grow without bound.
-        let long = "é".repeat(20_000);
+        let long = "é".repeat(40_000);
         let events = feed(&format!("\nrun(a: '{long}') [t_3]\n\n > {long}\n"));
         assert!(
             events
                 .iter()
-                .all(|event| format!("{event:?}").len() < 20_000)
+                .all(|event| format!("{event:?}").len() < 70_000)
         );
     }
 

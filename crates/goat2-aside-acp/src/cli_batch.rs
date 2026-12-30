@@ -1,11 +1,14 @@
+// discipline-allow: pr-oversized-diff one new self-contained module decides which call owns which output, and shipping the parser without it would lose or misplace output
 //! The calls of one step of the model and what they printed: which call owns which output.
 //!
 //! No output is lost. What has no certain owner is shown in a row of its own.
 
 use crate::cli::CliStreamEvent;
 
-/// Most bytes kept of one tool's arguments, and of its output.
-const MAX_TOOL_TEXT_BYTES: usize = 16 * 1024;
+/// Most bytes kept of one tool's arguments, and of its output. Aside itself ends an output near 16,000 characters,
+/// which can take four bytes each.
+const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
+const MAX_TOOL_TEXT_BYTES: usize = 64 * 1024;
 /// About what the outputs of one step may take together, and what a row without an owner shows of them.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 const MAX_APART_BYTES: usize = 256 * 1024;
@@ -80,7 +83,7 @@ impl BoundedText {
 
     /// The arguments of a call, as far as they are kept.
     pub(crate) fn arguments(text: &str) -> String {
-        let mut arguments = Self::new(MAX_TOOL_TEXT_BYTES);
+        let mut arguments = Self::new(MAX_ARGUMENT_BYTES);
         arguments.push(text);
         arguments.shown()
     }

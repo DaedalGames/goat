@@ -25,8 +25,8 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 1. A line can end a result only after a pause of 100 ms or where a write surely starts. Other output starts no tool,
    thought, error or session.
 2. A write surely starts at the start of a read, when the read before it ended with a line and cannot have filled the
-   pipe. A full pipe of macOS holds a power of two: of 11,827 reads that ended inside a write, each had a multiple of
-   512 bytes. Elsewhere 8 KiB count as full.
+   pipe. macOS tells the size of a pipe: of 20,233 reads, the 11,841 that ended inside a write had just that size, and
+   no other one had. A multiple of 512 bytes counts as full too. Elsewhere 8 KiB do.
 3. Results go to the calls by order when as many surely start as there are calls, and none is a text that only another
    tool prints. A line that only looks like a start is text of the result before it.
 4. The owner is in doubt when an output holds a complete call with an id after an empty line: a late reader may have
@@ -48,8 +48,8 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   two writes still ended up in one read.
 - Two parallel calls a second or more apart would be taken for two steps. The CLI prints the calls of a step in one go:
   269 pairs were less than 5 ms apart, and the next step came after 1.28 s or more.
-- If a full pipe held a number of bytes the rule does not expect, a wrong owner needs three more things at once: the read
-  ends exactly at an empty line, " > " follows in the same output, and another call of the step has no certain start.
+- If a full pipe were not known as one, a wrong owner needs three more things at once: the read ends exactly before an
+  empty line, " > " follows in the same output, and another call of the step has no certain start.
 - On Windows a process the CLI left behind keeps the reading thread until it closes stderr. The turn ends all the same.
 
 ## Verification
