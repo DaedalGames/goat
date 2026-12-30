@@ -547,7 +547,7 @@ impl SecretRequests {
             }
         }
         let settled = self.settle_fill(&name, kind, &stored, delivery);
-        // The fill used the value; a failed update must not leave it on disk in flight, so the
+        // The fill used the value; a failed update must not leave it in flight, so the
         // ref is removed then (still under the lock, so the guard below has nothing to do).
         if settled.is_err() {
             self.remove_logged(&name);
@@ -626,6 +626,11 @@ impl SecretRequests {
         if gone() {
             return Ok(());
         }
+        // Wiped while the fill ran: the timer counts time that the wall clock can lose.
+        if matches!(self.stored(name), Ok(Some(current)) if current.security_code.is_none()) {
+            stored.security_code.zeroize();
+            stored.security_code = None;
+        }
         self.write_ref(name, &stored)
             .or_else(|error| if gone() { Ok(()) } else { Err(error) })
     }
@@ -658,6 +663,14 @@ impl SecretRequests {
                 Ok(removed) => stored |= removed,
                 Err(_) => failed = true,
             }
+        }
+        let ids = (
+            thread_id.as_str().to_owned(),
+            request_id.as_str().to_owned(),
+        );
+        let handles = self.request_otp_handles.lock();
+        if let Some(handle) = handles.unwrap_or_else(|p| p.into_inner()).remove(&ids) {
+            self.otp_handles.discard(&handle);
         }
         let file = self.discard_file(thread_id, &request_key);
         if answering || filling {

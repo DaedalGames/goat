@@ -237,7 +237,11 @@ async fn a_thread_has_a_few_values_each_for_its_time_and_a_late_write_fails() {
     assert!(store.set("n0", b"v").is_err());
     store.set("n1", b"w").unwrap();
     assert_eq!(store.get("n1").unwrap().unwrap(), b"w");
-    tokio::time::advance(minute).await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(minute + Duration::from_millis(60)).await;
+    tokio::task::yield_now().await;
+    // Wiped by the timer, before anything asked.
+    assert_eq!(store.kept(), 0);
     assert!(store.set("n1", b"v").is_err());
     assert!(store.names().unwrap().is_empty());
     assert!(store.create("n1", b"v").is_err());
@@ -264,11 +268,65 @@ async fn the_security_code_leaves_the_memory_after_its_minute() {
             .clone()
     };
     assert_eq!(code().as_deref(), Some("737"));
-    // Nobody asks for the card. The wall clock of the service stands still, so only the timer can do this.
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::task::yield_now().await;
+    // The wall clock of the service stands still, so only the timer can do this, also while a fill holds the card. The page
+    // refused that fill, and the card comes back without its code.
+    let secret_ref = test.saved().unwrap();
+    let target = FillTarget {
+        secret_ref: &secret_ref,
+        thread_id: &"thr_1".into(),
+        origin: SITE,
+    };
+    let refused = test.service.use_card(target, |card| async move {
+        assert_eq!(card.cvc, "737");
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        Ok::<_, ()>(LoginDelivery::None)
+    });
+    assert_eq!(refused.await.unwrap(), LoginDelivery::None);
     assert_eq!(code(), None);
+}
+
+#[tokio::test]
+async fn every_kind_of_answer_has_its_time() {
+    let minutes = |n: i64| n * 60 * 1000;
+    for (kind, from_other_vault, life) in [
+        (SecretRequestKind::Secret, false, minutes(15)),
+        (SecretRequestKind::Code, false, minutes(5)),
+        (SecretRequestKind::Secret, true, minutes(10)),
+    ] {
+        let test = setup(Some(SITE), None);
+        test.ledger.request.lock().unwrap().kind = kind;
+        test.service
+            .answer_as(input(), from_other_vault)
+            .await
+            .unwrap();
+        let name = test.saved().unwrap().store_name().unwrap();
+        let stored = test.service.stored(&name).unwrap().unwrap();
+        assert_eq!(stored.ends_at() - stored.saved_at, life);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_copy_of_a_code_goes_with_the_answer_and_after_its_time() {
+    for taken_back in [true, false] {
+        let test = setup(Some(SITE), None);
+        test.ledger.request.lock().unwrap().kind = SecretRequestKind::Code;
+        test.service.answer(input()).await.unwrap();
+        let codes = || format!("{:?}", test.service.otp_handles());
+        assert!(codes().contains("active_handles: 1"));
+        if taken_back {
+            let gone = test
+                .service
+                .discard_answer(&"thr_1".into(), &"req_1".into());
+            assert_eq!(gone, Ok(true));
+        } else {
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(5 * 60 + 1)).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(codes().contains("active_handles: 0"));
+    }
 }
 
 #[tokio::test]
@@ -298,7 +356,10 @@ fn answers_that_an_older_version_stored_as_files_are_deleted() {
     for name in earlier.iter().map(String::as_str).chain(others) {
         std::fs::write(dir.path().join(name), CANARY).unwrap();
     }
-    HeldStore::open(dir.path()).unwrap();
+    let store = HeldStore::open(dir.path()).unwrap();
     assert!(earlier.iter().all(|name| !dir.path().join(name).exists()));
+    std::fs::write(dir.path().join(&earlier[0]), CANARY).unwrap();
+    store.remove_stale_temporaries(0);
+    assert!(!dir.path().join(&earlier[0]).exists());
     assert!(others.iter().all(|name| dir.path().join(name).exists()));
 }

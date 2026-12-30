@@ -10,12 +10,13 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_contracts::ThreadId;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::time::Instant;
 
 use crate::requests::{LoginDelivery, SecretValue, ZeroizingString, normalize_secret_origin};
 
@@ -463,6 +464,12 @@ impl OtpHandleStore {
                 Err(OtpUseError::Fill(err))
             }
         }
+    }
+
+    /// Wipes the code behind `handle`.
+    pub(crate) fn discard(&self, handle: &OtpHandle) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.remove(handle.as_str());
     }
 
     /// Discards all OTP handles issued for `thread_id`.

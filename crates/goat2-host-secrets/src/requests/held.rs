@@ -8,8 +8,6 @@ use tokio::time::Instant;
 use super::*;
 use crate::store::{FileSecretStore, later};
 
-/// How long a value that another machine sent from its Vault may stay: as long as an offer for one may be open.
-const OTHER_VAULT_LIFE: Duration = Duration::from_secs(10 * 60);
 /// How many answers of one thread may wait for their use.
 pub const MAX_HELD_PER_THREAD: usize = 4;
 
@@ -36,30 +34,44 @@ fn live(values: &HeldValues) -> MutexGuard<'_, HashMap<String, Held>> {
     values
 }
 
+/// Deletes, unread, the answers that an older version left in `dir`, with their temporary copies:
+/// `secret-request-<id>.bin` and `secret-request-<id>.bin.<uuid>.tmp`.
+fn delete_earlier_answers(dir: &Path) {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for entry in entries {
+        let earlier_answer = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.split_once(".bin"))
+            .is_some_and(|(name, _)| SecretRef::of_store_name(name).is_some());
+        if earlier_answer && std::fs::remove_file(entry.path()).is_err() {
+            tracing::warn!("a secret answer that an older version stored could not be deleted");
+        }
+    }
+}
+
 fn refused(kind: std::io::ErrorKind) -> StoreError {
     StoreError::Persist(kind.into())
 }
 
 impl HeldStore {
-    /// `dir` is `<data_dir>/secrets`. Answers that an older version left there as files are deleted unread.
+    /// `dir` is `<data_dir>/secrets`.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
         let files = FileSecretStore::open(&dir)?;
-        for entry in std::fs::read_dir(&dir).map_err(StoreError::Read)?.flatten() {
-            let name = entry.file_name();
-            // Also the temporary copies: `secret-request-<id>.bin.<uuid>.tmp`.
-            let earlier_answer = name
-                .to_str()
-                .and_then(|name| name.split_once(".bin"))
-                .is_some_and(|(name, _)| SecretRef::of_store_name(name).is_some());
-            if earlier_answer && std::fs::remove_file(entry.path()).is_err() {
-                tracing::warn!("a secret answer that an older version stored could not be deleted");
-            }
-        }
+        delete_earlier_answers(&dir);
         Ok(Self {
             values: Arc::default(),
             files,
         })
+    }
+}
+
+#[cfg(test)]
+impl HeldStore {
+    /// How many values are in memory, without wiping the ones whose time is over.
+    pub(super) fn kept(&self) -> usize {
+        self.values.lock().unwrap().len()
     }
 }
 
@@ -134,6 +146,8 @@ impl SecretStore for HeldStore {
     }
 
     fn remove_stale_temporaries(&self, now_ms: i64) -> usize {
+        // Again with every sweep: another program can hold a file open at the start.
+        self.files.directory().map(delete_earlier_answers);
         self.files.remove_stale_temporaries(now_ms)
     }
 
@@ -150,22 +164,18 @@ impl SecretStore for HeldStore {
 impl StoredSecret {
     /// When the answer ends, whatever was done with it.
     pub(super) fn ends_at(&self) -> i64 {
-        let short = self.card_thread_id.is_some() || self.is_code == Some(true);
-        self.saved_at
-            + if short {
-                SHORT_ANSWER_TTL_MS
-            } else {
-                SECRET_REF_TTL_MS
-            }
+        let life = if self.card_thread_id.is_some() || self.is_code == Some(true) {
+            SHORT_ANSWER_TTL_MS
+        } else if self.scope.starts_with(OTHER_VAULT_SCOPE) {
+            OTHER_VAULT_TTL_MS
+        } else {
+            SECRET_REF_TTL_MS
+        };
+        self.saved_at + life
     }
 
-    pub(super) fn life(&self, from_other_vault: bool) -> Duration {
-        let life = Duration::from_millis((self.ends_at() - self.saved_at).unsigned_abs());
-        if from_other_vault {
-            life.min(OTHER_VAULT_LIFE)
-        } else {
-            life
-        }
+    pub(super) fn life_left(&self, now: i64) -> Duration {
+        Duration::from_millis(u64::try_from(self.ends_at() - now).unwrap_or_default())
     }
 
     pub(super) fn drop_old_security_code(&mut self, now: i64) {

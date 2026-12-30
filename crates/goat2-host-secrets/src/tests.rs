@@ -842,7 +842,7 @@ async fn a_ref_expires_after_its_time() {
     let h = Harness::new(Options::default());
     h.answer(save("ghp_secret")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
-    h.advance(SECRET_REF_TTL_MS + 1);
+    h.advance(15 * 60 * 1000 + 1);
     assert_eq!(
         reason(h.service.consume(&secret_ref, SCOPE)),
         Reason::RefExpired
@@ -887,7 +887,7 @@ async fn startup_and_hourly_sweeps_remove_expired_values() {
     h.advance(1);
     assert_eq!(h.service.sweep(), (1, 0));
     assert!(h.store.values().is_empty());
-    // The salt survives every sweep: refs stay stable across restarts.
+    // The salt survives every sweep: delivered files are named with it.
     assert_eq!(h.store.len(), 1);
 }
 
@@ -1729,24 +1729,35 @@ async fn code_expires_five_minutes_after_login_completion() {
 }
 
 #[tokio::test]
-async fn an_unused_code_expires_with_its_login() {
-    let h = Harness::new(login_options());
-    h.answer(login("user", "password", Some(KEY)))
-        .await
-        .unwrap();
-    let secret_ref = h.saved_ref().unwrap();
-    let me = thread();
-    h.advance(SECRET_REF_TTL_MS);
-    assert_eq!(
-        use_reason(
+async fn a_code_never_outlives_its_login() {
+    for used_login in [false, true] {
+        let h = Harness::new(login_options());
+        h.answer(login("user", "password", Some(KEY)))
+            .await
+            .unwrap();
+        let secret_ref = h.saved_ref().unwrap();
+        let me = thread();
+        h.advance(14 * 60 * 1000);
+        if used_login {
             h.service
-                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| {
                     done(LoginDelivery::Complete)
                 })
                 .await
-        ),
-        Reason::RefExpired
-    );
+                .unwrap();
+        }
+        h.advance(60 * 1000);
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                        done(LoginDelivery::Complete)
+                    })
+                    .await
+            ),
+            Reason::RefExpired
+        );
+    }
 }
 
 #[tokio::test]

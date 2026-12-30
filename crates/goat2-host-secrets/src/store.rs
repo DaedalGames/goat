@@ -549,6 +549,29 @@ fn lock_for_dir(dir: &Path) -> Arc<Mutex<()>> {
 mod sealed_temp_cleanup_tests {
     use super::*;
 
+    /// What a crash between the write of a copy and its link or rename leaves is a second name of the value.
+    #[test]
+    fn a_value_goes_only_together_with_every_leftover_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        let copy = dir.path().join("token.bin.0b1c.tmp");
+        store.create("token", b"old").unwrap();
+        std::fs::hard_link(dir.path().join("token.bin"), &copy).unwrap();
+        store.set("token", b"new").unwrap();
+        assert!(!copy.exists());
+
+        // A folder stands in for a copy that cannot be deleted: nothing changes and nothing is reported gone.
+        std::fs::create_dir(&copy).unwrap();
+        assert!(store.set("token", b"newer").is_err());
+        assert!(store.remove("token").is_err() && store.remove_present("token").is_err());
+        assert_eq!(store.get("token").unwrap().unwrap(), b"new");
+        std::fs::remove_dir(&copy).unwrap();
+
+        std::fs::hard_link(dir.path().join("token.bin"), &copy).unwrap();
+        assert!(store.remove_present("token").unwrap());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn remove_stale_temporaries_sweeps_sealed_and_bin_temps_only() {
         let dir = tempfile::tempdir().unwrap();

@@ -163,7 +163,7 @@ impl SecretRequests {
             armed: false,
         };
         if declined {
-            // An earlier answer cancelled or crashed between storing and recording may have left a
+            // An earlier answer cancelled between storing and recording may have left a
             // value; a decline removes it, and is not recorded while it cannot (final review 7), so
             // the request stays open for another answer.
             let _guard = self.lock();
@@ -180,9 +180,16 @@ impl SecretRequests {
         }
         // Created before recording, so the request never shows saved before storage. Under the
         // answer lock with the request still pending, a value already there is one an earlier
-        // answer left without a record (a crash, or a removal that failed): it goes, and this
+        // answer left without a record (a removal that failed): it goes, and this
         // answer's value gets a ref of its own (final review 6; v1 kept the old one, :244-245).
         if !declined {
+            // Before the value leaves its wiped place.
+            let scope = if from_other_vault {
+                self.ledger.other_vault_scope(&thread_id).await
+            } else {
+                self.ledger.scope(&thread_id).await
+            };
+            let scope = scope.map_err(|_| Reason::LoadFailed)?;
             let mut security_code = None;
             let value = match &mut answer {
                 SecretRequestAnswer::Reference { .. } => reference_value
@@ -209,12 +216,6 @@ impl SecretRequests {
             let is_login = matches!(item.kind, SecretRequestKind::Login);
             let is_card = matches!(item.kind, SecretRequestKind::Card);
             let is_code = matches!(item.kind, SecretRequestKind::Code);
-            let scope = if from_other_vault {
-                self.ledger.other_vault_scope(&thread_id).await
-            } else {
-                self.ledger.scope(&thread_id).await
-            };
-            let scope = scope.map_err(|_| Reason::LoadFailed)?;
             let stored = StoredSecret {
                 scope,
                 value,
@@ -234,7 +235,7 @@ impl SecretRequests {
                 request_key: request_key.clone(),
             };
             let encoded = to_wiped_json(&stored).map_err(|_| Reason::StoreFailed)?;
-            let life = stored.life(from_other_vault);
+            let life = stored.life_left(stored.saved_at);
             let stored = {
                 let _guard = self.lock();
                 // The run this answer was for ended, and with it every value another machine sent for it.
@@ -307,11 +308,12 @@ impl SecretRequests {
                 Ok(Some(mut confirmed)) if confirmed.unconfirmed == Some(true) => {
                     confirmed.unconfirmed = None;
                     self.write_ref(&name, &confirmed)?;
-                    if confirmed.is_code == Some(true) {
+                    if confirmed.is_code == Some(true) && !from_other_vault {
+                        let left = confirmed.life_left((self.now)());
                         confirmed
                             .origin
                             .clone()
-                            .map(|origin| (origin, SecretValue::new(confirmed.value.clone())))
+                            .map(|origin| (origin, SecretValue::new(confirmed.value.clone()), left))
                     } else {
                         None
                     }
@@ -319,8 +321,7 @@ impl SecretRequests {
                 _ => return Err(Reason::StoreFailed.into()),
             }
         };
-        if let Some((origin, code_value)) = confirmed_code {
-            let ttl = std::time::Duration::from_millis(CODE_AFTER_LOGIN_MS.max(1) as u64);
+        if let Some((origin, code_value, ttl)) = confirmed_code {
             if let Ok(handle) = self.otp_handles.issue(&thread_id, &origin, code_value, ttl) {
                 self.request_otp_handles
                     .lock()

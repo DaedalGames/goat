@@ -57,6 +57,10 @@ const STORE_NAME_PREFIX: &str = "secret-request-";
 pub const SECRET_REF_TTL_MS: i64 = 15 * 60 * 1000;
 /// The same for a card or a code.
 const SHORT_ANSWER_TTL_MS: i64 = 5 * 60 * 1000;
+/// The same for a value that another machine sent from its Vault: as long as an offer for one may be open.
+const OTHER_VAULT_TTL_MS: i64 = 10 * 60 * 1000;
+/// Before the thread in the scope of such a value.
+const OTHER_VAULT_SCOPE: &str = "other-vault:";
 /// How long a card keeps its security code.
 const SECURITY_CODE_TTL_MS: i64 = 60 * 1000;
 /// How long a value delivered as a file may stay on disk (v1 kept it as long as a ref).
@@ -392,7 +396,7 @@ pub trait SecretRequestLedger: Send + Sync {
 
 /// See [SecretRequestLedger::other_vault_scope]. The intake records a sealed answer under the same text.
 pub fn other_vault_scope(thread_id: &ThreadId) -> String {
-    format!("other-vault:{}", thread_id.as_str())
+    format!("{OTHER_VAULT_SCOPE}{}", thread_id.as_str())
 }
 
 /// Stage 2: reads a password manager reference (v1 `resolveSecret`, `secretResolver.ts:50-60`).
@@ -923,8 +927,7 @@ impl Drop for Reservation<'_> {
 }
 
 /// The names of reservations a fill in this process holds right now, each with its request's key (one
-/// GOAT server per data dir, docs/DECISIONS.md). An in-flight envelope not in it was left by a process that ended
-/// mid-fill; the sweep removes it (stage 1 P2s, final review 6).
+/// GOAT server per data dir, docs/DECISIONS.md). An in-flight envelope not in it belongs to no fill; the sweep removes it.
 fn live_reservations() -> &'static Mutex<HashMap<String, String>> {
     static LIVE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     LIVE.get_or_init(Default::default)
