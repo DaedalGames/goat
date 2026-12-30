@@ -298,11 +298,10 @@ mod tests {
             assert_eq!(serde_json::to_value(&target).unwrap(), value);
             assert!(schema_valid::<HandoffTarget>(&value), "{value}");
         }
-        let unknown: HandoffTarget =
-            serde_json::from_value(json!({"kind": "kiosk", "deviceId": "p-1"})).unwrap();
+        let read = |value| serde_json::from_value::<HandoffTarget>(value).unwrap();
+        let unknown = read(json!({"kind": "kiosk", "deviceId": "p-1"}));
         assert!(matches!(unknown, HandoffTarget::Unknown(ref u) if u.kind() == "kiosk"));
-        let phone: HandoffTarget =
-            serde_json::from_value(json!({"kind": "phone", "deviceId": "p-1"})).unwrap();
+        let phone = read(json!({"kind": "phone", "deviceId": "p-1"}));
         assert!(matches!(
             phone,
             HandoffTarget::Known(HandoffTargetKnown::Phone { ref device_id }) if device_id.as_str() == "p-1"
@@ -359,32 +358,26 @@ mod tests {
             ("", false),
         ];
         for (text, ok) in cases {
-            assert_eq!(HandoffTitle::parse(text).is_ok(), ok, "serde {text:?}");
-            assert_eq!(
-                schema_valid::<HandoffTitle>(&json!(text)),
-                ok,
-                "schema {text:?}"
-            );
-            assert_eq!(
-                HandoffLocation::parse(text).is_ok(),
-                ok,
-                "location serde {text:?}"
-            );
-            assert_eq!(
-                schema_valid::<HandoffLocation>(&json!(text)),
-                ok,
-                "location schema {text:?}"
-            );
-            assert_eq!(
-                HandoffTargetId::parse(text).is_ok(),
-                ok,
-                "id serde {text:?}"
-            );
-            assert_eq!(
-                schema_valid::<HandoffTargetId>(&json!(text)),
-                ok,
-                "id schema {text:?}"
-            );
+            let value = json!(text);
+            for (name, serde, schema) in [
+                (
+                    "title",
+                    HandoffTitle::parse(text).is_ok(),
+                    schema_valid::<HandoffTitle>(&value),
+                ),
+                (
+                    "location",
+                    HandoffLocation::parse(text).is_ok(),
+                    schema_valid::<HandoffLocation>(&value),
+                ),
+                (
+                    "id",
+                    HandoffTargetId::parse(text).is_ok(),
+                    schema_valid::<HandoffTargetId>(&value),
+                ),
+            ] {
+                assert_eq!((serde, schema), (ok, ok), "{name} {text:?}");
+            }
         }
         assert!(HandoffTitle::parse(&"t".repeat(200)).is_ok());
         assert!(HandoffTitle::parse(&"t".repeat(201)).is_err());

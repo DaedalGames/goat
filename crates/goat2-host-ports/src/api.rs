@@ -12,6 +12,7 @@ pub use goat2_host_api::*;
 mod mcp_host;
 mod types;
 mod ws_host;
+mod ws_host_vault;
 
 pub use mcp_host::McpHost;
 pub use types::{

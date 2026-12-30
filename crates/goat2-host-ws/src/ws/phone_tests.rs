@@ -1614,23 +1614,29 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     assert!(session.is_still_active());
     let allowed_frame: ClientFrame =
         serde_json::from_value(json!({ "type": "subscribe_cards", "subId": "c1" })).unwrap();
-    let denied_frame: ClientFrame = serde_json::from_value(json!({
-        "type": "create_phone_invite",
-        "reqId": "r1",
-        "clientRequestId": "c1"
-    }))
+    let denied_frame: ClientFrame = serde_json::from_value(
+        json!({ "type": "create_phone_invite", "reqId": "r1", "clientRequestId": "c1" }),
+    )
     .unwrap();
     assert!(session.frame_allowed(&allowed_frame));
     assert!(!session.frame_allowed(&denied_frame));
-    // Both are for a phone with its own pairing. This browser has only the account.
+    // These are for a phone with its own pairing. This browser has only the account.
     let own_phone = make_session(Arc::new(PhoneDeliveryClient::Client(ServiceClient {
         id: "paired".into(),
         noise_pub: PAIRED_KEY.into(),
         account_verified: false,
     })));
-    for (kind, op) in [("machine_check", "start"), ("secret_providers", "list")] {
+    let own_phone_only = "machine_check secret_providers update_secret_metadata vault_totp_code \
+        hold_composer_secret list_vault_audit lock_vault scrub_thread_secret";
+    for kind in own_phone_only.split_whitespace() {
+        let op = if kind == "machine_check" {
+            "start"
+        } else {
+            "list"
+        };
         let frame: ClientFrame = serde_json::from_value(json!({
-            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op }
+            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op },
+            "id": "sec_1", "patch": {}, "threadId": "t", "value": "v"
         }))
         .unwrap();
         assert!(!session.frame_allowed(&frame), "{kind}");
@@ -1657,15 +1663,8 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         tokio_tungstenite::connect_async(format!("ws://{verified_addr}/ws"))
             .await
             .expect("account_verified client must be admitted on /ws");
-    assert_eq!(
-        upgrade_resp.status(),
-        axum::http::StatusCode::SWITCHING_PROTOCOLS
-    );
-    let first = ws_stream
-        .next()
-        .await
-        .expect("expected PhoneHello frame")
-        .expect("valid ws frame");
+    assert_eq!(upgrade_resp.status(), 101);
+    let first = ws_stream.next().await.unwrap().unwrap();
     let text = first.into_text().expect("text PhoneHello");
     let hello: HostFrame = serde_json::from_str(&text).expect("decode PhoneHello");
     match hello {
