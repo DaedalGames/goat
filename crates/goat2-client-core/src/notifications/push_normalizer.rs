@@ -663,6 +663,9 @@ mod tests {
                 json!({"kind": "needs_you", "threadId": "t", "prNumber": 7}),
                 "Decision",
             ),
+            (json!({"type": "decision_request"}), "Decision"),
+            (json!({"kind": "human_handoff"}), "Handoff"),
+            (json!({"kind": "pull_request"}), "PullRequest"),
             (json!({"type": "needs_handoff"}), "Handoff"),
             (json!({"kind": "artifact_ready"}), "Inbox"),
             (json!({"kind": "goat-test"}), "Ignore"),
@@ -718,6 +721,8 @@ mod tests {
         }
         let unusable = json!({"artifactId": "a", "machineLabel": "a\nb", "version": 0, "navigationUrl": "https://u:p@x.test/"});
         assert_eq!(read(unusable).details, super::PushDetails::default());
+        let script = json!({"artifactId": "a", "prUrl": "javascript:alert(1)"});
+        assert_eq!(read(script).details, super::PushDetails::default());
     }
 
     #[test]
