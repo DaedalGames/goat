@@ -102,6 +102,10 @@ pub(super) async fn connection(
             .is_some()
             .then_some(goat2_contracts::LiveViewRemoteViewer::Phone),
     ));
+    // Every live view input checks this flag right before it goes out.
+    let _control_end = phone
+        .as_ref()
+        .map(|session| AbortOnDrop(session.clear_when_removed(conn_alive.clone())));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // A paired phone is a remote viewer: this host's remote live access governs its live views
     // (live_access.rs). A lowering clears its control tokens synchronously and drops previews of
