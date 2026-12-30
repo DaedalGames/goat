@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::cua::desktop::ax_text::{
-    apply_readback_verdict, evaluate_ax_value_readback, is_secure_ax_role_or_subrole,
+    apply_readback_verdict, evaluate_ax_value_readback, is_secure_ax_role_or_subrole, known_empty,
+    shows_empty_values, unchanged_after_uncertain_write,
 };
 use crate::cua::desktop::display_guard::{
     DisplayLayoutAssessment, DisplayLayoutProbe, probe_display_layout,
@@ -34,6 +35,8 @@ pub(super) struct PreWriteAxSnapshot {
     pub(super) subrole: Option<String>,
     pub(super) is_secure: bool,
     pub(super) before_value: Option<String>,
+    /// The field showed no value and is known to have been empty.
+    pub(super) before_empty: bool,
     pub(super) requested_value: String,
 }
 
@@ -313,6 +316,8 @@ impl CuaAppEngine {
             subrole,
             is_secure,
             before_value,
+            before_empty: bound.full_rows.is_some()
+                && row.is_some_and(|r| known_empty(r, bound.empty_fields_known)),
             requested_value,
         })
     }
@@ -321,6 +326,9 @@ impl CuaAppEngine {
     /// effect. Downgrades to Tier 2 `Refused` (`ax_value_not_applied`, `Effect::NotSent`) ONLY
     /// when non-secure, `before != requested`, `after == before`, and the entire window tree is
     /// proven unchanged on a non-degraded, untruncated readback.
+    ///
+    /// `uncertain`: the driver answered with an error and could not say whether it wrote. The write
+    /// may still land, so an unchanged field is reported as such, never as `NotSent`.
     #[allow(
         clippy::too_many_arguments,
         reason = "internal locked helper forwarding pre-captured input context from engine/input.rs"
@@ -334,6 +342,7 @@ impl CuaAppEngine {
         baseline: Option<&TreeBaseline>,
         pre: &PreWriteAxSnapshot,
         result: DispatchResult,
+        uncertain: bool,
     ) -> Result<ReadbackCheckOutcome, AppError> {
         if pre.is_secure
             || !matches!(
@@ -347,7 +356,7 @@ impl CuaAppEngine {
             return Ok(ReadbackCheckOutcome::Continue(result));
         }
         // Idempotent write (before == requested) needs no extra readback round-trip.
-        if pre.before_value.as_deref() == Some(pre.requested_value.as_str()) {
+        if !uncertain && pre.before_value.as_deref() == Some(pre.requested_value.as_str()) {
             let (updated, _) = apply_readback_verdict(
                 result,
                 crate::cua::desktop::ax_text::AxValueReadbackVerdict::IdempotentAlreadyEqual,
@@ -423,7 +432,7 @@ impl CuaAppEngine {
             == Some(bound_window_id)
             && state.get("degraded") != Some(&Value::Bool(true))
             && state.get("truncated") != Some(&Value::Bool(true))
-            && state.get("elements_complete") != Some(&Value::Bool(false));
+            && (uncertain || state.get("elements_complete") != Some(&Value::Bool(false)));
         let parsed = parse_desktop_tree_state(state, false, None, false);
         let mut live_row = parsed.rows.iter().find(|r| {
             r.driver_token == pre.element_token
@@ -476,7 +485,7 @@ impl CuaAppEngine {
             .map(|r| r.driver_token.as_str())
             .unwrap_or(pre.element_token.as_str());
         // Check live element secure status too (fail closed if control turned secure).
-        let live_subrole = state
+        let live_element = state
             .get("elements")
             .and_then(Value::as_array)
             .and_then(|els| {
@@ -486,10 +495,17 @@ impl CuaAppEngine {
                             && el.get("identifier").and_then(Value::as_str)
                                 == pre.element_id.as_deref())
                 })
-            })
-            .and_then(|el| el.get("subrole").and_then(Value::as_str));
+            });
+        // The driver replaced this value with a fixed text, so equal reads prove nothing.
+        if live_element.is_some_and(|el| el.get("secure_rule").is_some_and(Value::is_string)) {
+            return Ok(ReadbackCheckOutcome::Continue(result));
+        }
+        let live_subrole = live_element.and_then(|el| el.get("subrole").and_then(Value::as_str));
         let live_role = live_row.map(|r| r.role.as_str()).unwrap_or(&pre.role);
-        let after_val = live_row.and_then(|r| r.text.as_deref());
+        let after_empty = live_row.is_some_and(|r| known_empty(r, shows_empty_values(state)));
+        let after_val = live_row
+            .and_then(|r| r.text.as_deref())
+            .or((uncertain && after_empty).then_some(""));
         let full_window_unchanged = valid_full_read
             && !parsed.rows.is_empty()
             && baseline.is_some_and(|b| {
@@ -498,7 +514,11 @@ impl CuaAppEngine {
                         .is_none()
             });
         let verdict = evaluate_ax_value_readback(
-            pre.before_value.as_deref(),
+            // After an uncertain answer only the value just read counts as the wanted one.
+            pre.before_value
+                .as_deref()
+                .or((uncertain && pre.before_empty).then_some(""))
+                .filter(|before| !uncertain || *before != pre.requested_value),
             &pre.requested_value,
             after_val,
             live_role,
@@ -507,6 +527,9 @@ impl CuaAppEngine {
         );
         let (updated, maybe_refusal) = apply_readback_verdict(result, verdict);
         match maybe_refusal {
+            Some(reply) if uncertain => Ok(ReadbackCheckOutcome::SilentDropRefusal(
+                unchanged_after_uncertain_write(reply),
+            )),
             Some(reply) => Ok(ReadbackCheckOutcome::SilentDropRefusal(reply)),
             None => Ok(ReadbackCheckOutcome::Continue(updated)),
         }

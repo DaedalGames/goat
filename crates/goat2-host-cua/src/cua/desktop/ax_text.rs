@@ -3,12 +3,13 @@
 //! when complete, non-degraded readback proves both value and tree unchanged. Otherwise an
 //! unverified write remains `Unknown` with possible commit.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::cua::action_outcome::{
     ActionOutcomeInput, EffectKind, OutcomeStatus, classify_action_outcome,
 };
 use crate::cua::desktop::driver_replies::{DispatchCategory, DispatchResult};
+use crate::cua::desktop::observe_read::DesktopRow;
 use crate::cua::refusal_routing::RecoveryAction;
 use crate::screen::app_port::{AppReply, Effect};
 
@@ -238,6 +239,38 @@ pub fn ax_value_not_applied_reply(mut evidence: Vec<String>) -> AppReply {
         effect: Effect::NotSent,
         image: None,
     }
+}
+
+/// Whether a field without a value is empty in this read. The Windows driver leaves an empty value
+/// out, and names a failed lookup only for the whole read.
+pub fn shows_empty_values(state: &Map<String, Value>) -> bool {
+    let reasons = state.get("observation_incomplete_reasons");
+    match reasons.and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list.iter().all(|r| r["kind"] != "provider_failure"),
+        _ => state.get("elements_complete") == Some(&Value::Bool(true)),
+    }
+}
+
+/// Whether the row is a field that takes a value and is empty, in a read that shows empty values.
+pub fn known_empty(row: &DesktopRow, shows_empty: bool) -> bool {
+    shows_empty && row.text.is_none() && row.raw_actions.iter().flatten().any(|a| a == "set_value")
+}
+
+/// The same refusal after an answer that left open whether the driver wrote. The text can still
+/// arrive, so the cell has to read the window again before it sends anything else.
+pub fn unchanged_after_uncertain_write(mut reply: AppReply) -> AppReply {
+    reply.effect = Effect::Unknown;
+    if let Some(refusal) = reply.value["refusal"].as_object_mut() {
+        refusal.remove("playbook");
+        refusal.extend(json!({
+            "effectStarted": true,
+            "nothingSent": false,
+            "reason": "The driver could not say whether it set the value. The field had not changed when it was read again.",
+            "nextStep": "The text can still arrive late, so call observe() and look at the field first. Only if it is still unchanged, enter the text with app.type(text, target), which inserts at the cursor.",
+            "nextCall": "await app.observe()",
+        }).as_object().cloned().unwrap_or_default());
+    }
+    reply
 }
 
 #[cfg(test)]

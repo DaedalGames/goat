@@ -475,6 +475,7 @@ impl CuaAppEngine {
                         bound_window_id,
                     ));
                 } else if expected_intent.is_none()
+                    && pre_write_ax.is_none()
                     && !hit_close_button(tool, driver_value(&envelope))
                 {
                     return Err(app_error(&error));
@@ -729,7 +730,9 @@ impl CuaAppEngine {
             }
         }
         if let Some(pre) = pre_write_ax.as_ref()
-            && ambiguous_error.is_none()
+            // A committed edit may have cleared its field.
+            && (ambiguous_error.is_none()
+                || !crate::cua::desktop::expected_change::driver_committed_the_edit(&reply))
             && !hit_close
             && !verify_window_changed
         {
@@ -742,10 +745,16 @@ impl CuaAppEngine {
                     full_rows_baseline.as_ref(),
                     pre,
                     result,
+                    ambiguous_error.is_some(),
                 )
                 .await?
             {
-                reliability::ReadbackCheckOutcome::Continue(updated) => result = updated,
+                reliability::ReadbackCheckOutcome::Continue(updated) => {
+                    if updated.category == DispatchCategory::Confirmed {
+                        ambiguous_error = None;
+                    }
+                    result = updated;
+                }
                 reliability::ReadbackCheckOutcome::SilentDropRefusal(reply) => return Ok(reply),
             }
         }
