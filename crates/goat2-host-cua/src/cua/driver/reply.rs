@@ -14,6 +14,9 @@ pub(super) fn normalize_reply(structured: &mut Value) {
         if element.get("is_password") == Some(&Value::Bool(true)) {
             element.insert("subrole".into(), "AXSecureTextField".into());
         }
+        if let Some(id) = element.get("automation_id").cloned() {
+            element.entry("identifier").or_insert(id);
+        }
     }
 }
 
