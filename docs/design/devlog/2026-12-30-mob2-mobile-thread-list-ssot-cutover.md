@@ -95,11 +95,12 @@ The results for the final commit are in the pull request. Before it:
 
 - Android on Linux at `1190ade13b`, compared by name with `1ad71be510`: no new failure. With the library 6545 tests, 459 failed at both. Without it
   6894 tests, 296 failed, all of them also at the base.
-- iOS on macOS: 479 list tests with the library, 0 failed. Without it 4189 XCTest cases, 7 failed, the same 7 at the base, and 440 Swift Testing
+- iOS on macOS: 497 list tests with the library, 0 failed. Without it 4189 XCTest cases, 7 failed, the same 7 at the base, and 440 Swift Testing
   tests, 0 failed.
 - Review by gemini-4-hydrogen at high effort of `a8c4a76314`: one P1. Mark all as read on Android sent nothing for a child whose
   group could not be read as a whole, while its row left Priority. Such a child is now read alone, as before this change and as on iOS.
-  `ThreadsPriorityReadsTest` fails without the fix.
+  `ThreadsPriorityReadsTest` fails without the fix. Round 2 of `df30f2a83c`: no P0 or P1. Its P2 is fixed: 18 list tests that only compile with the
+  library were in neither part of the iOS run.
 
 ## Open Gaps
 1. Android does not send `keeps_reads`, so a thread that this phone may not operate is left out of the read plans. That is what it did before. iOS
@@ -110,3 +111,4 @@ The results for the final commit are in the pull request. Before it:
    Android job red.
 5. On the machine of this lane, seven iOS tests fail and two classes hang without the library, at `23c360e4e4` and here alike. The iOS job of CI
    passed on the train before.
+6. 22 iOS tests of other areas only compile with the library, so no CI run has them, as before. 20 of them pass on macOS.

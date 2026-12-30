@@ -122,7 +122,7 @@ jobs:
       # The rules of the Threads list are only in Rust. This run has no Rust core, so it leaves out the tests that make a list
       # (Tests/rust-list-tests.txt). A test that needs the list and is missing there stops this run and says what it needs.
       - name: swift test
-        run: swift test --skip-build $(sed 's/^/--skip GoatMobileiOSTests./' Tests/rust-list-tests.txt)
+        run: swift test --skip-build $(sed -n 's/^[A-Za-z]/--skip GoatMobileiOSTests.&/p' Tests/rust-list-tests.txt)
 
       # Matches rust-toolchain.toml.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
@@ -139,7 +139,7 @@ jobs:
       - name: Test the Threads list with the Rust core
         run: |
           swift build --build-tests --manifest-cache none -Xswiftc -warnings-as-errors
-          swift test --skip-build --manifest-cache none $(sed 's/^/--filter GoatMobileiOSTests./' Tests/rust-list-tests.txt)
+          swift test --skip-build --manifest-cache none $(sed -n 's/^[A-Za-z]/--filter GoatMobileiOSTests.&/p' Tests/rust-list-tests.txt)
 
       # That core has no iOS slice, and the build below only checks that the app compiles.
       - name: Remove the core
