@@ -34,4 +34,11 @@ The same on the pipe before and the new one, with Node 26.15.1, `fs.writeSync` a
 On the new pipe: a write longer than the buffer keeps its doubt. The end mark returns when the reader is gone. Neither end is
 inheritable, and 0 of 100 pipes were held by children started at the same moment.
 
+An empty write does not end the reading (5 of 5 turns, final code).
+
+Programs of Git for Windows cut their writes to the room of a pipe, here into pieces of 2 bytes. If the CLI gave its stderr to
+one, a single line " > text" of it could take the place of a result that is missing. Measured with a fake CLI: wrong in 16 of 24
+turns with `cat`, 0 of 24 before. With `bash`, which writes line by line, in 24 of 24 on both pipes. The program text of the CLI
+gives its stderr only to its updater and its command launcher, not in `exec`.
+
 - NOT RUN: the real CLI, and how often it prints results without a gap on Windows.

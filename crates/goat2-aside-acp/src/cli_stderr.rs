@@ -45,8 +45,8 @@ const READ_BYTES: usize = 128 * 1024;
 const QUEUED_READS: usize = 64;
 
 /// Whether the pipe may have been full, so that the next read goes on with the same write. macOS tells the size of a
-/// pipe, which is a multiple of 512. Windows never ends a read inside a write that fits into our buffer. Elsewhere
-/// only the least a full pipe can hold is known.
+/// pipe, which is a multiple of 512. On Windows, as measured, only a read that fills our buffer ends inside a write.
+/// Elsewhere only the least a full pipe can hold is known.
 fn may_end_in_a_write(_stderr: &File, read: usize) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -65,29 +65,32 @@ fn may_end_in_a_write(_stderr: &File, read: usize) -> bool {
 }
 
 #[cfg(unix)]
-fn pipe() -> std::io::Result<(File, PipeWriter)> {
-    let (reader, writer) = std::io::pipe()?;
+fn stderr_pipe() -> std::io::Result<(File, PipeWriter)> {
+    let (reader, writer) = create_locked(std::io::pipe)?;
     Ok((File::from(std::os::fd::OwnedFd::from(reader)), writer))
 }
 
-/// A pipe with room for one byte, so each write waits until it is read, and no read holds two of them. Windows may
-/// take the size as a hint. With more room, writes can share a read, and then their owner stays unknown.
+/// A pipe with room for one byte. As measured, one waiting writer then has each write read on its own. Windows may take
+/// the size as a hint. With more room, writes can share a read, and then their owner stays unknown.
 #[cfg(windows)]
-fn pipe() -> std::io::Result<(File, PipeWriter)> {
+fn stderr_pipe() -> std::io::Result<(File, PipeWriter)> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     let (mut reader, mut writer) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // SAFETY: both pointers are valid for the call. Without security attributes no child inherits an end.
-    let made = unsafe {
-        windows_sys::Win32::System::Pipes::CreatePipe(
-            &raw mut reader,
-            &raw mut writer,
-            std::ptr::null(),
-            1,
-        )
-    };
-    if made == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    create_locked(|| {
+        // SAFETY: both pointers are valid for the call. Without security attributes no child inherits an end.
+        let made = unsafe {
+            windows_sys::Win32::System::Pipes::CreatePipe(
+                &raw mut reader,
+                &raw mut writer,
+                std::ptr::null(),
+                1,
+            )
+        };
+        if made == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })?;
     // SAFETY: CreatePipe just made both handles, and nothing else owns them.
     let (reader, writer) = unsafe {
         (
@@ -126,7 +129,7 @@ impl StderrEnd {
 /// after the last one, so the thread sleeps in the read itself, and takes what comes before it wakes up the parser.
 pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Receiver<StderrRead>)>
 {
-    let (mut stderr, writer) = create_locked(pipe)?;
+    let (mut stderr, writer) = stderr_pipe()?;
     let exited = Arc::new(AtomicBool::new(false));
     // No output can hold it by chance, and what a process left behind writes may follow it.
     let mark = format!("\0{}\0", uuid::Uuid::new_v4()).into_bytes();
