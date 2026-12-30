@@ -63,6 +63,11 @@ fn find_on_windows(variables: Variables<'_>) -> Option<PathBuf> {
 /// npm shim runs what it names, and no script goes through `cmd.exe`, which would read a prompt as
 /// commands.
 pub fn launch(cli: &Path, variables: Variables<'_>) -> io::Result<(PathBuf, Vec<OsString>)> {
+    // A bare name would let a relative PATH entry choose the program.
+    if cli.as_os_str().is_empty() {
+        let missing = "it is not installed. Install it in Aside under Settings > Developers";
+        return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+    }
     if cfg!(windows) {
         let path = set(variables, "PATH");
         let pathext = set(variables, "PATHEXT");

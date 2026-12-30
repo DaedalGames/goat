@@ -240,7 +240,7 @@ fn map_aside_err(err: &AsideError) -> (StatusCode, &'static str) {
         AsideError::InvalidSelection { .. } => (StatusCode::BAD_REQUEST, "invalid_request"),
         AsideError::Auth { .. }
         | AsideError::SignedOut { .. }
-        | AsideError::OtherAccountSignedIn => (StatusCode::UNAUTHORIZED, "aside_unauthorized"),
+        | AsideError::AccountSignedOut { .. } => (StatusCode::UNAUTHORIZED, "aside_unauthorized"),
         AsideError::RateLimit { .. } => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         AsideError::RemoteUnavailable { code, .. } => match code.as_str() {
             "NO_API_TOKEN" => (StatusCode::BAD_REQUEST, "no_api_token"),

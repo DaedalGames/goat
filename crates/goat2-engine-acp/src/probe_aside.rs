@@ -16,8 +16,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderProbeResult,
-    ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
+    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderLoginState,
+    ProviderProbeResult, ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderState,
 };
 use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate, aside_cli};
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
@@ -46,10 +47,12 @@ const MAX_REASON_CHARS: usize = 240;
 fn empty_probe(
     installed: bool,
     status: ServerProviderState,
-    auth: ServerProviderAuth,
+    mut auth: ServerProviderAuth,
     message: Option<String>,
     binary_path: Option<String>,
 ) -> ProviderProbeResult {
+    // A check that failed is no sign-out.
+    auth.login_state = installed.then_some(ProviderLoginState::Error);
     ProviderProbeResult {
         installed,
         version: None,
@@ -374,11 +377,12 @@ pub async fn check_aside_provider_status_with_usage(
     let unverified_fallback = catalog_verified != Some(true);
     let ready = has_available_source && has_live_models && !token_rejected && !unverified_fallback;
 
-    let signed_out = token_rejected
-        || matches!(
-            diagnostic,
-            Some("signed_out" | "auth_required" | "other_account_signed_in")
-        );
+    let signed_out = token_rejected || matches!(diagnostic, Some("signed_out" | "auth_required"));
+    // Turns on a connected provider still work, and GOAT cannot see every one, so this blocks nothing.
+    let account_signed_out = matches!(
+        diagnostic,
+        Some("account_signed_out" | "other_account_signed_in")
+    );
     let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
     } else if signed_out {
@@ -386,6 +390,13 @@ pub async fn check_aside_provider_status_with_usage(
     } else {
         auth_status(ServerProviderAuthStatus::Unknown)
     };
+    if auth.status == ServerProviderAuthStatus::Unknown {
+        // Unset, the host would call each of these a sign-out.
+        auth.login_state = Some(match account_signed_out {
+            true => ProviderLoginState::LoggedOut,
+            false => ProviderLoginState::Error,
+        });
+    }
     if let Some(source) = primary_source {
         auth.label = Some(account_label(&source.label, model_meta));
     }
@@ -416,8 +427,12 @@ pub async fn check_aside_provider_status_with_usage(
                 "Aside is signed out. Sign in inside Aside, or run `aside login` for a remote host, then check again."
                     .to_owned()
             }
+            (Some("account_signed_out"), _) => {
+                "This Aside account is signed out. Models of connected providers still work. Sign in inside Aside to use Aside's own models."
+                    .to_owned()
+            }
             (Some("other_account_signed_in"), _) => {
-                "This Aside account is signed out, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again."
+                "This Aside account is signed out, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work."
                     .to_owned()
             }
             (Some("cli_outdated"), Some(reason)) => reason,
@@ -439,7 +454,7 @@ pub async fn check_aside_provider_status_with_usage(
             }
             None => ProbeUsageUpdate::Unchanged,
         }
-    } else if signed_out {
+    } else if signed_out || account_signed_out {
         ProbeUsageUpdate::Clear
     } else {
         ProbeUsageUpdate::Unchanged

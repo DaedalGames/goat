@@ -292,14 +292,14 @@ fn push_checked_host_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Resul
 pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideError> {
     let mut args = ["skills", "list", "--json"].map(str::to_owned).to_vec();
     push_account_flag(cfg, &mut args);
-    crate::status::may_ask(cfg).await?;
+    crate::status::app_open(cfg).await?;
     let output = run_query(cfg, &args, SKILLS_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
 }
 
 async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
-    crate::status::may_ask(cfg).await?;
+    crate::status::app_open(cfg).await?;
     let mut cmd = build_aside_command(cfg, None)?;
     // Scrub ambient Aside credentials/routing so discovery strictly reflects `cfg` alone.
     for key in [

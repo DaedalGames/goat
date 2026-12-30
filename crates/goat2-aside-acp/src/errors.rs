@@ -27,9 +27,10 @@ pub enum AsideError {
     /// No Aside account is signed in.
     #[error("{message}")]
     SignedOut { message: String },
-    /// The account that turns use is signed out, and another one of this machine is signed in.
-    #[error("This Aside account is signed out. Another account on this machine is signed in.")]
-    OtherAccountSignedIn,
+    /// The account of local turns is signed out. Only Aside's own models need it: the CLI still runs a
+    /// turn on a connected provider.
+    #[error("This Aside account is signed out.")]
+    AccountSignedOut { another: bool },
     /// The CLI lacks commands GOAT needs; says nothing about the sign-in.
     #[error("{message}")]
     CliOutdated { message: String },
@@ -167,7 +168,10 @@ impl AsideError {
         match self {
             Self::BrowserClosed { .. } => (ERR_INTERNAL, "browser_closed"),
             Self::SignedOut { .. } => (ERR_AUTH_REQUIRED, "signed_out"),
-            Self::OtherAccountSignedIn => (ERR_AUTH_REQUIRED, "other_account_signed_in"),
+            Self::AccountSignedOut { another: false } => (ERR_AUTH_REQUIRED, "account_signed_out"),
+            Self::AccountSignedOut { another: true } => {
+                (ERR_AUTH_REQUIRED, "other_account_signed_in")
+            }
             Self::CliOutdated { .. } => (ERR_INTERNAL, "cli_outdated"),
             Self::Auth { .. } => (ERR_AUTH_REQUIRED, "auth_required"),
             Self::RateLimit { .. } => (ERR_RATE_LIMITED, "rate_limited"),

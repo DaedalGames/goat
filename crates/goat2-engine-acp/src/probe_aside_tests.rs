@@ -103,11 +103,8 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
         let res = check_aside_provider_status(&factory, &config).await;
         assert!(!res.installed);
         assert_eq!(res.status, ServerProviderState::Warning);
-        assert!(
-            res.message
-                .unwrap_or_default()
-                .contains("https://aside.com")
-        );
+        // The text depends on whether this machine has the Aside app.
+        assert!(res.message.unwrap_or_default().contains("CLI"));
     }
 }
 
@@ -416,6 +413,8 @@ async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthen
         r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"off"}"#;
     let signed_out =
         r#""catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}"#;
+    let account_out =
+        r#""catalogVerified":false,"diagnostic":{"kind":"account_signed_out","message":"out"}"#;
     let odd =
         r#""catalogVerified":false,"diagnostic":{"kind":"internal","message":"odd a@b.co answer"}"#;
     // The plan is used up, with no add-on credits: no blocking weekly window.
@@ -426,6 +425,8 @@ async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthen
     for (name, sources, meta, auth, usage) in [
         ("closed", aside, closed, "unknown", Unchanged),
         ("signed-out", aside, signed_out, "unauthenticated", Clear),
+        // Connected providers still work, so this one must not block a start.
+        ("account-out", aside, account_out, "unknown", Clear),
         ("odd", aside, odd, "unknown", Unchanged),
         ("no-usage", aside, verified, "authenticated", Unchanged),
         ("empty-usage", aside, no_quota, "authenticated", Clear),
@@ -437,6 +438,11 @@ async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthen
         let checked = check_aside_provider_status_with_usage(&factory, &config, &id).await;
         let probe = checked.probe;
         assert_eq!(serde_json::json!(probe.auth.status), auth, "{name}");
+        let login = (auth == "unknown").then_some(match usage {
+            Clear => ProviderLoginState::LoggedOut,
+            _ => ProviderLoginState::Error,
+        });
+        assert_eq!(probe.auth.login_state, login, "{name}");
         assert_eq!(
             probe.status == ServerProviderState::Ready,
             auth == "authenticated",

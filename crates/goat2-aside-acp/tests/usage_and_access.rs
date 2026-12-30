@@ -218,8 +218,8 @@ async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
     }
 }
 
-/// A closed app and an old CLI are asked nothing. In a running one the account of turns counts, which
-/// `aside usage` alone does not name after `aside login`.
+/// A closed app is asked nothing, and an old CLI not for usage. In a running one the account of turns
+/// counts, which `aside usage` alone does not name after `aside login`.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
@@ -275,7 +275,7 @@ esac"#,
             .filter(|call| !call.starts_with("skills"))
             .collect();
         assert_eq!(calls.join("|"), asked);
-        if asked.is_empty() {
+        if app == closed {
             let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
             let errors = report.discovery_errors.iter();
             let kinds: Vec<_> = errors.map(|error| json!(error.kind)).collect();

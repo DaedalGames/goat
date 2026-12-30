@@ -30,7 +30,7 @@ From the CLI source, the same on macOS and Windows. Linux has no Aside app, so n
 | `account list --json` | settings page, check | yes | only while Aside runs |
 | `host list --json`, `host profiles --json` | settings page | yes | only while Aside runs |
 | `skills list --json` | every new or resumed session, so every check | yes | only while Aside runs, else after the first turn |
-| `session stop` | start of the bridge, for runs a crash left behind | yes | only while Aside runs, else the journal keeps them |
+| `session stop` | start of the bridge, for runs a crash left behind | yes, for a remote host only without `aside login` | only while Aside runs, or for a remote host after `aside login`, else the journal keeps them |
 
 `exec`, `session resume`, `steer`, `queue` and `delete` follow an action of a person and are unchanged.
 
@@ -49,7 +49,13 @@ From the CLI source, the same on macOS and Windows. Linux has no Aside app, so n
 - Which account: `currentAccountId` of `account list --json` follows the default saved by `aside account use`, else the app's current
   account. `exec` chooses in the same order, and its `--agent` changes only the browser profile (CLI source). When the saved
   account is gone, `account list` fails and the sign-in stays unknown.
-- The closed and unknown states of this check do not block a turn. A known sign-out does.
+- The closed and unknown states of this check do not block a turn. Neither does a signed-out account of a local turn: `exec` then
+  prints a warning and refuses only Aside's own models, with or without `aside login` (CLI source, 2.26.1229.110). GOAT reads
+  no credentials, so it cannot tell that a person has no connected provider. The row says "signed out" and that connected
+  providers still work. A refused token and a sign-out for a remote host still block.
+- Only `usage` waits for a CLI that is new enough. `skills list`, `account list` and `host list` are in the help of 1.26.906.1630
+  already.
+- Without a CLI the bridge starts nothing. A bare `aside` would let a relative PATH entry choose the program.
 - The update message points to Settings > Developers in Aside. The changelog of 2.26.1206.513 says that the Windows CLI
   "updates to the latest version again", so `aside update` may fail in older ones.
 - When the used account is signed out and another one is signed in, the message says so. GOAT never switches accounts.

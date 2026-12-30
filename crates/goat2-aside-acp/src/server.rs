@@ -376,7 +376,7 @@ impl ServerContext {
         let mut left = orphans().unwrap_or_default();
         let remote = TransportMode::RemoteControl.as_str();
         if left.iter().any(|entry| entry.transport != remote)
-            && status::app_open(&self.config).await.is_err()
+            && !status::can_stop(&self.config).await
         {
             left.retain(|entry| entry.transport == remote);
         }

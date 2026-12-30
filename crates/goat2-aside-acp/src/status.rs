@@ -1,7 +1,7 @@
 //! What GOAT may ask the Aside CLI by itself, and which account a local turn uses.
 //!
-//! With the app closed, most commands of the CLI open it. A CLI that is too old reads an unknown word
-//! as a task. So a command nobody asked for runs only after both were ruled out.
+//! With the app closed, most commands of the CLI open it, so they run only while it is open. An old CLI
+//! can read `usage`, which it does not know, as a task. It knows the other commands.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -116,21 +116,26 @@ pub(crate) async fn app_open(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
     }
 }
 
-/// Whether GOAT may send a command that opens a closed app.
-pub(crate) async fn may_ask(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
-    current_cli(cfg).await?;
-    app_open(cfg).await
+/// Whether `session stop` runs without opening a closed app. For a remote host the CLI needs no app
+/// after `aside login`, which an answer about usage proves.
+pub(crate) async fn can_stop(cfg: &AsideAcpConfig) -> bool {
+    if app_open(cfg).await.is_ok() {
+        return true;
+    }
+    !cfg.on_this_machine()
+        && current_cli(cfg).await.is_ok()
+        && cli::probe_usage(cfg, None).await.is_ok()
 }
 
 /// The plan of the account that turns use, or why it is not known.
 pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
     let check = async {
+        current_cli(cfg).await?;
         // A token and a remote host do not use the app on this machine.
         if cfg.active_token().is_some() || !cfg.on_this_machine() || cfg.local_app.is_none() {
-            current_cli(cfg).await?;
             return cli::probe_usage(cfg, cfg.account_selector()).await;
         }
-        may_ask(cfg).await?;
+        app_open(cfg).await?;
         check_local_account(cfg).await
     };
     let late = || AsideError::internal("The Aside CLI did not answer in time.");
@@ -170,10 +175,9 @@ async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, 
         Some(accounts) => accounts,
         None => cli::list_accounts(cfg).await.unwrap_or_default(),
     };
-    if another_is_signed_in(&accounts, &account) {
-        return Err(AsideError::OtherAccountSignedIn);
-    }
-    Err(error)
+    Err(AsideError::AccountSignedOut {
+        another: another_is_signed_in(&accounts, &account),
+    })
 }
 
 fn another_is_signed_in(accounts: &[DiscoveredAccount], used: &str) -> bool {
