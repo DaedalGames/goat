@@ -43,6 +43,17 @@ use crate::wire::find_model_config_option;
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
 const MAX_CREDIT_BALANCE_CHARS: usize = 32;
 const MAX_REASON_CHARS: usize = 240;
+const ACCOUNT_SIGNED_OUT: &str = "This Aside account is signed out";
+
+/// Whether a row, also one of another machine, says that turns on connected providers still work while
+/// the account is signed out. The text tells it from a check that still runs and from older hosts, whose
+/// rows for a closed Aside have the same states.
+pub fn account_signed_out(probe: &ProviderProbeResult) -> bool {
+    probe.installed
+        && probe.status == ServerProviderState::Warning
+        && probe.auth.status == ServerProviderAuthStatus::Unknown
+        && (probe.message.as_deref()).is_some_and(|text| text.starts_with(ACCOUNT_SIGNED_OUT))
+}
 
 fn empty_probe(
     installed: bool,
@@ -428,12 +439,10 @@ pub async fn check_aside_provider_status_with_usage(
                     .to_owned()
             }
             (Some("account_signed_out"), _) => {
-                "This Aside account is signed out. Models of connected providers still work. Sign in inside Aside to use Aside's own models."
-                    .to_owned()
+                format!("{ACCOUNT_SIGNED_OUT}. Models of connected providers still work. Sign in inside Aside to use Aside's own models.")
             }
             (Some("other_account_signed_in"), _) => {
-                "This Aside account is signed out, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work."
-                    .to_owned()
+                format!("{ACCOUNT_SIGNED_OUT}, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.")
             }
             (Some("cli_outdated"), Some(reason)) => reason,
             (Some(_), Some(reason)) => format!("GOAT could not check the Aside account: {reason}"),

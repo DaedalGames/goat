@@ -23,6 +23,8 @@ const MAX_HEALTH_BYTES: usize = 64 * 1024;
 /// All questions of one check. The billing reply alone can take 15 s, and the host's status check
 /// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(19);
+/// Longest wait of [can_stop]. The bridge answers nobody before it, and the host's check waits 38 s.
+const STOP_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 pub(crate) struct Cli {
@@ -119,12 +121,14 @@ pub(crate) async fn app_open(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
 /// Whether `session stop` runs without opening a closed app. For a remote host the CLI needs no app
 /// after `aside login`, which an answer about usage proves.
 pub(crate) async fn can_stop(cfg: &AsideAcpConfig) -> bool {
-    if app_open(cfg).await.is_ok() {
-        return true;
-    }
-    !cfg.on_this_machine()
-        && current_cli(cfg).await.is_ok()
-        && cli::probe_usage(cfg, None).await.is_ok()
+    let check = async {
+        app_open(cfg).await.is_ok()
+            || !cfg.on_this_machine()
+                && current_cli(cfg).await.is_ok()
+                && cli::probe_usage(cfg, None).await.is_ok()
+    };
+    let checked = tokio::time::timeout(STOP_CHECK_TIMEOUT, check).await;
+    checked.unwrap_or(false)
 }
 
 /// The plan of the account that turns use, or why it is not known.

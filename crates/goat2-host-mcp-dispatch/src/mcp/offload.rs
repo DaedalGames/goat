@@ -695,7 +695,8 @@ async fn prepare(
     let ready = options.providers.iter().any(|entry| {
         &entry.instance_id == provider
             && entry.enabled
-            && entry.probe.status == ServerProviderState::Ready
+            && (entry.probe.status == ServerProviderState::Ready
+                || crate::providers::capability_manifest::account_signed_out(&entry.probe))
     });
     if !ready {
         return Err(format!("{name} cannot run {} yet.", provider.as_str()));

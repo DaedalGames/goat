@@ -443,6 +443,7 @@ async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthen
             _ => ProviderLoginState::Error,
         });
         assert_eq!(probe.auth.login_state, login, "{name}");
+        assert_eq!(account_signed_out(&probe), name == "account-out", "{name}");
         assert_eq!(
             probe.status == ServerProviderState::Ready,
             auth == "authenticated",
