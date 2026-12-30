@@ -21,11 +21,36 @@ for that.
 - The driver refuses with `foreground_user_active` when someone used that machine in the last second. The viewer reads that
   someone is using the computer. There is no retry, and wheel turns in the next second are dropped.
 
+## Typing after a foreground turn
+
+Measured on an unlocked desktop with 0.87, two rounds, a window with three text boxes and one with a single box:
+
+- A chord and a wheel turn take the keyboard focus from the box when the driver gives the front back, up to about 5 ms after it.
+- The driver then posts a plain key to the frame, which drops it, and answers that it was sent. Text is refused with three boxes and
+  reaches a single one.
+- In the next foreground turn the box has the focus back before the key comes. The selection of Ctrl+A survives.
+
+So the host reads the focus of the window right before each typed input (window_focus.rs). It is a read of Windows, and no message
+goes to the app.
+
+- After a foreground turn, plain keys and text go to the front, one turn each and without a try in the background, while no control
+  has the focus. With the focus back they go to the background. In the first 100 ms after a turn a found focus does not count,
+  because Windows can still be taking it away.
+- The next click of the person ends this state.
+- Nothing is sent and the person reads to click into the text field first when a control had the focus during this control and it is
+  gone without a foreground turn, or when the focus cannot be read after such a turn.
+- A focus on the window itself does not count for that message. A console or a game gets a posted key without the focus too.
+- A repeat of a held key that comes while another input is under way is dropped, as a wheel turn is. Otherwise a held Backspace
+  goes on deleting after it is let go.
+
+The cure belongs in the driver: give the focus back to the box after a foreground turn. The host then finds a focus and stays in
+the background by itself.
+
 ## Typed characters
 
 The Windows driver presses a character as a key with the held modifiers. The keyboard layout of that computer then decided what
-arrived, so / from a German keyboard became ? on a US one. A character typed with a modifier now goes out as that text, in the
-background only.
+arrived, so / from a German keyboard became ? on a US one. A character typed with a modifier now goes out as that text. A
+refusal never brings the window to the front for it.
 
 - Without a modifier a character stays a key press. Terminals always refuse background text, and WPF windows refuse it without an
   element, but both take keys. The driver itself sends the character as text when the layout there has no plain key for it.
@@ -41,16 +66,22 @@ There is no setting for the whole machine that forbids foreground input. The que
 
 ## What a person at that machine sees
 
-For each wheel turn or key with a modifier the window comes to the front for a moment. A wheel turn also moves the mouse
-pointer there. The driver then puts the pointer and the window that was in front back.
+For each wheel turn or key with a modifier the window comes to the front for a moment. After one, each typed key or text does the
+same until the viewer clicks into the window again. A wheel turn also moves the mouse pointer there. The driver then puts the
+pointer and the window that was in front back.
 
 ## Limits
 
 - A dropped wheel turn loses its distance. With a window that needs 150 ms per input, 60 turns over two seconds gave 11.
-- The time per turn with a real window is not measured yet.
-- A terminal or a WPF window refuses a capital letter or a sign typed with a modifier, and the person gets the refusal. No window
-  comes to the front for a typed character.
-- A character held down with a modifier can keep typing for a moment after it is let go, because text takes longer than a key.
+- Typing without a click since taking control can still be lost without a message, as before. No control had the focus then, and a
+  window that takes its keys itself looks the same.
+- After a wheel turn in a console, keys bring it to the front until the next click, although it takes them in the background too.
+- Waiting characters are not joined into one turn. A paste is one turn, however long it is, and that time is not measured.
+- Alt with a letter opens the menu for only 13 to 18 ms, because giving the front back closes it.
+- A wheel turn can get lost although the driver says it was sent: 2 of 17 checked turns in one run, none of 48 in another. The host
+  sees no sign of it and does not repeat it.
+- A terminal or a WPF window refuses a capital letter or a sign typed with a modifier, and the person gets the refusal. That
+  refusal brings no window to the front.
 - Caps Lock on the Windows computer still changes a plain letter, because that letter is a key press.
 - Polish AltGr+C is blocked, because live view blocks Ctrl+Alt+C as a developer tools shortcut.
 - Alt with a sign, such as Alt+. from a Windows keyboard, types the sign and is no shortcut any more.
@@ -64,4 +95,4 @@ pointer there. The driver then puts the pointer and the window that was in front
 The tool, the delivery mode and the refusal code of each input are logged at debug level, without text or titles. This needs both
 names: GOAT2_LOG=goat2_host::cua=debug,goat2_host_cua=debug.
 
-NOT RUN: the unlocked desktop, Linux and macOS.
+NOT RUN: typing after a foreground turn on an unlocked desktop with this rule, Linux and macOS.
