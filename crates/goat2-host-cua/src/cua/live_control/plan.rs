@@ -212,7 +212,7 @@ fn types_character(key: &str, modifiers: u8) -> bool {
         return false;
     };
     let (alt, ctrl_or_cmd) = ((modifiers & 1) != 0, (modifiers & 6) != 0);
-    !ch.is_control() && !ctrl_or_cmd && !(alt && ch.is_ascii_alphanumeric())
+    !(ch.is_control() || ctrl_or_cmd || alt && ch.is_ascii_alphanumeric())
 }
 
 fn type_text(target: Value, text: &str) -> PlannedDesktopCall {

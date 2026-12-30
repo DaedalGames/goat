@@ -8,16 +8,30 @@ for that.
 
 - The background comes first. Only a refusal with `background_unavailable` that proves nothing was sent lets the same input go out
   once more, in the foreground. An input that was sent, or may have been, is never repeated.
-- This applies to wheel turns and to keys held with Ctrl, Alt or Shift. The person chose the window and holds control, so there
-  is no further question. The right ends with the control. No foreground right is kept, for the person or for the agent.
+- This applies to wheel turns, to keys held with Ctrl or Alt, and to named keys such as Home, Tab or F5 held with Shift alone.
+  The person chose the window and holds control, so there is no further question. The right ends with the control. No foreground right is kept, for the person or for the agent.
 - Never in the foreground: the Windows key, and Ctrl and Alt together. Windows takes the first itself, and other apps register
   the second for the whole system. Ctrl+Esc opens the Start menu and is now blocked in live view on Windows.
-- All gates are checked again right before the foreground input: stop, pause, lock, app permission and control.
+- All gates are checked again right before the foreground input: stop, pause, lock, app permission and control. The host waits
+  for a busy window before that check, so giving back control during the wait stops the input.
+- A removed phone loses control at once, also while its connection is busy writing. This covers every live view input.
 - Giving back control ends the right at once, although the release itself waits behind the inputs before it. Text typed before
   that still arrives, such as a Korean syllable that the same click commits.
 - A wheel turn that comes while another input is under way is dropped. None is queued, so none plays after the hand stopped.
 - The driver refuses with `foreground_user_active` when someone used that machine in the last second. The viewer reads that
   someone is using the computer. There is no retry, and wheel turns in the next second are dropped.
+
+## Typed characters
+
+The Windows driver presses a character as a key with the held modifiers. The keyboard layout and Caps Lock of that computer then
+decide what arrives, so / from a German keyboard became ? on a US one. A key event that types a character now goes out as that
+text, in the background only.
+
+- A character counts as typed with no modifier, with Shift, or with Alt. Alt with an ASCII letter or digit stays a shortcut.
+  Any other character with Alt comes from the Option key of a Mac, such as @ from Option+L on a German one.
+- The viewer's device has already applied its layout, Shift and Caps Lock. With Caps Lock on, the A key gives A, and with Shift a.
+- The web view sends a typed key as one key event that also carries the text. The host uses the key and ignores that text, so the
+  character arrives once. Composed text, such as a Korean syllable, comes as a text event without a key event.
 
 There is no setting for the whole machine that forbids foreground input. The question exists only per agent run.
 
@@ -30,5 +44,17 @@ pointer there. The driver then puts the pointer and the window that was in front
 
 - A dropped wheel turn loses its distance. With a window that needs 150 ms per input, 60 turns over two seconds gave 11.
 - The time per turn with a real window is not measured yet.
+- A window that refuses text in the background gets none, and the person gets the refusal. It does not come to the front for that.
+- Alt with a sign, such as Alt+. from a Windows keyboard, types the sign and is no shortcut any more.
+- AltGr on a Windows or Linux viewer counts as Ctrl and Alt together. Its characters, such as @ on a German keyboard, still go out
+  as a key in the background, where the driver refuses a key with a modifier.
+- The driver call asks once more whether the window answers. A window that gets busy right after the check can still take the one
+  input up to two seconds later. The first try in the background has no check after its wait either.
+- An input that the driver already has is not called back when a phone is removed.
+
+## Seeing it in the log
+
+The tool, the delivery mode and the refusal code of each input are logged at debug level, without text or titles. This needs both
+names: GOAT2_LOG=goat2_host::cua=debug,goat2_host_cua=debug.
 
 NOT RUN: the unlocked desktop, Linux and macOS.
