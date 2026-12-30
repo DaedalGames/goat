@@ -270,6 +270,7 @@ struct StderrLineParser {
     calls: u64,
     batches: u64,
     session: Option<String>,
+    session_printed: bool,
     after_empty_line: bool,
     /// The next line surely starts a write.
     write_starts: bool,
@@ -484,10 +485,13 @@ impl StderrLineParser {
         Some(events)
     }
 
-    /// Only the first session line counts: another one would send the next message to another session. Answer text may
+    /// Only the first session line counts, and none in a thought: another one would send the next message to another
+    /// session. It also counts when a resumed turn got a new session. Answer text may
     /// overtake it, as it comes through another pipe.
     fn session_line(&mut self, id: String) -> Option<CliStreamEvent> {
-        if self.calls == 0 && self.session.get_or_insert_with(|| id.clone()) == &id {
+        if self.calls == 0 && self.block != Block::Thinking && !self.session_printed {
+            self.session_printed = true;
+            self.session = Some(id.clone());
             return Some(CliStreamEvent::SessionId(id));
         }
         if self.session.as_ref() != Some(&id) {
@@ -803,10 +807,15 @@ mod tests {
         let mut parser = StderrLineParser::default();
         parser.answer_text();
         assert_eq!(parser.feed_line("created new session: s\n").len(), 1);
-        // A resumed turn knows its session, so that a thought cannot name another one.
-        parser.session = Some("mine".into());
-        let lines = ["s", "mine"].map(|id| format!("continuing existing session: {id}\n"));
-        assert_eq!(lines.map(|line| parser.feed_line(&line).len()), [0, 1]);
+        // A resumed turn can get a new session, but not from a thought.
+        for (before, taken) in [("", 1), ("Thinking: one\n", 0)] {
+            let mut parser = StderrLineParser {
+                session: Some("mine".into()),
+                ..Default::default()
+            };
+            parser.feed_line(before);
+            assert_eq!(parser.feed_line("created new session: s\n").len(), taken);
+        }
         // A session line after the first call is ignored also outside of output.
         let later = feed("created new session: s\n\na() [1]\n\u{c}\ncreated new session: t\n");
         assert_eq!(later.len(), 2);

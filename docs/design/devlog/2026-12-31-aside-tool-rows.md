@@ -41,10 +41,12 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
    between them is bounded.
 9. The bridge holds the pipe of stderr too and writes a random end mark once the CLI exited. The reader looks for it
    anywhere, also split over two reads, keeps what stands before it and drops what follows. So a process that keeps the
-   output open, or even writes on, does not keep the turn open. The answer text ends after one quiet second or 128 KiB,
-   and 10 seconds after the exit nothing is read any more.
+   output open, or even writes on, does not keep the turn open. The answer text ends after one quiet second or 1 MiB,
+   the most an ordinary process can give a pipe on Linux, and 10 seconds after the exit nothing is read any more.
 10. A line that starts like a call but cannot be read is shown as a call with its raw text, and its step is in doubt.
-11. A resumed turn knows its session from the start, so no thought can name another one.
+11. A resumed turn starts with the session it resumes. The first session line before the first call replaces it, unless
+    it stands in a thought. The CLI, 2.26.1224.1830, does not do that for a session that is gone: for an unknown id and
+    for a deleted one it printed "Error: Session not found" and ended with exit code 1.
 
 ## Known limits
 - Parallel rows close together, when the last result is in or at the next step. GOAT writes a row once, so a result is
@@ -54,8 +56,10 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 - Two parallel calls a second or more apart would be taken for two steps. The CLI prints the calls of a step in one go:
   269 pairs were less than 5 ms apart, and the next step came after 1.28 s or more.
 - What a process that the CLI left behind writes before the end mark is shown, and so is what it writes to stdout until
-  the reading ends. When it writes to stdout slowly and without a pause, the turn ends up to 10 seconds late, and
-  the final text kept for that turn is empty, though the streamed text was shown.
+  the reading ends. When it writes to stdout slowly and without a pause, the turn ends up to 10 seconds late.
+- A notice such as "retry(in: 5s" before the first call becomes a call row and makes the results neutral.
+- A thought line such as "main(argc) is fine" right before the first call makes that step neutral.
+- A thought line written exactly like a call becomes a row.
 - If a full pipe were not known as one, a wrong owner needs three more things at once: the read ends exactly before an
   empty line, " > " follows in the same output, and another call of the step has no certain start.
 

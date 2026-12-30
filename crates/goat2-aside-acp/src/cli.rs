@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
@@ -442,7 +443,7 @@ pub async fn run_streaming_turn(
         resume_session_id.map(str::to_owned),
     );
 
-    let stderr_task = tokio::spawn(async move {
+    let mut stderr_task = tokio::spawn(async move {
         while let Some(events) = stderr_events.next().await {
             for ev in events {
                 match &ev {
@@ -467,7 +468,7 @@ pub async fn run_streaming_turn(
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
         // All that the exited CLI wrote is in the pipe. A process it left behind may write on without an end.
-        let mut left_to_read: usize = 128 * 1024;
+        let (mut left_to_read, mut last_read) = (1024 * 1024_usize, None);
         loop {
             let n = tokio::select! {
                 biased;
@@ -476,8 +477,9 @@ pub async fn run_streaming_turn(
             };
             if *exited.borrow() {
                 left_to_read = left_to_read.saturating_sub(n);
+                last_read.get_or_insert_with(|| Instant::now() + LAST_OUTPUT_LIMIT);
             }
-            if n == 0 || left_to_read == 0 {
+            if n == 0 || left_to_read == 0 || last_read.is_some_and(|last| Instant::now() > last) {
                 break;
             }
             printed_stdout.send_replace(());
@@ -552,8 +554,13 @@ pub async fn run_streaming_turn(
     tokio::task::spawn_blocking(move || stderr_end.finish());
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    finish_reading(stderr_task).await;
-    let assistant_text = finish_reading(stdout_task).await;
+    if tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task)
+        .await
+        .is_err()
+    {
+        stderr_task.abort();
+    }
+    let assistant_text = stdout_task.await.unwrap_or_default();
     let session_id = observed_session_id.lock().await.clone();
 
     if cancelled {
@@ -683,17 +690,6 @@ async fn steer_while_running(
     Steering {
         _lent: lent,
         reached,
-    }
-}
-
-/// What a reader of the exited CLI's output has. A process the CLI left behind may write without an end.
-async fn finish_reading<T: Default>(mut reader: tokio::task::JoinHandle<T>) -> T {
-    match tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut reader).await {
-        Ok(read) => read.unwrap_or_default(),
-        Err(_) => {
-            reader.abort();
-            T::default()
-        }
     }
 }
 
