@@ -37,8 +37,11 @@ fn live(values: &HeldValues) -> MutexGuard<'_, HashMap<String, Held>> {
 /// Deletes, unread, the answers that an older version left in `dir`, with their temporary copies:
 /// `secret-request-<id>.bin` and `secret-request-<id>.bin.<uuid>.tmp`.
 fn delete_earlier_answers(dir: &Path) {
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    for entry in entries {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        tracing::warn!("the folder of older secret answers could not be listed");
+        return;
+    };
+    for entry in entries.flatten() {
         let earlier_answer = entry
             .file_name()
             .to_str()
@@ -147,7 +150,9 @@ impl SecretStore for HeldStore {
 
     fn remove_stale_temporaries(&self, now_ms: i64) -> usize {
         // Again with every sweep: another program can hold a file open at the start.
-        self.files.directory().map(delete_earlier_answers);
+        if let Some(dir) = self.files.directory() {
+            delete_earlier_answers(dir);
+        }
         self.files.remove_stale_temporaries(now_ms)
     }
 

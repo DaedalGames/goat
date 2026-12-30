@@ -321,19 +321,12 @@ impl SecretRequests {
                 _ => return Err(Reason::StoreFailed.into()),
             }
         };
-        if let Some((origin, code_value, ttl)) = confirmed_code {
-            if let Ok(handle) = self.otp_handles.issue(&thread_id, &origin, code_value, ttl) {
-                self.request_otp_handles
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(
-                        (
-                            thread_id.as_str().to_owned(),
-                            item.request_id.as_str().to_owned(),
-                        ),
-                        handle,
-                    );
-            }
+        if let Some((origin, code_value, ttl)) = confirmed_code
+            && let Ok(handle) = (self.otp_handles).issue(&thread_id, &origin, code_value, ttl)
+        {
+            let ids = (thread_id.to_string(), item.request_id.to_string());
+            let mut handles = (self.request_otp_handles.lock()).unwrap_or_else(|p| p.into_inner());
+            handles.insert(ids, handle);
         }
         unconfirmed.armed = false;
         Ok(())
