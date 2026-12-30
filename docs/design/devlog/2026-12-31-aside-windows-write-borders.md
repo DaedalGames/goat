@@ -36,9 +36,19 @@ inheritable, and 0 of 100 pipes were held by children started at the same moment
 
 An empty write does not end the reading (5 of 5 turns, final code).
 
-Programs of Git for Windows cut their writes to the room of a pipe, here into pieces of 2 bytes. If the CLI gave its stderr to
-one, a single line " > text" of it could take the place of a result that is missing. Measured with a fake CLI: wrong in 16 of 24
-turns with `cat`, 0 of 24 before. With `bash`, which writes line by line, in 24 of 24 on both pipes. The program text of the CLI
-gives its stderr only to its updater and its command launcher, not in `exec`.
+### Another program that has the CLI's stderr
+Programs of Git for Windows cut their writes to the room of a pipe, here into pieces of 2 bytes, and `bash` writes line by line. One
+line " > text" of such a program could take the place of a result that is missing. The CLI prints the empty line and " > " in one
+write, so a mark that is spread over two reads now puts the step in doubt. Fake CLI, 24 turns each, turns with a wrong row:
+
+| Program, its line comes | Without the guard | With it |
+| --- | --- | --- |
+| `cat` or `bash`, only that line, before or after the own result | 24 | 0 |
+| `cat`, after the own result and another line | 16 | 0 |
+| `bash`, the same | 23 | 0 |
+
+The rows are neutral then. The table with 315 and 124 stays the same. Still open: a program that prints the empty line and the mark
+in one write looks like the CLI. By its program text the CLI gives its stderr only to its updater and its command launcher, not in
+`exec`.
 
 - NOT RUN: the real CLI, and how often it prints results without a gap on Windows.

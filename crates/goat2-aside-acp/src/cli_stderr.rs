@@ -274,6 +274,9 @@ impl StderrEvents {
             };
             parser.write_starts =
                 self.line.is_empty() && (!self.full || parser.pause == Pause::Long);
+            // The CLI prints a mark in one write. Another program that has its stderr may not.
+            parser.split_mark |=
+                parser.after_empty_line && self.line.len() < " > ".len() && !self.full;
             self.full = read.full;
             self.last_read = read.at;
             self.unread = std::io::Cursor::new(read.bytes);
@@ -314,6 +317,8 @@ struct StderrLineParser {
     write_starts: bool,
     /// The empty line before surely started a write.
     empty_line_starts_write: bool,
+    /// A write ended between the empty line and the end of the mark of a result.
+    split_mark: bool,
     /// How long the CLI has printed nothing.
     pause: Pause,
     /// The person sent a message into the turn, after which a call may have no id again.
@@ -344,6 +349,7 @@ impl StderrLineParser {
         let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
         let mut events = Vec::new();
         let write_starts = std::mem::take(&mut self.write_starts);
+        let split_mark = std::mem::take(&mut self.split_mark);
         if !self.open_call.is_empty() {
             if line.starts_with(' ') && self.open_call.len() < MAX_LINE_BYTES {
                 self.open_call.push('\n');
@@ -377,6 +383,7 @@ impl StderrLineParser {
             && (after_empty_line || !in_output)
         {
             self.block = Block::Output;
+            self.batch.doubt |= split_mark;
             let certain = !in_output || (after_empty_line && self.empty_line_starts_write);
             self.batch.start(Start::of_result(certain), text);
             return events;
