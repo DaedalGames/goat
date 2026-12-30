@@ -62,6 +62,15 @@ impl ObserveLimits {
         }
     }
 
+    /// Marks an observation as cut by extra elements.
+    pub(crate) fn count_cut(observation: &mut Value, extra: usize) {
+        observation["truncated"] = json!(true);
+        let omitted = &mut observation["omitted"];
+        let more = |count: &Value| json!(count.as_u64().unwrap_or(0).saturating_add(extra as u64));
+        omitted["total"] = more(&omitted["total"]);
+        omitted["byReason"]["cap"] = more(&omitted["byReason"]["cap"]);
+    }
+
     /// Cuts an observation that was finalized without lower limits to these, as [finalize_observation] does. What the
     /// caller's limits leave out has been there for the redaction. Returns whether the observation is cut.
     pub(crate) fn cut(&self, observation: &mut Value) -> bool {
@@ -125,15 +134,7 @@ impl ObserveLimits {
         }
         if extra > 0 {
             truncated = true;
-            let omitted = &mut observation["omitted"];
-            for count in ["/total", "/byReason/cap"] {
-                let before = omitted.pointer(count).and_then(Value::as_u64).unwrap_or(0);
-                let now = json!(before.saturating_add(extra as u64));
-                match count {
-                    "/total" => omitted["total"] = now,
-                    _ => omitted["byReason"]["cap"] = now,
-                }
-            }
+            Self::count_cut(observation, extra);
         }
         observation["limits"] = json!(limits);
         observation["truncated"] = json!(truncated);

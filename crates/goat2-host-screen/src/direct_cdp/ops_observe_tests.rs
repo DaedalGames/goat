@@ -294,6 +294,29 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
     assert!(elements(&scoped).is_empty(), "{scoped}");
     assert_eq!(scoped["truncated"], true);
     page.port.shutdown().await;
+    // The same edge, deeper: a viewport read goes further into the page.
+    let rows = "<i>x</i>".repeat(16_638);
+    let Some(page) = Page::open(&format!("{rows}{field}<b>zebra</b><p>fish</p>")).await else {
+        return;
+    };
+    let viewed = page.op(json!({"op": "observe", "fullPage": false})).await;
+    assert!(!mentions(&viewed, "zebra"), "{:.300}", viewed.to_string());
+    assert_eq!(viewed["truncated"], true);
+    page.port.shutdown().await;
+}
+
+/// What is in view is delivered however many elements the page has above it.
+#[tokio::test]
+async fn a_viewport_read_reaches_past_the_rows_above_the_view() {
+    let rows = "<p>x</p>".repeat(5000);
+    let body = format!("{rows}<button>In view</button><script>scrollTo(0, 1e7)</script>");
+    let Some(page) = Page::open(&body).await else {
+        return;
+    };
+    let seen = page.op(json!({"op": "observe", "fullPage": false})).await;
+    assert_eq!(named(&seen, "In view")["role"], "button");
+    assert_eq!(seen["truncated"], false);
+    page.port.shutdown().await;
 }
 
 /// The parts of an editor that cannot be edited are still what a secret editor holds.
