@@ -53,6 +53,16 @@ pub(crate) enum Start {
     Unmarked,
 }
 
+impl Start {
+    pub(crate) fn of_result(certain: bool) -> Self {
+        if certain {
+            Self::Certain
+        } else {
+            Self::Possible
+        }
+    }
+}
+
 pub(crate) struct BoundedText {
     text: String,
     limit: usize,
@@ -76,12 +86,10 @@ impl BoundedText {
     }
 
     fn push(&mut self, text: &str) {
-        let room = if self.cut == 0 {
-            self.limit - self.text.len()
-        } else {
-            0
-        };
-        let kept = text.floor_char_boundary(room);
+        if self.cut > 0 {
+            self.limit = self.text.len();
+        }
+        let kept = text.floor_char_boundary(self.limit - self.text.len());
         self.text.push_str(&text[..kept]);
         self.cut += text.len() - kept;
     }

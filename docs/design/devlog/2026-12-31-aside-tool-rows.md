@@ -35,8 +35,7 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
    result. A cut output says how much is missing, and each result has room of its own. A neutral row holds about 256 KiB.
 6. A later call without an id is prose inside a thought. Elsewhere it means that the format changed: the rest of the
    turn is shown neutrally, and that is logged once. A turn that got a message meanwhile may hold such a call.
-7. The first session line counts, and only before the first call or answer text. A later one is ignored and logged
-   without its value.
+7. The first session line counts, and only before the first call. A later one is ignored and logged without its value.
 8. A thread reads stderr, because writes follow each other after as little as 18 microseconds. It takes what comes,
    notes the times and only then wakes up the parser. The queue between them is bounded.
 9. One quiet second after the CLI exited ends the reading. Before, a process that held its output open kept the turn

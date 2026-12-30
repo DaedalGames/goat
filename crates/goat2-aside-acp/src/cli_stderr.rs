@@ -66,32 +66,24 @@ pub(crate) fn read_stderr(mut stderr: File) -> mpsc::Receiver<StderrRead> {
     std::thread::spawn(move || {
         let mut buffer = vec![0; READ_BYTES];
         let mut reads = Vec::new();
-        loop {
+        let mut open = true;
+        while open && !sender.is_closed() {
             let more = has_output(&stderr, if reads.is_empty() { 1000 } else { 1 });
-            if !more || reads.len() >= QUEUED_READS {
-                for read in reads.drain(..) {
-                    if sender.blocking_send(read).is_err() {
-                        return;
-                    }
+            if more {
+                match stderr.read(&mut buffer) {
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Err(_) | Ok(0) => open = false,
+                    Ok(read) => reads.push(StderrRead {
+                        bytes: buffer[..read].to_vec(),
+                        at: Instant::now(),
+                    }),
                 }
             }
-            if sender.is_closed() {
-                return;
+            if !more || !open || reads.len() >= QUEUED_READS {
+                for read in reads.drain(..) {
+                    let _ = sender.blocking_send(read);
+                }
             }
-            if !more {
-                continue;
-            }
-            match stderr.read(&mut buffer) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) | Ok(0) => break,
-                Ok(read) => reads.push(StderrRead {
-                    bytes: buffer[..read].to_vec(),
-                    at: Instant::now(),
-                }),
-            }
-        }
-        for read in reads {
-            let _ = sender.blocking_send(read);
         }
     });
     received
@@ -167,7 +159,6 @@ impl StderrEvents {
                 Pause::Long => None,
             }
             .filter(|_| self.line.is_empty());
-            let paused = |now: Instant| pause.filter(|pause| now >= self.last_read + *pause);
             let read = tokio::select! {
                 biased;
                 // First, so that a late wake-up is not taken for a pause of the CLI.
@@ -190,9 +181,11 @@ impl StderrEvents {
             };
             self.printed.send_replace(());
             // The parser may be late, but the times of the reads still show the pause.
-            let events = match paused(read.at) {
-                Some(_) => parser.pause(read.at >= self.last_read + LONG_PAUSE),
-                None => Vec::new(),
+            let events = match pause {
+                Some(pause) if read.at >= self.last_read + pause => {
+                    parser.pause(read.at >= self.last_read + LONG_PAUSE)
+                }
+                _ => Vec::new(),
             };
             parser.write_starts =
                 self.line.is_empty() && (!self.full || parser.pause == Pause::Long);
@@ -230,8 +223,6 @@ struct StderrLineParser {
     calls: u64,
     batches: u64,
     session: Option<String>,
-    /// A call or answer text came, so no session line can follow.
-    begun: bool,
     after_empty_line: bool,
     /// The next line surely starts a write.
     write_starts: bool,
@@ -286,9 +277,8 @@ impl StderrLineParser {
         if line.is_empty() {
             self.after_empty_line = true;
             self.empty_line_starts_write = write_starts;
-            match self.block {
-                Block::Output => self.batch.line(line),
-                Block::None | Block::Thinking => {}
+            if self.block == Block::Output {
+                self.batch.line(line);
             }
             return events;
         }
@@ -302,12 +292,7 @@ impl StderrLineParser {
         {
             self.block = Block::Output;
             let certain = !in_output || (after_empty_line && self.empty_line_starts_write);
-            let start = if certain {
-                Start::Certain
-            } else {
-                Start::Possible
-            };
-            self.batch.start(start, text);
+            self.batch.start(Start::of_result(certain), text);
             return events;
         }
         // What starts a write is no further line of a result.
@@ -365,7 +350,6 @@ impl StderrLineParser {
     /// The CLI printed answer text. After a pause it says that every call is over. Without one it was
     /// written before the calls just read.
     fn answer_text(&mut self) -> Vec<CliStreamEvent> {
-        self.begun = true;
         if self.pause != Pause::Long {
             return Vec::new();
         }
@@ -452,9 +436,10 @@ impl StderrLineParser {
         Some(events)
     }
 
-    /// Only the first session line counts: another one would send the next message to another session.
+    /// Only the first session line counts: another one would send the next message to another session. Answer text may
+    /// overtake it, as it comes through another pipe.
     fn session_line(&mut self, id: String) -> Option<CliStreamEvent> {
-        if self.session.is_none() && !self.begun {
+        if self.session.is_none() && self.calls == 0 {
             self.session = Some(id.clone());
             return Some(CliStreamEvent::SessionId(id));
         }
@@ -470,7 +455,6 @@ impl StderrLineParser {
     }
 
     fn start_call(&mut self, call: PrintedCall) -> CliStreamEvent {
-        self.begun = true;
         self.block = Block::None;
         self.calls += 1;
         if call.id.is_none() && self.calls > 1 && !self.steered && !self.unknown_format {
@@ -747,6 +731,9 @@ mod tests {
         assert!(matches!(&feed(&text)[6],
             CliStreamEvent::ThoughtDelta(thought) if thought == "\n"));
         assert_eq!(feed(&text).len(), 10);
+        let mut parser = StderrLineParser::default();
+        parser.answer_text();
+        assert_eq!(parser.feed_line("created new session: s\n").len(), 1);
         // A session line after the first call is ignored also outside of output.
         let later = feed("created new session: s\n\na() [1]\n\u{c}\ncreated new session: t\n");
         assert_eq!(later.len(), 2);
