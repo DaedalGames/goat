@@ -656,6 +656,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// `path` as an absolute path of this system: Windows needs a drive.
+    fn abs(path: &str) -> String {
+        format!("{}{path}", if cfg!(windows) { "C:" } else { "" })
+    }
+
     fn root() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("temp");
         let home = dir.path().join("home");
@@ -681,25 +686,25 @@ mod tests {
 
     #[test]
     fn rejects_hygiene_failures_before_touching_the_disk() {
-        let home = PathBuf::from("/tmp/unused-home");
+        let home = PathBuf::from(abs("/tmp/unused-home"));
         assert_eq!(
             check("docs/a.txt", &[], None, &home).unwrap_err(),
             OpenFileDeny::NotAbsolute
         );
         assert_eq!(
-            check("/tmp/../etc/passwd", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/../etc/passwd"), &[], None, &home).unwrap_err(),
             OpenFileDeny::DotDot
         );
         assert_eq!(
-            check("/tmp/a\u{0000}b", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/a\u{0000}b"), &[], None, &home).unwrap_err(),
             OpenFileDeny::ControlChar
         );
         assert_eq!(
-            check("/tmp/a\u{001f}b", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/a\u{001f}b"), &[], None, &home).unwrap_err(),
             OpenFileDeny::ControlChar
         );
         assert_eq!(
-            check("/tmp/a\u{007f}b", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/a\u{007f}b"), &[], None, &home).unwrap_err(),
             OpenFileDeny::ControlChar
         );
         let long = format!("/{}", "a".repeat(OPEN_FILE_MAX_BYTES));
@@ -791,10 +796,10 @@ mod tests {
 
     #[test]
     fn extensions_and_secret_directories_are_matched_without_the_callers_home() {
-        let home = PathBuf::from("/Users/me");
+        let home = PathBuf::from(abs("/Users/me"));
         assert_eq!(
             check(
-                "/Users/me/.GNUPG/pubring.kbx",
+                &abs("/Users/me/.GNUPG/pubring.kbx"),
                 std::slice::from_ref(&home),
                 None,
                 &home
@@ -803,15 +808,15 @@ mod tests {
             OpenFileDeny::SecretLocation
         );
         assert_eq!(
-            check("/tmp/file.pem.", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/file.pem."), &[], None, &home).unwrap_err(),
             OpenFileDeny::SecretExtension
         );
         assert_eq!(
-            check("/tmp/file.pem::$DATA", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/file.pem::$DATA"), &[], None, &home).unwrap_err(),
             OpenFileDeny::SecretExtension
         );
         assert_eq!(
-            check("/tmp/run.command", &[], None, &home).unwrap_err(),
+            check(&abs("/tmp/run.command"), &[], None, &home).unwrap_err(),
             OpenFileDeny::BlockedHandler
         );
         let args = json!({

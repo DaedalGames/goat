@@ -100,7 +100,14 @@ fn absolute_path_ids_launch_by_launch_path_on_windows_and_linux() {
 #[test]
 fn a_disk_image_path_is_refused_before_launch() {
     let q = LaunchQuery {
-        path: Some("/tmp/disk.dmg".into()),
+        path: Some(
+            if cfg!(windows) {
+                "C:/tmp/disk.dmg"
+            } else {
+                "/tmp/disk.dmg"
+            }
+            .into(),
+        ),
         ..Default::default()
     };
     let error = launch_plan("darwin", &q).unwrap_err();

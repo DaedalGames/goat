@@ -433,7 +433,8 @@ jobs:
           args=()
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
-          cargo test --locked --no-fail-fast --lib "${args[@]}"
+          # Unoptimized Windows builds overflow the default 2 MiB test stack in goat2-host-cua's engine tests.
+          RUST_MIN_STACK=8388608 cargo test --locked --no-fail-fast --lib "${args[@]}"
 
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
   # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
