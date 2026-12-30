@@ -386,8 +386,6 @@ mod tests {
         assert!(!redacted.contains("g2mcp_grt123"));
         assert!(redacted.contains("[REDACTED_G2MCP_TOKEN]"));
 
-        // Boundary cases: short secret (<8) untouched, max id (64) redacted, overlong id (65) untouched,
-        // repeated prefixes and surrounding UTF-8 handled cleanly.
         assert_eq!(
             redact_remote_mcp_tokens("g2mcp_a.1234567"),
             "g2mcp_a.1234567"
@@ -403,8 +401,7 @@ mod tests {
             "g2mcp_bad.short [REDACTED_G2MCP_TOKEN]"
         );
 
-        // Regression test (C4 P1): repeated `g2mcp_` prefixes must scan in linear time
-        // (ID scan capped at 65 bytes) while still redacting a valid token at the tail.
+        // The 65-byte cap on the ID scan keeps repeated prefixes linear.
         let repeated = format!("{} g2mcp_tail.secret1234", "g2mcp_".repeat(16_384));
         let expected = format!("{} [REDACTED_G2MCP_TOKEN]", "g2mcp_".repeat(16_384));
         assert_eq!(redact_remote_mcp_tokens(&repeated), expected);

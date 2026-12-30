@@ -147,8 +147,7 @@ fn is_base64_body_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'+' || b == b'/'
 }
 
-/// Redacts long base64 runs (`[A-Za-z0-9+/]{80,}={0,2}`), such as PowerShell `-EncodedCommand`
-/// payloads carrying a join code in reversible UTF-16LE (Windows slice review, P1).
+/// A PowerShell `-EncodedCommand` payload holds the join code in reversible UTF-16LE base64.
 fn redact_long_base64(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -203,8 +202,6 @@ fn match_pem_marker(text: &str, from: usize, prefix: &str) -> Option<usize> {
     last_end
 }
 
-/// Redacts PEM private key blocks (`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----` through the matching
-/// `-----END [A-Z0-9 ]*PRIVATE KEY-----`, or to EOF if truncated).
 fn redact_pem_private_keys(text: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
@@ -242,8 +239,6 @@ fn redact_pem_private_keys(text: &str) -> String {
     out
 }
 
-/// Redacts case-insensitive `--join=<val>` and `--join <val>` CLI arguments (single-quoted,
-/// double-quoted, or unquoted non-whitespace values), preserving the `--join` flag and separator.
 fn redact_join_args(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -622,7 +617,6 @@ mod redaction_scanner_tests {
         let len80 = format!("cmd {}== tail", "A".repeat(80));
         assert_eq!(redact_long_base64(&len80), "cmd [REDACTED] tail");
 
-        // At most two '=' padding chars are consumed; a third '=' remains outside the match.
         let pad3 = format!("{}===", "B".repeat(80));
         assert_eq!(redact_long_base64(&pad3), "[REDACTED]=");
 
@@ -651,12 +645,10 @@ mod redaction_scanner_tests {
             redact_join_args("cmd --join=secret123 --JOIN   'two words' --Join \"a b\""),
             "cmd --join=[REDACTED] --JOIN   [REDACTED] --Join [REDACTED]"
         );
-        // Unclosed quote falls back to non-whitespace redaction rather than leaking the secret.
         assert_eq!(
             redact_join_args("cmd --join 'unclosed_secret next"),
             "cmd --join [REDACTED] next"
         );
-        // Empty quotes are redacted; newline right after separator is left untouched.
         assert_eq!(redact_join_args("--join ''"), "--join [REDACTED]");
         assert_eq!(redact_join_args("--join \nnext"), "--join \nnext");
     }

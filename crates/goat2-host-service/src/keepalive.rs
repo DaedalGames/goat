@@ -210,7 +210,6 @@ pub mod test_support {
         Ok(path)
     }
 
-    /// Writes `<prefix>/keepalive.sh` exactly as start_keepalive in the installer does, with its own loop text.
     pub fn write_script(prefix: &Path, data: &Path, host: &Path, interval: u32) -> PathBuf {
         try_write_script(prefix, data, host, interval).expect("write keepalive script")
     }

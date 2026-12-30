@@ -397,7 +397,6 @@ mod poison_tests {
             store.verify(&ch.challenge_id, &mac, token, "POST", "/mcp"),
             Ok(())
         );
-        // Single-use replay protection still holds after poison recovery.
         assert_eq!(
             store.verify(&ch.challenge_id, &mac, token, "POST", "/mcp"),
             Err(ChallengeError::UnknownChallenge)
