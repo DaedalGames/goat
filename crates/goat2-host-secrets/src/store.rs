@@ -18,9 +18,12 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use goat2_contracts::ThreadId;
 use goat2_engine_api::private_fs;
 use rand::RngCore;
+use zeroize::Zeroizing;
 
 /// v1 `emptySecretRepair` (:224): one repair of an empty value at a time.
 static EMPTY_SECRET_REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -80,6 +83,16 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
     /// Fails with an `AlreadyExists` [StoreError::Persist] when the name is taken.
     fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
+    /// Stores a person's answer for at most `life`. Only a store that keeps its values in memory takes one.
+    fn create_held(
+        &self,
+        _name: &str,
+        _value: &[u8],
+        _thread: &ThreadId,
+        _life: Duration,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Persist(io::ErrorKind::Unsupported.into()))
+    }
     fn remove(&self, name: &str) -> Result<(), StoreError>;
     /// Removes `name` and says whether it was there: a one-use value counts as used only by the
     /// caller whose removal took it. Must be atomic: of two concurrent callers, at most one sees
@@ -124,6 +137,39 @@ pub trait SecretStore: Send + Sync {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Runs `work` after `delay`. Without a runtime (tests, command line) it never runs, so reads check the time too.
+pub(crate) fn later(delay: Duration, work: impl FnOnce() + Send + 'static) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            tokio::time::sleep(delay + Duration::from_millis(50)).await;
+            work();
+        });
+    }
+}
+
+struct LengthOnly(usize);
+
+impl Write for LengthOnly {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// JSON in a buffer that is wiped. Measured first: a buffer that grows leaves copies behind.
+pub(crate) fn to_wiped_json(
+    value: &impl serde::Serialize,
+) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    let mut length = LengthOnly(0);
+    serde_json::to_writer(&mut length, value)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(length.0));
+    serde_json::to_writer(&mut *out, value)?;
+    Ok(out)
 }
 
 /// The file-backed store under `<data_dir>/secrets`.
