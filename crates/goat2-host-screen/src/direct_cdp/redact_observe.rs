@@ -540,11 +540,8 @@ fn page_flow(flow: &Value, redactor: Option<&DynamicSecretRedactor>) -> Value {
         }
     }
     if let Some(region) = flow["region"].as_str() {
-        place["region"] = json!(if ["main", "live"].contains(&region) {
-            region
-        } else {
-            "side"
-        });
+        let known = ["main", "live"].contains(&region);
+        place["region"] = json!(if known { region } else { "side" });
     }
     place
 }
