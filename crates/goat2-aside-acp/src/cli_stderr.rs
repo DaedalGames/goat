@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::create_locked;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -87,7 +88,7 @@ impl StderrEnd {
 /// after the last one, so the thread sleeps in the read itself, and takes what comes before it wakes up the parser.
 pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Receiver<StderrRead>)>
 {
-    let (stderr, writer) = std::io::pipe()?;
+    let (stderr, writer) = create_locked(std::io::pipe)?;
     #[cfg(unix)]
     let mut stderr = File::from(std::os::fd::OwnedFd::from(stderr));
     #[cfg(windows)]
