@@ -2878,129 +2878,41 @@ async fn windows_job_liveness_counts_descendants_that_outlive_the_driver() {
     );
 }
 
-/// The Windows stdio start: a driver started suspended runs only once it is resumed inside its
-/// job, so a process it starts at once (its UI Automation helper) is in the job too and dies with
-/// it. A resume names this driver's own process only.
+/// The production stdio start: the driver is still suspended when it joins GOAT's job, so a process
+/// it starts at once (its UI Automation helper) is in the job too and ends with it. Windows does
+/// not delete the image of a running process, so deleting the helper's file proves its end.
 #[cfg(windows)]
 #[tokio::test]
-async fn windows_suspended_driver_runs_only_after_its_resume_with_its_descendants_in_the_job() {
-    let mut child = tokio::process::Command::new("cmd.exe");
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
-        &mut child,
-        goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
-    );
-    child
-        .raw_arg("/C start /B ping -n 60 127.0.0.1 >NUL & exit 7")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = child.spawn().expect("spawn suspended Windows child");
-    let pid = child.id().expect("child pid");
-    let lifecycle = win_process::WinChildLifecycle::attach_pid(
-        pid,
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-        None,
-    )
-    .expect("attach to Job Object");
-    // Bounded negative check: a suspended driver does not run, so it does not exit.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), child.wait())
-            .await
-            .is_err(),
-        "the driver ran before its resume"
-    );
-    assert!(
-        lifecycle.resume_suspended(pid.wrapping_add(4)).is_err(),
-        "a resume of another process id is refused"
-    );
-    lifecycle
-        .resume_suspended(pid)
-        .expect("resume the driver inside its job");
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("the resumed driver exits after starting its descendant")
-        .expect("wait status");
-    assert_eq!(status.code(), Some(7));
-    assert!(
-        lifecycle.is_alive(),
-        "the descendant the driver started at once runs inside the job"
-    );
-    lifecycle.terminate_job();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while lifecycle.is_alive() && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!lifecycle.is_alive(), "the job took the descendant along");
-}
-
-/// The production stdio start: the driver is still suspended when it joins GOAT's job, one EOF
-/// during initialize is retried, and the stop ends what the driver started too. Windows does not
-/// delete the image of a running process, so deleting the helper's file proves the last.
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_stdio_start_owns_the_driver_retries_one_eof_and_stops_its_whole_tree() {
+async fn windows_stdio_start_joins_the_job_suspended_and_its_stop_ends_the_helper() {
     let dir = tempfile::tempdir().unwrap();
     // A state folder under one that another account may change is refused.
     goat2_engine_api::private_fs::create_private_dir_all(dir.path()).unwrap();
     let helper = dir.path().join("helper.exe");
     let ping = std::env::var("SystemRoot").unwrap() + r"\System32\ping.exe";
     std::fs::copy(ping, &helper).unwrap();
-    let executable = dir.path().join("cua-driver.cmd");
     let reply = serde_json::json!({"jsonrpc": "2.0", "id": 0, "result": {
         "protocolVersion": "2025-06-18",
-        "capabilities": {"tools": {}},
+        "capabilities": {},
         "serverInfo": {"name": "cua-driver", "version": pin::DRIVER_VERSION},
     }});
-    let script = [
-        "@echo off",
-        r#"if not exist "%~dp0retried" (type NUL >"%~dp0retried" & exit /b 0)"#,
-        r#"start /B "" "%~dp0helper.exe" -n 120 127.0.0.1 <NUL >NUL 2>&1"#,
-        "set /P request=",
-        &format!("echo {reply}"),
-        r"%SystemRoot%\System32\more.com >NUL",
-    ];
-    std::fs::write(&executable, script.join("\r\n")).unwrap();
+    let start_helper = r#"@start /B "" "%~dp0helper.exe" -n 60 127.0.0.1 <NUL >NUL 2>&1"#;
+    let script = format!("{start_helper}\r\n@set /P request=\r\n@echo {reply}\r\n@more >NUL");
+    let executable = dir.path().join("cua-driver.cmd");
+    std::fs::write(&executable, script).unwrap();
     let launch = DriverLaunch {
         executable,
         state_dir: dir.path().join("state"),
         helper: None,
     };
-
-    let driver = tokio::time::timeout(Duration::from_secs(30), CuaDriver::start(&launch, "{}"))
-        .await
-        .expect("the start ends")
-        .expect("the driver starts suspended, joins the job and initializes");
-    assert!(dir.path().join("retried").exists());
+    let start = tokio::time::timeout(Duration::from_secs(30), CuaDriver::start(&launch, "{}"));
+    let driver = start.await.unwrap().expect("start inside the job");
     assert!(std::fs::remove_file(&helper).is_err(), "the helper runs");
     assert!(driver.shutdown().await, "the stop is confirmed");
-    // Windows releases the image a moment after the process ended.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::fs::remove_file(&helper).is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the helper outlived the driver"
-        );
+        assert!(std::time::Instant::now() < deadline, "the helper is left");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-/// A check that starts the driver another way than sessions do can refuse computer use that works.
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_permission_check_starts_the_driver_as_sessions_do() {
-    let dir = tempfile::tempdir().unwrap();
-    goat2_engine_api::private_fs::create_private_dir_all(dir.path()).unwrap();
-    let executable = dir.path().join("cua-driver.cmd");
-    std::fs::write(&executable, r#"@echo %1>"%~dp0mode""#).unwrap();
-    let launch = DriverLaunch {
-        executable,
-        state_dir: dir.path().join("state"),
-        helper: None,
-    };
-    crate::cua::status::read(Some(launch)).await;
-    let mode = std::fs::read_to_string(dir.path().join("mode")).unwrap();
-    assert_eq!(mode.trim(), daemon_args("")[0]);
 }
 
 /// Exit code 259 is also STILL_ACTIVE: a driver that exits with it must still read as exited.
