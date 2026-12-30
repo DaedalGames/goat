@@ -9,6 +9,7 @@
 //! line that comes after a pause can end a result. A line that looks like the next result may be text of this
 //! one, unless a write starts there. A pipe can hide where a write starts, and then the owner stays unknown.
 
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,12 +17,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::cli::CliStreamEvent;
+use crate::cli::{CliStreamEvent, output_left_open};
 use crate::cli_args;
+use crate::cli_batch::{Batch, BoundedText, Start};
 use crate::steer::TurnPrompts;
-
-/// Most bytes kept of one tool's arguments, and of its output.
-const MAX_TOOL_TEXT_BYTES: usize = 16 * 1024;
 
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -31,7 +30,11 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 /// The pause where a shorter one can also come from a busy machine: between two calls, or inside a write that
 /// did not fit into the pipe.
-const LONG_PAUSE: Duration = Duration::from_millis(500);
+const LONG_PAUSE: Duration = Duration::from_secs(1);
+
+/// Longest call without an id whose end is looked for, and how often: each time reads all of it again.
+const MAX_PARSED_CALL_BYTES: usize = 64 * 1024;
+const MAX_CALL_ENDS: usize = 64;
 
 /// Room for all a pipe holds, so that a read takes everything there is.
 const READ_BYTES: usize = 128 * 1024;
@@ -49,42 +52,69 @@ fn may_end_in_a_write(read: usize) -> bool {
     }
 }
 
-/// The start of texts that only one of Aside's tools prints, and that tool.
-const SIGNATURES: &[(&str, &str)] = &[
-    ("Read image file [", "read_file"),
-    ("Displayed image saved to: ", "repl"),
-    ("Successfully wrote '", "write_file"),
-    ("Successfully replaced ", "edit_file"),
-    ("Todo list updated:", "write_todos"),
-];
-
 /// What one read of stderr took, and when.
 pub(crate) struct StderrRead {
     bytes: Vec<u8>,
     at: Instant,
 }
 
-/// Reads stderr on a thread of its own. It wakes up faster than a task, so fewer writes end up in one read.
-pub(crate) fn read_stderr(mut stderr: impl Read + Send + 'static) -> mpsc::Receiver<StderrRead> {
-    let (reads, received) = mpsc::channel(QUEUED_READS);
+/// Reads stderr on a thread of its own. The CLI can start its next write some 20 microseconds after the last one, so
+/// the thread first takes what comes and then wakes up the parser. It ends with stderr, or when nobody takes its
+/// reads any more.
+pub(crate) fn read_stderr(mut stderr: File) -> mpsc::Receiver<StderrRead> {
+    let (sender, received) = mpsc::channel(QUEUED_READS);
     std::thread::spawn(move || {
         let mut buffer = vec![0; READ_BYTES];
+        let mut reads = Vec::new();
         loop {
-            let read = match stderr.read(&mut buffer) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(_) | Ok(0) => return,
-                Ok(read) => read,
-            };
-            let read = StderrRead {
-                bytes: buffer[..read].to_vec(),
-                at: Instant::now(),
-            };
-            if reads.blocking_send(read).is_err() {
+            let more = has_output(&stderr, if reads.is_empty() { 1000 } else { 1 });
+            if !more || reads.len() >= QUEUED_READS {
+                for read in reads.drain(..) {
+                    if sender.blocking_send(read).is_err() {
+                        return;
+                    }
+                }
+            }
+            if sender.is_closed() {
                 return;
             }
+            if !more {
+                continue;
+            }
+            match stderr.read(&mut buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) | Ok(0) => break,
+                Ok(read) => reads.push(StderrRead {
+                    bytes: buffer[..read].to_vec(),
+                    at: Instant::now(),
+                }),
+            }
+        }
+        for read in reads {
+            let _ = sender.blocking_send(read);
         }
     });
     received
+}
+
+/// Whether there is something to read, or the end, within the time.
+#[cfg(unix)]
+fn has_output(stderr: &File, milliseconds: libc::c_int) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut waiting = libc::pollfd {
+        fd: stderr.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, whose descriptor lives as long as the file.
+    unsafe { libc::poll(&raw mut waiting, 1, milliseconds) > 0 }
+}
+
+/// Windows has no wait for a pipe. A read waits itself, so each is handed over before the next one, and a process the
+/// CLI left behind keeps the thread until it closes stderr.
+#[cfg(windows)]
+fn has_output(_stderr: &File, milliseconds: i32) -> bool {
+    milliseconds > 1
 }
 
 /// The events of the stderr of a running CLI.
@@ -99,6 +129,7 @@ pub(crate) struct StderrEvents {
     /// Changes when the CLI prints answer text.
     answered: watch::Receiver<()>,
     printed: Arc<watch::Sender<()>>,
+    exited: watch::Receiver<bool>,
     prompts: Arc<TurnPrompts>,
 }
 
@@ -107,6 +138,7 @@ impl StderrEvents {
         reads: mpsc::Receiver<StderrRead>,
         answered: watch::Receiver<()>,
         printed: Arc<watch::Sender<()>>,
+        exited: watch::Receiver<bool>,
         prompts: Arc<TurnPrompts>,
     ) -> Self {
         Self {
@@ -118,6 +150,7 @@ impl StderrEvents {
             parser: Some(StderrLineParser::default()),
             answered,
             printed,
+            exited,
             prompts,
         }
     }
@@ -145,6 +178,7 @@ impl StderrEvents {
                 {
                     return Some(parser.pause(pause == Some(LONG_PAUSE)));
                 }
+                () = output_left_open(&mut self.exited) => None,
             };
             let Some(read) = read else {
                 let mut events = Vec::new();
@@ -188,7 +222,11 @@ struct StderrLineParser {
     block: Block,
     /// Lines of what may be a call, until it is complete.
     open_call: String,
+    /// How many lines could have been its last one.
+    call_ends: usize,
     batch: Batch,
+    /// The output may hold the start of a call over several lines.
+    call_in_output: bool,
     calls: u64,
     batches: u64,
     session: Option<String>,
@@ -224,53 +262,6 @@ enum Block {
     Output,
 }
 
-/// The calls of one step of the model and what they printed.
-#[derive(Default)]
-struct Batch {
-    calls: Vec<Call>,
-    /// Each surely starts a result. More results may hide in their text.
-    results: Vec<BoundedText>,
-}
-
-struct Call {
-    id: String,
-    name: String,
-    ended: bool,
-}
-
-struct BoundedText {
-    text: String,
-    limit: usize,
-    full: bool,
-}
-
-impl BoundedText {
-    fn new(limit: usize) -> Self {
-        Self {
-            text: String::new(),
-            limit,
-            full: false,
-        }
-    }
-
-    fn push(&mut self, text: &str) {
-        if self.full {
-            return;
-        }
-        let room = self.limit - self.text.len();
-        self.full = text.len() > room;
-        self.text.push_str(&text[..text.floor_char_boundary(room)]);
-        if self.full {
-            self.text.push('…');
-        }
-    }
-
-    fn push_line(&mut self, line: &str) {
-        self.push("\n");
-        self.push(line);
-    }
-}
-
 impl StderrLineParser {
     fn feed_line(&mut self, raw_line: &str) -> Vec<CliStreamEvent> {
         let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
@@ -280,7 +271,7 @@ impl StderrLineParser {
             if line.starts_with(' ') && self.open_call.len() < MAX_LINE_BYTES {
                 self.open_call.push('\n');
                 self.open_call.push_str(line);
-                match complete_call(&self.open_call, true) {
+                match self.end_of_call(line) {
                     Some(call) if self.can_start(&call) => {
                         self.open_call.clear();
                         events.push(self.start_call(call));
@@ -296,7 +287,7 @@ impl StderrLineParser {
             self.after_empty_line = true;
             self.empty_line_starts_write = write_starts;
             match self.block {
-                Block::Output => self.output_text(line),
+                Block::Output => self.batch.line(line),
                 Block::None | Block::Thinking => {}
             }
             return events;
@@ -306,22 +297,22 @@ impl StderrLineParser {
         let in_output = self.block == Block::Output;
 
         if let Some(text) = line.strip_prefix(" > ").or((line == " >").then_some(""))
-            && !self.batch.calls.is_empty()
+            && self.calls > 0
             && (after_empty_line || !in_output)
         {
             self.block = Block::Output;
             let certain = !in_output || (after_empty_line && self.empty_line_starts_write);
-            let calls = self.batch.calls.len();
-            if certain && self.batch.results.len() <= calls {
-                let mut result = BoundedText::new(MAX_TOOL_TEXT_BYTES * calls);
-                result.push(text);
-                self.batch.results.push(result);
+            let start = if certain {
+                Start::Certain
             } else {
-                self.output_text(line);
-            }
+                Start::Possible
+            };
+            self.batch.start(start, text);
             return events;
         }
-        if (!in_output || pause > Pause::None)
+        // What starts a write is no further line of a result.
+        let starts_write = write_starts || (after_empty_line && self.empty_line_starts_write);
+        if (!in_output || pause > Pause::None || starts_write)
             && let Some(marked) = self.marker(line, after_empty_line, pause)
         {
             events.extend(marked);
@@ -330,15 +321,42 @@ impl StderrLineParser {
         if after_empty_line && self.block == Block::Thinking {
             events.push(CliStreamEvent::ThoughtDelta("\n".to_owned()));
         }
+        if in_output {
+            self.look_for_call(line, after_empty_line);
+        }
         events.extend(self.plain_line(line));
         events
+    }
+
+    /// A call the CLI printed right after a result can end up in one read with it, and then looks like its text.
+    fn look_for_call(&mut self, line: &str, after_empty_line: bool) {
+        let ends = split_id(line).is_some();
+        if after_empty_line {
+            self.batch.doubt |= ends && split_call(line).is_some();
+            self.call_in_output = !ends && opens_call(line);
+        } else if self.call_in_output {
+            self.call_in_output = line.starts_with(' ') && !ends;
+            self.batch.doubt |= line.starts_with(' ') && ends;
+        }
+    }
+
+    /// The open call, when this line is its last one.
+    fn end_of_call(&mut self, line: &str) -> Option<PrintedCall> {
+        if split_id(line).is_none() {
+            let may_end = line.ends_with(')') && self.open_call.len() <= MAX_PARSED_CALL_BYTES;
+            if !may_end || self.call_ends >= MAX_CALL_ENDS {
+                return None;
+            }
+            self.call_ends += 1;
+        }
+        complete_call(&self.open_call, true)
     }
 
     /// Nothing was printed for a while, so the results printed so far are whole. GOAT writes a row once, so
     /// a result waits for the end of the step while its owner could still turn out to be another call.
     fn pause(&mut self, long: bool) -> Vec<CliStreamEvent> {
         self.pause = if long { Pause::Long } else { Pause::Short };
-        if self.unknown_format || self.batch.results.len() < self.batch.calls.len() {
+        if self.unknown_format {
             return Vec::new();
         }
         self.batch.show_owned().unwrap_or_default()
@@ -365,16 +383,12 @@ impl StderrLineParser {
     fn plain_line(&mut self, line: &str) -> Option<CliStreamEvent> {
         match self.block {
             Block::Thinking => return Some(CliStreamEvent::ThoughtDelta(format!("{line}\n"))),
-            Block::Output => self.output_text(line),
+            Block::Output => self.batch.line(line),
+            // Nothing is known to print this. It is kept, but belongs to no call.
+            Block::None if self.calls > 0 => self.batch.unmarked(line),
             Block::None => {}
         }
         None
-    }
-
-    fn output_text(&mut self, line: &str) {
-        if let Some(result) = self.batch.results.last_mut() {
-            result.push_line(line);
-        }
     }
 
     /// The events of a line that starts something new.
@@ -423,14 +437,17 @@ impl StderrLineParser {
             return None;
         }
         // Calls of one step come at once. A call after a pause means that the earlier ones are over.
-        let mut events = if pause == Pause::Long || !self.batch.results.is_empty() {
+        let mut events = if pause == Pause::Long || self.batch.has_output() {
             self.end_batch(true)
         } else {
             Vec::new()
         };
         match call {
             Some(call) => events.push(self.start_call(call)),
-            None => line.clone_into(&mut self.open_call),
+            None => {
+                line.clone_into(&mut self.open_call);
+                self.call_ends = 0;
+            }
         }
         Some(events)
     }
@@ -463,24 +480,18 @@ impl StderrLineParser {
         let id = call
             .id
             .unwrap_or_else(|| format!("cli-tool-{}", self.calls));
-        self.batch.calls.push(Call {
-            id: id.clone(),
-            name: call.name.clone(),
-            ended: false,
-        });
-        let mut preview = BoundedText::new(MAX_TOOL_TEXT_BYTES);
-        preview.push(call.args.trim());
+        self.batch.call(id.clone(), call.name.clone());
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: preview.text,
+            args_preview: BoundedText::arguments(call.args.trim()),
         }
     }
 
     /// The open lines did not become a call. One too long to be read whole still is one.
     fn abandon_call(&mut self) -> Vec<CliStreamEvent> {
         let lines = std::mem::take(&mut self.open_call);
-        if lines.len() >= MAX_LINE_BYTES
+        if lines.len() > MAX_PARSED_CALL_BYTES
             && let Some((name, args)) = split_call(&lines)
         {
             return vec![self.start_call(PrintedCall {
@@ -504,79 +515,9 @@ impl StderrLineParser {
             batch.show_apart(self.batches)
         });
         if over {
-            let without = batch.calls.iter().filter(|call| !call.ended);
-            events.extend(without.map(|call| result(&call.id, "")));
+            events.extend(batch.close());
         }
         events
-    }
-}
-
-impl Batch {
-    /// Shows the results in their calls. None when the owner of one is in doubt.
-    fn show_owned(&mut self) -> Option<Vec<CliStreamEvent>> {
-        let texts: Vec<String> = if self.results.is_empty() {
-            Vec::new()
-        } else if self.calls.len() == 1 {
-            vec![self.printed_text()]
-        } else {
-            let fits = |(call, result): (&Call, &BoundedText)| {
-                let text = &result.text;
-                let signature = SIGNATURES.iter().find(|(start, _)| text.starts_with(start));
-                signature.is_none_or(|(_, name)| call.name == *name)
-            };
-            if self.results.len() != self.calls.len()
-                || !self.calls.iter().zip(&self.results).all(fits)
-            {
-                return None;
-            }
-            self.results.iter().map(|r| r.text.clone()).collect()
-        };
-        let mut events = Vec::new();
-        for (call, text) in self.calls.iter_mut().zip(texts) {
-            if !std::mem::replace(&mut call.ended, true) {
-                events.push(result(&call.id, text.trim_end()));
-            }
-        }
-        Some(events)
-    }
-
-    /// Shows the results in a row of their own, which names the calls.
-    fn show_apart(&self, number: u64) -> Vec<CliStreamEvent> {
-        if self.results.is_empty() {
-            return Vec::new();
-        }
-        let mut names: Vec<&str> = Vec::new();
-        for call in &self.calls {
-            if !names.contains(&call.name.as_str()) {
-                names.push(&call.name);
-            }
-        }
-        let names = names.join(", ");
-        let id = format!("cli-output-{number}");
-        vec![
-            CliStreamEvent::ToolStart {
-                id: id.clone(),
-                name: match self.calls.len() {
-                    1 => format!("Output of a call ({names})"),
-                    count => format!("Output of {count} parallel calls ({names})"),
-                },
-                args_preview: String::new(),
-            },
-            result(&id, self.printed_text().trim_end()),
-        ]
-    }
-
-    /// All that the calls printed, as the CLI printed it.
-    fn printed_text(&self) -> String {
-        let texts: Vec<&str> = self.results.iter().map(|r| r.text.as_str()).collect();
-        texts.join("\n > ")
-    }
-}
-
-fn result(id: &str, output: &str) -> CliStreamEvent {
-    CliStreamEvent::ToolResult {
-        id: id.to_owned(),
-        output: output.to_owned(),
     }
 }
 
@@ -589,11 +530,7 @@ struct PrintedCall {
 /// The call that ends with this text. With "loose", an id is enough where the arguments do not parse.
 fn complete_call(text: &str, loose: bool) -> Option<PrintedCall> {
     let (name, rest) = split_call(text)?;
-    let (args, id) = match rest
-        .strip_suffix(']')
-        .and_then(|rest| rest.rsplit_once(") ["))
-        .filter(|(_, id)| !id.is_empty() && !id.contains(char::is_whitespace))
-    {
+    let (args, id) = match split_id(rest) {
         Some((args, id)) => (args, Some(id.to_owned())),
         None => (rest.strip_suffix(')')?, None),
     };
@@ -604,11 +541,23 @@ fn complete_call(text: &str, loose: bool) -> Option<PrintedCall> {
     })
 }
 
+/// The text before ") [id]", and the id.
+fn split_id(text: &str) -> Option<(&str, &str)> {
+    let (before, id) = text.strip_suffix(']')?.rsplit_once(") [")?;
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((before, id))
+}
+
 /// Whether the line may be the first of a call over several lines.
 fn opens_call(line: &str) -> bool {
-    split_call(line)
-        .and_then(|(_, rest)| rest.split_once(": "))
-        .is_some_and(|(key, _)| !key.is_empty() && key.chars().all(is_name_char))
+    let Some((_, rest)) = split_call(line) else {
+        return false;
+    };
+    match rest.chars().next() {
+        Some(quote @ ('\'' | '"')) => rest[1..].contains(&format!("{quote}: ")),
+        _ => rest
+            .split_once(": ")
+            .is_some_and(|(key, _)| !key.is_empty() && key.chars().all(is_name_char)),
+    }
 }
 
 /// "name(rest" of a line that starts like a tool call.
@@ -684,38 +633,61 @@ mod tests {
 
     #[test]
     fn a_result_in_doubt_is_shown_in_no_call() {
-        // One call printed nothing, and nothing says which.
-        assert_eq!(
-            tools(&format!(
-                "{THREE}\n > one\n\n > two\n\u{c}\nnext() [t_d]\n\n > d\n"
-            )),
-            [
-                tool("cli-tool-1", "bash", ""),
-                tool("t_b", "bash", ""),
-                tool("t_c", "read_file", ""),
-                tool(
-                    "cli-output-1",
-                    "Output of 3 parallel calls (bash, read_file)",
-                    "one\n\n > two"
-                ),
-                tool("t_d", "next", "d"),
-            ]
-        );
-        for doubtful in [
+        let (one, two) = ("\na() [1]\n\n > one\n", "\nb() [2]\n\n > two\n");
+        let image = "\n > Read image file [image/png]\n";
+        for (text, calls, apart) in [
+            // One of three calls printed nothing, and nothing says which.
+            (
+                format!("{THREE}\n > one\n|\n > two\n"),
+                3,
+                Some("one\n\n > two"),
+            ),
+            (
+                format!("{THREE}{image}"),
+                3,
+                Some("Read image file [image/png]"),
+            ),
             // As many as calls, but the text of another tool, or one that may be a line of the one before.
-            "\n > Read image file [image/png]\n|\n > two\n|\n > three\n",
-            "\n > one\n|\n > two\n\n > Read image file [image/png]\n",
-            "\n > Read image file [image/png]\n",
+            (
+                format!("{THREE}{image}|\n > 2\n|\n > 3\n"),
+                3,
+                Some("Read image file [image/png]\n\n > 2\n\n > 3"),
+            ),
+            (
+                format!("{THREE}\n > 1\n|\n > 2\n{image}"),
+                3,
+                Some("1\n\n > 2\n\n > Read image file [image/png]"),
+            ),
+            // What a late reader takes together, and what follows a finished result.
+            (format!("{one}|{two}"), 2, None),
+            (format!("{one}{two}"), 1, Some("one\n\nb() [2]\n\n > two")),
+            (
+                format!("{one}\nb('x-y': 1,\n  z: 2) [2]\n\u{c}\n > two\n"),
+                1,
+                Some("one\n\nb('x-y': 1,\n  z: 2) [2]\n\n > two"),
+            ),
+            (format!("{one}\u{c}late\n\u{c}{two}"), 2, Some("late")),
+            // A second call without an id is a format this parser does not know.
+            ("\na()\n\n > a\n\u{c}\nb()\n\n > b\n".into(), 2, Some("b")),
         ] {
-            let shown = tools(&format!("{THREE}{doubtful}\u{c}"));
-            assert_eq!(shown[3].0, "cli-output-1");
-            assert!(shown[..3].iter().all(|tool| tool.2.is_none()));
+            let mut shown = tools(&text);
+            let row = shown.iter().position(|tool| tool.0 == "cli-output-1");
+            let row = row.map(|row| shown.remove(row));
+            assert_eq!(row.and_then(|tool| tool.2).as_deref(), apart, "{text}");
+            assert_eq!(shown.len(), calls, "{text}");
         }
-        // A second call without an id is a format this parser does not know.
-        let unknown = tools("\na()\n\n > a\n\u{c}\nb()\n\n > b\n");
-        assert_eq!(unknown[0], tool("cli-tool-1", "a", "a"));
-        let row = tool("cli-output-1", "Output of a call (b)", "b");
-        assert_eq!(unknown[2], row);
+        let name = "Output of 3 parallel calls (bash, read_file)";
+        assert_eq!(tools(&format!("{THREE}{image}"))[3].1, name);
+        // Lines that look like results leave a later one its room.
+        let many = "\n > quoted\n".repeat(9_000);
+        let shown = tools(&format!("\na() [1]\n\nb() [2]\n{many}|\n > two\n"));
+        assert_eq!(shown[1], tool("2", "b", "two"));
+        assert!(
+            shown[0]
+                .2
+                .as_ref()
+                .is_some_and(|text| text.ends_with("bytes not shown]"))
+        );
     }
 
     #[tokio::test]
@@ -726,7 +698,7 @@ mod tests {
             ("\n > one\n\n > two\n", 0, false),
             ("\n > o", 0, false),
             (&full, 200, false),
-            (&full, 600, true),
+            (&full, 1000, true),
         ] {
             let (reads, received) = mpsc::channel(QUEUED_READS);
             let start = Instant::now();
@@ -743,7 +715,13 @@ mod tests {
             drop(reads);
             let prompts = TurnPrompts::new(None, mpsc::unbounded_channel().0);
             let printed = Arc::new(watch::channel(()).0);
-            let mut stderr = StderrEvents::new(received, watch::channel(()).1, printed, prompts);
+            let mut stderr = StderrEvents::new(
+                received,
+                watch::channel(()).1,
+                printed,
+                watch::channel(false).1,
+                prompts,
+            );
             let mut shown = String::new();
             while let Some(events) = stderr.next().await {
                 shown += &format!("{events:?}");
@@ -762,11 +740,13 @@ mod tests {
         let text = format!(
             "created new session: ses_1\n\nbash(command: 'cat') [1]\n\n > {output}\n\u{c}Thinking: one\n\ntwo\n\nnext() [2]\n\n > ok\n"
         );
-        let shown = [tool("1", "bash", output), tool("2", "next", "ok")];
+        // It holds what a call looks like that was read together with the result before it.
+        let row = tool("cli-output-1", "Output of a call (bash)", output);
+        let shown = [tool("1", "bash", ""), row, tool("2", "next", "ok")];
         assert_eq!(tools(&text), shown);
-        assert!(matches!(&feed(&text)[4],
+        assert!(matches!(&feed(&text)[6],
             CliStreamEvent::ThoughtDelta(thought) if thought == "\n"));
-        assert_eq!(feed(&text).len(), 8);
+        assert_eq!(feed(&text).len(), 10);
         // A session line after the first call is ignored also outside of output.
         let later = feed("created new session: s\n\na() [1]\n\u{c}\ncreated new session: t\n");
         assert_eq!(later.len(), 2);
@@ -794,7 +774,10 @@ mod tests {
         assert!(matches!(&events[2], CliStreamEvent::ThoughtDelta(t) if t.contains("prose")));
         assert!(matches!(&events[3], CliStreamEvent::ToolStart { name, .. } if name == "open"));
         assert!(matches!(&events[4], CliStreamEvent::ErrorLine(_)));
-        assert_eq!(events.len(), 5);
+        assert!(
+            matches!(&events[6], CliStreamEvent::ToolResult { output, .. }
+            if output == "broken(text: 'x',\nnot(a, call)")
+        );
 
         // Neither arguments nor output grow without bound.
         let long = "é".repeat(20_000);

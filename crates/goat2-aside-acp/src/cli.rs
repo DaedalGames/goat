@@ -438,7 +438,14 @@ pub async fn run_streaming_turn(
     let (answered_tx, answered) = watch::channel(());
     let turn_prompts = Arc::clone(&steers.prompts);
     let reads = read_stderr(std::fs::File::from(stderr));
-    let mut stderr_events = StderrEvents::new(reads, answered, Arc::clone(&printed), turn_prompts);
+    let (exited_tx, mut exited) = watch::channel(false);
+    let mut stderr_events = StderrEvents::new(
+        reads,
+        answered,
+        Arc::clone(&printed),
+        exited.clone(),
+        turn_prompts,
+    );
 
     let stderr_task = tokio::spawn(async move {
         while let Some(events) = stderr_events.next().await {
@@ -464,7 +471,12 @@ pub async fn run_streaming_turn(
         let mut citations = CitationStreamFilter::default();
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
-        while let Ok(n) = stdout.read(&mut buf).await {
+        loop {
+            let n = tokio::select! {
+                biased;
+                read = stdout.read(&mut buf) => read.unwrap_or(0),
+                () = output_left_open(&mut exited) => 0,
+            };
             if n == 0 {
                 break;
             }
@@ -535,6 +547,8 @@ pub async fn run_streaming_turn(
             })?
         }
     };
+
+    exited_tx.send_replace(true);
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
     let _ = stderr_task.await;
@@ -669,6 +683,12 @@ async fn steer_while_running(
         _lent: lent,
         reached,
     }
+}
+
+/// Waits until the CLI exited and then printed nothing more, though another process holds its output open.
+pub(crate) async fn output_left_open(exited: &mut watch::Receiver<bool>) {
+    raised(exited).await;
+    tokio::time::sleep(LAST_OUTPUT_WAIT).await;
 }
 
 async fn terminate_child(child: &mut tokio::process::Child) {

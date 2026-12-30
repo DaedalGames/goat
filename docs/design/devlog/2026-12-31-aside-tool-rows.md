@@ -22,23 +22,36 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   15 pairs), with nothing between.
 
 ## Decisions
-1. Only a line after a pause of 100 ms can end a result. Output therefore starts no tool, thought, error or session.
-2. A step of one call owns what is printed. Results of several calls go to them by order only when there are as many
-   lines that look like a result as calls, each one surely starts a write, and none is a text that only another tool
-   prints. The start of a write is sure when it starts a read and the read before it ended with a line and held less
-   than 8 KiB. A pipe can join writes, which costs a row its owner but gives it no wrong one.
-3. In every other case the calls end without a result, and one neutral row names them and shows the text.
-4. A later call without an id is prose inside a thought. Elsewhere it means that the format changed: the rest of the
+1. A line can end a result only after a pause of 100 ms or where a write surely starts. Other output starts no tool,
+   thought, error or session.
+2. A write surely starts at the start of a read, when the read before it ended with a line and cannot have filled the
+   pipe. A full pipe of macOS holds a power of two: of 11,827 reads that ended inside a write, each had a multiple of
+   512 bytes. Elsewhere 8 KiB count as full.
+3. Results go to the calls by order when as many surely start as there are calls, and none is a text that only another
+   tool prints. A line that only looks like a start is text of the result before it.
+4. The owner is in doubt when an output holds a complete call with an id after an empty line: a late reader may have
+   taken the next call together with the result. So is what follows a finished result.
+5. No output is lost. What has no certain owner is shown in one neutral row that names the calls, and those end without a
+   result. A cut output says how much is missing, and each result has room of its own. A neutral row holds about 256 KiB.
+6. A later call without an id is prose inside a thought. Elsewhere it means that the format changed: the rest of the
    turn is shown neutrally, and that is logged once. A turn that got a message meanwhile may hold such a call.
-5. The first session line counts, and only before the first call or answer text. A later one is ignored and logged
+7. The first session line counts, and only before the first call or answer text. A later one is ignored and logged
    without its value.
+8. A thread reads stderr, because writes follow each other after as little as 18 microseconds. It takes what comes,
+   notes the times and only then wakes up the parser. The queue between them is bounded.
+9. One quiet second after the CLI exited ends the reading. Before, a process that held its output open kept the turn
+   open as long as it lived.
 
 ## Known limits
 - Parallel rows close together, when the last result is in or at the next step. GOAT writes a row once, so a result is
   not shown before its owner is certain.
-- Parallel results printed right after each other often reach the bridge in one read, and are then shown neutrally. So
-  are steps in which one call printed nothing, or in which an output holds an empty line followed by ` > `.
-- If the bridge is stopped for longer than a model step takes, a call can be read as text of the result before it.
+- Neutral are steps in which one call printed nothing, in which an output holds what looks like a call, or in which
+  two writes still ended up in one read.
+- Two parallel calls a second or more apart would be taken for two steps. The CLI prints the calls of a step in one go:
+  269 pairs were less than 5 ms apart, and the next step came after 1.28 s or more.
+- If a full pipe held a number of bytes the rule does not expect, a wrong owner needs three more things at once: the read
+  ends exactly at an empty line, " > " follows in the same output, and another call of the step has no certain start.
+- On Windows a process the CLI left behind keeps the reading thread until it closes stderr. The turn ends all the same.
 
 ## Verification
 - Two turns recorded together with the CLI's own event log, which names the owner of each result (32 calls, two models,
@@ -47,28 +60,17 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   | bridge | right | neutral | wrong | never finished | invented tools |
   |---|---|---|---|---|---|
   | before | 0 | 0 | 12 | 20 | 10 |
-  | after | 12 | 20 | 0 | 0 | 0 |
+  | after | 20 | 12 | 0 | 0 | 0 |
 
-  Of the 20 neutral calls, 6 stand beside a call that printed nothing and 14 beside an output with a line that looks
-  like a result.
-- A fake CLI with known owners, 1,076 calls: 1, 2, 3 or 20 at once, empty results, results of 16 KiB to 260 KiB, outputs that
-  imitate results also exactly where a pipe is full, and a bridge stopped for up to 400 ms. None wrong, none invented.
-  Without the check for the start of a write 76 were wrong, without the 8 KiB rule 8.
+  Of the 12 neutral calls, 6 stand beside a call that printed nothing and 6 beside an output with a complete call.
+- Ordinary turns, three to seven reads and commands at once: 31 of 31 calls right in five real turns with the final build.
+  An earlier build with one shared reader had 10 right and 9 neutral of 19. The recorded results replayed with the
+  measured gaps between writes: 695 of 724 right, 29 neutral, none wrong.
+- A fake CLI with known owners, 1,076 calls: up to 20 at once, empty results, results up to 260 KiB, outputs that imitate
+  results also where a pipe is full, and a bridge stopped for up to 400 ms. None wrong, none invented. An earlier build
+  without the check for the start of a write had 76 wrong, one without the rule for full pipes 8.
+- Late bursts, text after a finished result, 5,000 calls with 17 KB each and 30,000 lines that could end a call: no
+  output lost, none under a wrong call, and no turn delayed.
 - `cargo test --locked -p goat2-aside-acp` and clippy with `-D warnings`: exit 0.
 
-NOT RUN: a newer CLI, Windows, Linux.
-
-## More certain starts (change after the first PR)
-Measured on ordinary turns (19 calls, three to seven at once, one of them slow): 10 right, 9 neutral, none wrong. Two
-writes had ended up in one read, and a file of 16 KiB counted as a full pipe.
-1. A thread of its own reads stderr and notes the time of each read. With 10 to 20 microseconds between two writes it
-   keeps nearly all of them apart, a task does so for a few.
-2. On macOS a full pipe holds a power of two. Of 11,827 reads that ended inside a write, each had a multiple of 512
-   bytes. So only such a read may be followed by the rest of a write. Elsewhere the bound of 8 KiB stays.
-3. Results go to their calls when the certain starts are as many as the calls. A line that only looks like a start is
-   then text of the result before it.
-
-Same turns after it: 38 of 38 right in two runs. Turns with the CLI's event log: 26 right, 6 neutral, none wrong; the
-6 stand beside a call that printed nothing. The fake CLI, 1,076 calls: none wrong.
-
-NOT RUN: Windows, Linux.
+NOT RUN: Windows, a newer CLI.
