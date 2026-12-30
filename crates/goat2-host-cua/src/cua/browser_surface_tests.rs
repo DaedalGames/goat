@@ -339,7 +339,7 @@ async fn browser_filtered_read_is_unverified() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_since_read_is_unverified() {
+async fn browser_diff_read_is_whole_and_allows_native_input() {
     let (engine, dir, _) = browser_fixture("com.google.Chrome").await;
     let base = {
         let inner = engine.inner.lock().await;
@@ -362,22 +362,15 @@ async fn browser_since_read_is_unverified() {
         .expect("diff read");
     let refs = observed.value["elements"].as_array().unwrap();
     let element = refs.iter().find(|e| e["index"] == 6).expect("field")["ref"].clone();
-    let err = engine
+    engine
         .call(bound_ctx(), AppMethod::Click, json!({"elementRef":element}))
         .await
-        .expect_err("diff ancestry unverified");
-    assert_eq!(err.code(), "browser_surface_required");
-    assert!(err.message().contains("could not tell"));
-    assert!(err.nothing_sent());
+        .expect("a whole read verifies the field");
     let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(calls.lines().any(|line| {
-        let v = serde_json::from_str::<Value>(line).unwrap();
-        v["tool"] == "get_window_state" && v["args"]["since"].is_string()
-    }));
     assert!(
         !calls
             .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
+            .any(|line| serde_json::from_str::<Value>(line).unwrap()["args"]["since"].is_string())
     );
 }
 

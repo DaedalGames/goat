@@ -30,6 +30,19 @@ In Edge and Chrome the address bar is found by its place, in any language: an ed
 right in the main pane of a window with tabs. Checked with real windows in German, Japanese, French and Korean, with and
 without the find bar. The labels in English and Korean still count too.
 
+A page must not be able to switch this rule off. Two ways were open and are closed:
+
+- The host reads at most 4096, 1024 or 256 elements. The tabs come after the page, so a large page pushed them out of a
+  smaller read and the window no longer counted as one with tabs. A read that was cut now counts as one with tabs.
+- The driver writes names with their line breaks, so page text can copy the row of the address bar. A row number that
+  appears twice, or not at all, now proves nothing, and input to that element is refused. A page can use this to block a
+  browser button for agents, but not to open one.
+
+In Edge and Chrome the row of the address bar comes before the page, so page text cannot add rows above it.
+
+The address bar is found by its label only, in English and Korean, when a second named `Pane` lies above it, when the main
+`Pane` has no name, and in popups without tabs.
+
 A browser window is now always read whole. After an input the next plain read asked only for the difference, and the rules
 trust only whole reads. So the last step of a file dialog was refused, and reading again did not help.
 

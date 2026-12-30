@@ -230,8 +230,9 @@ fn webapp_shim_windows_count_as_browser_surfaces() {
         bound.bundle_id = Some(id.into());
         assert_eq!(browser_surface::is_browser(&bound), browser, "{id}");
     }
-    // Rows as the Windows driver sends them: back button, address bar, page, field in it, dialog, tab, find bar.
-    let tree = "- Window \"A\"\n  - Pane \"A\"\n      - [0] Button \"Back\"\n    - [1] Edit \"Adressleiste\"\n    - [2] Document \"P\"\n      - [3] Edit \"Box\"\n    - Window \"Ask\"\n        - [4] Edit \"Name\"\n    - [5] TabItem \"P\"\n    - Pane \"Find\n P\"\n        - [6] Edit \"Find\"";
+    // Rows as the Windows driver sends them: back button, address bar, a page whose name copies the bar's row, field in
+    // it, dialog, tab, find bar. A read that was cut ends before the tab.
+    let tree = "- Window \"A\"\n  - Pane \"A\"\n      - [0] Button \"Back\"\n    - [1] Edit \"Adressleiste\"\n    - [2] Document \"P\n  - [1] Edit\n  - Pane\"\n      - [3] Edit \"Box\"\n    - Window \"Ask\"\n        - [4] Edit \"Name\"\n    - [5] TabItem \"P\"\n    - Pane \"Find\n P\"\n        - [6] Edit \"Find\"";
     let row = |i: usize, role: &str, label: &str| json!({"element_index":i,"element_token":i.to_string(),"role":role,"label":label,"automation_id":format!("view_{i}"),"in_web_content":i==3});
     let rows = [
         row(0, "Button", "Back"),
@@ -242,11 +243,16 @@ fn webapp_shim_windows_count_as_browser_surfaces() {
         row(5, "TabItem", "P"),
         row(6, "Edit", "Find"),
     ];
-    let state = json!({"snapshot_id":"s","tree_markdown":tree,"elements":rows});
     bound.snapshot_id = Some("s".into());
-    browser_surface::record(&mut bound, &json!({}), Some(&state));
     let find = |e: &Map<String, Value>, _: &BoundWindow| e["id"].as_str().map(str::to_owned);
-    for (method, allowed) in [("click", vec![0, 4, 5, 6]), ("type_text", vec![4, 6])] {
+    let plain = tree.replace("\n  - [1] Edit\n  - Pane", "");
+    for (tree, read, method, allowed) in [
+        (tree, 7, "click", vec![0, 4, 5, 6]),
+        (tree, 7, "type_text", vec![4, 6]),
+        (&plain, 5, "click", vec![0, 4]),
+    ] {
+        let state = json!({"snapshot_id":"s","tree_markdown":tree,"elements":rows[..read],"truncated":read < 7});
+        browser_surface::record(&mut bound, &json!({}), Some(&state));
         let sent = (0..7).filter(|i| {
             let args = json!({"elementRef":{"id":i.to_string()}});
             browser_surface::guard(&bound, method, args.as_object().unwrap(), &find).is_ok()

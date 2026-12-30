@@ -2,13 +2,14 @@
 use super::bound::BoundWindow;
 use super::observe_depth::{strip_partial_note, structure_problem};
 use super::observe_read::listed_of;
-use super::tree_text::parse_tree;
+use super::tree_text::{parse_tree, repeated_indexes};
 use crate::screen::app_port::{AppError, Effect};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const NEXT: &str =
     "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP.";
+const NEXT_ELEMENT: &str = "Observe the window and pass the element with the call, such as app.type(text, n) with an edit field or app.press(key, n).";
 #[derive(Debug, Clone)]
 struct Node {
     role: String,
@@ -182,7 +183,9 @@ fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
         && structure_problem(&raw, &listed_of(&entries)).is_none();
     let mut chains = HashMap::new();
     let mut stack: Vec<super::tree_text::TreeLine> = Vec::new();
-    for line in parse_tree(&raw) {
+    let lines = parse_tree(&raw);
+    let repeated = repeated_indexes(&lines);
+    for line in lines {
         while stack.last().is_some_and(|x| x.depth >= line.depth) {
             stack.pop();
         }
@@ -210,15 +213,21 @@ fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
         stack.push(line);
     }
     let mut targets = HashMap::new();
-    let tabbed = entries.iter().any(|e| {
-        bare(text(e, "role")) == "tabitem" && e.get("in_web_content") != Some(&Value::Bool(true))
-    });
+    // The tabs come after the page, so a read that was cut may miss them.
+    let tabbed = state.get("truncated") == Some(&Value::Bool(true))
+        || entries.iter().any(|e| {
+            bare(text(e, "role")) == "tabitem"
+                && e.get("in_web_content") != Some(&Value::Bool(true))
+        });
     for entry in &entries {
         let Some(token) = entry.get("element_token").and_then(Value::as_str) else {
             continue;
         };
         let idx = index(entry, "element_index");
-        let chain = idx.and_then(|i| chains.get(&i));
+        // Windows names are written with their line breaks, so page text can look like another row.
+        let chain = idx
+            .filter(|i| !windows || !repeated.contains(i))
+            .and_then(|i| chains.get(&i));
         let mut seen = HashSet::new();
         if let Some(i) = idx {
             seen.insert(i);
@@ -289,6 +298,7 @@ fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
                 target.ancestors.push(windows_node("Document", false));
             }
             target.complete = whole
+                && chain.is_some()
                 && state.get("degraded") != Some(&Value::Bool(true))
                 && !target.label.is_empty();
         }
@@ -405,7 +415,11 @@ fn refusal(r: Reason) -> AppError {
             "GOAT could not tell whether this browser element is part of a web page. Observe a browser dialog again before acting on it."
         }
     };
-    AppError::new("browser_surface_required", message, Effect::NotSent).with_next_step(NEXT)
+    let next = match r {
+        Reason::Unnamed | Reason::NotAField => NEXT_ELEMENT,
+        _ => NEXT,
+    };
+    AppError::new("browser_surface_required", message, Effect::NotSent).with_next_step(next)
 }
 /// Group admission in the cell does not supply the other members to the host. Refuse browser
 /// groups until the host can inspect all members before any of them is sent.
