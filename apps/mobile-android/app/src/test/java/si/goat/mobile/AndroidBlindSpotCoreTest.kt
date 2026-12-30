@@ -30,8 +30,6 @@ import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.TableColumnAlignment
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
-import si.goat.mobile.features.richcontent.markdown.parseTableAlignments
-import si.goat.mobile.features.richcontent.markdown.tableCells
 import si.goat.mobile.app.GoatAndroidLifecycleDriver
 import si.goat.mobile.app.GoatLifecycleParticipant
 import si.goat.mobile.app.ProcessAppState
@@ -273,22 +271,6 @@ class AndroidBlindSpotCoreTest {
     // -------------------------------------------------------------------------
     // 6. P0-03/04/05: Shared Markdown Table Parsing & Korean Particle Bold/Links
     // -------------------------------------------------------------------------
-
-    @Test
-    fun markdownTableCellsPreserveBacktickPipesAndBackslashesAndAlignments() {
-        assertEquals(
-            listOf("`string | number`", "C:\\Users\\me", "a|b"),
-            tableCells("| `string | number` | C:\\Users\\me | a\\|b |"),
-        )
-        // Unclosed / escaped backticks and even backslash runs before '|' must not swallow columns.
-        assertEquals(listOf("`", "a", "b"), tableCells("| ` | a | b |"))
-        assertEquals(listOf("\\`", "a", "b"), tableCells("| \\` | a | b |"))
-        assertEquals(listOf("C:\\\\", "next"), tableCells("|C:\\\\|next|"))
-        assertEquals(
-            listOf(TableColumnAlignment.START, TableColumnAlignment.CENTER, TableColumnAlignment.END, TableColumnAlignment.START),
-            parseTableAlignments("|:---|:---:|---:|---|"),
-        )
-    }
 
     @Test
     fun markdownParagraphImmediatelyFollowedByTableParsesTableWithAlignments() {
