@@ -30,17 +30,16 @@ internal data class ParsedMarkdownImageMatch(
 private val SVG_EXTENSION_REGEX = Regex("""\.svg(?:[?#]|$)""", RegexOption.IGNORE_CASE)
 private val SVG_NUMBER_REGEX = Regex("""^\s*(\d+(?:\.\d+)?)(?:px)?\s*$""")
 
-/** Every image of [paragraph] outside code, in order. Null without the Rust core, where nothing may load. */
-internal fun parseMarkdownImageMatchesOrNull(paragraph: String): List<ParsedMarkdownImageMatch>? =
-    DirectRichMarkdownUniFfi.findImagesOrNull(paragraph)?.map { image ->
+/** Every image of [paragraph] outside code, in order. None without the Rust core, where nothing may load. */
+internal fun parseMarkdownImageMatches(paragraph: String): List<ParsedMarkdownImageMatch> {
+    if (!paragraph.contains("![")) return emptyList()
+    return DirectRichMarkdownUniFfi.findImagesOrNull(paragraph).orEmpty().map { image ->
         ParsedMarkdownImageMatch(
             ref = MarkdownImageRef(source = image.source, alt = image.alt, title = image.title),
             range = image.span.utf16Start.toInt() until image.span.utf16End.toInt(),
         )
     }
-
-internal fun parseMarkdownImageMatches(paragraph: String): List<ParsedMarkdownImageMatch> =
-    if (paragraph.contains("![")) parseMarkdownImageMatchesOrNull(paragraph).orEmpty() else emptyList()
+}
 
 /** True when [source] points to an SVG file or `data:image/svg+xml` URI (`MarkdownImage.tsx:417, 474`). */
 fun isSvgImageSource(source: String): Boolean {

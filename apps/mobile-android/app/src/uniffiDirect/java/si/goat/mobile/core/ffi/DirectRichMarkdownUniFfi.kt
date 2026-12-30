@@ -48,6 +48,9 @@ import si.goat.mobile.features.richcontent.markdown.TableColumnAlignment
 internal object DirectRichMarkdownUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = true
 
+    /** Whether the library loads and has the Markdown exports. */
+    val isAvailable: Boolean by lazy { findImagesOrNull("") != null }
+
     fun parseRichMarkdownOrNull(
         markdown: String,
         options: RustRichMarkdownOptions = RustRichMarkdownOptions(),

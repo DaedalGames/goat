@@ -330,8 +330,8 @@ public enum RustRichMarkdownBridge {
         case .blocked:
             return nil
         case .thread(let threadID):
-            let urlString = link.href.lowercased().hasPrefix("goat-thread://") ? link.href : threadReferenceURL(threadID)
-            return .threadReference(label: label, urlString: urlString)
+            guard link.href.lowercased().hasPrefix("goat-thread://") else { return .threadReference(label: label, urlString: threadReferenceURL(threadID)) }
+            return .threadReference(label: label == link.href ? threadID : label, urlString: link.href)
         case .web(let url):
             return makeLink(url)
         case .email(let address):
