@@ -79,27 +79,18 @@ fn only_the_no_layout_answer_lets_a_node_go_unmasked() {
 
 #[test]
 fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
-    assert!(is_sensitive_origin("https://pay.example/checkout", &[]));
-    assert!(is_sensitive_origin(
-        "https://accounts.google.com/signin",
-        &[]
-    ));
-    // Trailing DNS dot FQDN bypasses must be fenced.
-    assert!(is_sensitive_origin(
-        "https://accounts.google.com./signin",
-        &[]
-    ));
-    assert!(is_sensitive_origin("https://stripe.com./v3/", &[]));
-    assert!(is_sensitive_origin("https://js.stripe.com/v3/", &[]));
-    assert!(is_sensitive_origin("https://vault.nordpass.com/", &[]));
-    assert!(is_sensitive_origin("https://client.arkoselabs.com/", &[]));
-    assert!(is_sensitive_origin("about:blank", &[]));
-    assert!(is_sensitive_origin(
-        "https://custom-blocked.example/app",
-        &["custom-blocked.example".to_owned()]
-    ));
-    assert!(!is_sensitive_origin("https://app.example/dashboard", &[]));
-    assert!(!is_sensitive_origin("http://127.0.0.1:8080/widget", &[]));
+    // A trailing dot in a host name must not get past the fence.
+    let fenced = "https://pay.example/checkout|https://accounts.google.com/signin|https://accounts.google.com./signin|\
+        https://stripe.com./v3/|https://js.stripe.com/v3/|https://vault.nordpass.com/|https://client.arkoselabs.com/|about:blank";
+    for url in fenced.split('|') {
+        assert!(is_sensitive_origin(url, &[]), "{url}");
+    }
+    let blocked = ["custom-blocked.example".to_owned()];
+    let url = "https://custom-blocked.example/app";
+    assert!(is_sensitive_origin(url, &blocked));
+    for url in "https://app.example/dashboard|http://127.0.0.1:8080/widget".split('|') {
+        assert!(!is_sensitive_origin(url, &[]), "{url}");
+    }
 
     // Build a DOMSnapshot with:
     // - doc0 (main frame): closed shadow root containing:
@@ -110,41 +101,13 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     //   5) display:none button -> must NOT emit
     //   6) <label for="ko-field">카드번호</label> + <input id="ko-field"> with live value ("KoreanCard12")
     // - doc1 (same-process iframe): closed shadow root -> MUST NEVER be pierced!
-    let strings = vec![
-        "",                                  // 0
-        "https://app.example/",              // 1
-        "#document",                         // 2
-        "DIV",                               // 3
-        "#document-fragment",                // 4
-        "closed",                            // 5
-        "BUTTON",                            // 6
-        "aria-label",                        // 7
-        "Apply Filter",                      // 8
-        "aria-expanded",                     // 9
-        "false",                             // 10
-        "INPUT",                             // 11
-        "type",                              // 12
-        "password",                          // 13
-        "LiveS3cr3t!",                       // 14
-        "visible",                           // 15
-        "block",                             // 16
-        "none",                              // 17
-        "disc",                              // 18
-        "CssMask999",                        // 19
-        "hidden",                            // 20
-        "HiddenPw777",                       // 21
-        "LABEL",                             // 22
-        "for",                               // 23
-        "ko-field",                          // 24
-        "카드번호",                          // 25
-        "id",                                // 26
-        "KoreanCard12",                      // 27
-        "HiddenBtn",                         // 28
-        "https://accounts.google.com/embed", // 29
-        "IframeSecretBtn",                   // 30
-    ];
     let snapshot = json!({
-        "strings": strings,
+        "strings": [
+            "", "https://app.example/", "#document", "DIV", "#document-fragment", "closed", "BUTTON", "aria-label", "Apply Filter", "aria-expanded", // from 0
+            "false", "INPUT", "type", "password", "LiveS3cr3t!", "visible", "block", "none", "disc", "CssMask999", // from 10
+            "hidden", "HiddenPw777", "LABEL", "for", "ko-field", "카드번호", "id", "KoreanCard12", "HiddenBtn", "https://accounts.google.com/embed", // from 20
+            "IframeSecretBtn", // from 30
+        ],
         "documents": [
             {
                 "documentURL": 1,
@@ -155,17 +118,7 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
                     "nodeValue":      [ 0,  0,  0,  0,  0,  0,  0,  0,  0, 25,  0],
                     "backendNodeId":  [ 1, 10, 11, 41, 43, 44, 45, 46, 47, 48, 49],
                     "attributes": [
-                        [],
-                        [],
-                        [],
-                        [7, 8, 9, 10],
-                        [12, 13],
-                        [],
-                        [12, 13, 20, 0],
-                        [7, 28],
-                        [23, 24],
-                        [],
-                        [26, 24],
+                        [], [], [], [7, 8, 9, 10], [12, 13], [], [12, 13, 20, 0], [7, 28], [23, 24], [], [26, 24],
                     ],
                     "shadowRootType": { "index": [2], "value": [5] },
                     "inputValue": { "index": [4, 5, 6, 10], "value": [14, 19, 21, 27] },
@@ -174,18 +127,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
                     // Note: node 6 (hidden password) and node 7 (display:none button) have NO layout entry,
                     // matching real Chromium DOMSnapshot.captureSnapshot behavior for display:none subtrees.
                     "nodeIndex": [3, 4, 5, 10],
-                    "bounds": [
-                        [10, 20, 100, 30],
-                        [10, 60, 120, 24],
-                        [10, 90, 120, 24],
-                        [10, 120, 120, 24],
-                    ],
-                    "styles": [
-                        [15, 16, 17, 0],
-                        [15, 16, 17, 0],
-                        [15, 16, 18, 0],
-                        [15, 16, 17, 0],
-                    ],
+                    "bounds": [[10, 20, 100, 30], [10, 60, 120, 24], [10, 90, 120, 24], [10, 120, 120, 24]],
+                    "styles": [[15, 16, 17, 0], [15, 16, 17, 0], [15, 16, 18, 0], [15, 16, 17, 0]],
                     "text": [0, 0, 0, 0],
                 }
             },

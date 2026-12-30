@@ -244,6 +244,34 @@
       }
     }
 
+    function addSlottedText(node, parentId) {
+      var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (!slottedText) return;
+      var textBounds = null;
+      if (typeof frame.doc.createRange === "function") {
+        try {
+          var tr = frame.doc.createRange();
+          tr.selectNodeContents(node);
+          var trect = tr.getBoundingClientRect();
+          if (trect.width < 1 && trect.height < 1) return;
+          textBounds = tabBounds(trect);
+        } catch (e) {}
+      }
+      var textEntry = {
+        frameId: frame.id,
+        backendNodeId: getOrAssignId(node),
+        parentBackendNodeId: parentId,
+        role: "text",
+        text: slottedText
+      };
+      if (textBounds) textEntry.bounds = textBounds;
+      if (elements.length >= maxElements) {
+        omittedCap += 1;
+        return;
+      }
+      elements.push(textEntry);
+    }
+
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
     // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
@@ -252,33 +280,9 @@
       visitedNodes.add(node);
 
       if (node.nodeType === 3) {
-        if (reading && !inField) addText(node, parentId, node.nodeValue);
-        if (reading || !fromSlot || inField) return;
-        var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
-        if (!slottedText) return;
-        var textBounds = null;
-        if (typeof frame.doc.createRange === "function") {
-          try {
-            var tr = frame.doc.createRange();
-            tr.selectNodeContents(node);
-            var trect = tr.getBoundingClientRect();
-            if (trect.width < 1 && trect.height < 1) return;
-            textBounds = tabBounds(trect);
-          } catch (e) {}
-        }
-        var textEntry = {
-          frameId: frame.id,
-          backendNodeId: getOrAssignId(node),
-          parentBackendNodeId: parentId,
-          role: "text",
-          text: slottedText
-        };
-        if (textBounds) textEntry.bounds = textBounds;
-        if (elements.length >= maxElements) {
-          omittedCap += 1;
-          return;
-        }
-        elements.push(textEntry);
+        if (inField) return;
+        if (reading) addText(node, parentId, node.nodeValue);
+        else if (fromSlot) addSlottedText(node, parentId);
         return;
       }
 

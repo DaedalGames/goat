@@ -78,44 +78,28 @@ fn list(values: &Value) -> &[Value] {
 
 /// Every combination of the values a row can show, with characters that need escaping.
 fn sample_elements() -> Vec<Value> {
-    let names = json!([
-        null,
-        "",
-        "Save",
-        "줄\n바꿈 \"quoted\" \\ 'x'",
-        "\u{301}e\u{301} \u{200b}\u{1f468}\u{200d}\u{1f469}\t",
-    ]);
-    let states = json!([
-        null,
-        [],
-        ["checked", "disabled"],
-        [
-            "busy",
-            "offscreen",
-            "",
-            "busy",
-            7,
-            "focused",
-            "required",
-            "modal",
-            "checked"
+    let values = json!({
+        "names": [null, "", "Save", "줄\n바꿈 \"quoted\" \\ 'x'", "\u{301}e\u{301} \u{200b}\u{1f468}\u{200d}\u{1f469}\t"],
+        "states": [
+            null, [], ["checked", "disabled"],
+            ["busy", "offscreen", "", "busy", 7, "focused", "required", "modal", "checked"],
         ],
-    ]);
-    let fields = json!([
-        null,
-        {"kind": "file", "required": true, "filled": true},
-        {"kind": "text", "filled": true},
-        {"kind": "email", "placeholder": "a@b.c \"x\"", "value": ""},
-        {"kind": "select", "selected": ["One"], "value": "1"},
-        {"selected": ["A \"1\"", "", "\u{301}B'\n", 3, "C"], "required": false},
-        {"selected": []},
-        {"selected": [1, 2], "value": "줄\r\n"},
-        {"selected": ["", ""]},
-    ]);
+        "fields": [
+            null,
+            {"kind": "file", "required": true, "filled": true},
+            {"kind": "text", "filled": true},
+            {"kind": "email", "placeholder": "a@b.c \"x\"", "value": ""},
+            {"kind": "select", "selected": ["One"], "value": "1"},
+            {"selected": ["A \"1\"", "", "\u{301}B'\n", 3, "C"], "required": false},
+            {"selected": []},
+            {"selected": [1, 2], "value": "줄\r\n"},
+            {"selected": ["", ""]},
+        ],
+    });
     let mut out = Vec::new();
-    for name in list(&names) {
-        for state in list(&states) {
-            for field in list(&fields) {
+    for name in list(&values["names"]) {
+        for state in list(&values["states"]) {
+            for field in list(&values["fields"]) {
                 out.push(json!({"role": "textbox", "name": name, "states": state, "field": field}));
                 out.push(json!({"name": name, "states": state, "field": field,
                     "text": "본문 \"raw\"", "href": "https://example.com/?q=\"1\""}));

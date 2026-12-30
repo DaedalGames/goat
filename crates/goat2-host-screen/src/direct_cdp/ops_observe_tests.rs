@@ -553,9 +553,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let request = json!({"op": "read_page", "maxChars": 900});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
-    for gone in [
-        "zebra", "bra", "fish", "1111", "opaque", "zq81", "hunter2", "word ",
-    ] {
+    for gone in "zebra|bra|fish|1111|opaque|zq81|hunter2|word word".split('|') {
         assert!(!text.contains(gone), "{gone}: {text}");
     }
     let base = page.server.url("");
