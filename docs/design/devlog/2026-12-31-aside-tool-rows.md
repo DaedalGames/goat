@@ -62,11 +62,11 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   | after | 20 | 12 | 0 | 0 | 0 |
 
   Of the 12 neutral calls, 6 stand beside a call that printed nothing and 6 beside an output with a complete call.
-- Ordinary turns, three to seven reads and commands at once: 31 of 31 calls right in five real turns with the final build.
-  An earlier build with one shared reader had 10 right and 9 neutral of 19. The recorded results replayed with the
-  measured gaps between writes: 695 of 724 right, 29 neutral, none wrong.
-- A fake CLI with known owners, 1,076 calls: up to 20 at once, empty results, results up to 260 KiB, outputs that imitate
-  results also where a pipe is full, and a bridge stopped for up to 400 ms. None wrong, none invented. An earlier build
+- Ordinary turns, seven reads and commands at once: 105 of 105 calls right in five real turns. An earlier build, whose
+  reader woke up more slowly, had 77 right and 28 neutral, and one that shared a task with the parser 10 and 9 of 19.
+- Replay with random read borders, 76,931 calls, half of them difficult: none wrong, none lost, none invented.
+- A fake CLI with known owners and a bridge stopped for up to 400 ms, 1,076 calls: up to 20 at once, empty results, results
+  up to 260 KiB, outputs that imitate results also where a pipe is full. None wrong, none invented. An earlier build
   without the check for the start of a write had 76 wrong, one without the rule for full pipes 8.
 - Late bursts, text after a finished result, 5,000 calls with 17 KB each and 30,000 lines that could end a call: no
   output lost, none under a wrong call, and no turn delayed.
