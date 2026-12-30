@@ -16,6 +16,25 @@ fn spec(executable: PathBuf) -> LaunchSpec {
     }
 }
 
+fn args_of(spec: &LaunchSpec) -> Vec<String> {
+    let args = launch_args(spec, Path::new("/p"));
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The browser of this machine, with its sandbox as the host's switch says ([sandbox_disabled]).
+fn installed_browser() -> Option<LaunchSpec> {
+    let Some(executable) = resolve_browser(None, None) else {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return None;
+    };
+    Some(LaunchSpec {
+        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+        ..spec(executable)
+    })
+}
+
 #[test]
 fn the_language_reaches_the_command_line_only_when_one_is_known() {
     let langs = |language: Option<&str>| -> Vec<String> {
@@ -23,11 +42,8 @@ fn the_language_reaches_the_command_line_only_when_one_is_known() {
             language: language.map(str::to_owned),
             ..spec("chrome".into())
         };
-        launch_args(&spec, Path::new("/p"))
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .filter(|a| a.contains("lang"))
-            .collect()
+        let args = args_of(&spec).into_iter();
+        args.filter(|a| a.contains("lang")).collect()
     };
     assert_eq!(
         langs(Some("ko-KR")),
@@ -39,19 +55,16 @@ fn the_language_reaches_the_command_line_only_when_one_is_known() {
 
 #[test]
 fn launch_args_force_the_proxy_and_turn_local_dns_off() {
-    let strings = |spec: &LaunchSpec| -> Vec<String> {
-        launch_args(spec, Path::new("/p"))
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    };
-    let args = strings(&spec(PathBuf::from("chrome")));
+    let args = args_of(&spec("chrome".into()));
     for wanted in [
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
         "--disable-breakpad",
         "--disable-popup-blocking",
+        "--headless=new",
+        "--password-store=basic",
+        "--disable-features=Translate,MediaRouter,OptimizationHints,msSingleSignOnOSForPrimaryAccountIsShared",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -62,9 +75,9 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
     // Popups are adopted as guarded tabs (popup.rs), so the browser may create them.
     assert!(!args.iter().any(|a| a == "--block-new-web-contents"));
     assert!(!args.iter().any(|a| a == "--no-sandbox"));
-    let mut unsandboxed = spec(PathBuf::from("chrome"));
+    let mut unsandboxed = spec("chrome".into());
     unsandboxed.sandbox = false;
-    assert!(strings(&unsandboxed).iter().any(|a| a == "--no-sandbox"));
+    assert!(args_of(&unsandboxed).iter().any(|a| a == "--no-sandbox"));
 }
 
 #[test]
@@ -79,7 +92,7 @@ fn headless_pages_get_a_webgl_backend_and_a_desktop_window() {
             assert!(args.contains(&wanted), "{os}: {wanted}");
         }
     }
-    let args = launch_args(&spec("chrome".into()), Path::new("/p"));
+    let args = args_of(&spec("chrome".into()));
     let has = |wanted: &str| args.iter().any(|a| a == wanted);
     assert!(!has("--disable-gpu"));
     assert!(has("--hide-scrollbars"));
@@ -104,14 +117,9 @@ async fn evaluate_in_a_real_page(
     expression: &str,
     language: Option<&str>,
 ) -> Option<serde_json::Value> {
-    let Some(executable) = resolve_browser(None, None) else {
-        eprintln!("NOT RUN: no Chromium on this machine");
-        return None;
-    };
     let spec = LaunchSpec {
-        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
         language: language.map(str::to_owned),
-        ..spec(executable)
+        ..installed_browser()?
     };
     let deadline = Instant::now() + Duration::from_secs(60);
     let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
@@ -285,15 +293,10 @@ mod with_a_fence {
     #[tokio::test]
     async fn a_real_browser_opens_no_port() {
         let _seen = fence_for_this_thread(fence().shared());
-        let Some(executable) = resolve_browser(None, None) else {
-            eprintln!("NOT RUN: no Chromium on this machine");
+        let Some(mut spec) = installed_browser() else {
             return;
         };
-        let spec = LaunchSpec {
-            by_pipe: true,
-            sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
-            ..spec(executable)
-        };
+        spec.by_pipe = true;
         let deadline = Instant::now() + Duration::from_secs(60);
         let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
         let (process, connection, _events) = launched.await.unwrap();
@@ -339,13 +342,15 @@ fn devtools_lines_must_name_a_loopback_browser_endpoint() {
 
 #[test]
 fn sandbox_switches_match_the_helper() {
-    let off = |key: &str| (key == "GOAT2_BROWSER_HELPER_SANDBOX").then(|| "0".into());
-    let other = |key: &str| (key == "GOAT_SERVER_BROWSER_SANDBOX").then(|| "0".into());
-    let on = |key: &str| (key == "GOAT2_BROWSER_HELPER_SANDBOX").then(|| "1".into());
-    assert!(sandbox_disabled(&off));
-    assert!(sandbox_disabled(&other));
-    assert!(!sandbox_disabled(&on));
-    assert!(!sandbox_disabled(&|_| None));
+    for (name, value, disabled) in [
+        ("GOAT2_BROWSER_HELPER_SANDBOX", "0", true),
+        ("GOAT_SERVER_BROWSER_SANDBOX", "0", true),
+        ("GOAT2_BROWSER_HELPER_SANDBOX", "1", false),
+        ("OTHER", "0", false),
+    ] {
+        let get = |key: &str| (key == name).then(|| value.into());
+        assert_eq!(sandbox_disabled(&get), disabled, "{name}={value}");
+    }
 }
 
 #[test]
@@ -385,49 +390,42 @@ fn group_members(pgid: u32) -> usize {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_browser_launches_answers_and_leaves_no_orphans() {
-    let Some(executable) = resolve_browser(None, None) else {
-        eprintln!("NOT RUN: no Chromium on this machine");
+    let Some(host_spec) = installed_browser() else {
         return;
     };
-    let host_spec = LaunchSpec {
-        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
-        ..spec(executable)
-    };
-    {
-        for graceful in [true, false] {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let (process, connection, _events) = BrowserProcess::launch(&host_spec, deadline)
-                .await
-                .unwrap_or_else(|e| panic!("{e}"));
-            let version = connection
-                .call(None, "Browser.getVersion", json!({}), deadline)
-                .await
-                .unwrap();
-            assert!(version["product"].as_str().is_some());
-            let pgid = process.pid().unwrap();
-            let profile = process.profile_path().to_path_buf();
-            assert!(group_members(pgid) >= 1);
-            if graceful {
-                process.shutdown().await;
-            } else {
-                drop(process);
-            }
-            // SIGKILL is immediate, but children are reaped by init asynchronously.
-            let mut tick = tokio::time::interval(Duration::from_millis(50));
-            for _ in 0..200 {
-                if group_members(pgid) == 0 {
-                    break;
-                }
-                tick.tick().await;
-            }
-            assert_eq!(group_members(pgid), 0, "graceful={graceful}");
-            if graceful {
-                assert!(!profile.exists());
-            }
-            tokio::time::timeout(Duration::from_secs(5), connection.closed())
-                .await
-                .unwrap();
+    for graceful in [true, false] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (process, connection, _events) = BrowserProcess::launch(&host_spec, deadline)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let version = connection
+            .call(None, "Browser.getVersion", json!({}), deadline)
+            .await
+            .unwrap();
+        assert!(version["product"].as_str().is_some());
+        let pgid = process.pid().unwrap();
+        let profile = process.profile_path().to_path_buf();
+        assert!(group_members(pgid) >= 1);
+        if graceful {
+            process.shutdown().await;
+        } else {
+            drop(process);
         }
+        // SIGKILL is immediate, but children are reaped by init asynchronously.
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        for _ in 0..200 {
+            if group_members(pgid) == 0 {
+                break;
+            }
+            tick.tick().await;
+        }
+        assert_eq!(group_members(pgid), 0, "graceful={graceful}");
+        if graceful {
+            assert!(!profile.exists());
+        }
+        tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .unwrap();
     }
 }
 

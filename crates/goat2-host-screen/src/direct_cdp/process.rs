@@ -221,7 +221,8 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--disable-default-apps".into(),
         "--disable-extensions".into(),
         "--disable-sync".into(),
-        "--disable-features=Translate,MediaRouter,OptimizationHints".into(),
+        // The last one lets Edge sign pages in with the account of this computer's user.
+        "--disable-features=Translate,MediaRouter,OptimizationHints,msSingleSignOnOSForPrimaryAccountIsShared".into(),
         "--metrics-recording-only".into(),
         "--password-store=basic".into(),
         "--use-mock-keychain".into(),
@@ -263,7 +264,7 @@ pub(crate) fn parse_devtools_ws_url(line: &str) -> Option<String> {
         .then(|| parsed.to_string())
 }
 
-/// The browser to run: an explicit executable, GOAT's verified headless shell cache, a
+/// The browser to run: an explicit executable, GOAT's verified browser cache (unless GOAT2_MANAGED_CHROME=0), a
 /// Playwright-managed Chromium, then an installed system browser.
 pub(crate) fn resolve_browser(
     explicit: Option<&Path>,
@@ -274,6 +275,7 @@ pub(crate) fn resolve_browser(
         return is_trusted(path).then(|| path.to_path_buf());
     }
     cache_dir
+        .filter(|_| goat2_host_kit::chromium::managed_chrome_enabled())
         .and_then(|root| {
             goat2_host_kit::chromium::current_shell_platform()
                 .and_then(|platform| goat2_host_kit::chromium::cached_shell(root, platform))
@@ -293,6 +295,7 @@ pub(crate) struct BrowserProcess {
     pid: Option<u32>,
     reaped: bool,
     profile_lock: Option<ProfileLock>,
+    _use_lock: Option<goat2_host_kit::chromium::BrowserLock>,
     /// None once its removal began.
     profile_dir: Option<HostFolder>,
 }
@@ -443,6 +446,8 @@ impl BrowserProcess {
 
     /// Starts the browser in a new profile folder. It can block on Windows, see [Self::launch_guarded].
     fn start(spec: &LaunchSpec) -> Result<Self, LaunchError> {
+        let use_lock =
+            goat2_host_kit::chromium::use_lock(&spec.executable).map_err(|_| LaunchError::Spawn)?;
         let profile_dir = HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?;
         let profile_lock = match ProfileLock::acquire(profile_dir.path(), Duration::from_secs(60)) {
             Ok(lock) => lock,
@@ -479,6 +484,7 @@ impl BrowserProcess {
             tree,
             reaped: false,
             profile_lock: Some(profile_lock),
+            _use_lock: use_lock,
             profile_dir: Some(profile_dir),
         };
         #[cfg(unix)]
