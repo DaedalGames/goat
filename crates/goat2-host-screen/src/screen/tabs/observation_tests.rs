@@ -31,8 +31,7 @@ fn reference_body(element: &Value) -> String {
         let (w, h) = (w.round() as i64, h.round() as i64);
         body.push_str(&format!(" [size={w}x{h}]"));
     }
-    // State comes before the name (Part 4-2 2.7): a long name cut by the line or observe budget never hides that a
-    // control is disabled or checked. The prefix is compact and stable: known states in one fixed order, each once.
+    // State comes before the name, so that a cut never hides it.
     let mut states: Vec<&str> = Vec::new();
     let raw = element["states"].as_array().into_iter().flatten();
     let flags = ["required", "filled"].into_iter();
@@ -42,7 +41,6 @@ fn reference_body(element: &Value) -> String {
             states.push(state);
         }
     }
-    // Stable sort: unknown states keep their source order after the known ones.
     states.sort_by_key(|state| state_prefix_rank(state));
     if !states.is_empty() {
         body.push_str(&format!(" [{}]", states.join(", ")));
@@ -51,7 +49,6 @@ fn reference_body(element: &Value) -> String {
         body.push_str(&format!(" {name:?}"));
     }
     let filled_in = |key: &str| field[key].as_str().filter(|text| !text.is_empty());
-    // An empty text field's prompt, when the desktop found one that adds to the name.
     if let Some(placeholder) = filled_in("placeholder") {
         body.push_str(&format!(" placeholder={placeholder:?}"));
     }

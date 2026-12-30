@@ -214,10 +214,7 @@
     }
 
     function addText(node, parentId, raw) {
-      // Whole characters, so that no part ends in half of one.
-      (raw.match(/[\s\S]{1,3000}/gu) || []).forEach(function (part) { addPiece(node, parentId, readPiece(part)); });
-    }
-    function addPiece(node, parentId, piece) {
+      var piece = readPiece(raw);
       if (!piece) return;
       if (elements.length >= maxElements) {
         omittedCap += 1;
@@ -444,7 +441,6 @@
     contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
-    directTexts: reading ? directTexts : undefined,
     omittedCap: omittedCap
   };
 })

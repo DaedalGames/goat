@@ -186,10 +186,7 @@
     }
     return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
   }
-  var ACTING_ROLES = {
-    button: true, link: true, heading: true, img: true, canvas: true, checkbox: true, radio: true, tab: true,
-    menuitem: true, dialog: true
-  };
+  var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|tab|menuitem|dialog)$/;
   function isActing(el, role) {
-    return ACTING_ROLES[role] === true || el.hasAttribute("onclick") || el.tabIndex >= 0;
+    return ACTING_ROLES.test(role) || el.hasAttribute("onclick") || el.tabIndex >= 0;
   }

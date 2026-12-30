@@ -471,14 +471,8 @@ async fn names_are_made_of_the_text_a_person_sees() {
 <button><svg width=9 height=9><title>Close</title></svg></button>
 <label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#;
     let Some(seen) = seen(body).await else { return };
-    for (role, name) in [
-        ("button", "Save now"),
-        ("heading", "Plan"),
-        ("combobox", "Amount"),
-        ("link", "Hidden hint"),
-        ("dialog", "Delete file"),
-        ("button", "Close"),
-    ] {
+    let names = "button=Save now|heading=Plan|combobox=Amount|link=Hidden hint|dialog=Delete file|button=Close";
+    for (role, name) in names.split('|').filter_map(|pair| pair.split_once('=')) {
         assert_eq!(named(&seen, name)["role"], role, "{name}: {seen}");
     }
     // A hidden word still tells that a field holds a secret.
@@ -538,14 +532,20 @@ async fn a_page_reads_as_the_document_it_shows() {
 #[tokio::test]
 async fn a_read_never_joins_the_pieces_of_a_secret() {
     let filler = "word ".repeat(5000);
+    let key = "AbCdEfGh1234".repeat(200);
     let body = format!(
-        "<input type=password value=zebrafish><nav>{filler}<p>zebra</p></nav><main><p>fish</p>
+        "<input type=password value=zebrafish><nav>{filler}<pre id=long>{filler}-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----</pre><p>zebra</p></nav><main><p>fish</p>
 <p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Card 4111 1111<br>1111 1111 due</p>
 <div style='display:flex'>4111<i></i>1111<i></i>1111<i></i>1111</div><p>Bearer<br>opaqueTokenValue12345</p>
 <p>api_key =<br>zq81hhx0pl</p><p>4111 1111 <b>x</b><br> 1111 1111</p>
 <pre>4111 1111\n1111 1111</pre><pre>4111\t1111\t1111\t1111</pre><pre>4111&nbsp;1111&nbsp;1111&nbsp;1111</pre>
 <pre>password =\nhunter2value</pre><pre><span style='display:block'>4111 1111</span><span style='display:block'>1111 1111</span></pre>
-<p id=nodes></p><p>Safe <a href=/c>words</a></p></main><script>nodes.append('4111 1111', ' ', '1111 1111')</script>"
+<p>Key<span>sk-proj-ABCDEFGHIJKLMNOP1234</span></p><p>Send <code>Cookie: sid=abc123def</code></p>
+<p>zebra<span style='display:inline-block'>fish</span></p><p>4111 1111 <input aria-label='1111 1111'></p>
+<table><tr><th>a<th>b<tr><td><div>4111 1111</div><div>1111 1111</div><td><div>Bearer</div><div>opaqueTokenValue12345</div></table>
+<p>token = Bearer<br>opaqueTokenValue12345</p><p>Bearer<br>opa<b>queTokenValue12345</b></p>
+<div style='display:flex'><i>Bearer</i><i>opaqueTokenValue12345</i></div><ol><meter role=listitem max=9e15 value=4111111111111111>x</meter></ol>
+<p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
     let Some(page) = page(&body).await else {
         return;
@@ -553,11 +553,20 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let request = json!({"op": "read_page", "maxChars": 900});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
-    for gone in "zebra|bra|fish|1111|opaque|zq81|hunter2|word word".split('|') {
+    for gone in "zebra|bra|fish|1111|opaque|queTok|zq81|hunter2|sk-proj|abc123|word word".split('|')
+    {
         assert!(!text.contains(gone), "{gone}: {text}");
     }
     let base = page.server.url("");
-    assert!(text.ends_with(&format!("Safe [words]({base}/c)")), "{text}");
+    let days: Vec<String> = (1..32).map(|day| day.to_string()).collect();
+    let end = format!(
+        "{}\nSafe [https://example.com/]({base}/c). End",
+        days.join(" ")
+    );
+    assert!(text.ends_with(&end), "{text}");
+    let long = page.op(json!({"op": "read_page", "scope": "#long"})).await;
+    let long = long["text"].as_str().unwrap();
+    assert!(long.contains("word [REDACTED]") && !long.contains("AbCd"));
     assert_eq!(
         (&read["truncated"], &read["part"]),
         (&json!(false), &json!("main"))

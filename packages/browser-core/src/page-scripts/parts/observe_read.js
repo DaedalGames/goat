@@ -6,16 +6,10 @@
   var flowIds = 0;
   // Whether something without words of its own stood between two texts of a line.
   var gap = false;
-  var lastPiece = null;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
-  // The texts right inside one element, where a line break or a box stands between them, with the pieces they went to.
-  var directTexts = [];
-  // Below the limit of one delivered text.
-  var MAX_PIECE = 3000;
   function newFlowId() {
-    flowIds += 1;
-    return flowIds;
+    return (flowIds += 1);
   }
   function regionOf(el, tag) {
     if (frame.depth > 0) return flow.region;
@@ -26,8 +20,7 @@
     if (tag === "DIALOG" || /^(?:alert|alertdialog|dialog|status)$/.test(role)) return "live";
     if (flow.region) return flow.region;
     if (tag === "NAV" || role === "navigation" || role === "contentinfo") return "side";
-    var around = el.parentElement;
-    return tag === "FOOTER" && !(around && around.closest("article, aside, main, nav, section")) ? "side" : undefined;
+    return tag === "FOOTER" && !el.closest("article, aside, main, nav, section") ? "side" : undefined;
   }
   // Many pages lay out their columns with a table.
   function isDataTable(el, tag, role) {
@@ -42,7 +35,7 @@
     next.depth = (flow.depth || 0) + 1;
     next.ordinal = undefined;
     if (!flow.count) return;
-    flow.count.n = el.value > 0 ? el.value : flow.count.n + 1;
+    flow.count.n = tag === "LI" && el.value > 0 ? el.value : flow.count.n + 1;
     next.ordinal = flow.count.n;
   }
   function enterTable(el, tag, role, next) {
@@ -64,7 +57,7 @@
     var role = computeRole(el);
     var next = Object.assign({}, flow);
     next.hidden = isHiddenSelf(style);
-    next.own = [];
+    next.own = newFlowId();
     next.region = regionOf(el, tag);
     if (tag === "PRE") next.pre = newFlowId();
     if (tag === "A" && typeof el.href === "string" && el.href) {
@@ -74,60 +67,45 @@
     if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : el.getAttribute("aria-level")) || 2;
     enterList(el, tag, role, next);
     enterTable(el, tag, role, next);
-    var breaks = tag === "BR" || tag === "IFRAME" || role === "heading" || role === "listitem" || !/^(?:inline|contents|ruby)/.test(style.display);
-    var spaced = style.display.indexOf("inline-") === 0;
+    var inline = /^(?:inline|contents|ruby)/.test(style.display);
+    // The items of a row stand side by side on screen.
+    if (!inline && !flow.flex) next.box = newFlowId();
+    if (style.display !== "contents") next.flex = /flex|grid/.test(style.display);
+    var breaks = tag === "BR" || tag === "IFRAME" || role === "heading" || role === "listitem" || !inline;
     var before = flow;
     function step() {
       if (breaks) lineNow += 1;
-      gap = !breaks && (gap || spaced);
+      gap = !breaks && (gap || style.display.indexOf("inline-") === 0);
     }
     step();
     flow = next;
     return function () {
       step();
-      if (next.own.length > 1) {
-        directTexts.push({
-          texts: next.own.map(function (own) { return own.text; }),
-          ids: next.own.map(function (own) { return own.piece.backendNodeId; })
-        });
-      }
       flow = before;
     };
   }
   function flowRecord() {
-    return {
-      block: lineNow, link: flow.link, item: flow.item, depth: flow.depth, ordinal: flow.ordinal, table: flow.table,
-      row: flow.row, col: flow.col, pre: flow.pre, region: flow.region
-    };
+    return Object.assign({}, flow, { block: lineNow, gap: gap ? 1 : undefined, cells: undefined, count: undefined });
   }
-  // The new element for a text, or null when it says nothing or went on with the last one.
+  // The new element for a text node, or null when it says nothing. Each comes alone and whole: only the host may join
+  // or cut texts, once it has searched them for secrets.
   function readPiece(raw) {
     if (flow.hidden || !raw) return null;
-    var text = flow.pre ? raw : (gap ? " " : "") + raw.replace(/\s+/g, " ");
-    var goesOn =
-      opts.join !== false && lastPiece !== null && lastPiece.flow.block === lineNow && lastPiece.flow.link === flow.link &&
-      lastPiece.text.length + text.length <= MAX_PIECE;
-    if (!goesOn && !flow.pre && !text.trim()) {
+    var text = flow.pre ? raw : raw.replace(/\s+/g, " ");
+    if (!flow.pre && !text.trim()) {
       gap = true;
       return null;
     }
+    var piece = { role: "text", text: text, flow: flowRecord() };
     gap = false;
-    if (goesOn) {
-      lastPiece.text += text;
-    } else {
-      lastPiece = { role: "text", text: text, flow: flowRecord() };
-      if (flow.href) lastPiece.href = flow.href;
-      if (flow.level) lastPiece.level = flow.level;
-    }
-    if (text.trim()) {
-      said += 1;
-      if (flow.own) flow.own.push({ text: raw, piece: lastPiece });
-    }
-    return goesOn ? null : lastPiece;
+    if (flow.href) piece.href = flow.href;
+    if (flow.level) piece.level = flow.level;
+    if (text.trim()) said += 1;
+    return piece;
   }
   function readField(entry) {
     entry.flow = flowRecord();
-    lastPiece = null;
+    gap = false;
     said += 1;
   }
   // A page can name a form's field childNodes, and the form answers with that.

@@ -34,10 +34,8 @@ fn strings_include_attributes_text_and_pseudo_ids() {
 
 #[test]
 fn css_content_values_decode_to_the_printed_text() {
-    assert_eq!(
-        css_content_text(r#""card " "4111 1111 " "1111 1111""#),
-        "card 4111 1111 1111 1111"
-    );
+    let split = css_content_text(r#""card " "4111 1111 " "1111 1111""#);
+    assert_eq!(split, "card 4111 1111 1111 1111");
     assert_eq!(css_content_text(r#""a\31 b" 'c'"#), "a1bc");
     assert_eq!(css_content_text("counter(page)"), "counter(page)");
     assert_eq!(css_content_text("none"), "none");
@@ -161,11 +159,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     }));
     // Password, CSS-masked, and Korean-labelled fields are marked sensitive and feed secrets.
     for secret in ["LiveS3cr3t!", "CssMask999", "HiddenPw777", "KoreanCard12"] {
-        assert!(
-            res.secrets.iter().any(|s| s == secret),
-            "missing secret {secret:?} in {:?}",
-            res.secrets
-        );
+        let known = &res.secrets;
+        assert!(known.iter().any(|s| s == secret), "{secret} in {known:?}");
     }
     // Hidden password (45) and display:none button (46) are NOT emitted.
     assert!(!res.elements.iter().any(|e| {

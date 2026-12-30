@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,8 +72,9 @@ impl ObserveLimits {
             words.any(|words| words.chars().any(char::is_alphanumeric))
         };
         let is_in = |el: &Value, region: &str| el["flow"]["region"] == region;
-        let all = observation["elements"].as_array();
-        let all = all.map(Vec::as_slice).unwrap_or_default();
+        let all = observation["elements"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
         if all.iter().any(|el| is_in(el, "main") && speaks(el)) {
             Self::retain(observation, |el| {
                 el["flow"].is_null() || is_in(el, "main") || is_in(el, "live")
@@ -413,7 +415,8 @@ pub(crate) fn finalize_observation(
             ("text", limits.max_run_chars, false),
             ("href", limits.max_url_chars, true),
         ] {
-            let masked = masked_texts.get(&i).filter(|_| key == "text");
+            let read = key == "text" || key == "name" && e["text"].is_null();
+            let masked = masked_texts.get(&i).filter(|_| read);
             if let Some(s) = masked.map(String::as_str).or_else(|| e[key].as_str()) {
                 let s = clamp(clean(s, redactor, is_url), cap, &mut budget, &mut truncated);
                 if !s.is_empty() {
@@ -472,7 +475,7 @@ pub(crate) fn finalize_observation(
             v["field"] = Value::Object(field);
         }
         if e["flow"].is_object() {
-            v["flow"] = page_flow(&e["flow"]);
+            v["flow"] = page_flow(&e["flow"], redactor);
         }
         elements.push(v);
     }
@@ -524,18 +527,24 @@ fn field_kind(v: &Value) -> &str {
 }
 
 /// Where a text of a read is on its page: ids and numbers only, so that no word gets past the redaction in here.
-fn page_flow(flow: &Value) -> Value {
+fn page_flow(flow: &Value, redactor: Option<&DynamicSecretRedactor>) -> Value {
     let mut place = json!({});
     for key in [
-        "block", "link", "item", "depth", "ordinal", "table", "row", "col", "pre",
+        "block", "link", "item", "depth", "ordinal", "table", "row", "col", "pre", "gap",
     ] {
-        if let Some(n) = flow[key].as_u64() {
+        // The page chooses the number of a list item.
+        let shown =
+            |n: &u64| key != "ordinal" || clean(&n.to_string(), redactor, false) == n.to_string();
+        if let Some(n) = flow[key].as_u64().filter(shown) {
             place[key] = json!(n);
         }
     }
     if let Some(region) = flow["region"].as_str() {
-        let known = ["main", "live"].into_iter().find(|known| *known == region);
-        place["region"] = json!(known.unwrap_or("side"));
+        place["region"] = json!(if ["main", "live"].contains(&region) {
+            region
+        } else {
+            "side"
+        });
     }
     place
 }
@@ -545,77 +554,141 @@ fn share(a: &Value, b: &Value, part: &str) -> bool {
     a["flow"][part].is_u64() && a["flow"][part] == b["flow"][part] && a["frameId"] == b["frameId"]
 }
 
-/// Whether texts hold a secret together that none of them holds alone. Rules read a line break or a tab as the end of a
-/// value, so they look at the texts as one line.
-fn hide_together(texts: &[&str], redactor: Option<&DynamicSecretRedactor>) -> bool {
-    ["", " "].into_iter().any(|gap| {
-        let whole = one_spaced(&texts.join(gap));
-        clean(&whole, redactor, false) != whole
-    })
+/// Whether a read puts a space before a text that has none itself.
+fn is_apart(element: &Value) -> bool {
+    element["flow"]["gap"].is_u64() || element["text"].is_null()
+}
+
+/// The places [clean] hides in a text. What it kept is found again in order, and where that is not certain, more counts
+/// as hidden.
+fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<usize>> {
+    const MASK: &str = "[REDACTED]";
+    let cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
+    let kept: Vec<&str> = cleaned.split(MASK).collect();
+    let [first, middle @ .., last] = kept.as_slice() else {
+        return Vec::new();
+    };
+    let same = |(a, b): &(char, char)| a == b;
+    let size = |(c, _): (char, char)| c.len_utf8();
+    let start = text.chars().zip(first.chars()).take_while(same);
+    let mut at: usize = start.map(size).sum();
+    let end = text[at..].chars().rev().zip(last.chars().rev());
+    let end = text.len() - end.take_while(same).map(size).sum::<usize>();
+    let mut hidden = Vec::new();
+    for part in middle.iter().filter(|part| !part.is_empty()) {
+        let rest = &text[at..end];
+        if let Some(found) = rest.find(part)
+            && rest.rfind(part) == Some(found)
+        {
+            hidden.push(at..at + found);
+            at += found + part.len();
+        }
+    }
+    hidden.push(at..end);
+    hidden
+}
+
+/// Texts put together, and for each byte the text and the place it comes from. Way 0 keeps the texts as they are. Rules
+/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown.
+fn put_together(texts: &[(&str, bool)], way: usize) -> (String, Vec<(usize, usize)>) {
+    let (mut whole, mut from) = (String::new(), Vec::new());
+    for (n, (text, apart)) in texts.iter().enumerate() {
+        if n > 0 && (way == 2 || way == 3 && *apart) {
+            whole.push(' ');
+            from.push((usize::MAX, 0));
+        }
+        let (start, end) = (text.len() - text.trim_start().len(), text.trim_end().len());
+        for (at, c) in text.char_indices() {
+            if matches!(way, 1 | 2) && !(start..end).contains(&at) {
+                continue;
+            }
+            if way == 0 || !c.is_whitespace() {
+                whole.push(c);
+            } else if !whole.ends_with(' ') {
+                whole.push(' ');
+            }
+            from.resize(whole.len(), (n, at));
+        }
+    }
+    (whole, from)
+}
+
+/// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
+fn counts_up(texts: &[(&str, bool)]) -> bool {
+    let numbers = texts.iter().map(|text| text.0.trim().parse().ok());
+    let numbers: Option<Vec<u32>> = numbers.collect();
+    let next = |n: &[u32]| n[0].checked_add(1) == Some(n[1]) || n[0] >= 28 && n[1] == 1;
+    numbers.is_some_and(|all| all.len() > 2 && all.windows(2).all(next))
 }
 
 /// The texts of a read by their place in raw, masked. A page may break a card number or a key with a link, a line
-/// break or a box, and a read puts the pieces next to each other again: pieces that only give it away together are
-/// masked whole.
+/// break or a box, and a read puts the pieces next to each other again. So whatever a read puts together, and what
+/// stands right inside one element, is searched as a whole too, and masked in each of its pieces.
 fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMap<usize, String> {
-    let items = raw["elements"].as_array();
-    let items = items.map(Vec::as_slice).unwrap_or_default();
-    let mut texts = HashMap::new();
-    let mut places = HashMap::new();
-    let mut order = Vec::new();
+    let items = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
+    let part_of = |at: usize, key: &str| items[at][key].as_str();
+    let words = |at: usize| part_of(at, "text").or(part_of(at, "name")).unwrap_or("");
+    let mut together: HashMap<_, Vec<usize>> = HashMap::new();
     for (at, item) in items.iter().enumerate() {
-        let Some(text) = item["text"].as_str().filter(|_| item["flow"].is_object()) else {
+        let flow = &item["flow"];
+        if !flow.is_object() || item["sensitive"] == true || words(at).is_empty() {
             continue;
-        };
-        let mut masked = clean(text, redactor, false);
-        if hide_together(&[&masked], redactor) {
-            masked = clean(&one_spaced(&masked), redactor, false);
         }
-        texts.insert(at, masked);
-        order.push(at);
-        places.extend(item["backendNodeId"].as_u64().map(|id| (id, at)));
+        together.insert(("", None, at as u64, None), vec![at]);
+        for part in ["block", "box", "pre", "row", "own"] {
+            if let Some(id) = flow[part].as_u64() {
+                let cell = (part == "row").then(|| column_of(item));
+                let place = (part, item["frameId"].as_str(), id, cell);
+                together.entry(place).or_default().push(at);
+            }
+        }
     }
-    let mut hidden: HashSet<usize> = HashSet::new();
-    for part in ["block", "pre"] {
-        for run in order.chunk_by(|a, b| share(&items[*a], &items[*b], part)) {
-            let words = |run: &[usize]| run.iter().map(|at| texts[at].as_str()).collect::<Vec<_>>();
-            if run.len() < 2 || !hide_together(&words(run), redactor) {
+    let mut hidden: HashMap<usize, Vec<Range<usize>>> = HashMap::new();
+    for places in together.into_values().collect::<HashSet<_>>() {
+        let mut before = &Value::Null;
+        let text = |at: &usize| {
+            let item = &items[*at];
+            let apart = is_apart(item) || before["text"].is_null() || !share(before, item, "block");
+            before = item;
+            (words(*at), apart)
+        };
+        let texts: Vec<(&str, bool)> = places.iter().map(text).collect();
+        let mut searched = HashSet::new();
+        for way in 0..4 {
+            let (whole, from) = put_together(&texts, way);
+            if !searched.insert(whole.clone()) {
                 continue;
             }
-            let pairs = run.windows(2);
-            let close: Vec<_> = pairs
-                .filter(|pair| hide_together(&words(pair), redactor))
-                .collect();
-            hidden.extend(close.iter().copied().flatten());
-            let mask = "[REDACTED]";
-            let left = run.iter().map(|at| {
-                if hidden.contains(at) {
-                    mask
-                } else {
-                    &texts[at]
+            for span in hidden_in(&whole, redactor) {
+                let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
+                let bytes: Vec<_> = bytes.collect();
+                let ends = bytes.first().zip(bytes.last());
+                if ends.is_none_or(|(first, last)| counts_up(&texts[first.0..=last.0])) {
+                    continue;
                 }
-            });
-            if hide_together(&left.collect::<Vec<_>>(), redactor) {
-                hidden.extend(run);
+                for piece in bytes.chunk_by(|a, b| a.0 == b.0) {
+                    let (n, last) = *piece[piece.len() - 1];
+                    let end = last + texts[n].0[last..].chars().next().map_or(0, char::len_utf8);
+                    hidden.entry(places[n]).or_default().push(piece[0].1..end);
+                }
             }
         }
     }
-    for direct in raw["directTexts"].as_array().into_iter().flatten() {
-        let own = direct["texts"].as_array().into_iter().flatten();
-        let own = own.filter_map(|text| Some(clean(text.as_str()?, redactor, false)));
-        let own: Vec<String> = own.collect();
-        if hide_together(
-            &own.iter().map(String::as_str).collect::<Vec<_>>(),
-            redactor,
-        ) {
-            let ids = direct["ids"].as_array().into_iter().flatten();
-            hidden.extend(ids.filter_map(|id| places.get(&id.as_u64()?)));
+    let read = (0..items.len()).filter(|at| items[*at]["flow"].is_object());
+    let masked = |at: usize| {
+        let mut spans = hidden.remove(&at).unwrap_or_default();
+        spans.sort_by_key(|span| span.start);
+        let (mut text, mut done) = (String::new(), 0);
+        for span in spans.into_iter().filter(|span| !span.is_empty()) {
+            if span.start >= done {
+                text += &[&words(at)[done..span.start], "[REDACTED]"].concat();
+            }
+            done = done.max(span.end);
         }
-    }
-    for at in hidden {
-        texts.insert(at, "[REDACTED]".to_owned());
-    }
-    texts
+        text += &words(at)[done..];
+        (at, clean(&text, redactor, false))
+    };
+    read.map(masked).collect()
 }
 
 /// One line of a page read as text, or a whole table or code block.
@@ -631,12 +704,9 @@ struct PageRow<'a> {
 }
 
 fn words_of(element: &Value) -> &str {
-    let words = |key: &str| {
-        let text = element[key].as_str();
-        text.filter(|text| !text.trim().is_empty())
-    };
-    let name = || words("name").filter(|_| element["role"] != "text");
-    words("text").or_else(name).unwrap_or_default()
+    let words = |key: &str| element[key].as_str().filter(|text| !text.trim().is_empty());
+    let name = words("name").filter(|_| element["role"] != "text");
+    words("text").or(name).unwrap_or_default()
 }
 
 fn level_of(element: &Value) -> usize {
@@ -650,28 +720,33 @@ fn one_spaced(text: &str) -> String {
 /// The texts of one line in a row, each link around its own words.
 fn inline_text(line: &[&Value], markdown: bool) -> String {
     let mut out = String::new();
-    for (at, element) in line.iter().enumerate() {
-        let words = words_of(element);
-        let (inner, name) = (words.trim(), element["text"].is_null());
-        let repeats = |before: &&Value| {
-            element["href"].is_string()
-                && before["href"] == element["href"]
-                && words_of(before).trim() == inner
-        };
-        if at > 0 && repeats(&line[at - 1]) {
+    let mut before = (None, String::new());
+    let space = |wanted: bool| if wanted { " " } else { "" };
+    for run in line.chunk_by(|a, b| share(a, b, "link")) {
+        let mut words = String::new();
+        for element in run {
+            let after = space(element["text"].is_null());
+            words += &[space(is_apart(element)), words_of(element), after].concat();
+        }
+        let link = (run[0]["href"].as_str(), one_spaced(&words));
+        if link.0.is_some() && link == before {
             continue;
         }
-        match element["href"].as_str().filter(|_| markdown) {
-            Some(href) if !inner.is_empty() => {
-                let start = words.len() - words.trim_start().len();
-                let end = words.trim_end().len();
-                out += &format!("{}[{inner}]({href}){}", &words[..start], &words[end..]);
+        match link.0.filter(|_| markdown && !link.1.is_empty()) {
+            Some(href) => {
+                let (start, end) = (space(words.starts_with(' ')), space(words.ends_with(' ')));
+                out += &format!("{start}[{}]({href}){end}", link.1);
             }
-            _ if name => out += &format!(" {inner} "),
-            _ => out += words,
+            None => out += &words,
         }
+        before = link;
     }
     one_spaced(&out)
+}
+
+/// The column of a table a text is read in. What is further right goes into the last one.
+fn column_of(element: &Value) -> usize {
+    element["flow"]["col"].as_u64().unwrap_or(0).min(255) as usize
 }
 
 fn code_block(code: &[&Value], markdown: bool) -> String {
@@ -693,31 +768,33 @@ fn code_block(code: &[&Value], markdown: bool) -> String {
 
 fn table_text(cells: &[&Value], markdown: bool) -> String {
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for (at, element) in cells.iter().enumerate() {
-        let before = at.checked_sub(1).map(|before| cells[before]);
-        if !before.is_some_and(|before| share(before, element, "row")) {
+    let mut before: Option<&Value> = None;
+    let same_cell = |a: &&Value, b: &&Value| {
+        share(a, b, "row") && share(a, b, "block") && a["flow"]["col"] == b["flow"]["col"]
+    };
+    for run in cells.chunk_by(same_cell) {
+        if !before.is_some_and(|before| share(before, run[0], "row")) {
             rows.push(Vec::new());
         }
+        before = Some(run[0]);
         let Some(row) = rows.last_mut() else { continue };
-        let col = element["flow"]["col"].as_u64().unwrap_or(0).min(255) as usize;
+        let col = column_of(run[0]);
         if row.len() <= col {
             row.resize(col + 1, String::new());
         }
-        if !before.is_some_and(|before| share(before, element, "block")) {
-            row[col].push(' ');
-        }
-        row[col] += &inline_text(&[element], markdown);
+        row[col].push(' ');
+        row[col] += &inline_text(run, markdown);
     }
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut lines = Vec::new();
     for mut row in rows {
         row.resize(width, String::new());
-        let cells: Vec<String> = row.iter().map(|cell| one_spaced(cell)).collect();
+        let cells = row.iter().map(|cell| one_spaced(cell));
         if !markdown {
-            lines.push(cells.join("\t"));
+            lines.push(cells.collect::<Vec<_>>().join("\t"));
             continue;
         }
-        let cells: Vec<String> = cells.iter().map(|cell| cell.replace('|', "\\|")).collect();
+        let cells: Vec<String> = cells.map(|cell| cell.replace('|', "\\|")).collect();
         lines.push(format!("| {} |", cells.join(" | ")));
         if lines.len() == 1 {
             lines.push(format!("|{}", " --- |".repeat(width)));
@@ -769,14 +846,9 @@ impl<'a> PageRow<'a> {
     }
 
     fn of_block(first: &'a Value, body: String) -> Self {
-        Self {
-            frame: &first["frameId"],
-            body: Cow::Owned(body),
-            lead: String::new(),
-            heading: None,
-            is_link: false,
-            href: None,
-        }
+        let mut row = Self::of(first);
+        row.body = Cow::Owned(body);
+        row
     }
 
     /// Whether the next row only repeats this one: a heading that is a link comes as both, one inside the other, and
@@ -821,14 +893,9 @@ fn page_rows(elements: &[Value], markdown: bool) -> Vec<PageRow<'_>> {
     let mut rest = elements.as_slice();
     while let Some(first) = rest.first() {
         let flow = &first["flow"];
-        let part = ["row", "pre", "block"]
-            .into_iter()
-            .find(|part| flow[*part].is_u64());
-        let whole = if part == Some("row") {
-            "table"
-        } else {
-            part.unwrap_or("block")
-        };
+        let mut parts = [("row", "table"), ("pre", "pre"), ("block", "block")].into_iter();
+        let (part, whole) = parts.find(|part| flow[part.0].is_u64()).unzip();
+        let whole = whole.unwrap_or("block");
         let same =
             |e: &&&Value| share(first, e, whole) && part.is_none_or(|p| e["flow"][p].is_u64());
         let count = rest.iter().take_while(same).count().max(1);
@@ -854,8 +921,8 @@ pub(crate) fn build_read_page_with_options(
     max_chars: Option<u32>,
 ) -> Value {
     let markdown = format == "markdown";
-    let elements = obs["elements"].as_array();
-    let rows = page_rows(elements.map(Vec::as_slice).unwrap_or_default(), markdown);
+    let elements = obs["elements"].as_array().map_or(&[][..], Vec::as_slice);
+    let rows = page_rows(elements, markdown);
     let lines: Vec<String> = rows.iter().map(|row| row.line(markdown)).collect();
     let text = lines.join("\n");
     let total_chars = text.chars().count();

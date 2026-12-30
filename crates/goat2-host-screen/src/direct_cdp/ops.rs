@@ -331,6 +331,7 @@ async fn observe_value_filtered(
     // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
     let most = redact::ObserveLimits {
         max_text_chars: usize::MAX,
+        max_run_chars: limits.max_run_chars,
         ..redact::lower_limits(None)
     };
     let whole = redact::ObserveLimits {
@@ -352,8 +353,6 @@ async fn observe_value_filtered(
         let mut opts = json!({"maxElements": walk_cap});
         if filters.read {
             opts["read"] = json!(true);
-            // A scope may begin in the middle of a line.
-            opts["join"] = json!(filters.scope.is_none());
         }
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
@@ -812,6 +811,8 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     {
         limits.max_text_chars = limits.max_text_chars.min(n as usize + 16_384);
     }
+    // Whole text nodes come from the page, and only share the budget of all texts.
+    limits.max_run_chars = usize::MAX;
     let filters = ObserveFilters {
         interactive_only: false,
         viewport_only: false,
