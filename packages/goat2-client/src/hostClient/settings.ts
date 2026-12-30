@@ -8,7 +8,7 @@ import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame, HostSettings, HostSettingsReadIssue, McpServerInput, ThreadId } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings, MachineRef, ProjectId, ProjectServerAction } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings, MachineRef, ProjectId, ProjectServerAction, SecretMetadataPatch, VaultSecretField } from "@goat2/contracts-rs";
 import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, PROJECT_SERVER_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
 import { commandValueAnswer, parseAppearanceRead, parseAppearanceUpdate, refusedAnswer, type ValueAnswer } from "../commandAnswer.ts";
 import { notifyListeners } from "../watchCommands.ts";
@@ -124,6 +124,40 @@ export abstract class HostClientSettings extends HostClientWatches {
 
   protected notifySettingsWatchers(settings: HostSettings | null) {
     notifyListeners(this.settingsWatchers, settings, (error) => this.platform.error("Host settings watcher failed", error));
+  }
+
+  updateSecretMetadata(id: string, patch: SecretMetadataPatch, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "update_secret_metadata", id, patch }, clientRequestId);
+  }
+
+  /** Only the window of the host's own computer gets an answer. */
+  revealSecretField(id: string, field: VaultSecretField, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "reveal_secret_field", id, field }, clientRequestId);
+  }
+
+  vaultTotpCode(id: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "vault_totp_code", id }, clientRequestId);
+  }
+
+  holdComposerSecret(threadId: ThreadId, value: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "hold_composer_secret", threadId, value }, clientRequestId);
+  }
+
+  listVaultAudit(query: { readonly id?: string; readonly cursor?: string } = {}, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "list_vault_audit", ...query }, clientRequestId);
+  }
+
+  lockVault(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "lock_vault" }, clientRequestId);
+  }
+
+  /** Only the window of the host's own computer gets an answer. */
+  unlockVault(passphrase?: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "unlock_vault", ...(passphrase === undefined ? {} : { passphrase }) }, clientRequestId);
+  }
+
+  scrubThreadSecret(threadId: ThreadId, value: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "scrub_thread_secret", threadId, value }, clientRequestId);
   }
 
   upsertMcpServer(name: string, server: McpServerInput, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
