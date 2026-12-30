@@ -78,8 +78,12 @@ Throwaway host from this branch on Windows, own data folder and port, and a fake
 | Host with the old PATH, baseline | signed out | none |
 | Host with the old PATH | CLI found, closed | `--version`, `usage --help` |
 | App there, CLI missing | CLI missing | none |
-| CLI 1.26.906.1630 | too old, sign-in unknown | `--version`, `usage --help` |
-| Used account signed out, no other | signed out | list, usage |
+| CLI 1.26.906.1630, Aside open | too old, sign-in unknown | `--version`, `usage --help`, the lists, never `usage --json` |
+| Used account signed out, no other | signed out, connected providers still work | list, usage |
+| The same, turn on a connected provider | answered | `exec` |
+| The same, turn on Aside's own model | the CLI's reason: sign in again | `exec` |
+| Remote host, run left behind, Aside closed | stopped after `aside login`, else kept | `usage --json`, then `session stop` |
+| `aside.exe` behind a relative PATH entry | not installed | none, not started |
 | Used account signed out, other signed in | says exactly that | list, usage |
 | Other account chosen in GOAT | ready, turn answered | `--account u1` in check and turn |
 | npm shim | ready, turn answered, `& "quote" %PATH%` unchanged | the same |
