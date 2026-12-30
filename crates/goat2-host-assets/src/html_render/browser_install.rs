@@ -19,8 +19,7 @@ use sha2::{Digest, Sha256};
 
 const VERSION: &str = chromium::PINNED_VERSION;
 const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
-const MANAGED_OFF: &str =
-    "GOAT's own browser is turned off (GOAT2_MANAGED_CHROME=0) and no other browser was found.";
+const MANAGED_OFF: &str = "GOAT's own browser is turned off (GOAT2_MANAGED_CHROME=0). Install Google Chrome or Chromium, or remove that setting.";
 const AUTO_INSTALL_OFF: &str = "GOAT's headless browser is not installed and its automatic download is turned off (GOAT2_BROWSER_AUTO_INSTALL=0).";
 /// The most a browser may take, both as an archive and unpacked.
 const MAX_BYTES: u64 = 500 * 1024 * 1024;
@@ -303,7 +302,11 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if let Some(path) = chromium::system_browser() {
         return Ok(path);
     }
-    let managed = Managed::from_env();
+    managed_executable(data_dir, Managed::from_env())
+}
+
+/// The part of [executable] that is about GOAT's own browser.
+fn managed_executable(data_dir: &Path, managed: Managed) -> Result<PathBuf, String> {
     if managed == Managed::Off {
         return Err(MANAGED_OFF.to_owned());
     }
@@ -617,19 +620,87 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Moves the versions older than the pinned one into `staging`, which is deleted next. One that a browser still runs
-/// from stays. A failure costs only disk space.
+/// Moves the versions older than the pinned one into `staging`, which is deleted next. A failure costs only disk space.
 fn prune_old_versions(cache_root: &Path, platform: chromium::ShellPlatform, staging: &Path) {
+    let older = chromium::older_versions(cache_root, platform);
+    let kept = set_aside(cache_root, platform, older, staging);
+    if !kept.is_empty() {
+        tracing::info!(count = kept.len(), "browser install: old versions stay");
+    }
+}
+
+/// Moves versions into `staging` and returns the folders of those that stay, because a browser runs from them.
+fn set_aside(
+    cache_root: &Path,
+    platform: chromium::ShellPlatform,
+    versions: Vec<String>,
+    staging: &Path,
+) -> Vec<PathBuf> {
     let platform_dir = cache_root.join(platform.key);
-    for version in chromium::older_versions(cache_root, platform) {
+    let mut kept = Vec::new();
+    for version in versions {
         let lock = chromium::use_lock_path(&platform_dir, &version);
-        let Ok(Some(_unused)) = BrowserLock::try_take(&lock, false) else {
-            continue;
-        };
-        if std::fs::rename(platform_dir.join(&version), staging.join(&version)).is_err() {
-            tracing::warn!("browser install: could not remove an old browser version");
+        let folder = platform_dir.join(&version);
+        let aside = staging.join(format!("{}-{version}", platform.key));
+        let unused = BrowserLock::try_take(&lock, false);
+        if !matches!(unused, Ok(Some(_))) || std::fs::rename(&folder, aside).is_err() {
+            kept.push(folder);
         }
     }
+    kept
+}
+
+/// Installs the pinned Chrome because a person asked, also with GOAT2_BROWSER_AUTO_INSTALL=0. With `replace` an earlier
+/// host's shell does not count as installed.
+pub async fn install_now(data_dir: &Path, replace: bool) -> Result<PathBuf, String> {
+    if Managed::from_env() == Managed::Off {
+        return Err(MANAGED_OFF.to_owned());
+    }
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    let roots = helper_roots(roots);
+    match cached_executable(&roots, release) {
+        Some(path) if !replace => Ok(path),
+        _ => install(&install_root(roots, release)?, release, &release.url()).await,
+    }
+}
+
+/// Every browser that GOAT installed on this host.
+pub fn installed(data_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    let browsers = |root: &PathBuf| chromium::cached_browsers(root, release.platform);
+    Ok(roots.iter().flat_map(browsers).collect())
+}
+
+/// Deletes the browsers that GOAT installed, or only an earlier host's shells. Returns the folders that stay because a
+/// browser runs from them.
+pub async fn remove(data_dir: &Path, only_shells: bool) -> Result<Vec<PathBuf>, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    let chrome = release.platform;
+    let mut kept = Vec::new();
+    for root in roots {
+        if chromium::cached_browsers(&root, chrome).is_empty() {
+            continue;
+        }
+        create_plain_dirs(&root, Path::new(chrome.key))
+            .map_err(|e| format!("Cannot open the browser folder: {e}"))?;
+        let folder = root.join(chrome.key);
+        let _lock = lock_installs(&folder, Duration::from_secs(5)).await?;
+        let staging = folder.join(format!("{STAGING}{}", uuid::Uuid::new_v4()));
+        let stay = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir(&staging)?;
+            let shell = chromium::legacy_shell(chrome);
+            let kinds = [shell, chrome]
+                .into_iter()
+                .take(if only_shells { 1 } else { 2 });
+            let stay: Vec<_> = kinds
+                .flat_map(|kind| set_aside(&root, kind, chromium::versions(&root, kind), &staging))
+                .collect();
+            std::fs::remove_dir_all(&staging).map(|()| stay)
+        });
+        let stay = stay.await.map_err(|e| e.to_string())?;
+        kept.extend(stay.map_err(|e| format!("Cannot remove the browser: {e}"))?);
+    }
+    Ok(kept)
 }
 
 /// Creates the folders of `relative` below `base`, never through a link.

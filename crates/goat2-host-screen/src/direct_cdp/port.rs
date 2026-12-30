@@ -462,6 +462,7 @@ impl DirectCdpTabPort {
                 Ok(browser)
             }
             Err(LaunchError::Timeout) => Err(refused("expired")),
+            Err(LaunchError::Exited(Some(problem))) => Err(refused(problem.reason())),
             Err(_) => Err(refused("unavailable")),
         }
     }

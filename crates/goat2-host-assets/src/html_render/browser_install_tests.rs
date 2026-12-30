@@ -393,6 +393,27 @@ async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
     assert_eq!(fixture.downloads(), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_stays_until_it_is_removed_and_no_browser_goes_while_it_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (data, root) = (tmp.path(), chromium::default_cache_root(tmp.path()));
+    let chrome = chromium::current_shell_platform().unwrap();
+    let [shell, chrome] = [chromium::legacy_shell(chrome), chrome]
+        .map(|kind| place(chromium::pinned_shell(&root, kind)));
+    let cached = managed_executable(data, Managed::CachedOnly).unwrap();
+    assert_eq!(cached, shell);
+    let off = managed_executable(data, Managed::Off).unwrap_err();
+    assert!(off.contains("GOAT2_MANAGED_CHROME=0"), "{off}");
+    let running = chromium::use_lock(&shell).unwrap();
+    assert_eq!(remove(data, true).await.unwrap(), [shell.parent().unwrap()]);
+    drop(running);
+    assert!(remove(data, true).await.unwrap().is_empty());
+    assert_eq!(installed(data).unwrap(), [chrome]);
+    assert!(remove(data, false).await.unwrap().is_empty());
+    assert!(installed(data).unwrap().is_empty());
+}
+
 /// The helper sees only the first root, so a browser in the data directory's root behind an empty override does
 /// not count: the install goes into the override.
 #[cfg(unix)]
