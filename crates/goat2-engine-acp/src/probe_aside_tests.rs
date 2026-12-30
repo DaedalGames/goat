@@ -111,12 +111,20 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
     }
 }
 
-/// A bridge whose model option carries `meta_json`, with an Aside CLI on PATH.
+/// A session whose model option carries `meta`.
+#[cfg(unix)]
+fn session_with(meta: &str) -> String {
+    format!(
+        r#"{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta}}}]}}"#
+    )
+}
+
+/// A bridge that answers with `session`, with an Aside CLI on PATH.
 #[cfg(unix)]
 fn fake_bridge(
     dir: &std::path::Path,
     name: &str,
-    meta_json: &str,
+    session: &str,
     token: &str,
 ) -> (AcpEngineFactory, ProbeConfig) {
     write_executable(&dir.join("aside"), "#!/bin/sh\nexit 0\n");
@@ -131,7 +139,7 @@ while IFS= read -r line; do
   printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"aside-acp","version":"0.1.0"}},"agentCapabilities":{{"loadSession":false,"sessionCapabilities":{{"delete":{{}}}}}},"authMethods":[]}}}}\n' "$id"
   ;;
 *'"session/new"'*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta_json}}}]}}}}\n' "$id"
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" '{session}'
   ;;
 *)
   printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
@@ -147,6 +155,7 @@ done
 #[cfg(unix)]
 #[tokio::test]
 async fn probe_is_ready_only_when_verified_and_signed_out_only_when_told() {
+    use ServerProviderAuthStatus::{Unauthenticated, Unknown};
     let dir = tempfile::tempdir().unwrap();
     // Only a refused token is a proven sign-out. The other answers prove nothing, and are never Ready.
     let opaque_token = "opaque_test_token_77665544";
@@ -158,29 +167,14 @@ async fn probe_is_ready_only_when_verified_and_signed_out_only_when_told() {
     let unsaid = format!(r#"{{{source},"transport":"cli_fallback"}}"#);
     let empty = r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#;
     let check = async |name: &str, meta: &str, token: &str| {
-        let (factory, config) = fake_bridge(dir.path(), name, meta, token);
+        let (factory, config) = fake_bridge(dir.path(), name, &session_with(meta), token);
         check_aside_provider_status(&factory, &config).await
     };
     for (name, meta, token, auth) in [
-        (
-            "unverified",
-            unverified.as_str(),
-            "",
-            ServerProviderAuthStatus::Unknown,
-        ),
-        ("unsaid", &unsaid, "", ServerProviderAuthStatus::Unknown),
-        (
-            "empty",
-            empty,
-            opaque_token,
-            ServerProviderAuthStatus::Unknown,
-        ),
-        (
-            "rejected",
-            &rejected,
-            opaque_token,
-            ServerProviderAuthStatus::Unauthenticated,
-        ),
+        ("unverified", unverified.as_str(), "", Unknown),
+        ("unsaid", &unsaid, "", Unknown),
+        ("empty", empty, opaque_token, Unknown),
+        ("rejected", &rejected, opaque_token, Unauthenticated),
     ] {
         let res = check(name, meta, token).await;
         assert!(res.installed, "{name}: {:?}", res.message);
@@ -259,31 +253,7 @@ async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
             "configOptions": options
         });
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("session.json"), session.to_string()).unwrap();
-        for (name, body) in [
-            ("aside", "exit 0".to_owned()),
-            (
-                "aside-acp",
-                format!(
-                    r#"while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | awk -F'"id":' '{{split($2,a,/[,}}]/); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-*'"initialize"'*) result='{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}' ;;
-*'"session/new"'*) result=$(cat "{}/session.json") ;;
-*) result='{{}}' ;;
-  esac
-  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
-done"#,
-                    dir.path().display()
-                ),
-            ),
-        ] {
-            let path = dir.path().join(name);
-            write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
-        }
-        let factory = factory_without_graces(dir.path().join("aside-acp"));
-        let config = config_with_cli(dir.path(), "");
+        let (factory, config) = fake_bridge(dir.path(), "aside-acp", &session.to_string(), "");
         let result = check_aside_provider_status(&factory, &config).await;
         assert_eq!(
             result.status,
@@ -437,61 +407,32 @@ fn aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_cr
 #[cfg(unix)]
 #[tokio::test]
 async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthenticated_states() {
+    use ProbeUsageUpdate::{Clear, Unchanged};
     let dir = tempfile::tempdir().unwrap();
     let id = ProviderInstanceId::new("aside");
     // The host keeps its cached dashboard on Unchanged and wipes it on Clear.
     let aside = r#"{"id":"aside","label":"Aside","available":true}"#;
-    let anthropic = r#"{"id":"anthropic","label":"Anthropic","available":true}"#;
-    let closed =
-        r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"not running"}"#;
+    let closed = r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"off"}"#;
     let signed_out =
         r#""catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}"#;
     let odd =
         r#""catalogVerified":false,"diagnostic":{"kind":"internal","message":"odd a@b.co answer"}"#;
     // The plan is used up, with no add-on credits: no blocking weekly window.
     let exhausted = r#""catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}"#;
-    let both = format!("{anthropic},{aside}");
+    let both = format!(r#"{{"id":"anthropic","label":"Anthropic","available":true}},{aside}"#);
+    let verified = r#""catalogVerified":true"#;
+    let no_quota = r#""catalogVerified":true,"usage":{}"#;
     for (name, sources, meta, auth, usage) in [
-        (
-            "closed",
-            aside,
-            closed,
-            "unknown",
-            ProbeUsageUpdate::Unchanged,
-        ),
-        (
-            "signed-out",
-            aside,
-            signed_out,
-            "unauthenticated",
-            ProbeUsageUpdate::Clear,
-        ),
-        ("odd", aside, odd, "unknown", ProbeUsageUpdate::Unchanged),
-        (
-            "no-usage",
-            aside,
-            r#""catalogVerified":true"#,
-            "authenticated",
-            ProbeUsageUpdate::Unchanged,
-        ),
-        (
-            "empty-usage",
-            aside,
-            r#""catalogVerified":true,"usage":{}"#,
-            "authenticated",
-            ProbeUsageUpdate::Clear,
-        ),
-        (
-            "exhausted",
-            &both,
-            exhausted,
-            "authenticated",
-            ProbeUsageUpdate::Clear,
-        ),
+        ("closed", aside, closed, "unknown", Unchanged),
+        ("signed-out", aside, signed_out, "unauthenticated", Clear),
+        ("odd", aside, odd, "unknown", Unchanged),
+        ("no-usage", aside, verified, "authenticated", Unchanged),
+        ("empty-usage", aside, no_quota, "authenticated", Clear),
+        ("exhausted", &both, exhausted, "authenticated", Clear),
     ] {
         let meta =
             format!(r#"{{"providerSources":[{sources}],"transport":"cli_fallback",{meta}}}"#);
-        let (factory, config) = fake_bridge(dir.path(), name, &meta, "");
+        let (factory, config) = fake_bridge(dir.path(), name, &session_with(&meta), "");
         let checked = check_aside_provider_status_with_usage(&factory, &config, &id).await;
         let probe = checked.probe;
         assert_eq!(serde_json::json!(probe.auth.status), auth, "{name}");
