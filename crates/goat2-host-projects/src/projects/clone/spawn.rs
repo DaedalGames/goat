@@ -1,13 +1,8 @@
-//! Starting git inside the pinned destination folder: through goat2_engine_api::pinned_spawn on Unix, and
-//! with a plain spawn elsewhere.
+//! Starting git inside the pinned destination folder: a plain spawn, on Unix goat2_engine_api::pinned_spawn.
 
 use std::path::{Path, PathBuf};
 
 use super::{FolderId, build_clone_env};
-#[cfg(all(test, unix))]
-pub(super) use goat2_engine_api::pinned_spawn::{
-    program_candidates as resolve_git, spawn_with_fork_fchdir,
-};
 
 /// The destination folder as opened under the claims lock. git is started inside this very folder (Unix: a
 /// `posix_spawn` fchdir action on the handle) and clones into `.`, so no rename above it, before or after the spawn,
@@ -16,7 +11,7 @@ pub struct PinnedFolder {
     #[cfg(not(unix))]
     path: PathBuf,
     #[cfg(unix)]
-    pub(super) handle: std::fs::File,
+    handle: std::fs::File,
 }
 
 impl PinnedFolder {
@@ -57,17 +52,44 @@ impl PinnedFolder {
     }
 
     /// Start git inside this folder with `args`, CLONE_ENV on top of the host's environment, stdin and stdout on
-    /// /dev/null and stderr piped back. Unix: in a new process group, by `posix_spawn` with
-    /// `posix_spawn_file_actions_addfchdir_np` on the handle (macOS 10.15+, glibc 2.29+). std's Command has no fchdir,
-    /// and a pre_exec hook would make it fork instead of posix_spawn: on macOS a fork while another host thread is
-    /// inside a libSystem once-initializer can abort the child before exec (goat2-engine-acp `process.rs`).
+    /// /dev/null and stderr piped back. Unix: in a new process group, through [goat2_engine_api::pinned_spawn].
     #[cfg(unix)]
     pub(super) fn spawn_git(
         &self,
         program: &Path,
         args: &[&std::ffi::OsStr],
     ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
-        self.spawn_git_on_path(program, args, std::env::var_os("PATH"))
+        use goat2_engine_api::pinned_spawn::PinnedCommand;
+        use goat2_engine_api::spawn_guard::{create_locked, spawn_locked};
+        use std::os::fd::AsFd;
+
+        let environment = build_clone_env(std::env::vars_os());
+        let command = PinnedCommand::new(
+            program,
+            std::env::var_os("PATH"),
+            args.iter().copied(),
+            environment,
+        )?;
+        // macOS has no pipe2: std makes the pipe and marks each end close-on-exec in later calls. Made under the
+        // host's spawn lock, so no guarded spawn on another thread inherits the write end (our reader would then wait
+        // for that unrelated child to exit) (fuck-powershell macos-nonatomic-cloexec-spawn-race).
+        let (reader, writer) = create_locked(std::io::pipe)?;
+        let pid = command.start(self.handle.as_fd(), None, writer.as_fd(), |call| {
+            spawn_locked(|| {
+                // SAFETY: the arguments of the call are valid until this closure returns.
+                unsafe {
+                    libc::posix_spawn(
+                        call.pid,
+                        call.path,
+                        call.actions,
+                        call.attr,
+                        call.argv,
+                        call.env,
+                    )
+                }
+            })
+        })?;
+        Ok((GitChild(pid as u32), reader))
     }
 
     /// [Self::spawn_git] behind the Vault fence. The launcher enters this very folder through its handle, and the child is the
@@ -102,42 +124,6 @@ impl PinnedFolder {
     #[cfg(unix)]
     pub(super) fn path(&self) -> std::io::Result<PathBuf> {
         super::super::clone_unix_fd::real_path_of_fd(&self.handle)
-    }
-
-    /// [Self::spawn_git] with \`path_var\` as the PATH a bare program name is looked up in.
-    #[cfg(unix)]
-    pub(super) fn spawn_git_on_path(
-        &self,
-        program: &Path,
-        args: &[&std::ffi::OsStr],
-        path_var: Option<std::ffi::OsString>,
-    ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
-        use goat2_engine_api::pinned_spawn::PinnedCommand;
-        use goat2_engine_api::spawn_guard::{create_locked, spawn_locked};
-        use std::os::fd::AsFd;
-
-        let environment = build_clone_env(std::env::vars_os());
-        let command = PinnedCommand::new(program, path_var, args.iter().copied(), environment)?;
-        // macOS has no pipe2: std makes the pipe and marks each end close-on-exec in later calls. Made under the
-        // host's spawn lock, so no guarded spawn on another thread inherits the write end (our reader would then wait
-        // for that unrelated child to exit) (fuck-powershell macos-nonatomic-cloexec-spawn-race).
-        let (reader, writer) = create_locked(std::io::pipe)?;
-        let pid = command.start(self.handle.as_fd(), None, writer.as_fd(), |call| {
-            spawn_locked(|| {
-                // SAFETY: the arguments of the call are valid until this closure returns.
-                unsafe {
-                    libc::posix_spawn(
-                        call.pid,
-                        call.path,
-                        call.actions,
-                        call.attr,
-                        call.argv,
-                        call.env,
-                    )
-                }
-            })
-        })?;
-        Ok((GitChild(pid as u32), reader))
     }
 
     /// Start git inside this folder (see the Unix version; here by path, with no process group).

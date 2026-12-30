@@ -1,5 +1,3 @@
-//! Which git folders outside a worktree its sandbox may see.
-
 use std::path::{Component, Path, PathBuf};
 
 use goat2_sandbox::SandboxError;

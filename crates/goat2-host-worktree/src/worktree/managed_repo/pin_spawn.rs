@@ -62,7 +62,6 @@ fn spawn_pinned_child(
     args: &[&str],
     extra_env: &[(String, String)],
     isolate_config: bool,
-    path_var: Option<std::ffi::OsString>,
 ) -> Result<(libc::pid_t, std::io::PipeReader, std::io::PipeReader), ManagedRepoError> {
     use std::ffi::OsStr;
     use std::os::fd::AsFd;
@@ -73,7 +72,7 @@ fn spawn_pinned_child(
     let program = target.git.program();
     let command = PinnedCommand::new(
         program,
-        path_var,
+        std::env::var_os("PATH"),
         args.iter().map(OsStr::new),
         build_pinned_env(target.set_git_dir_dot, isolate_config, extra_env),
     )
@@ -317,13 +316,7 @@ pub(super) async fn run_pinned_git(
     .map_err(not_started)?;
     let is_fenced = found.fence.is_some();
     let (pid, stdout_r, stderr_r) = match found.fence {
-        None => spawn_pinned_child(
-            target,
-            args,
-            extra_env,
-            isolate_config,
-            std::env::var_os("PATH"),
-        )?,
+        None => spawn_pinned_child(target, args, extra_env, isolate_config)?,
         Some(request) => spawn_fenced_child(
             request,
             &found.path,
@@ -770,50 +763,5 @@ mod portable_tests {
                 "{forbidden} must be scrubbed from pinned git env"
             );
         }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod lookup_tests {
-    use std::io::Read;
-    use std::os::unix::fs::symlink;
-
-    use super::*;
-
-    /// The child enters the repository before it runs git, so a relative PATH entry would name a folder of that repository.
-    #[test]
-    fn a_relative_path_entry_never_runs_a_git_of_the_repository() {
-        let dir = tempfile::tempdir().unwrap();
-        let (repository, trusted) = (dir.path().join("repository"), dir.path().join("trusted"));
-        std::fs::create_dir_all(repository.join("bin")).unwrap();
-        std::fs::create_dir(&trusted).unwrap();
-        symlink("/bin/echo", repository.join("bin/git")).unwrap();
-        symlink("/bin/sh", trusted.join("git")).unwrap();
-        let git = Git::default();
-        let dir_fd = std::fs::File::open(&repository).unwrap().into();
-        let target = PinnedGitTarget {
-            git: &git,
-            dir_fd: &dir_fd,
-            display_path: &repository,
-            set_git_dir_dot: true,
-            hold_until_exit: None,
-        };
-        let run = |folders: &[&Path]| {
-            let path_var = std::env::join_paths(folders).unwrap();
-            let args = ["-c", "echo trusted; pwd -P"];
-            let (pid, mut stdout, _stderr) =
-                spawn_pinned_child(&target, &args, &[], true, Some(path_var))?;
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).unwrap();
-            assert_eq!(waitpid_reap_blocking(pid), Some(0));
-            Ok::<_, ManagedRepoError>(text)
-        };
-        let inside = std::fs::canonicalize(&repository).unwrap();
-        assert_eq!(
-            run(&[Path::new("bin"), Path::new(""), &trusted]).unwrap(),
-            format!("trusted\n{}\n", inside.display())
-        );
-        let refused = run(&[Path::new("bin")]).unwrap_err().to_string();
-        assert!(refused.contains("on PATH"), "{refused}");
     }
 }

@@ -1,5 +1,3 @@
-//! The policy of one sandboxed run: its temporary folder, its paths and its environment.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

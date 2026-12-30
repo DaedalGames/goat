@@ -1,5 +1,3 @@
-//! What a person can set for the host sandbox: the mode, its limits and paths, and the errors of a wrong setting.
-
 use std::path::PathBuf;
 
 use goat2_sandbox::{NetworkPolicy, SandboxError};

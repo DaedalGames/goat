@@ -1,14 +1,11 @@
-//! Starting a program inside a folder that is already open (Unix).
+//! Starting a program inside a folder that is already open (Unix), whatever happens to its path meanwhile.
 //!
-//! Git for a clone (goat2-host-projects) and for a managed repository (goat2-host-worktree) must run in the very folder that
-//! was opened and checked, whatever happens to its path meanwhile. std's Command has no fchdir, and a pre_exec hook would make it
-//! fork instead of posix_spawn: on macOS a fork while another host thread is inside a libSystem once-initializer can abort the child
-//! before exec (goat2-engine-acp process.rs). So the start is a posix_spawn with an fchdir action on the open folder (macOS 10.15+,
-//! glibc 2.29+), and a fork only where that action is missing.
+//! std's Command has no fchdir, and a pre_exec hook would make it fork instead of posix_spawn: on macOS a fork while another host
+//! thread is inside a libSystem once-initializer can abort the child before exec (goat2-engine-acp process.rs). So the start is a
+//! posix_spawn with an fchdir action on the open folder (macOS 10.15+, glibc 2.29+), and a fork only where that action is missing.
 //!
-//! [PinnedCommand::start] prepares everything and hands the call itself to its caller, for two checks that read the source. The
-//! list of program starts (goat2-host/tests/vault_fence_starts.rs) names the file that asked the Vault fence, and the ratchet
-//! unlocked-spawns-and-pipes accepts a start only when it is written inside [spawn_locked](crate::spawn_guard::spawn_locked).
+//! The caller makes the posix_spawn call itself, inside [spawn_locked](crate::spawn_guard::spawn_locked): the list of program
+//! starts (goat2-host/tests/vault_fence_starts.rs) and the ratchet unlocked-spawns-and-pipes look for it there in the source.
 #![cfg(unix)]
 
 use std::ffi::{CString, OsStr, OsString};
@@ -17,13 +14,13 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
-pub use fork_fallback::spawn_with_fork_fchdir;
+#[cfg(any(not(target_os = "macos"), test))]
+use fork_fallback::spawn_with_fork_fchdir;
 
 /// The absolute paths to try for `program`: one with a slash is taken from the host's cwd, a bare name is searched in `path_var`
 /// (the host's PATH). The child changes folder before it runs the program, so nothing here may depend on its cwd: relative and
 /// empty entries of PATH are left out, or a repository could supply the git that runs in it.
-pub fn program_candidates(program: &Path, path_var: Option<OsString>) -> io::Result<Vec<PathBuf>> {
+fn program_candidates(program: &Path, path_var: Option<OsString>) -> io::Result<Vec<PathBuf>> {
     if program.components().count() > 1 || program.is_absolute() {
         return Ok(vec![std::path::absolute(program)?]);
     }
@@ -253,7 +250,7 @@ fn with_actions(
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
+#[cfg(any(not(target_os = "macos"), test))]
 mod fork_fallback {
     use std::ffi::CString;
     use std::io::{ErrorKind, Read};
@@ -273,7 +270,7 @@ mod fork_fallback {
     ///
     /// # Safety
     /// `argv_ptrs` and `env_ptrs` end with NULL and point to live C strings, and both descriptors are open.
-    pub unsafe fn spawn_with_fork_fchdir(
+    pub(super) unsafe fn spawn_with_fork_fchdir(
         path: &CString,
         argv_ptrs: &[*mut libc::c_char],
         env_ptrs: &[*mut libc::c_char],
@@ -466,17 +463,18 @@ mod tests {
 
     #[test]
     fn candidates_are_absolute_files_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
         let (folder, real) = (dir.path().join("folder"), dir.path().join("real"));
         std::fs::create_dir_all(folder.join("git")).unwrap();
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("git"), "").unwrap();
         let find = |path_var: &OsStr| program_candidates(Path::new("git"), Some(path_var.into()));
-        // Empty, relative and parent entries, and a folder that is named like the program, are no candidates.
+        // No candidates: empty and parent entries, a relative one that does hold a git, and a folder named like the program.
         let path_var = std::env::join_paths([
             Path::new(""),
-            Path::new("bin"),
-            &real.join(".."),
+            real.strip_prefix(&cwd).unwrap(),
+            &folder.join("../real"),
             &folder,
             &real,
         ]);
@@ -486,9 +484,10 @@ mod tests {
         // A path with a slash is taken from the host's cwd, and an unset PATH is the system's.
         assert_eq!(
             program_candidates(Path::new("./git"), None).unwrap(),
-            [std::env::current_dir().unwrap().join("git")]
+            [cwd.join("git")]
         );
-        assert!(program_candidates(Path::new("sh"), None).unwrap()[0].ends_with("bin/sh"));
+        let sh = program_candidates(Path::new("sh"), None).unwrap().remove(0);
+        assert!([Path::new("/bin/sh"), Path::new("/usr/bin/sh")].contains(&&*sh));
     }
 
     #[test]
@@ -519,23 +518,71 @@ mod tests {
         assert_eq!(text, "here\nthis\nown\n");
     }
 
+    /// The child enters the folder before it runs git, so a relative PATH entry would name a program of that folder.
     #[test]
     fn a_program_that_cannot_run_passes_the_turn_and_eacces_wins() {
         let dir = tempfile::tempdir().unwrap();
-        let folders = ["denied", "good"].map(|name| dir.path().join(name));
+        let folders = ["bin", "denied", "garbage", "good"].map(|name| dir.path().join(name));
         for folder in &folders {
             std::fs::create_dir(folder).unwrap();
         }
-        let [denied, good] = &folders;
+        let [planted, denied, garbage, good] = &folders;
+        symlink("/bin/echo", planted.join("git")).unwrap();
+        symlink("/bin/sh", good.join("git")).unwrap();
         std::fs::write(denied.join("git"), "").unwrap();
         std::fs::set_permissions(denied.join("git"), PermissionsExt::from_mode(0o644)).unwrap();
-        symlink("/bin/sh", good.join("git")).unwrap();
-        let run = |folders: &[&PathBuf]| {
+        // Written by a child: a file this process wrote can be busy (ETXTBSY) while another test forks.
+        let mut write = std::process::Command::new("/bin/sh");
+        write.args(["-c", "printf '\\001\\002 no program' > git; chmod 755 git"]);
+        assert!(write.current_dir(garbage).status().unwrap().success());
+        let run = |folders: &[&Path]| {
             let path_var = std::env::join_paths(folders).unwrap();
-            output(&path_var, "git", &["-c", "echo ran"], dir.path())
+            output(&path_var, "git", &["-c", "echo ran"], dir.path()).map_err(|e| e.raw_os_error())
         };
-        assert_eq!(run(&[denied, good]).unwrap(), "ran\n");
-        let refused = run(&[denied]).unwrap_err();
-        assert_eq!(refused.raw_os_error(), Some(libc::EACCES));
+        let bin = Path::new("bin");
+        assert_eq!(run(&[bin, denied, garbage, good]).unwrap(), "ran\n");
+        assert_eq!(run(&[garbage]), Err(Some(libc::ENOEXEC)));
+        assert_eq!(run(&[denied, garbage]), Err(Some(libc::EACCES)));
+    }
+
+    #[test]
+    fn the_fork_fallback_starts_in_the_open_folder_and_reports_a_missing_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, moved) = (dir.path().join("dest"), dir.path().join("moved"));
+        std::fs::create_dir(&path).unwrap();
+        let folder = std::fs::File::open(&path).unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let text = |text: &str| CString::new(text).unwrap();
+        let script = "[ -c /dev/fd/0 ] && [ -c /dev/fd/1 ] && n=null-stdio\n\
+            { echo \"$ONLY $n $0 $1\"; [ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = $$ ] && echo own; } > report\n\
+            echo 'to stderr' >&2";
+        let (argv, env) = (
+            ["sh", "-c", script, "git", "--flag"].map(text),
+            [text("ONLY=this")],
+        );
+        let start = |program: &str| {
+            let (mut reader, writer) = create_locked(std::io::pipe).unwrap();
+            let (program, argv, env) = (text(program), pointers(&argv), pointers(&env));
+            let (dir_fd, stderr_fd, mut pid) = (folder.as_raw_fd(), writer.as_raw_fd(), 0);
+            // SAFETY: the strings, both NULL-terminated arrays and the descriptors outlive the call.
+            let rc = unsafe {
+                spawn_with_fork_fchdir(&program, &argv, &env, dir_fd, stderr_fd, &mut pid)
+            };
+            drop(writer);
+            let mut stderr = String::new();
+            reader.read_to_string(&mut stderr).unwrap();
+            (rc, pid, stderr)
+        };
+        let (rc, pid, stderr) = start("/bin/sh");
+        assert_eq!((rc, stderr.as_str()), (0, "to stderr\n"));
+        let mut status = -1;
+        // SAFETY: our own unreaped child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert_eq!(status, 0);
+        assert!(!path.join("report").exists());
+        let report = std::fs::read_to_string(moved.join("report")).unwrap();
+        assert_eq!(report, "this null-stdio git --flag\nown\n");
+        assert_eq!(start("/no/such/program"), (libc::ENOENT, 0, String::new()));
     }
 }
