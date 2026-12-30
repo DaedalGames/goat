@@ -214,7 +214,7 @@ async fn find_text_refuses_a_password_field_without_a_known_place() {
         h: 400.0,
     };
     rig.with_bound(|bound| bound.frames_basis = Some(other)).await;
-    assert_eq!(rig.refused_twice().await, "secure_input_active");
+    assert_eq!(rig.refused_twice().await, "stale_reference");
     assert_eq!(rig.requests(), 0);
     // A size kept from before a resize does not stand in the way of the read's own.
     rig.with_bound(|bound| {

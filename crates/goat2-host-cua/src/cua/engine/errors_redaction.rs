@@ -379,6 +379,13 @@ pub(super) fn redaction_failed_refusal(reason: &str) -> AppError {
         reason,
         "refusing screenshot: pixel redaction failed closed"
     );
+    if reason == "window_basis_unknown" {
+        return not_sent(
+            "stale_reference",
+            "The window has a password field and it is not known where it is now; no picture was taken.",
+            "Call app.observe(), then try again. If it is refused again, the app does not say where the field is: go on with the text of app.observe(), which still works.",
+        );
+    }
     let mut err = AppError::new(
         "secure_input_active",
         "redaction_failed: sensitive fields could not be redacted from the screenshot; image dropped.",

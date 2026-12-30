@@ -401,7 +401,7 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
                 .await
                 .unwrap_err()
                 .code(),
-            "secure_input_active"
+            if cid < 12 { "secure_input_active" } else { "stale_reference" }
         );
     }
 }
