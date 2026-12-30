@@ -3,6 +3,7 @@
 pub mod catalog;
 mod citations;
 pub mod cli;
+mod cli_args;
 mod cli_discovery;
 mod cli_stderr;
 mod commands;
