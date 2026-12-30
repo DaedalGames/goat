@@ -74,7 +74,7 @@ impl FindRig {
         let mut inner = self.rig.engine.inner.lock().await;
         let generation = inner.generation;
         let mut read = inner.bound.values().next().unwrap().last_tree.clone().unwrap().state;
-        read["elements"][1]["subrole"] = json!("AXSecureTextField");
+        read["elements"][1] = json!({"element_index": 9, "role": "AXSecureTextField", "frame": {"x": 20, "y": 20, "w": 80, "h": 30}});
         inner.secure_fields.note((42, 7), generation, &read, false, None);
     }
 }
@@ -199,6 +199,7 @@ async fn find_text_refuses_while_password_fields_are_not_known() {
         .await
         .expect("observe");
     rig.find(json!({"query": "Save"})).await.expect("read again");
+    assert_eq!(rig.asked.lock().unwrap()[0]["redactRects"], json!([]), "the new read has no such field");
 }
 
 #[cfg(unix)]

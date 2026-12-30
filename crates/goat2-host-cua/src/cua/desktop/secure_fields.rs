@@ -53,6 +53,29 @@ impl Place {
     }
 }
 
+/// Whether the walk passed over a part of the window that can be on screen. An ordinary AX read never
+/// claims `elements_complete` but names what it skipped. The contract's other reasons mean content that
+/// is not on screen, or elements that are listed.
+fn passed_over_part(state: &Map<String, Value>, listed: &[Value]) -> bool {
+    let is_ax = |e: &Value| matches!(e["role"].as_str(), Some(role) if role.starts_with("AX"));
+    if !listed.iter().any(is_ax) {
+        return state.get("elements_complete") == Some(&Value::Bool(false));
+    }
+    let reasons = state.get("observation_incomplete_reasons");
+    let mut reasons = reasons.and_then(Value::as_array).into_iter().flatten();
+    reasons.any(|reason| {
+        matches!(
+            reason["detail"].as_str().unwrap_or(""),
+            "child_enumeration_failed"
+                | "depth_limit"
+                | "huge_container"
+                | "node_budget"
+                | "time_budget"
+                | "web_content"
+        )
+    })
+}
+
 /// Password fields by (pid, window id).
 #[derive(Debug, Default)]
 pub struct SecureFields(HashMap<(u64, u64), Vec<Field>>);
@@ -69,14 +92,14 @@ impl SecureFields {
         last_seen: Option<Rect>,
     ) {
         let index = |e: &Map<String, Value>| e.get("element_index").and_then(Value::as_u64);
-        let is = |key: &str, value: bool| state.get(key) == Some(&Value::Bool(value));
+        let is = |key: &str| state.get(key) == Some(&Value::Bool(true));
         let listed = state.get("elements").and_then(Value::as_array);
-        let last = listed.and_then(|all| all.iter().filter_map(|e| index(e.as_object()?)).max());
+        let listed = listed.map_or(&[][..], Vec::as_slice);
         // The last element this read could have listed.
-        let reach = if partial || is("degraded", true) || listed.is_none_or(Vec::is_empty) {
+        let reach = if partial || is("degraded") || listed.is_empty() {
             None
-        } else if is("truncated", true) || is("elements_complete", false) {
-            last
+        } else if is("truncated") || passed_over_part(state, listed) {
+            listed.iter().filter_map(|e| index(e.as_object()?)).max()
         } else {
             Some(u64::MAX)
         };
@@ -109,9 +132,10 @@ impl SecureFields {
                 }
             }
         }
-        // A process that ended took its windows along.
+        // A process that ended took its windows along. The one just read has not.
         self.0.retain(|(pid, _), known| {
-            known.retain(|f| f.owner.0.is_none() || f.owner == owner_of(*pid, 0));
+            let runs = |f: &Field| f.owner.0.is_none() || f.owner == owner_of(*pid, 0);
+            known.retain(|f| *pid == window.0 || runs(f));
             !known.is_empty()
         });
     }
