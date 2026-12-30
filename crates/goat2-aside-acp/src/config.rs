@@ -112,8 +112,8 @@ impl AsideAcpConfig {
     /// Resolve defaults and environment variables without CLI overrides.
     pub fn from_env() -> Self {
         let home = goat2_engine_api::home::host_home();
-        let aside_bin = goat2_engine_api::aside_cli::find(&|name| std::env::var_os(name))
-            .unwrap_or_default();
+        let aside_bin =
+            goat2_engine_api::aside_cli::find(&|name| std::env::var_os(name)).unwrap_or_default();
         let api_token = env_non_empty("ASIDE_API_TOKEN");
         let api_url = env_non_empty("ASIDE_API_URL")
             .unwrap_or_else(|| DEFAULT_ASIDE_API_URL.to_owned())
