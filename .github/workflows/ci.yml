@@ -1122,7 +1122,7 @@ jobs:
       # and both start the packaged computer use driver. Bash, jq and Node built-ins only, about a second.
       - name: Test the two Windows release routes
         shell: bash
-        run: node --test scripts/release/signpath-workflows.test.ts
+        run: node --test scripts/release/signpath-workflows.test.ts scripts/release/windows-cua-smoke.test.ts
 
       - name: Test the workflow pin checker
         shell: bash

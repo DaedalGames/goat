@@ -1,18 +1,12 @@
-// Starts the computer use driver of an installed Windows GOAT 2 the two ways its host does, and stops it again.
-// Both release routes run this on the app their installer installed: goat2-release.yml (unsigned) and
-// goat2-windows-release.yml (after SignPath signed it).
-//
-//   node scripts/release/windows-cua-smoke.ts --app-dir <installed app folder>
-//
-// 1. The permission check of Settings > Computer use (command computer_use_permissions): the driver over stdio (rmcp).
-// 2. An engine session (goat2 repl, screen.list_apps): the driver as the embedded daemon.
-// Either start needs the driver's answer to the handshake, with the pinned version, and to one tool call. No driver
-// process may outlive the check or the host. A host of its own runs in a scratch data folder.
+// node scripts/release/windows-cua-smoke.ts --app-dir <installed app folder>
+// Has the host of an installed Windows GOAT 2 start its packaged computer use driver both ways it does in use (the
+// permission check over stdio, an engine session on the embedded daemon) and stop it. goat2-release.yml and
+// goat2-windows-release.yml run it on the app their final installer installed.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { cleanHostTestEnv } from "../../apps/desktop/src/test-fixtures/cleanTestEnv.ts";
 import { HostSocket } from "../lib/mobile-e2e/host-client.ts";
 
@@ -46,28 +40,74 @@ async function waitFor<T>(what: string, timeoutMs: number, probe: () => T | unde
   }
 }
 
+function powershell(command: string, env: NodeJS.ProcessEnv = process.env) {
+  return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", env, windowsHide: true });
+}
+
 /** The running driver processes of this install. Their command lines are never read. */
 function driverProcesses(binDir: string): string[] {
-  const query = "Get-CimInstance Win32_Process -Filter \"Name LIKE 'cua-driver%'\" | ForEach-Object { $_.Name + '|' + $_.ProcessId + '|' + $_.ExecutablePath }";
-  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8", windowsHide: true });
+  const run = powershell("Get-CimInstance Win32_Process -Filter \"Name LIKE 'cua-driver%'\" | ForEach-Object { $_.Name + '|' + $_.ProcessId + '|' + $_.ExecutablePath }");
   if (run.status !== 0) throw new Error("listing the driver processes failed (" + run.status + ")");
   return run.stdout.split(/\r?\n/u).filter((line) => line.toLowerCase().includes("|" + binDir.toLowerCase() + "\\"))
     .map((line) => line.split("|").slice(0, 2).join(" pid "));
+}
+
+const IS_ELEVATED = "[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
+
+/** Runs this script again as a new standard user: the host refuses computer use as Administrator (ADR-0023), which a
+ *  GitHub-hosted runner is. The user can read the app and is removed at the end. */
+function runAsStandardUser(appDir: string): number {
+  const out = join(mkdtempSync(join(tmpdir(), "goat2-cua-smoke-out-")), "out.txt");
+  const run = powershell(`
+    $ErrorActionPreference = 'Stop'
+    $name = 'goat2-cua-smoke'
+    $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+    New-LocalUser -Name $name -Password $password -AccountExpires (Get-Date).AddHours(1) | Out-Null
+    try {
+      Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name
+      icacls.exe $env:SMOKE_APP /grant ($name + ':(OI)(CI)RX') | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }
+      $arguments = '"' + $env:SMOKE_SCRIPT + '" --app-dir "' + $env:SMOKE_APP + '"'
+      $p = Start-Process -FilePath $env:SMOKE_NODE -ArgumentList $arguments -Credential ([pscredential]::new($name, $password)) \`
+        -LoadUserProfile -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -Wait -PassThru \`
+        -RedirectStandardOutput $env:SMOKE_OUT -RedirectStandardError ($env:SMOKE_OUT + '.err')
+      exit $p.ExitCode
+    } finally {
+      Remove-LocalUser -Name $name
+    }`, { ...process.env, SMOKE_APP: appDir, SMOKE_NODE: process.execPath, SMOKE_OUT: out, SMOKE_SCRIPT: fileURLToPath(import.meta.url) });
+  for (const path of [out, out + ".err"]) if (existsSync(path)) process.stdout.write(readFileSync(path, "utf8"));
+  process.stderr.write(run.stderr ?? "");
+  return run.status ?? 1;
 }
 
 async function main(): Promise<void> {
   const flag = process.argv.indexOf("--app-dir");
   const appDir = flag >= 0 ? process.argv[flag + 1] : undefined;
   if (process.platform !== "win32" || !appDir) throw new Error("usage (Windows only): windows-cua-smoke.ts --app-dir <installed app folder>");
+  if (powershell(IS_ELEVATED).stdout.trim() !== "False") {
+    if (process.env["GITHUB_ACTIONS"] !== "true" || process.env["RUNNER_ENVIRONMENT"] !== "github-hosted") {
+      throw new Error("run this unelevated: GOAT refuses computer use as Administrator, and only a GitHub-hosted runner gets a user made for it");
+    }
+    // The new user is not an administrator, so its own run of this script goes on below.
+    process.exitCode = runAsStandardUser(appDir);
+    return;
+  }
   // The long path: Windows lists a process by it, while a temp folder may be named by its short one.
   const binDir = join(realpathSync.native(appDir), "resources", "bin");
   for (const name of ["goat2-host.exe", "goat2.exe", "cua-driver.exe"]) {
     if (!existsSync(join(binDir, name))) throw new Error("the installed app has no resources\\bin\\" + name);
   }
-  const scratch = mkdtempSync(join(tmpdir(), "goat2-cua-smoke-"));
+  // A user started with other credentials inherits the starter's folders: name this user's own.
+  const home = userInfo().homedir;
+  const local = join(home, "AppData", "Local");
+  const temp = join(local, "Temp");
+  mkdirSync(temp, { recursive: true });
+  const scratch = mkdtempSync(join(temp, "goat2-cua-smoke-"));
   const dataDir = join(scratch, "data");
   const logPath = join(scratch, "host.log");
-  const env = cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0" });
+  const env = cleanHostTestEnv({
+    GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: local, TEMP: temp, TMP: temp,
+  });
   const log = openSync(logPath, "w");
   // The host stops when its stdin closes, as when the desktop app quits.
   const host = spawn(join(binDir, "goat2-host.exe"), [], { env, stdio: ["pipe", log, log], windowsHide: true });
