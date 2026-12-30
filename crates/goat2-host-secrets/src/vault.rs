@@ -571,6 +571,8 @@ impl ManagedSecretsVault {
                 entry.vault = Some(item.summary());
                 plain = item.to_plain()?;
                 (Format::Item, plain.as_slice())
+            } else if of_login {
+                return Err(VaultError::Refused);
             } else {
                 // The new value is sealed for the listed site, which only the old record proves.
                 let old = unlocked.open_sealed_record(Format::Value, &record)?;

@@ -849,7 +849,7 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
         unreachable!()
     };
     payload.totp = Some(totp(setup));
-    payload.previous_passwords = vec!["old".into()];
+    payload.previous_passwords = vec!["0ld-one".into()];
     let mut with_hosts = api_key("Shop", "shop.example");
     let VaultPayload::ApiKey(payload) = &mut with_hosts.payload else {
         unreachable!()
@@ -857,7 +857,7 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
     payload.allowed_hosts = vec!["files.example".into()];
     // These texts are on people's disks.
     for (item, payload) in [
-        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup},"previousPasswords":["old"]}}}}"#)),
+        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup},"previousPasswords":["0ld-one"]}}}}"#)),
         (card("Shop"), r#"{"payment_card":{"number":"4242424242424242","expiryMonth":"7","expiryYear":"2031","name":"A Person"}}"#.into()),
         (api_key("Shop", "shop.example"), format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}"}}}}"#)),
         (with_hosts, format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}","allowedHosts":["files.example"]}}}}"#)),
@@ -865,7 +865,7 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
         (item("Shop", Some("shop.example"), VaultPayload::Secret("s3cret".into())), r#"{"secret":"s3cret"}"#.into()),
     ] {
         let shown = format!("{item:?}");
-        for value in [CANARY_INITIAL, CANARY_ROTATED, "4242", "JBSWY3DP", "s3cret", "ann"] {
+        for value in [CANARY_INITIAL, CANARY_ROTATED, "4242", "JBSWY3DP", "s3cret", "ann", "0ld-one"] {
             assert!(!shown.contains(value), "{shown}");
         }
         let text = serde_json::to_string(&item).unwrap();
@@ -961,8 +961,11 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
     };
     payload.allowed_hosts = vec!["files.example".into()];
     let key = place.save(key).unwrap();
-    let set = place.vault.change_password(&key.id, "a-password".into());
-    assert_eq!(set.unwrap_err(), VaultError::Refused);
+    let raw = place.vault.create(secret("RAW", None)).unwrap();
+    for id in [&key.id, &raw.id] {
+        let set = place.vault.change_password(id, "a-password".into());
+        assert_eq!(set.unwrap_err(), VaultError::Refused);
+    }
     let listed = place.vault.rotate(&key.id, "new-key-value".into()).unwrap();
     assert_eq!(listed.vault.unwrap().allowed_hosts, ["files.example"]);
     let named = place.vault.read_named("API").unwrap().unwrap();
