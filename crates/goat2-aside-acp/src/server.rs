@@ -190,7 +190,7 @@ impl ServerContext {
             Err(error) => (None, Some(error.diagnostic())),
         };
         let mut catalog = self.local_catalog(usage, diagnostic);
-        catalog.cli_version = status::cli_version(&self.config).await.ok();
+        catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
         catalog
     }
 

@@ -28,6 +28,7 @@ root="{}"
 # One write per call: the bridge asks for usage and skills at the same time.
 call=$(printf '%s' "$*" | tr '\n' ' ')
 printf '%s \n' "$call" >> "$root/argv.log"
+[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"
 case "$1" in
   --version) echo 2.26.1229.110 ;;
   usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;

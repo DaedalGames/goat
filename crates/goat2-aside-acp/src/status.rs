@@ -16,8 +16,6 @@ use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::usage::AsideUsageSummary;
 
-/// The first CLI with `aside usage --json`, the newest command GOAT needs (Aside's changelog).
-const OLDEST_CLI: [u32; 4] = [2, 26, 1224, 1901];
 const VERSION_TIMEOUT_SECS: u64 = 5;
 /// Windows needs two seconds to report a closed loopback port.
 const APP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -26,48 +24,53 @@ const MAX_HEALTH_BYTES: usize = 64 * 1024;
 /// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(19);
 
+#[derive(Clone)]
+pub(crate) struct Cli {
+    pub(crate) version: String,
+    /// It has `aside usage`, the newest command GOAT needs.
+    current: bool,
+}
+
 type SeenFile = (PathBuf, Option<SystemTime>, u64);
 
-/// The version of the CLI, asked once per file.
-pub(crate) async fn cli_version(cfg: &AsideAcpConfig) -> Result<String, AsideError> {
-    static SEEN: Mutex<Option<HashMap<SeenFile, String>>> = Mutex::const_new(None);
+/// What the CLI is, asked once per file. These two questions never start a task, whatever its age.
+pub(crate) async fn cli(cfg: &AsideAcpConfig) -> Result<Cli, AsideError> {
+    static SEEN: Mutex<Option<HashMap<SeenFile, Cli>>> = Mutex::const_new(None);
     let file = std::fs::metadata(&cfg.aside_bin)
         .ok()
         .map(|meta| (cfg.aside_bin.clone(), meta.modified().ok(), meta.len()));
     let mut seen = SEEN.lock().await;
     if let Some(file) = &file
-        && let Some(version) = seen.as_ref().and_then(|seen| seen.get(file))
+        && let Some(cli) = seen.as_ref().and_then(|seen| seen.get(file))
     {
-        return Ok(version.clone());
+        return Ok(cli.clone());
     }
-    let args = ["--version".to_owned()];
-    let output = cli::run_query(cfg, &args, VERSION_TIMEOUT_SECS).await?;
-    let version = output.trim().to_owned();
-    if parts(&version).is_none() {
+    let ask = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let version = cli::run_query(cfg, &ask(&["--version"]), VERSION_TIMEOUT_SECS).await?;
+    let version = version.trim().to_owned();
+    if !version.starts_with(|c: char| c.is_ascii_digit()) || version.contains(char::is_whitespace) {
         return Err(AsideError::internal(
             "The Aside CLI did not say its version, so GOAT asked it nothing else.",
         ));
     }
+    // A CLI without the command prints its general help.
+    let help = cli::run_query(cfg, &ask(&["usage", "--help"]), VERSION_TIMEOUT_SECS).await?;
+    let current = help.trim_start().starts_with("Usage: aside usage");
+    let cli = Cli { version, current };
     if let Some(file) = file {
-        seen.get_or_insert_default().insert(file, version.clone());
+        seen.get_or_insert_default().insert(file, cli.clone());
     }
-    Ok(version)
-}
-
-fn parts(version: &str) -> Option<Vec<u32>> {
-    let parts: Option<Vec<u32>> = version.split('.').map(|part| part.parse().ok()).collect();
-    parts.filter(|parts| parts.len() >= 3)
+    Ok(cli)
 }
 
 async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
-    let version = cli_version(cfg).await?;
-    if parts(&version).is_some_and(|parts| parts.as_slice() >= OLDEST_CLI.as_slice()) {
+    let Cli { version, current } = cli(cfg).await?;
+    if current {
         return Ok(());
     }
-    let oldest = OLDEST_CLI.map(|part| part.to_string()).join(".");
     Err(AsideError::CliOutdated {
         message: format!(
-            "Aside CLI {version} is too old. GOAT needs {oldest} or newer. Update the CLI in Aside under Settings > Developers, then check again."
+            "Aside CLI {version} is too old for GOAT. Update the CLI in Aside under Settings > Developers, then check again."
         ),
     })
 }
@@ -103,6 +106,9 @@ pub(crate) async fn app_open(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
     }
     // Any program can listen there.
     let health: Value = serde_json::from_slice(&body).map_err(|_| unknown())?;
+    if health.get("service").and_then(Value::as_str) != Some("aside-daemon") {
+        return Err(unknown());
+    }
     match health.get("ready").and_then(Value::as_bool) {
         Some(true) => Ok(()),
         Some(false) => Err(AsideError::internal("Aside is still starting.")),

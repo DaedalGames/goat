@@ -79,9 +79,9 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
     serde_json::from_str(&line).expect("json")
 }
 
-/// Each question starts with this one.
+/// What GOAT asks every CLI first.
 #[cfg(unix)]
-const VERSION: &str = "[ \"$1\" != --version ] || exec echo 2.26.1229.110";
+const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
 
 #[cfg(unix)]
 fn fake_cli(dir: &Path, body: &str) -> PathBuf {
@@ -223,7 +223,10 @@ async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
-    let health = Router::new().route("/health", get(|| async { Json(json!({"ready": true})) }));
+    let health = Router::new().route(
+        "/health",
+        get(|| async { Json(json!({"service": "aside-daemon", "ready": true})) }),
+    );
     let (open, server) = serve(health).await;
     let closed = "http://127.0.0.1:9";
     for (app, version, account, kind, asked) in [
@@ -259,7 +262,12 @@ esac"#,
             ),
         );
         let script = std::fs::read_to_string(&cli).expect("script");
-        std::fs::write(&cli, script.replace("2.26.1229.110", version)).expect("version");
+        let script = script.replace("2.26.1229.110", version);
+        let script = match version.starts_with("1.") {
+            true => script.replace("Usage: aside usage", "Usage: aside [options]"),
+            false => script,
+        };
+        std::fs::write(&cli, script).expect("version");
         let cfg = AsideAcpConfig {
             account: account.map(str::to_owned),
             local_app: Some(app.to_owned()),

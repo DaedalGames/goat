@@ -45,9 +45,9 @@ async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://{addr}"), task)
 }
 
-/// Each question starts with this one.
+/// What GOAT asks every CLI first.
 #[cfg(unix)]
-const VERSION: &str = "[ \"$1\" != --version ] || exec echo 2.26.1229.110";
+const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
 
 #[cfg(unix)]
 fn fake_cli(dir: &Path, body: &str) -> PathBuf {

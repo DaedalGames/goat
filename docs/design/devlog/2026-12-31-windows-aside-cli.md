@@ -25,7 +25,7 @@ From the CLI source, the same on macOS and Windows. Linux has no Aside app, so n
 
 | Command | When | Opens a closed Aside | Now |
 | --- | --- | --- | --- |
-| `--version` | check, settings page | no | once per CLI file and process |
+| `--version`, `usage --help` | check, settings page | no | once per CLI file and process |
 | `usage --json` | check | no | after the version, for a local turn only while Aside runs |
 | `account list --json` | settings page, check | yes | only while Aside runs |
 | `host list --json`, `host profiles --json` | settings page | yes | only while Aside runs |
@@ -38,10 +38,18 @@ From the CLI source, the same on macOS and Windows. Linux has no Aside app, so n
 - `goat2_engine_api::aside_cli` finds and starts the CLI for the check and the bridge, from the given environment only. On
   Windows: a native program on PATH, an npm shim on PATH, the official folder. No script goes through `cmd.exe`.
 - "Is Aside running" is `GET http://127.0.0.1:21420/health`, which the CLI asks too. No proxy, no redirect, 3 s (Windows needs 2 s
-  to report a closed port). Only a JSON answer with `ready: true` counts, and it proves nothing about the sign-in.
-- The oldest CLI is 2.26.1224.1901, the first with `aside usage --json` in Aside's changelog. That build cannot be downloaded any
-  more. 2.26.1220.1820 lacks the command, 2.26.1228.557 has it. An older CLI gets no other question, because it reads an
-  unknown word as a task.
+  to report a closed port). Only an answer with
+  `service: "aside-daemon"` and `ready: true` counts, and it proves nothing about the sign-in.
+- A CLI is new enough when `aside usage --help` begins with "Usage: aside usage". 2.26.1228.557 and 2.26.1229.110 do.
+  1.26.906.1630, 2.26.1209.2245, 2.26.1220.1820 and 2.26.1222.1922 print the general help, and none starts a task. Every tested
+  CLI with `usage` has the other commands too. A CLI without `usage` that takes `--json` at the top level could read
+  `aside usage --json` as a task (inferred from its help), so an older one gets no other question.
+- The version is not compared. The changelog names the suite, not the build: a CLI 2.26.1224.1830 has `usage` (reported on
+  2026-12-31 from a Mac), although the entry is 2.26.1224.1901.
+- Which account: `currentAccountId` of `account list --json` follows the default saved by `aside account use`, else the app's current
+  account. `exec` chooses in the same order, and its `--agent` changes only the browser profile (CLI source). When the saved
+  account is gone, `account list` fails and the sign-in stays unknown.
+- The closed and unknown states of this check do not block a turn. A known sign-out does.
 - The update message points to Settings > Developers in Aside. The changelog of 2.26.1206.513 says that the Windows CLI
   "updates to the latest version again", so `aside update` may fail in older ones.
 - When the used account is signed out and another one is signed in, the message says so. GOAT never switches accounts.
@@ -60,17 +68,17 @@ Throwaway host from this branch on Windows, own data folder and port, and a fake
 | Case | Shown | Commands sent |
 | --- | --- | --- |
 | Baseline, Aside closed | signed out | `usage`, `skills list` (opens Aside) |
-| Aside closed, check and settings page | closed, sign-in unknown | `--version` |
+| Aside closed, check and settings page | closed, sign-in unknown | `--version`, `usage --help` |
 | Host with the old PATH, baseline | signed out | none |
-| Host with the old PATH | CLI found, closed | `--version` |
+| Host with the old PATH | CLI found, closed | `--version`, `usage --help` |
 | App there, CLI missing | CLI missing | none |
-| CLI 1.26.906.1630 | too old, sign-in unknown | `--version` |
+| CLI 1.26.906.1630 | too old, sign-in unknown | `--version`, `usage --help` |
 | Used account signed out, no other | signed out | list, usage |
 | Used account signed out, other signed in | says exactly that | list, usage |
 | Other account chosen in GOAT | ready, turn answered | `--account u1` in check and turn |
 | npm shim | ready, turn answered, `& "quote" %PATH%` unchanged | the same |
 | CLI cannot reach Aside, hangs, odd answer, cannot start | unknown with the reason | |
-| Another program on the port | unknown | `--version` |
+| Another program on the port | unknown | `--version`, `usage --help` |
 | Aside starts during a turn | leftover run stopped, then skills listed | `exec` first |
 
 Real CLI, Aside closed: "closed". No Aside process in 30 s of sampling, no change in its data folder.
@@ -78,8 +86,9 @@ Real CLI, Aside closed: "closed". No Aside process in 30 s of sampling, no chang
 `cargo test -p goat2-engine-api -p goat2-aside-acp` and clippy for both and `goat2-engine-acp`: pass on Windows.
 
 - NOT RUN: real sign-in state, live models and a real turn. Nobody is signed in to Aside on the test machine.
-- NOT RUN: a real Aside that is open, and its health answer. The shape comes from the CLI source.
-- NOT RUN: the Unix tests changed here, on a Unix machine before the push. CI runs them.
+- Reported on 2026-12-31 from a Mac with Aside open and signed in: the health answer has `service: "aside-daemon"`, `ready: true` and
+  `status: "running"`, and `usage --json --account <current>` answers with the plan.
+- NOT RUN: this branch against a real Aside that is open.
 - NOT RUN: macOS by hand.
 
 ## Open

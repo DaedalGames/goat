@@ -31,7 +31,7 @@ impl Fixture {
 root="{}"
 # One write per call: the bridge runs some calls at the same time.
 printf '%s \n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$root/argv.log"
-case "$1" in
+[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"; case "$1" in
   --version) echo 2.26.1229.110 ;; usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   exec)
     case "$*" in *HANG_PLEASE) : > "$root/hanging"; while :; do sleep 0.02; done ;; esac
