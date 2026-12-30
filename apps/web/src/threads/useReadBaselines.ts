@@ -3,12 +3,13 @@
 // fallback's baseline per thread: threads present at this client's first full card sync keep the answer they had then
 // (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
 // unread, even if it arrived while the person was in bot home or settings.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, MAX_READ_POSITIONS, prunedReadState, type ReadPosition } from "./readState.ts";
 import { cardsSettled, type HostState } from "../host/store.ts";
@@ -52,12 +53,7 @@ function commitManualUnread(next: ReadonlySet<string>): void {
   for (const listener of manualUnreadListeners) listener();
 }
 
-function subscribeManualUnread(listener: () => void): () => void {
-  manualUnreadListeners.add(listener);
-  return () => {
-    manualUnreadListeners.delete(listener);
-  };
-}
+const subscribeManualUnread = subscribeToSet(manualUnreadListeners);
 
 /** Snapshot of threads explicitly marked unread on this client. */
 export function getManualUnreadThreadIds(): ReadonlySet<string> {

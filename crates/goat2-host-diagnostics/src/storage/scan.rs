@@ -6,12 +6,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_host_kit::anchored;
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 
 use super::removal::{FileIdentity, rotated_log_token};
 use super::{
     CONSENT_TICKETS_FILENAME, StorageConsentGuard, StorageItemKind, StorageItemState,
-    StorageUsageItem, StorageUsageReport, hex_encode,
+    StorageUsageItem, StorageUsageReport,
 };
 
 const MAX_WALK_DEPTH: usize = 32;
@@ -19,8 +20,7 @@ const MAX_WALK_DEPTH: usize = 32;
 // A real data folder holds about 270,000 files before cold storage packs its tool output.
 const MAX_WALK_ENTRIES: usize = 1_000_000;
 
-/// A walk that has not finished in this time stops and reports partial totals, as the entry
-/// limit does (the entry limit alone bounded it at 100,000 entries before).
+/// Both time and entry limits yield partial totals.
 const MAX_WALK_TIME: Duration = Duration::from_secs(20);
 
 /// How long a scan looks at one area of the storage cleanup.
@@ -54,8 +54,7 @@ impl StorageConsentGuard {
                 for entry in rd.flatten() {
                     collected.push(entry);
                 }
-                // Worktrees hold by far the most files: they come last, with their own time, so
-                // that no other size is cut short because of them.
+                // Scan large worktrees last with a separate budget to protect other totals.
                 collected.sort_by_key(|e| (e.file_name() == "worktrees", e.file_name()));
                 collected
             }
@@ -251,7 +250,6 @@ impl StorageConsentGuard {
         })
     }
 
-    /// Keeps `report` as the latest and answers it.
     fn publish(&self, report: StorageUsageReport) -> StorageUsageReport {
         *self
             .inner
@@ -327,8 +325,7 @@ impl StorageConsentGuard {
     }
 }
 
-/// One visible name directly in the trash: a single plain name, never a path. A dot name is the storage
-/// cleanup's own, for what it moved aside.
+/// Only direct, visible names qualify. Dot names belong to cleanup in progress.
 pub(super) fn is_trash_name(name: &str) -> bool {
     !name.starts_with('.')
         && !name.contains('\\')
@@ -355,8 +352,7 @@ pub(super) fn trash_token(name: &str, meta: &fs::Metadata) -> String {
     hex_encode(&hasher.finalize())
 }
 
-/// One item per removed worktree. They go by themselves 7 days after their removal; a person can
-/// empty them now.
+/// List trashed worktrees for immediate removal before automatic expiry at seven days.
 fn scan_trash(root: &Path, items: &mut Vec<StorageUsageItem>, notes: &mut Vec<String>) {
     if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
         return;
