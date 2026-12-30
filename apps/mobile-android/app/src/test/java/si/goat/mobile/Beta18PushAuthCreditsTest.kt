@@ -111,7 +111,7 @@ class Beta18PushAuthCreditsTest {
                 "kind" to "pr",
                 "environmentId" to "env-1",
                 "projectId" to "proj-1",
-                "repository" to "goat",
+                "repository" to "goat-si/goat",
                 "prNumber" to "6974",
                 "eventId" to "ev-pr-1",
             ),
@@ -136,7 +136,7 @@ class Beta18PushAuthCreditsTest {
         assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-needs-1"))
         assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-dec-1"))
         assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), tapLinkFor("ev-hnd-1"))
-        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat", 6974)), tapLinkFor("ev-pr-1"))
+        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 6974)), tapLinkFor("ev-pr-1"))
 
         val artLink = tapLinkFor("ev-art-1") as? GoatDeepLink.Route
         assertNotNull("Artifact PendingIntent must route to ArtifactViewer", artLink)
@@ -275,11 +275,11 @@ class Beta18PushAuthCreditsTest {
                 putString("kind", "pr")
                 putString("machineId", "env-1")
                 putString("projectId", "proj-1")
-                putString("repository", "goat")
+                putString("repository", "goat-si/goat")
                 putString("number", "42")
             },
         )
-        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat", 42)), GoatDeepLink.parse(prLink!!))
+        assertEquals(GoatDeepLink.Detail(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 42)), GoatDeepLink.parse(prLink!!))
 
         // Artifact push using nodeId
         val artLink = GoatPushMessageHandler.extractDeepLinkFromPushExtras(
