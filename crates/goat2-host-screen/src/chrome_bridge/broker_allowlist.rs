@@ -36,6 +36,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("page_witness", scripts::PAGE_WITNESS_FN),
     ("print_text", scripts::PRINT_TEXT_FN),
     ("query_selector", scripts::QUERY_SELECTOR_FN),
+    ("replace_field", scripts::REPLACE_FIELD_FN),
     ("select_option_by_id", scripts::SELECT_OPTION_BY_ID_FN),
     ("select_text_by_id", scripts::SELECT_TEXT_BY_ID_FN),
     ("sensitive_history", scripts::HISTORY_FN),
@@ -88,15 +89,32 @@ pub(super) fn name_script(frame: &mut Value, method: &str) {
     }
 }
 
-/// Takes the tab's origin from its main frame's navigation. tab.updated comes later, and live frames do not wait for it.
-/// A page without an origin a grant can name (plain http, about:blank) leaves the tab's origin unknown.
-pub(super) fn follow_navigation(inner: &BrokerInner, profile_key: &str, tab_id: i64, msg: &Value) {
+/// The document each tab of a connection shows, by the loader id of its main frame.
+pub(super) type TabDocuments = Arc<StdMutex<HashMap<i64, String>>>;
+
+/// Takes the tab's document and origin from its main frame's navigation. tab.updated comes later, and live frames do
+/// not wait for it. A page without an origin a grant can name (plain http, about:blank) leaves the origin unknown.
+pub(super) fn follow_navigation(
+    inner: &BrokerInner,
+    documents: &TabDocuments,
+    profile_key: &str,
+    tab_id: i64,
+    msg: &Value,
+) {
     let frame = &msg["params"]["frame"];
-    if msg["method"] == "Page.frameNavigated"
-        && msg["sessionId"].is_null()
-        && frame["parentId"].is_null()
-        && let Ok(mut map) = inner.tab_origins.lock()
+    if msg["method"] != "Page.frameNavigated"
+        || !msg["sessionId"].is_null()
+        || !frame["parentId"].is_null()
     {
+        return;
+    }
+    if let Ok(mut documents) = documents.lock() {
+        match frame["loaderId"].as_str() {
+            Some(loader) => documents.insert(tab_id, loader.to_owned()),
+            None => documents.remove(&tab_id),
+        };
+    }
+    if let Ok(mut map) = inner.tab_origins.lock() {
         let tab = (profile_key.to_owned(), tab_id);
         match frame["url"]
             .as_str()
@@ -105,6 +123,28 @@ pub(super) fn follow_navigation(inner: &BrokerInner, profile_key: &str, tab_id: 
             Some(origin) => map.insert(tab, origin),
             None => map.remove(&tab),
         };
+    }
+}
+
+/// Names the page an input is meant for, so the extension can refuse it when another one has come up on the way.
+pub(super) fn name_document(
+    inner: &BrokerInner,
+    profile_key: &str,
+    tab_id: i64,
+    frame: &mut Value,
+) {
+    let method = frame["method"].as_str().unwrap_or_default();
+    if !(method.starts_with("Input.") || method == "DOM.setFileInputFiles")
+        || !frame["sessionId"].is_null()
+    {
+        return;
+    }
+    let loader = inner.sessions.lock().ok().and_then(|sessions| {
+        let documents = sessions.get(profile_key)?.documents.lock().ok()?;
+        documents.get(&tab_id).cloned()
+    });
+    if let Some(loader) = loader {
+        frame["loaderId"] = json!(loader);
     }
 }
 

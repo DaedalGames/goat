@@ -5,6 +5,7 @@ import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
 import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
+import type { KeptPauses } from "./takeoverGuards.ts";
 import type { NativePortManager } from "./nativePort.ts";
 import {
   NATIVE_HOST_NAME,
@@ -34,6 +35,7 @@ export interface PersistedSessionState {
   readonly quarantinedHosts: Readonly<Record<string, string>>;
   readonly profileLabel: string;
   readonly epoch: string | null;
+  readonly updatePending: boolean;
 }
 
 export interface BridgeStateDeps {
@@ -48,6 +50,9 @@ export interface BridgeStateDeps {
   readonly getCachedIdentity: () => ProfileIdentity | null;
   readonly setCachedIdentity: (identity: ProfileIdentity) => void;
   readonly setCachedFileSchemeAllowed: (allowed: boolean) => void;
+  readonly isUpdatePending: () => boolean;
+  readonly restoreUpdatePending: () => void;
+  readonly keptPauses: KeptPauses;
 }
 
 function filterNumberRecord(obj: Record<string, unknown>): Record<string, number> {
@@ -186,7 +191,10 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
   try {
     const raw = await sessionArea.get(SESSION_STATE_KEY);
     const data = raw[SESSION_STATE_KEY];
-    if (!isRecord(data)) return;
+    if (!isRecord(data)) {
+      await deps.keptPauses.recall(deps, await deps.api.tabs.query({}));
+      return;
+    }
 
     const snapshot: Partial<TabLifecycleSessionSnapshot> = {
       ...(Array.isArray(data["agentTabIds"])
@@ -210,6 +218,7 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
         : {}),
     };
     deps.tabLifecycle.rehydrate(snapshot);
+    if (data["updatePending"] === true) deps.restoreUpdatePending();
 
     if (Array.isArray(data["pausedTabIds"])) {
       const paused = data["pausedTabIds"].filter((v): v is number => typeof v === "number");
@@ -266,9 +275,11 @@ export async function persistSessionStateHelper(deps: BridgeStateDeps): Promise<
     quarantinedHosts: deps.urlGuard.getQuarantinedHosts(),
     profileLabel: deps.getCachedIdentity()?.profileLabel ?? "Profile",
     epoch: deps.nativePort.getEpoch(),
+    updatePending: deps.isUpdatePending(),
   };
   try {
     await sessionArea.set({ [SESSION_STATE_KEY]: state });
+    await deps.keptPauses.keep(deps);
   } catch {
     // Ignore transient storage.session write errors.
   }
