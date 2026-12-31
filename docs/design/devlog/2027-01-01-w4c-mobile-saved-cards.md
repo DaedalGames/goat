@@ -31,7 +31,8 @@ Base `24641117d7`, read from the code.
 - A name is kept, compared and shown whole. The Vault takes 128 characters, and the app cut a name after 80 before it stored it, so two cards could
   look the same, and a rename at the end during the question went unnoticed. The design audit found it. The list now has one row per card, with as many
   lines as the name needs. The system question has the name in its description, because Android can cut a title to one line.
-- Cards that look the same are not listed, for example when only the number of spaces or an invisible character differs. A note says that such a card has to be typed.
+- Cards that look the same are not listed, for example when only the number of spaces or an invisible character differs, and neither is
+  a card whose whole name is invisible. A note says that such a card has to be typed.
 - The texts are in Korean and English, like all texts of this sheet.
 
 ## Known limits

@@ -133,8 +133,7 @@ class SecretAnswerFlowTest {
     @Test
     fun aRouteThatChangedStopsTheAnswerUntilReviewed() = runTest {
         val calls = Calls(reported(SecretRouteTrustTier.LOCAL))
-        val flow = flow(connections(calls))
-        flow.check()
+        val flow = flow(connections(calls)).also { it.check() }
         flow.rememberTarget()
         calls.intake = reported(SecretRouteTrustTier.HUB_WEB_RELAYED)
         flow.submitDraft()
@@ -149,8 +148,7 @@ class SecretAnswerFlowTest {
     @Test
     fun anotherMachineBehindAHubCountsAsAChange() = runTest {
         val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, "Studio"))
-        val flow = flow(connections(calls).copy(path = { SecretAnswerPath(mini, null) }))
-        flow.check()
+        val flow = flow(connections(calls).copy(path = { SecretAnswerPath(mini, null) })).also { it.check() }
         flow.trustHub()
         flow.rememberTarget()
         assertFalse(flow.context.inputLocked)
@@ -162,8 +160,7 @@ class SecretAnswerFlowTest {
     @Test
     fun aChoiceIsAlsoStoppedByAChangedRoute() = runTest {
         val calls = Calls(reported(SecretRouteTrustTier.LOCAL))
-        val flow = flow(connections(calls), value = null)
-        flow.check()
+        val flow = flow(connections(calls), value = null).also { it.check() }
         calls.intake = reported(SecretRouteTrustTier.HUB_WEB_RELAYED)
         flow.submitChoice(VaultChoiceItem("item-1", "Work"))
         assertTrue(sent.isEmpty() && flow.routeChanged)
@@ -405,8 +402,7 @@ class SecretAnswerFlowTest {
         flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer())))).check()
         assertTrue(trust.hasOfferedSealing("host"))
         for (throughHub in listOf(false, true)) {
-            val later = flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub))
-            later.check()
+            val later = flow(connections(Calls(SecretIntakeResult.Unsupported), throughHub)).also { it.check() }
             assertEquals(SecretRouteTrustTier.UNVERIFIED, later.context.route.tier)
             later.trustHub()
             assertTrue(later.context.inputLocked)
@@ -602,8 +598,7 @@ class SecretAnswerFlowTest {
     @Test
     fun closingTheCardDuringASaveLeavesItUsable() = runTest {
         val calls = Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)).apply { onSave = { CompletableDeferred<Unit>().await() } }
-        val flow = flow(connections(calls))
-        flow.check()
+        val flow = flow(connections(calls)).also { it.check() }
         flow.draft.saveToVault = true
         val job = launch { flow.submitDraft() }
         runCurrent()
@@ -683,6 +678,11 @@ class SecretAnswerFlowTest {
         // Cards that nobody can tell apart have to be typed.
         calls.intake = offered.copy(choices = listOf(visa) + named("Home  Visa", "Home Ｖisa", "Travel", "Travel\uFE0E", "x".repeat(129)))
         assertTrue(chosen().cardsLookAlike)
+        for ((one, other) in listOf("업무 카드" to "업무 카드\u2800", "Work Visa" to "Work Visa\u2800", "\u3164" to "\u2800")) {
+            calls.intake = offered.copy(choices = named(one, other))
+            val flow = flow(direct, InboxSecretKind.CARD, value = null).also { it.check() }
+            assertTrue(other, flow.savedCards.isEmpty() && flow.cardsLookAlike)
+        }
         calls.intake = offered
         answer = { calls.intake = offered.copy(route = SecretRouteTrust(SecretRouteTrustTier.HUB_WEB_RELAYED, "Studio")); BiometricAuthorizationResult.Authorized }
         assertTrue(chosen().also { it.submitDraft() }.routeChanged)
