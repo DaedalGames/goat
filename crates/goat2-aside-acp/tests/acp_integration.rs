@@ -62,35 +62,15 @@ async fn mock_trpc(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match proc_name.as_str() {
-        "models.listAvailable" => Json(json!({
-            "result": [
-                {
-                    "id": "gpt-6.1-terra",
-                    "name": "gpt-6.1-terra (native)",
-                    "provider": "opencodex",
-                    "reasoning": true,
-                    "contextWindow": 400000,
-                    "availableThinkingLevels": ["low", "medium", "high", "xhigh"],
-                    "supportsFastMode": true,
-                    "supportsUltrafastMode": true
-                },
-                {
-                    "id": "normal",
-                    "name": "Normal",
-                    "provider": "aside",
-                    "reasoning": true,
-                    "contextWindow": 200000,
-                    "availableThinkingLevels": ["low", "medium", "high", "max"],
-                    "supportsFastMode": true
-                }
-            ]
-        })),
+        "models.listAvailable" => Json(json!({ "result": [
+            { "id": "gpt-6.1-terra", "name": "gpt-6.1-terra (native)", "provider": "opencodex", "reasoning": true,
+              "contextWindow": 400000, "availableThinkingLevels": ["low", "medium", "high", "xhigh"],
+              "supportsFastMode": true, "supportsUltrafastMode": true },
+            { "id": "normal", "name": "Normal", "provider": "aside", "reasoning": true, "contextWindow": 200000,
+              "availableThinkingLevels": ["low", "medium", "high", "max"], "supportsFastMode": true }
+        ] })),
         "projects.list" => Json(json!({
-            "result": [{
-                "id": "proj_goat_1",
-                "name": "goat",
-                "workspacePath": st.project_path
-            }]
+            "result": [{ "id": "proj_goat_1", "name": "goat", "workspacePath": st.project_path }]
         })),
         "sessions.create" => {
             st.created_payloads.lock().await.push(body);
@@ -100,18 +80,11 @@ async fn mock_trpc(
             st.updated_payloads.lock().await.push(body);
             Json(json!({ "result": { "id": "ses_rc_101", "status": "idle" } }))
         }
-        "sessions.get" => Json(json!({
-            "result": {
-                "id": "ses_rc_101",
-                "status": "suspended",
-                "suspension": {
-                    "kind": "approval",
-                    "toolCallId": "tc_perm_1",
-                    "suspensionId": "susp_1",
-                    "title": "Run shell command in workspace"
-                }
-            }
-        })),
+        "sessions.get" => Json(json!({ "result": {
+            "id": "ses_rc_101", "status": "suspended",
+            "suspension": { "kind": "approval", "toolCallId": "tc_perm_1", "suspensionId": "susp_1",
+                "title": "Run shell command in workspace" }
+        } })),
         "sessions.resolveSuspension" => {
             st.resolved_suspensions.lock().await.push(body);
             st.suspension_resolved_notify.notify_waiters();
@@ -209,10 +182,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
     let (prompt_resp, updates) = client
         .call_with_handler(
             "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Run check" }]
-            }),
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "Run check" }] }),
             |method, params| {
                 if method == "session/request_permission" {
                     saw_perm_request = true;
@@ -320,33 +290,20 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
                     let interrupted = Arc::clone(&interrupted_clone);
                     async move {
                         match proc_name.as_str() {
-                            "models.listAvailable" => Json(json!({
-                                "result": [{
-                                    "id": "normal",
-                                    "name": "Normal",
-                                    "provider": "aside",
-                                    "reasoning": true,
-                                    "contextWindow": 200000,
-                                    "availableThinkingLevels": ["low", "medium", "high"],
-                                    "supportsFastMode": false
-                                }]
-                            })),
+                            "models.listAvailable" => Json(json!({ "result": [{
+                                "id": "normal", "name": "Normal", "provider": "aside", "reasoning": true,
+                                "contextWindow": 200000, "availableThinkingLevels": ["low", "medium", "high"],
+                                "supportsFastMode": false
+                            }] })),
                             "projects.list" => Json(json!({ "result": [] })),
                             "sessions.create" => Json(
                                 json!({ "result": { "id": "ses_susp_cancel", "status": "idle" } }),
                             ),
-                            "sessions.get" => Json(json!({
-                                "result": {
-                                    "id": "ses_susp_cancel",
-                                    "status": "suspended",
-                                    "suspension": {
-                                        "kind": "approval",
-                                        "toolCallId": "tc_hang_1",
-                                        "suspensionId": "susp_hang",
-                                        "title": "Waiting on human approval"
-                                    }
-                                }
-                            })),
+                            "sessions.get" => Json(json!({ "result": {
+                                "id": "ses_susp_cancel", "status": "suspended",
+                                "suspension": { "kind": "approval", "toolCallId": "tc_hang_1",
+                                    "suspensionId": "susp_hang", "title": "Waiting on human approval" }
+                            } })),
                             "sessions.interrupt" => {
                                 *interrupted.lock().await += 1;
                                 Json(json!({ "result": { "id": "ses_susp_cancel" } }))

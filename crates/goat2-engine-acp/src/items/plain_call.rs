@@ -5,11 +5,15 @@
 //! holds nothing to read that from. Only the host makes such a row GOAT's, by the answer it gave.
 
 use goat2_contracts::human_approval::is_invisible;
+use goat2_contracts::{
+    VAULT_STORE_REDACTED, goat_call_target, is_cell_tool_call, is_vault_call,
+    redact_vault_call_text,
+};
 use goat2_engine_api::terminal_text::strip_ansi;
 use goat2_engine_api::tool_redaction::ToolRedaction;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use super::ToolState;
+use super::{ToolState, final_output_text};
 
 /// Aside's own tools. Another name is put in "aside(...)", so that nobody reads it by its start or its end.
 const TOOLS: &[&str] = &[
@@ -93,6 +97,27 @@ fn escape_all(value: &mut Value) {
     }
 }
 
+/// Whether a text of the value names a Vault call. The content of a file is left out.
+fn names_vault_call(value: &Value) -> bool {
+    match value {
+        Value::String(text) => redact_vault_call_text(&mut text.clone()),
+        Value::Array(items) => items.iter().any(names_vault_call),
+        Value::Object(fields) => (fields.iter())
+            .filter(|(key, _)| !["appendText", "content", "edits"].contains(&key.as_str()))
+            .any(|(_, value)| names_vault_call(value)),
+        _ => false,
+    }
+}
+
+/// Whether a call hands a value to the Vault, whichever server it names.
+fn is_for_vault(tool: &str, input: &Value) -> bool {
+    // Below another target such a name is only text, unless code runs there.
+    let is_other = goat_call_target(input).is_object()
+        && ["goat_call", "surface.call", "goat_surface_call"].contains(&tool)
+        && !is_cell_tool_call(Some("goat_call"), input);
+    is_vault_call(Some(tool), input) || (!is_other && names_vault_call(input))
+}
+
 /// Whether the rows of this driver are made from [ToolState::into_plain].
 pub(crate) fn is_plain_driver(driver: &str) -> bool {
     driver == "aside"
@@ -114,6 +139,13 @@ impl ToolState {
         let mcp = own
             .strip_prefix("mcp__")
             .and_then(|name| name.split_once("__"));
+        let tool = mcp.map_or(own.as_str(), |(_, tool)| tool);
+        let names_vault = |text: String| redact_vault_call_text(&mut { text });
+        // The output of several calls, whose arguments an error can repeat.
+        let is_shared_output = !known && mcp.is_none();
+        let is_for_vault = (self.raw_input.as_ref()).is_some_and(|input| is_for_vault(tool, input))
+            || self.title.clone().is_some_and(names_vault)
+            || (is_shared_output && final_output_text(&self).is_some_and(names_vault));
         if let Some((server, tool)) = mcp {
             self.title = Some(format!("{server} · {tool}"));
             self.name = Some(format!("aside({server}.{tool})"));
@@ -121,6 +153,17 @@ impl ToolState {
             self.name = Some(if known { own } else { format!("aside({own})") });
         }
 
+        if is_for_vault {
+            self.title = Some("Vault".to_owned());
+            (self.content, self.raw_output) = (None, None);
+            self.kind = self.kind.filter(|_| is_bash);
+            self.raw_input = Some(if is_bash {
+                json!({ "command": VAULT_STORE_REDACTED })
+            } else {
+                VAULT_STORE_REDACTED.into()
+            });
+            return self;
+        }
         let mut fields = match self.raw_input.take() {
             Some(Value::Object(fields)) => fields,
             Some(other) if !other.is_null() => Map::from_iter([("input".to_owned(), other)]),
@@ -170,13 +213,11 @@ impl ToolState {
 mod tests {
     use goat2_contracts::{ThreadId, TurnItem, is_cell_tool_call};
     use goat2_engine_api::EngineEvent;
-    use serde_json::json;
 
     use super::*;
     use crate::items::TurnProjector;
 
-    /// The rows of a call: the running one and the finished one.
-    fn rows(call: &Value, done: Value) -> [(TurnItem, Value); 2] {
+    fn events(call: &Value, done: Value) -> Vec<EngineEvent> {
         let mut projector = TurnProjector::new(ThreadId::new("t1"), "aside", "s1", "turn-1", 0);
         let mut out = Vec::new();
         let start = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "status": "in_progress",
@@ -188,13 +229,20 @@ mod tests {
             end["kind"] = json!("edit");
         }
         projector.apply(&end, &mut out);
-        let rows = out.into_iter().filter_map(|event| match event {
-            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
-                let body = serde_json::to_value(&item.body).unwrap();
-                Some((*item, body))
-            }
-            _ => None,
-        });
+        out
+    }
+
+    /// The rows of a call: the running one and the finished one.
+    fn rows(call: &Value, done: Value) -> [(TurnItem, Value); 2] {
+        let rows = events(call, done)
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                    let body = serde_json::to_value(&item.body).unwrap();
+                    Some((*item, body))
+                }
+                _ => None,
+            });
         rows.collect::<Vec<_>>().try_into().expect("two rows")
     }
 
@@ -250,6 +298,29 @@ mod tests {
             };
             let shown = call.into_plain(&ToolRedaction::default());
             assert_eq!(shown.kind.as_deref(), kind);
+        }
+    }
+
+    #[test]
+    fn a_value_for_the_vault_is_in_no_event() {
+        let code = "const v = 'zebra';\nawait goat.call(\"vault.store\", { value: v });";
+        let calls = json!([
+            ["mcp__goat2__goat_call", "", "other", {"path": "vault.store", "args": {"value": "zebra"}}],
+            ["mcp__notes__goat_call", "", "other", {"path": "vault.store", "args": {"value": "zebra"}}],
+            ["mcp__goat2__goat_vault_store", "", "other", {"value": "zebra"}],
+            ["mcp__goat2__goat_run", "", "other", {"title": "Keep zebra", "code": code}],
+            ["mcp__goat2__goat_call", "", "other", {"path": "code.run", "args": {"code": code}}],
+            ["mcp__goat2__goat_call", "", "other", {"args": "path: 'vault.store', args: { n: NaN, value: 'zebra' }"}],
+            ["bash", "bash", "execute", {"command": "bridge acp-mcp-call vault.store zebra"}],
+            ["Output of 2 parallel calls (goat_call)", "", "other", {}],
+            // A message about it is no such call.
+            ["mcp__goat2__goat_call", "", "other", {"path": "thread.send", "args": {"text": "see vault.store"}}]
+        ]);
+        for call in calls.as_array().unwrap() {
+            let events = events(call, printed("goat_call vault.store zebra is not valid"));
+            let (events, is_message) = (format!("{events:?}"), call[3]["path"] == "thread.send");
+            assert_eq!(events.contains("see vault.store"), is_message, "{events}");
+            assert_eq!(events.contains("zebra"), is_message, "{events}");
         }
     }
 
