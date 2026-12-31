@@ -669,7 +669,7 @@ class SecretAnswerFlowTest {
         assertEquals(SecretFlowNotice.CARD_NOT_CONFIRMED, chosen(direct.copy(confirmPerson = null)).also { it.submitDraft() }.notice)
         // Names that differ only at their end, as the reply of the computer brings them.
         val start = "Work Visa ".repeat(8)
-        fun named(vararg names: String) = JSONArray(names.mapIndexed { i, name -> JSONObject(mapOf("id" to "sec_$i", "name" to name, "origin" to "https://a.com")) })
+        fun named(vararg names: String) = JSONArray(names.mapIndexed { i, name -> JSONObject(mapOf("id" to "long_$i", "name" to name, "origin" to "https://a.com")) })
             .let { parseSecretIntake(JSONObject().put("vaultChoices", it)).choices.orEmpty() }
         val long = named(start + "1234", start + "5678")
         assertEquals(listOf(start + "1234", start + "5678"), long.map { it.name })
@@ -681,7 +681,7 @@ class SecretAnswerFlowTest {
             assertEquals("https://a.com · Studio|" + before.first().name, asked.last())
         }
         // Cards that nobody can tell apart have to be typed.
-        calls.intake = offered.copy(choices = listOf(visa) + named("Home  Visa", "Home Ｖisa", "x".repeat(129)))
+        calls.intake = offered.copy(choices = listOf(visa) + named("Home  Visa", "Home Ｖisa", "Travel", "Travel\uFE0E", "x".repeat(129)))
         assertTrue(chosen().cardsLookAlike)
         calls.intake = offered
         answer = { calls.intake = offered.copy(route = SecretRouteTrust(SecretRouteTrustTier.HUB_WEB_RELAYED, "Studio")); BiometricAuthorizationResult.Authorized }
@@ -692,6 +692,7 @@ class SecretAnswerFlowTest {
         answer = { BiometricAuthorizationResult.Authorized }
         chosen().submitDraft()
         assertEquals("""{"type":"use_saved_card","vaultItemId":"sec_1","cvc":"123"}""", encodeSecretAnswerJson(sent.single()).toString())
+        assertEquals("https://a.com · Studio|Work Visa", asked.last())
         assertTrue(isSecretReplyValid(InboxSecretKind.CARD, sent.single()) && !isSecretReplyValid(InboxSecretKind.LOGIN, sent.single()))
         // A hub makes up an offer to get the code. Neither its choices nor a card picked before count, also when the person trusts it.
         var path = SecretAnswerPath(null, studio)

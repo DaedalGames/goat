@@ -309,7 +309,11 @@ internal fun List<VaultChoiceItem>.distinctOnScreen(): List<VaultChoiceItem> {
     return filter { it.name.length <= MAX_VAULT_NAME_CHARS && looks[it.nameOnScreen] == 1 }
 }
 
-private val VaultChoiceItem.nameOnScreen get() = Normalizer.normalize(name, Normalizer.Form.NFKC).replace(Regex("\\s+"), " ")
+/** Characters that a font draws as nothing. [displayLabel] takes only the format characters away. */
+private val INVISIBLE = Regex("[\\u034F\\u115F\\u1160\\u180B-\\u180F\\uFE00-\\uFE0F\\x{E0100}-\\x{E01EF}]")
+
+private val VaultChoiceItem.nameOnScreen
+    get() = Normalizer.normalize(name, Normalizer.Form.NFKC).replace(INVISIBLE, "").replace(Regex("\\s+"), " ").trim()
 
 /**
  * The scheme, host and port of [raw], or null when it is not a plain web origin. User info is refused because

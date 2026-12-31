@@ -210,8 +210,8 @@ internal fun SecretRequestSheetContent(
 
         context.previewImageDataUrl?.let { SecretPagePreview(it) }
 
-        // The list of cards says it already.
-        context.skip?.takeUnless { it == SecretVaultSkipReason.ACCOUNT_CHOICE && flow.savedCards.isNotEmpty() }?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
+        // The list of cards or the note below it says it already.
+        context.skip?.takeUnless { it == SecretVaultSkipReason.ACCOUNT_CHOICE && (flow.savedCards.isNotEmpty() || flow.cardsLookAlike) }?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
 
         if (flow.hidesReferences && (context.choices.isNotEmpty() || request.providers.isNotEmpty() && draft.kind == InboxSecretKind.SECRET)) {
             Text(text.sealedNeedsTyping, style = type.caption, color = colors.foregroundMuted)

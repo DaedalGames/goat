@@ -117,6 +117,7 @@ internal class SecretAnswerFlow(
         val sealingNow = connections.envelopeSender?.let { sender ->
             withContext(connections.sealingContext) { sender.state(path, connections.binding, answerOffer) }
         } ?: SealingState.NOT_NEEDED
+        if (retired) return
         // A report about a way that is no longer the current one says nothing.
         val result = answer.takeIf { connections.path() == path } ?: SecretIntakeResult.Failed
         val hostId = path.target?.nodeId
