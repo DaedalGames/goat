@@ -2786,6 +2786,12 @@ async fn first_decision_id(t: &T, who: &Caller) -> String {
     }
 }
 
+/// The parent has the wake and the host has noted that, which comes after the wake's line in the log.
+async fn routed(t: &T, item: &str) {
+    let route = || goat2_host::bot::routing::route(&t.host, item);
+    eventually("routed", || route().is_some_and(|r| r.wake.is_some())).await;
+}
+
 fn ask_args(summary: &str, expires_at: Option<String>) -> goat2_host::api::RequestAskArgs {
     let mut a = decision_args(summary);
     a.expires_at = expires_at;
@@ -3740,6 +3746,7 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
         t.lines(&id).iter().any(|l| matches!(&l.event,
             LogEvent::InputAccepted(i) if i.text.contains("asked you to decide \"Ship today?\"") && i.text.contains("goat_decision_escalate")))
     }).await;
+    routed(&t, &first_decision_id(&t, &me).await).await;
     let items = listed(&t, &me).await;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["routedTo"], "parent", "{}", items[0]);
@@ -3829,12 +3836,7 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
-    eventually("routed to the bot", || {
-        t.lines(&id).iter().any(|l| {
-            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
-        })
-    })
-    .await;
+    routed(&t, &first_decision_id(&t, &me).await).await;
     assert_eq!(listed(&t, &me).await[0]["routedTo"], "parent");
     command(&t, serde_json::json!({
         "type": "change_thread", "reqId": "r", "clientRequestId": "md-2", "threadId": id, "runtimeMode": "auto",
@@ -3847,7 +3849,6 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
 /// gets its route at the next start; the wake is the same idempotent input, never a second one.
 #[tokio::test]
 async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
-    use goat2_host::bot::routing;
     let t = setup().await;
     let (id, me, worker) = launch_worker(&t, "rr-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
@@ -3856,7 +3857,7 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
     let item = first_decision_id(&t, &me).await;
-    eventually("routed", || routing::route(&t.host, &item).is_some()).await;
+    routed(&t, &item).await;
     let wakes = |t: &T| {
         t.lines(&id)
             .iter()
@@ -3879,7 +3880,7 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
     .await;
     std::fs::remove_file(&routes).unwrap();
     let t = reopen(t).await;
-    eventually("routed again", || routing::route(&t.host, &item).is_some()).await;
+    routed(&t, &item).await;
     assert_eq!(wakes(&t), 1, "the wake is not sent twice");
 }
 
