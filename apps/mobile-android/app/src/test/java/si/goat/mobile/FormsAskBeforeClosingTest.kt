@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.features.bots.tab.BotsNewBotSheet
 import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
+import si.goat.mobile.features.devtools.terminal.TerminalComposeSheet
 import si.goat.mobile.features.issues.IssueCreateScreen
 import si.goat.mobile.features.issues.IssueDetail
 import si.goat.mobile.features.issues.IssueEditSheet
@@ -39,6 +40,7 @@ import si.goat.mobile.features.issues.IssuesHostCalls
 import si.goat.mobile.features.issues.IssuesViewModel
 import si.goat.mobile.features.prs.review.PRInlineReviewContent
 import si.goat.mobile.features.prs.review.ReviewDecisionsUiState
+import si.goat.mobile.features.settings.scheduledtasks.WebhookSecretOnceSheet
 import si.goat.mobile.features.threads.ReportAiOutputSheet
 
 /** Text a person typed goes only when they say so: every way out of a form asks first. */
@@ -121,6 +123,29 @@ class FormsAskBeforeClosingTest {
 
     @Test
     fun anEmptyCommentOnADiffClosesAtOnce() = diffComment("").assertClosesOnBack()
+
+    private fun terminalCommand() = page { TerminalComposeSheet(onDismiss = { closed += 1 }, onSendPayload = { error("nothing is sent") }) }
+
+    @Test
+    fun aTerminalCommand() {
+        val ui = terminalCommand()
+        ui.type("Terminal input", "git log --oneline")
+        ui.assertAsks("Close Compose command")
+    }
+
+    @Test
+    fun anEmptyTerminalCommandClosesAtOnce() = terminalCommand().assertClosesOnBack()
+
+    /** The secret is shown once, so nothing but Done takes it away. */
+    @Test
+    fun aWebhookSecretStaysUntilDone() {
+        val ui = page { WebhookSecretOnceSheet("whsec_test", onClose = { closed += 1 }) }
+        ui.back()
+        assertEquals(0, closed)
+        assertTrue("${ui.texts()}", ui.has("whsec_test"))
+        ui.click("Done")
+        assertEquals(1, closed)
+    }
 
     private fun newBot() = page {
         BotsNewBotSheet(initialName = "Ada", machineName = "Mac", busy = false, error = null, onClose = { closed += 1 }, onCreate = { _, _, _ -> })

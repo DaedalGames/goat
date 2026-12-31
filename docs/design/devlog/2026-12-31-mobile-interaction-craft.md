@@ -128,6 +128,11 @@ waits for the owner.
 - Design audit of `3b5da73317a`: two gaps against MOB-CRAFT-03, both fixed. On Android a button or row outside the field now acts and closes
   the keyboard (`ChatTouchKeyboardTest`, failed first), and chats, composers, the terminal and the remote browser keep their own rule through
   `ownsKeyboard()`, as on iOS. On iOS a tap beside a field on its row counts as outside, and the X is protected by itself.
+- PR 4, sheets that lost typed text (S1 to S6, K8) and the webhook secret (S11):
+  - iOS: the forms use `goatKeepsUnsavedText`. Cancel and Close ask when something changed, and a swipe does not close them. An untouched
+    form closes at once. Android: the bot reply and Terminal Compose use `rememberGoatFormSheet`.
+  - The webhook secret closes only with Done on both platforms.
+  - `FormsAskBeforeClosingTest` failed first for Terminal Compose and the secret. K7 (Back) and N2 (app links) follow in their own PR.
 
 ## Open
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can

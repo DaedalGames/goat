@@ -10,7 +10,10 @@ struct GitCreatePullRequestSheet: View {
     let onCreate: (ThreadGitPullRequestDraft) -> Void
     @State private var asksToDiscard = false
 
-    private var hasUnsavedText: Bool { !(draft.title + draft.body + draft.baseBranch).isBlank }
+    /// What the sheet opened with. A draft that failed earlier is kept, and opens again.
+    @State private var opened: ThreadGitPullRequestDraft?
+
+    private var hasUnsavedText: Bool { opened.map { $0 != draft } ?? false }
 
     var body: some View {
         NavigationStack {
@@ -49,5 +52,6 @@ struct GitCreatePullRequestSheet: View {
         }
         .presentationBackground(palette.sheet.color)
         .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard) { dismiss() }
+        .onAppear { opened = opened ?? draft }
     }
 }
