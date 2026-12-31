@@ -73,15 +73,10 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         "clear_session",
         "subscribe_providers",
     ] {
-        assert_eq!(
-            validate_phone_client_frame(
-                m,
-                &json!({"machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}).to_string()
-            )
-            .error_code
-            .as_deref(),
-            Some("local_ui_only"),
-            "{m} with machine must fail"
+        frame_refused(
+            m,
+            &json!({"machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}).to_string(),
+            "local_ui_only",
         );
     }
     // Bulk delete is refused on phones with and without a machine, for the preview and the delete.
@@ -90,23 +85,17 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         json!({"threadId":"thr_parent","machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}),
         json!({"threadId":"thr_parent","threads":[{"threadId":"thr_child","seq":12}]}),
     ] {
-        assert_eq!(
-            validate_phone_client_frame("delete_finished_threads", &params.to_string())
-                .error_code
-                .as_deref(),
-            Some("local_ui_only"),
-            "delete_finished_threads must be refused: {params}"
+        frame_refused(
+            "delete_finished_threads",
+            &params.to_string(),
+            "local_ui_only",
         );
     }
     // Moving a thread is open to a phone; the Codex import is not.
     let moved = json!({"threadId":"thr_1","projectId":null}).to_string();
     assert!(validate_phone_client_frame("set_thread_project", &moved).valid);
     for m in ["list_codex_threads", "import_codex_threads"] {
-        assert_eq!(
-            validate_phone_client_frame(m, "{}").error_code.as_deref(),
-            Some("local_ui_only"),
-            "{m} must be refused"
-        );
+        frame_refused(m, "{}", "local_ui_only");
     }
     frame_refused("update_settings", r#"{"goatBotHome":"a"}"#, "local_ui_only");
     assert!(validate_phone_client_frame("update_settings", r#"{"promptSuggestions":true}"#).valid);
@@ -574,19 +563,11 @@ fn phone_device_routes_match_the_ones_the_host_mounts() {
         assert!(checked.valid, "{method} {path}: {checked:?}");
         assert_eq!(checked.required_scopes, ["orchestration:operate"], "{path}");
         let other = if method == "GET" { "POST" } else { "GET" };
-        assert_eq!(
-            validate_phone_http_route(other, &path)
-                .error_code
-                .as_deref(),
-            Some("route_not_mounted"),
-            "{other} {path}"
-        );
-        assert_eq!(
-            validate_phone_http_route(method, &format!("{path}?machine={REAL_UUID_ENV}"))
-                .error_code
-                .as_deref(),
-            Some("route_not_proxyable"),
-            "{path}"
+        route_refused(other, &path, "route_not_mounted");
+        route_refused(
+            method,
+            &format!("{path}?machine={REAL_UUID_ENV}"),
+            "route_not_proxyable",
         );
     }
 }
@@ -606,13 +587,7 @@ fn desktop_device_routes_stay_closed_to_the_phone() {
         ("POST", "/api/device-hub/ticket"),
         ("GET", "/api/device-hub/vendor/serve-sim/helper/ws"),
     ] {
-        assert_eq!(
-            validate_phone_http_route(method, path)
-                .error_code
-                .as_deref(),
-            Some("route_not_mounted"),
-            "{method} {path}"
-        );
+        route_refused(method, path, "route_not_mounted");
     }
 }
 

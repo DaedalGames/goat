@@ -121,16 +121,15 @@ impl ManagedSecretsVault {
         login: &VaultPageLogin,
     ) -> Result<Option<(String, bool)>, VaultError> {
         // Opened also when the list is empty, so that a Vault that cannot be used is never one without this login.
-        let Some(unlocked) = self.core.unlock_to_read(held)? else {
-            return Ok(None);
-        };
+        let unlocked = self.core.unlock_to_read(held)?;
         for entry in self.read_index()?.entries {
             let record = managed_record(&entry);
             let opened = match self.core.format_of(&record)? {
                 Some(Format::Value) => continue,
                 Some(Format::Item) => {
                     let alone = self.core.refuse_plaintext_beside(&record);
-                    alone.and_then(|()| unlocked.open_item(&record))
+                    let vault = unlocked.as_ref().ok_or(VaultError::Storage);
+                    alone.and_then(|()| vault?.open_item(&record))
                 }
                 None if listed_kind(&entry) != VaultItemKind::Login => continue,
                 None => Err(VaultError::Storage),
@@ -265,6 +264,10 @@ mod tests {
         let state = |origin| open().check_login(&page(origin, "ann", "one"));
         assert_eq!(state(site), Err(VaultError::Storage));
         std::fs::write(&file, b"no header").unwrap();
+        assert_eq!(state(site), Err(VaultError::Storage));
+        // Only the list is left.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_file(dir.path().join("vault-state.json")).unwrap();
         assert_eq!(state(site), Err(VaultError::Storage));
         assert_eq!(state("https://b.example"), Ok(State::New));
     }
