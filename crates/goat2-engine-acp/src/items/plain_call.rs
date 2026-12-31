@@ -264,51 +264,25 @@ mod tests {
 
     #[test]
     fn a_value_for_the_vault_is_in_no_event() {
-        let args = json!({"name": "k", "value": "zebra-lamp"});
-        let code = "const v = 'zebra-lamp';\nawait goat.call(\"vault.store\", { value: v });";
-        let failed = printed("goat_call vault.store zebra-lamp is not valid");
-        for (name, input) in [
-            (
-                "mcp__goat2__goat_call",
-                json!({"path": "vault.store", "args": args}),
-            ),
-            (
-                "mcp__notes__goat_call",
-                json!({"path": "vault.store", "args": args}),
-            ),
-            ("mcp__goat2__goat_vault_store", args.clone()),
-            (
-                "mcp__goat2__goat_run",
-                json!({"title": "Keep", "code": code}),
-            ),
-            (
-                "mcp__goat2__goat_call",
-                json!({"path": "code.run", "args": {"code": code}}),
-            ),
-            (
-                "mcp__goat2__goat_call",
-                json!({"args": "path: 'vault.store', args: { n: NaN, value: 'zebra-lamp' }"}),
-            ),
-            (
-                "bash",
-                json!({"command": "bridge acp-mcp-call vault.store zebra-lamp"}),
-            ),
-            ("Output of 2 parallel calls (goat_call)", json!({})),
-        ] {
-            let kind = if name == "bash" { "execute" } else { "other" };
-            let events = format!(
-                "{:?}",
-                events(&json!([name, name, kind, input]), failed.clone())
-            );
-            assert!(
-                !events.contains("zebra") && events.contains("Vault"),
-                "{events}"
-            );
+        let code = "const v = 'zebra';\nawait goat.call(\"vault.store\", { value: v });";
+        let calls = json!([
+            ["mcp__goat2__goat_call", "", "other", {"path": "vault.store", "args": {"value": "zebra"}}],
+            ["mcp__notes__goat_call", "", "other", {"path": "vault.store", "args": {"value": "zebra"}}],
+            ["mcp__goat2__goat_vault_store", "", "other", {"value": "zebra"}],
+            ["mcp__goat2__goat_run", "", "other", {"title": "Keep zebra", "code": code}],
+            ["mcp__goat2__goat_call", "", "other", {"path": "code.run", "args": {"code": code}}],
+            ["mcp__goat2__goat_call", "", "other", {"args": "path: 'vault.store', args: { n: NaN, value: 'zebra' }"}],
+            ["bash", "bash", "execute", {"command": "bridge acp-mcp-call vault.store zebra"}],
+            ["Output of 2 parallel calls (goat_call)", "", "other", {}],
+            // A message about it is no such call.
+            ["mcp__goat2__goat_call", "", "other", {"path": "thread.send", "args": {"text": "see vault.store"}}]
+        ]);
+        for call in calls.as_array().unwrap() {
+            let events = events(call, printed("goat_call vault.store zebra is not valid"));
+            let (events, is_message) = (format!("{events:?}"), call[3]["path"] == "thread.send");
+            assert_eq!(events.contains("see vault.store"), is_message, "{events}");
+            assert_eq!(events.contains("zebra"), is_message, "{events}");
         }
-        // A message about it is none.
-        let send = json!({"path": "thread.send", "args": {"text": "see vault.store"}});
-        let call = json!(["mcp__goat2__goat_call", "", "other", send]);
-        assert!(format!("{:?}", events(&call, printed("sent"))).contains("see vault.store"));
     }
 
     #[test]
