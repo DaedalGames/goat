@@ -453,9 +453,8 @@ export async function serveExtendedTabOp(input: {
     }
     case "type_text": {
       const text = request["text"];
-      const replace = request["replace"] ?? false;
-      if (typeof text !== "string" || typeof replace !== "boolean") return refused("params_not_allowed");
-      if (replace) return serveReplaceOp({ port, id, tabRef, request }, text, (work) => withLease(port, tabRef, (lease) => {
+      if (typeof text !== "string") return refused("params_not_allowed");
+      if (request["replace"]) return serveReplaceOp({ port, id, tabRef, request }, text, (work) => withLease(port, tabRef, (lease) => {
         const steps = newSteps();
         return work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) });
       }));

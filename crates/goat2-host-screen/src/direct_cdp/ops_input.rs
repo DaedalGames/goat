@@ -121,7 +121,8 @@ async fn replace_field(
     match step("looks").await.as_str() {
         "ok" => {}
         why @ ("field_mismatch" | "redaction_refused") => return refused(why),
-        _ => return lost_channel(),
+        // Judging the field changes nothing in the page.
+        _ => return refused("unavailable"),
     }
     if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await {
         return o;
