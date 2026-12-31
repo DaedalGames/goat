@@ -1,12 +1,16 @@
 // The entry's side of GOAT Apps: the store, its API and every app view are the appsShell.tsx chunk. It loads after the
 // first frame, or with the start route when apps were pinned last time, so their pins wait only for the host's list.
 import { createElement, useSyncExternalStore, type ComponentProps } from "react";
+import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import type { Transport } from "../host/transport.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
 import type { AppsUi, RailAppsModel, SetUi } from "./railApps.tsx";
 
 type AppsShell = typeof import("./appsShell.tsx").appsShell;
+
+/** The hosted web reaches its host over Pen, where a host has no routes for apps, so it shows nothing of them. */
+export const appsOffered = () => !isHostedWeb();
 
 const PINNED_KEY = "goat2-apps-pinned";
 let view: { readonly shell: AppsShell; readonly state: GoatAppsStoreSnapshot } | null = null;
@@ -59,6 +63,7 @@ export function preloadStartApps(ui: Pick<UiState, "railApps">): Promise<unknown
 
 /** Follows the installed apps from now on. A chunk that did not load is fetched again when the host reconnects. */
 export function followInstalledApps(transport: Transport | undefined, ui: AppsUi): () => void {
+  if (!appsOffered()) return () => undefined;
   let stop: (() => void) | null = null;
   let ended = false;
   const start = (shell: AppsShell) => {
@@ -83,14 +88,15 @@ const readView = () => view;
 
 export function useRailApps(ui: Pick<UiState, "railApps" | "threadId">, setUi: SetUi): RailAppsModel {
   const apps = useSyncExternalStore(subscribe, readView, readView);
-  if (apps) return apps.shell.railAppsModel(apps.state, ui, setUi);
+  if (apps && appsOffered()) return apps.shell.railAppsModel(apps.state, ui, setUi);
+  if (!appsOffered()) return { pinnedIds: [], pinnedIconIds: [], popoverProps: {}, addRailIcons: () => undefined };
   const pinnedIds = ui.railApps ?? [];
   return { pinnedIds, pinnedIconIds: [], popoverProps: { railApps: pinnedIds, onBrowseApps: () => setUi({ mode: "apps" }) }, addRailIcons: () => undefined };
 }
 
 export function DeferredSidebarApps(props: ComponentProps<AppsShell["SidebarApps"]>) {
   const apps = useSyncExternalStore(subscribe, readView, readView);
-  return apps && createElement(apps.shell.SidebarApps, props);
+  return apps && appsOffered() && createElement(apps.shell.SidebarApps, props);
 }
 
 const hasChips = (draftKey: string) => (view?.shell.chips.getAppComposerChips(draftKey).length ?? 0) > 0;

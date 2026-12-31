@@ -36,6 +36,7 @@ export function RailMoreApps({
 }: RailMoreAppsProps & { readonly onClose: () => void }) {
   const t = useWebT();
   const [appQuery, setAppQuery] = useState("");
+  if (!onBrowseApps) return null;
   const trimmedApp = appQuery.trim().toLowerCase();
   const filteredApps = trimmedApp
     ? apps.filter(

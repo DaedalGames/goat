@@ -1,7 +1,7 @@
 // The shell's side of a sandboxed GOAT App frame (M0 Contracts 2 and 2.3): storage calls with their conflicts, the
 // storage events long-poll that marks a Level 1 frame as open on the host, and the relay of its tool calls.
 import type { ArtifactRender } from "@goat2/contracts-rs";
-import { attachArtifactBridge, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
+import { attachArtifactBridge, forwardStorageCall, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
 import { submitAppToolResult, type AppsHttpTransport } from "./appsApi.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
 import {
@@ -22,10 +22,16 @@ function readKvChangedEvent(raw: unknown): KvChangedEvent | null {
   return { key: ev.key, rev: ev.rev, op, source };
 }
 
-export interface StorageEventsLoopOptions {
-  readonly base: string;
+/** What lets this window speak to the host for one page. */
+export interface FrameSession {
   readonly bridgeHandle: string;
   readonly frameGeneration: number;
+}
+
+export interface StorageEventsLoopOptions extends FrameSession {
+  readonly base: string;
+  /** Asks for a new session after the host said that it does not know this one. Null: the page has ended. */
+  readonly renew?: ((unknown: FrameSession) => Promise<FrameSession | null>) | undefined;
   readonly fetcher?: typeof fetch | undefined;
   readonly onKvChanged: (ev: KvChangedEvent) => void;
   readonly onAppToolCall: (call: AppToolCallEvent) => void;
@@ -42,6 +48,7 @@ export function startAppStorageEventsLoop(options: StorageEventsLoopOptions): ()
   const controller = new AbortController();
   let stopped = false;
   let since = 0;
+  let session: FrameSession = options;
   const retryDelayMs = options.retryDelayMs ?? 750;
 
   const wait = (ms: number): Promise<void> =>
@@ -68,17 +75,22 @@ export function startAppStorageEventsLoop(options: StorageEventsLoopOptions): ()
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${options.bridgeHandle}`,
+            authorization: `Bearer ${session.bridgeHandle}`,
           },
-          body: JSON.stringify({ frameGeneration: options.frameGeneration, since }),
+          body: JSON.stringify({ frameGeneration: session.frameGeneration, since }),
           credentials: "omit",
           cache: "no-store",
           signal: controller.signal,
         });
         if (stopped || controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403 || response.status === 404) {
-          // Stale frame handle or revoked bridge: terminate the poll cleanly.
-          return;
+          const refusal = (await response.json().catch(() => null)) as { readonly code?: unknown } | null;
+          const next = refusal?.code === "forbidden" ? await options.renew?.(session) : null;
+          // The host ended this page, or a newer one took its place.
+          if (!next) return;
+          session = next;
+          since = 0;
+          continue;
         }
         if (!response.ok) {
           await wait(retryDelayMs);
@@ -129,6 +141,8 @@ export interface AttachGoatAppBridgeOptions {
   readonly base: string | null;
   readonly bridgeHandle: string;
   readonly frameGeneration: number;
+  /** A new session for the same page. The host forgets the old one when it starts again, and after some hours. */
+  readonly renewSession?: (() => Promise<FrameSession | null>) | undefined;
   readonly fetcher?: typeof fetch | undefined;
   readonly rpcTransport?: AppsHttpTransport | null | undefined;
   readonly documentLoads?: number | undefined;
@@ -161,6 +175,17 @@ export function attachGoatAppBridge(
   };
   const detachExternalKv = options.subscribeKvChanged ? options.subscribeKvChanged(dispatchKv) : null;
 
+  let session: Promise<FrameSession> = Promise.resolve(options);
+  /** One renewal for all calls that the host refused with the same session. */
+  const renew = async (unknown: FrameSession) => {
+    const now = await session;
+    if (now.bridgeHandle !== unknown.bridgeHandle) return now;
+    const asked = options.renewSession?.() ?? Promise.resolve(null);
+    session = asked.then((next) => next ?? now, () => now);
+    const next = await session;
+    return next === now ? null : next;
+  };
+
   let stopEventsPoll: (() => void) | null = null;
   const shouldPoll =
     options.enableEventsLongPoll !== false &&
@@ -174,6 +199,7 @@ export function attachGoatAppBridge(
       base: options.base,
       bridgeHandle: options.bridgeHandle,
       frameGeneration: options.frameGeneration,
+      renew,
       fetcher,
       retryDelayMs: options.pollRetryDelayMs,
       onKvChanged: dispatchKv,
@@ -198,6 +224,15 @@ export function attachGoatAppBridge(
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
+    forwardStorage: async (message) => {
+      const send = ({ bridgeHandle, frameGeneration }: FrameSession) => forwardStorageCall(fetcher, options.base, bridgeHandle, frameGeneration, message);
+      const now = await session;
+      const answer = await send(now);
+      // The host refuses a session it does not know before it reads or writes anything, so the same call can come again.
+      if (answer.ok || answer.code !== "forbidden") return answer;
+      const next = await renew(now);
+      return next ? send(next) : answer;
+    },
     subscribeKvChanged: (listener) => {
       kvListeners.add(listener);
       return () => {

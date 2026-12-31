@@ -1,6 +1,5 @@
 import { useWebT } from "../i18n/index.ts";
 import * as P from "../paper/parts.tsx";
-import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { AppKindIcon, AppsGridIcon, GitBranchIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import type { InstalledGoatApp } from "./types.ts";
@@ -30,7 +29,7 @@ export function GoatAppsSidebar({ installed, activeTabId, onImport }: {
             onClick={() => goatAppsStore.showHub()}>
             <AppsGridIcon size={14} />
             <span className="goat-apps-side-row-label">{t("goatApps.hub.title")}</span>
-            <span className="goat-app-meta-quiet">{OFFICIAL_APPS_CATALOG.length}</span>
+            <span className="goat-app-meta-quiet">{installed.length}</span>
           </button>
         </div>
 

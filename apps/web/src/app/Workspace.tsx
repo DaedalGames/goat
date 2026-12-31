@@ -88,7 +88,7 @@ import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessi
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 import { BotChatRoute, FRAME_MODE_TITLES, FrameModeRoute, isFrameMode, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
-import { followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
+import { appsOffered, followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { railSlots } from "./railSlots.ts";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
@@ -120,7 +120,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const dreamReview = useMemoryDreamReview();
   const locale = useWebLocale();
   const webT = useWebT();
-  const [ui, setUi] = useUi(store);
+  const [place, setUi] = useUi(store);
+  const ui = place.mode === "apps" && !appsOffered() ? { ...place, mode: "threads" as const } : place;
   const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {

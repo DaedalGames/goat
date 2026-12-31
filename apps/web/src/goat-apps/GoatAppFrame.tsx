@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import "../i18n/groups/goatApps.ts";
@@ -147,6 +147,8 @@ function useAppRender(props: GoatAppFrameProps) {
   const appId = app.manifest.id;
   const activeSelection = useGoatAppSelectionChip(appId);
   const [reloadNonce, setReloadNonce] = useState(0);
+  /** The page's number on the host, which changes when its session is renewed. */
+  const generation = useRef<number | null>(null);
   const [shown, setShown] = useState(false);
   const [openRender, setOpenRender] = useState<AppOpenRender | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -165,7 +167,7 @@ function useAppRender(props: GoatAppFrameProps) {
   const attachSession = useStableCallback((container: HTMLDivElement | null) => {
     if (!container) return undefined;
     const controller = new AbortController();
-    let openedGeneration: number | null = null;
+    generation.current = null;
     setOpenError(null);
     setOpenRender(null);
     setShown(false);
@@ -175,14 +177,12 @@ function useAppRender(props: GoatAppFrameProps) {
         setOpenError(res.message);
         return;
       }
-      openedGeneration = res.value.frameGeneration;
+      generation.current = res.value.frameGeneration;
       setOpenRender(res.value);
     });
     return () => {
       controller.abort();
-      if (openedGeneration !== null) {
-        void closeGoatAppRender(appId, openedGeneration, transport);
-      }
+      if (generation.current !== null) void closeGoatAppRender(appId, generation.current, transport);
     };
   });
 
@@ -206,6 +206,19 @@ function useAppRender(props: GoatAppFrameProps) {
       base: currentTransport?.base ?? null,
       bridgeHandle: openRender.bridgeHandle ?? "",
       frameGeneration: openRender.frameGeneration,
+      renewSession: async () => {
+        const again = await openGoatAppRender(appId, artifactRenderShell(), { transport: resolveAppsHttpTransport() });
+        if (!again.ok) return null;
+        const { bridgeHandle, frameGeneration, versionId, capabilities } = again.value;
+        // The page on screen has to be the same app with the same rights. Any other opens as a new page.
+        const same = versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        if (!same || !bridgeHandle || !iframe.isConnected) {
+          void closeGoatAppRender(appId, frameGeneration, resolveAppsHttpTransport());
+          return null;
+        }
+        generation.current = frameGeneration;
+        return { bridgeHandle, frameGeneration };
+      },
       fetcher: currentTransport?.fetcher,
       rpcTransport: currentTransport,
       documentLoads: targetLoads,

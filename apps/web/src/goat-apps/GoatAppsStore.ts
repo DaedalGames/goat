@@ -220,7 +220,6 @@ class GoatAppsStore {
     commitSha: string,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const previous = this.snapshot.installed.find((a) => a.manifest.id === appId) ?? null;
     const generation = this.owner;
     const res = await updateAppSha({ appId, commitSha }, transport);
     if (generation !== this.owner) return stale;
@@ -228,22 +227,8 @@ class GoatAppsStore {
       this.set({ error: res.message });
       return res;
     }
-    const next = res.value;
-    const widened = new Set(next.widenedPermissionsReconsent);
-    const permissions = { ...next.permissions };
-    if (previous) {
-      for (const key of ["network", "bots", "externalAcp", "localAgent"] as const) {
-        if (!previous.manifest.permissions[key] && next.manifest.permissions[key]) widened.add(key);
-        if (widened.has(key)) permissions[key] = false;
-      }
-      if (!isLevel2Runtime(previous.manifest.runtime) && isLevel2Runtime(next.manifest.runtime)) widened.add("sidecar");
-    }
-    const value = widened.size ? {
-      ...next, permissions, widenedPermissionsReconsent: [...widened],
-      ...(widened.has("sidecar") ? { sidecarConsentAccepted: false } : {}),
-    } : next;
-    this.replace(value);
-    return { ok: true, value };
+    this.replace(res.value);
+    return res;
   }
 
   async uninstall(appId: string, transport?: AppsHttpTransport | null) {

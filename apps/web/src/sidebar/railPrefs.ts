@@ -1,4 +1,5 @@
 // Keep the original rail-jump slots stable by appending Apps after Terminals.
+import { appsOffered } from "../goat-apps/deferredApps.ts";
 import {
   DEFAULT_RAIL_PREFERENCES,
   orderRailItems,
@@ -85,6 +86,7 @@ export function orderGoat2RailDestinations(order: ReadonlyArray<string>): Goat2R
     if (isGoat2RailDestinationId(id)) ordered.add(id);
   }
   for (const id of GOAT2_RAIL_DESTINATIONS) ordered.add(id);
+  if (!appsOffered()) ordered.delete("apps");
   return [...ordered];
 }
 

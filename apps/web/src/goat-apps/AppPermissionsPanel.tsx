@@ -31,7 +31,7 @@ export function AppPermissionsPanel(props: {
   const { app } = props;
   const localAgent = app.permissions.localAgent === true, bots = app.permissions.bots === true;
   const mixed = localAgent !== bots;
-  const notGranted = [...new Set([...(app.notGranted ?? []), ...(app.widenedPermissionsReconsent ?? [])])];
+  const notGranted = app.notGranted ?? [];
   const sidecarNeedsApproval =
     props.app.manifest.level === 2 &&
     (props.app.sidecarConsentAccepted === false || notGranted.some(isSidecarNotGrantedItem));

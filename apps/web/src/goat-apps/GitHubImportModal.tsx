@@ -7,7 +7,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { previewGitHubApp, previewLocalApp, type LocalImportPreview } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, GitBranchIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { asksForSecrets, isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
+import { needsUnsupported, isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
 
 type ImportMode = "github" | "local_dir";
 interface ImportProps {
@@ -219,7 +219,7 @@ function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing 
           </div>
         ) : null}
       </dl>
-      {asksForSecrets(preview.manifest) ? <p role="note" data-secrets-unsupported="">{t("goatApps.bridge.unsupported")}</p> : null}
+      {needsUnsupported(preview.manifest) ? <p role="note" data-app-unsupported="">{t("goatApps.bridge.unsupported")}</p> : null}
 
       {sidecarSpec ? (
         <div className="goat-app-sidecar-consent" data-sidecar-consent-card="" role="region" aria-label={t("goatApps.import.sidecarTitle")}>

@@ -197,6 +197,8 @@ export interface ArtifactBridgeOptions {
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
   /** Whether composer chip attachment is granted for this frame (defaults to true when onComposerChip is set). */
   readonly composerChipAllowed?: boolean | undefined;
+  /** Carries the storage calls of a page whose handle can be renewed (default: with the render's own handle). */
+  readonly forwardStorage?: ((message: BridgeMessage) => Promise<StorageReply>) | undefined;
   /** Names the app in the events of its writes. */
   readonly appId?: string | undefined;
   /** Notified whenever a storage write succeeds through this bridge. */
@@ -308,7 +310,8 @@ export function attachArtifactBridge(
       own?.close();
       return;
     }
-    const handle = render.bridgeHandle ?? "";
+    const forward = options?.forwardStorage ??
+      ((message: BridgeMessage) => forwardStorageCall(fetcher, base, render.bridgeHandle ?? "", render.frameGeneration, message));
     port = own;
     const reply: PortReply = (message) => { if (port === own) own.postMessage(message); };
     // The page sends no write with a revision to a window that does not say this, because an older one drops the revision.
@@ -326,7 +329,7 @@ export function attachArtifactBridge(
       if (grants.composerChip && takeComposerCall(data, options, reply)) return;
       const message = grants.storage ? readBridgeMessage(data) : null;
       if (!message) return;
-      void answerStorageCall(message, render, options, forwardStorageCall(fetcher, base, handle, render.frameGeneration, message), reply);
+      void answerStorageCall(message, render, options, forward(message), reply);
     };
   };
   iframe.addEventListener("load", onLoad);

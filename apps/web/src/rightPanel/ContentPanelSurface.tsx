@@ -1,4 +1,5 @@
 // The panel's view of a saved item: an artifact, a generated media item or an installed GOAT App.
+import { appsOffered } from "../goat-apps/deferredApps.ts";
 import { GoatAppDockSurface } from "../goat-apps/GoatAppDockSurface.tsx";
 import { MediaPanelSurface } from "../media-gen/MediaPanelSurface.tsx";
 import { isContentKind, type ContentSurface } from "../rightPanelContentTabs.ts";
@@ -16,7 +17,7 @@ export function ContentPanelSurface({ surface, panelId, threadId, closesPane }: 
   readonly closesPane: boolean;
 }) {
   if (surface.kind === "media") return <MediaPanelSurface threadId={surface.threadId} attachmentId={surface.attachmentId} />;
-  if (surface.kind === "goat-app") return <GoatAppDockSurface appId={surface.appId} title={surface.title} threadId={threadId} />;
+  if (surface.kind === "goat-app") return appsOffered() && <GoatAppDockSurface appId={surface.appId} title={surface.title} threadId={threadId} />;
   return <ArtifactPanelSurface panelId={panelId} artifactId={surface.artifactId} machine={surface.machine} version={surface.version} openedAt={surface.openedAt}
     onClose={closesPane ? () => { closeThreadRightPanelTab(threadId); } : undefined} />;
 }

@@ -24,7 +24,7 @@ export interface InstalledAppCardProps {
 export function InstalledAppCard(props: InstalledAppCardProps) {
   const { app, busy, showingPerms, shaValue, onShaEdit, onShaCommit, onTogglePermissions, onOpenDrawer, onOpenInDock, onUninstall } = props;
   const t = useWebT();
-  const pending = new Set([...(app.notGranted ?? []), ...(app.widenedPermissionsReconsent ?? [])]);
+  const pending = app.notGranted ?? [];
   const onShaKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposingEvent(event)) return;
     if (event.key === "Escape") {
@@ -73,9 +73,9 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
                 </>
               ) : null}
             </div>
-            {pending.size > 0 && (
+            {pending.length > 0 && (
               <div className="goat-app-inline-error" role="status" data-reconsent-notice="">
-                {t("goatApps.update.reconsentNotice", { permissions: [...pending].join(", ") })}
+                {t("goatApps.update.reconsentNotice", { permissions: pending.join(", ") })}
               </div>
             )}
           </div>

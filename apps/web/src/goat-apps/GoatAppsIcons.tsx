@@ -121,15 +121,6 @@ export function PublishUpIcon({ size = 14 }: { readonly size?: number }) {
   );
 }
 
-export function SearchGlyph({ size = 14 }: { readonly size?: number }) {
-  return (
-    <IconFrame size={size}>
-      <circle cx="8.75" cy="8.75" r="5" {...MICRO} />
-      <path d="m12.75 12.75 3.5 3.5" {...MICRO} />
-    </IconFrame>
-  );
-}
-
 export function CloseGlyph({ size = 14 }: { readonly size?: number }) {
   return (
     <IconFrame size={size}>

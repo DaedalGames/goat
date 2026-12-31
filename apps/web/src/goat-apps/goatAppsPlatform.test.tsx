@@ -316,7 +316,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     expect(rpcLog).toContain("http://127.0.0.1:4567/api/apps/rpc/close");
   });
 
-  it("resets widened permissions to OFF pending re-approval on updateSha and displays remixOf attribution", async () => {
+  it("shows after an update exactly what the host still allows and what it holds back, and names the remixed app", async () => {
     const canvasCatalog = OFFICIAL_APPS_CATALOG[0]!;
     const baseApp: InstalledGoatApp = {
       manifest: {
@@ -332,9 +332,10 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
       ...baseApp,
       manifest: {
         ...baseApp.manifest,
-        permissions: { ...baseApp.manifest.permissions, network: true, bots: true },
+        permissions: { ...baseApp.manifest.permissions, network: true, bots: true, externalAcp: true },
       },
-      permissions: { ...baseApp.permissions, network: true, bots: true },
+      // The person had opened the app to outside clients before this version asked for it.
+      permissions: { ...baseApp.permissions, externalAcp: true },
       notGranted: ["network", "bots"],
       source: { ...baseApp.source, commitSha: "1111111111222222222233333333334444444444" },
     };
@@ -361,17 +362,14 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     const updated = await goatAppsStore.updateSha("goat-canvas", "1111111111222222222233333333334444444444");
     expect(updated.ok).toBe(true);
     if (updated.ok) {
-      expect(updated.value.permissions.network).toBe(false);
-      expect(updated.value.permissions.bots).toBe(false);
-      expect(updated.value.widenedPermissionsReconsent).toEqual(["network", "bots"]);
-      expect(updated.value.notGranted).toEqual(["network", "bots"]);
-
-      // AppPermissionsPanel renders host-reported app.notGranted items & pending row tags.
+      expect(updated.value).toEqual(widenedApp);
       const permsHost = mount(createElement(AppPermissionsPanel, { app: updated.value }));
       expect(permsHost.querySelector("[data-not-granted-banner]")).not.toBeNull();
       expect(permsHost.querySelector('[data-not-granted-item="network"]')).not.toBeNull();
       expect(permsHost.querySelector('[data-not-granted-item="bots"]')).not.toBeNull();
       expect(permsHost.querySelector('[data-permission-pending="network"]')).not.toBeNull();
+      const shown = (key: string) => permsHost.querySelector('button[data-permission-toggle="' + key + '"]')?.getAttribute("aria-checked");
+      expect([shown("externalAcp"), shown("network")]).toEqual(["true", "false"]);
     }
 
     const remixHost = mount(

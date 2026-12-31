@@ -106,6 +106,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
       const auth = new Headers(init?.headers).get("authorization");
 
+      if (auth === "Bearer handle-before-the-host-restarted") return Response.json({ code: "forbidden" }, { status: 403 });
       if (url.endsWith("/api/apps/rpc/tool_result")) {
         toolResultsPosted.push({ url, auth, body: body as unknown as AppToolResultPayload });
         delivered.resolve();
@@ -239,14 +240,16 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     </script>`;
 
     const iframe = sandboxed(bootstrap + appScript);
+    const renewSession = vi.fn(async () => ({ bridgeHandle: "frame-handle-42", frameGeneration: 9 }));
     const detach = attachGoatAppBridge(iframe, {
       appId: "goat-canvas",
       storageAllowed: true,
       composerChipAllowed: true,
       toolsAllowed: true,
       base: "http://127.0.0.1:4242",
-      bridgeHandle: "frame-handle-42",
-      frameGeneration: 9,
+      bridgeHandle: "handle-before-the-host-restarted",
+      frameGeneration: 3,
+      renewSession,
       fetcher,
       rpcTransport,
       toolRelay: relay,
@@ -262,6 +265,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
       docKeys: string[];
       conflictErr: string;
     };
+    expect(renewSession).toHaveBeenCalledTimes(1);
     expect(phase1.r1).toEqual({ rev: 1 });
     expect(phase1.r2).toEqual({ value: "v1", rev: 1 });
     expect(phase1.docKeys).toEqual(["doc/hero"]);
@@ -502,7 +506,7 @@ it("imports a headless app from a folder, configures exact origins and offers no
     expect(host.querySelector("[data-confirm-import]:disabled")).toBeTruthy();
     supported = true;
     await click("[data-preview-import]");
-    expect((await find("[data-import-preview] [data-secrets-unsupported]")).textContent).toContain("does not support Vault secrets or webhooks");
+    expect((await find("[data-import-preview] [data-app-unsupported]")).textContent).toContain("does not support remote servers, Vault secrets or webhooks");
     await click("[data-confirm-import]");
     await click("[data-toggle-permissions]");
     expect(body.get("install_local")).toEqual({ path: "/demo/relay", bundleId: "v2" });
@@ -514,14 +518,13 @@ it("imports a headless app from a folder, configures exact origins and offers no
     await click("[data-permission-toggle=owner]");
     await vi.waitFor(() => expect(body.get("set_permissions")).toEqual({ appId, permissions: { localAgent: true, bots: true } }));
     expect((await find("[data-permission-toggle=externalAcp]")).getAttribute("aria-checked")).toBe("false");
-    expect((await find("[data-bridge-url]")).value).toBe("https://relay.test/mcp");
     expect(host.querySelector("[data-bridge-network]")?.textContent).toContain("allowlist (1 domain)");
     await userEvent.fill(await find("[data-bridge-origins]"), "https://*.test/w");
     expect(host.querySelector("[data-bridge-save]:disabled")).toBeTruthy();
     await userEvent.fill(await find("[data-bridge-origins]"), "https://relay.test\nhttps://other.test");
     await click("[data-bridge-save]");
     expect(body.get("set_bridge")).toEqual({ appId, network: { allowlist: ["https://relay.test", "https://other.test"] }, remoteMcp: manifest.runtime.remoteMcp });
-    expect(host.querySelector("[data-bridge-settings] [data-secrets-unsupported]")).not.toBeNull();
+    expect(host.querySelector("[data-bridge-settings] [data-app-unsupported]")).not.toBeNull();
     expect(host.querySelector("[data-bridge-settings] select")).toBeNull();
     expect(host.textContent).not.toContain(sentinel);
     await click("[data-permission-toggle=network]");

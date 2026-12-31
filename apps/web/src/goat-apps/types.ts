@@ -41,15 +41,6 @@ export interface GoatAppPermissions {
   readonly externalAcp: boolean;
 }
 
-export const DEFAULT_GOAT_APP_PERMISSIONS: GoatAppPermissions = Object.freeze({
-  storage: true,
-  composerChip: true,
-  network: false,
-  localAgent: true,
-  bots: false,
-  externalAcp: false,
-});
-
 export interface GoatAppLevel1Runtime {
   readonly entry: string;
   readonly bundleMaxBytes: number;
@@ -125,7 +116,6 @@ export interface InstalledGoatApp {
   readonly bundleId?: string | undefined;
   readonly notGranted?: readonly string[] | undefined;
   readonly sidecarConsentAccepted?: boolean | undefined;
-  readonly widenedPermissionsReconsent?: readonly string[] | undefined;
 }
 
 export interface CatalogEntry {
@@ -230,8 +220,9 @@ export function isValidCommitSha(sha: string): boolean {
 }
 
 /** GOAT gives apps no Vault secrets and takes no webhooks for them yet. */
-export function asksForSecrets({ secrets, webhooks }: GoatAppManifest): boolean {
-  return Boolean(secrets?.length || webhooks?.length);
+/** Whether the app has parts that need a remote server, a Vault secret or a webhook. */
+export function needsUnsupported({ runtime, secrets, webhooks }: GoatAppManifest): boolean {
+  return Boolean(runtime.remoteMcp || secrets?.length || webhooks?.length);
 }
 
 export function isLevel2Runtime(

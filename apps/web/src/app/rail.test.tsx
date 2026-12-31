@@ -9,6 +9,9 @@ import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { RailMoreApps } from "../sidebar/RailMoreApps.tsx";
+import { resolveGoat2RailDestinations } from "../sidebar/railPrefs.ts";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { useRailDestinationMeta } from "./rail.tsx";
 
@@ -66,6 +69,27 @@ describe("rail Pull Requests destination", () => {
     act(() => item.click());
     expect(setUi).toHaveBeenCalledWith({ mode: "apps" });
   });
+});
+
+it("shows nothing of apps on the hosted web, also when some were pinned", async () => {
+  setHostedHttpSource(() => null);
+  try {
+    const asked = vi.fn(async () => Response.json({ apps: [] }));
+    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: asked as unknown as typeof fetch });
+    expect(resolveGoat2RailDestinations({ order: ["apps"], shown: ["apps"], hidden: [] }).map((item) => item.id)).not.toContain("apps");
+    followInstalledApps(undefined, { get: () => DEFAULT_UI, set: vi.fn() })();
+    await preloadStartApps({ railApps: ["notes"] });
+    const seen: unknown[] = [];
+    function Look() { seen.push(useRailApps({ railApps: ["notes"], threadId: null }, vi.fn())); return null; }
+    render(createElement(Look));
+    expect(seen).toEqual([{ pinnedIds: [], pinnedIconIds: [], popoverProps: {}, addRailIcons: expect.any(Function) }]);
+    const entry = { appId: "notes", name: "Notes", description: "", level: 1, defaultSlot: "tab", active: false, icon: null } as const;
+    expect(render(createElement(RailMoreApps, { apps: [entry], onClose: vi.fn() })).childElementCount).toBe(0);
+    expect(asked).toHaveBeenCalledTimes(0);
+  } finally {
+    setHostedHttpSource(null);
+    setAppsHttpTransportForTest(null);
+  }
 });
 
 describe("pinned apps on the rail", () => {
