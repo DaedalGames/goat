@@ -620,11 +620,11 @@ async fn a_read_keeps_what_has_no_words_of_its_own() {
 <div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
 <form><input name=childNodes aria-label=First><input name=shadowRoot aria-label=Next><input name=parentNode aria-label=Last><p>In a form</p><input type=hidden name=nodeType><input type=hidden name=tagName><input type=hidden name=getAttribute></form>
 <div role=button tabindex=0>Go<input type=hidden name=nextSibling form=f><form id=f></form></div>
-<p>Basic<br>Professional<br>Enterprise</p>
+<p>Basic<br>Professional<br>FAQ ●●●</p><input type=password value='BlueRiver stone'><p><b>Basic</b> Blue<br><b>River </b>stone</p>
 <p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
 <div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
     let Some(page) = page(body).await else { return };
-    let wanted = "GoatHub|Dismiss|Files|Level|First Next Last|In a form|Go|Basic|Professional|Enterprise|before|inside|after|Payment failed|Sure?";
+    let wanted = "GoatHub|Dismiss|Files|Level|First Next Last|In a form|Go|Basic|Professional|FAQ ••••••••|Basic [REDACTED]|[REDACTED][REDACTED]|before|inside|after|Payment failed|Sure?";
     assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
     assert_eq!(named(&page.observe().await, "Go")["role"], "button");
     let form = json!({"op": "read_page", "scope": "form"});

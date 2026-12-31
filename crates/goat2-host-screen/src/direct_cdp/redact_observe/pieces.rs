@@ -164,24 +164,38 @@ fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
     whole.chain(starts).chain(ending).collect()
 }
 
-/// Whether what is hidden here is only taken for the credentials that follow "Basic". So are the names of plans and tabs in
-/// a row, once they are read without space: "Basic StandardPremium".
-fn is_after_basic(
+/// Where names end that stand in a row after "Basic", as those of plans and tabs do. Read without the space between them
+/// they look like credentials: "Basic StandardPremium".
+fn names_after_basic(
     whole: &str,
-    at: &Range<usize>,
-    redactor: Option<&DynamicSecretRedactor>,
-) -> bool {
-    let before = whole[..at.start].trim_end();
-    let word = before.len().checked_sub(5).and_then(|at| before.get(at..));
-    word.is_some_and(|word| word.eq_ignore_ascii_case("basic"))
-        && hidden_in(&whole[at.clone()], redactor).is_empty()
+    start: usize,
+    from: &[(usize, usize)],
+    texts: &[(&str, u64)],
+) -> Option<usize> {
+    let before = whole[..start].trim_end();
+    let word = before.get(before.len().checked_sub(5)?..)?;
+    let value = |b: &u8| b.is_ascii_alphanumeric() || b"_.~+/=-".contains(b);
+    let size = whole[start..].bytes().take_while(|b| value(b)).count();
+    let pieces = from[start..start + size].chunk_by(|a, b| a.0 == b.0);
+    let mut end = start;
+    let mut count = 0;
+    let all = pieces.into_iter().all(|piece| {
+        let name = &whole[end..end + piece.len()];
+        end += piece.len();
+        count += 1;
+        (count == 1 || texts[piece[0].0].1 > 1) && is_name(name)
+    });
+    (word.eq_ignore_ascii_case("basic") && all && count > 1).then_some(end)
 }
 
-/// Whether a text is a word as a name has it: "Premium", "advanced". Credentials in pieces as long hardly ever are.
-fn is_word(text: &str) -> bool {
+/// Whether a text is a word as names have it: "Premium", "advanced", "FAQ", "Pro+". Pieces of credentials hardly ever are.
+fn is_name(text: &str) -> bool {
+    let word = text.strip_suffix('+').unwrap_or(text);
+    let small = |word: &str| word.bytes().all(|b| b.is_ascii_lowercase());
+    let big = |word: &str| word.len() < 6 && word.bytes().all(|b| b.is_ascii_uppercase());
     text.len() > 2
-        && text.bytes().skip(1).all(|b| b.is_ascii_lowercase())
-        && text.as_bytes()[0].is_ascii_alphabetic()
+        && word.starts_with(|c: char| c.is_ascii_alphabetic())
+        && (small(&word[1..]) || big(word))
 }
 
 /// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
@@ -327,24 +341,32 @@ pub(super) fn masked_texts(
                 continue;
             }
             reach = 256;
-            for span in spans {
-                let names = is_after_basic(&whole, &span, redactor);
+            let mut known = Vec::new();
+            while let Some(span) = spans.pop() {
+                if let Some(end) = names_after_basic(&whole, span.start, &from, &texts)
+                    && left > 0
+                {
+                    // What else is hidden there is found without the word in front.
+                    let rest = span.start..whole.floor_char_boundary(span.start + 65_536);
+                    left = left.saturating_sub(rest.len());
+                    let found = hidden_in(&whole[rest], redactor).into_iter();
+                    let found = found.map(|part| span.start + part.start..span.start + part.end);
+                    let (inside, later): (Vec<_>, Vec<_>) =
+                        found.partition(|part| part.start < end);
+                    spans.extend(later);
+                    known.extend(inside);
+                    continue;
+                }
+                known.push(span);
+            }
+            for span in known {
                 let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
                 let bytes: Vec<_> = bytes.collect();
                 let ends = bytes.first().zip(bytes.last());
                 if ends.is_none_or(|(first, last)| counts_up(&texts[first.0..=last.0])) {
                     continue;
                 }
-                let pieces: Vec<_> = bytes.chunk_by(|a, b| a.0 == b.0).collect();
-                let is_name = |piece: &&[&(usize, usize)]| {
-                    let (n, last) = *piece[piece.len() - 1];
-                    (n == pieces[0][0].0 || texts[n].1 > 1)
-                        && is_word(&texts[n].0[piece[0].1..=last])
-                };
-                if names && pieces.len() > 1 && pieces.iter().all(is_name) {
-                    continue;
-                }
-                for piece in pieces {
+                for piece in bytes.chunk_by(|a, b| a.0 == b.0) {
                     let (n, last) = *piece[piece.len() - 1];
                     let end = last + texts[n].0[last..].chars().next().map_or(0, char::len_utf8);
                     hidden.entry(places[n]).or_default().push(piece[0].1..end);
