@@ -17,15 +17,10 @@ use serde_json::Value;
 use serde_json::json;
 use support::serve_remote;
 #[cfg(unix)]
-use support::{cli_config, write_cli};
+use support::{cli_config, fake_cli, serve};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
-
-#[cfg(unix)]
-fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    write_cli(dir, &format!("#!/bin/sh\n{body}\n"))
-}
 
 /// The `_meta` of the model option a new session answers with.
 #[cfg(unix)]
@@ -102,7 +97,7 @@ async fn a_usage_reply_that_takes_seventeen_seconds_is_still_read() {
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"
+            r#"[ "$1" != usage ] || : > "{}"
 while [ ! -e "{}" ]; do sleep 0.02; done
 echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}}'"#,
             started.display(),
@@ -188,6 +183,69 @@ async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
         assert_eq!(meta["catalogVerified"], json!(false), "{script}: {meta}");
         assert_eq!(meta["diagnostic"]["kind"], kind, "{script}: {meta}");
     }
+}
+
+/// A closed app is asked nothing, and an old CLI not for usage. In a running one the account of turns
+/// counts, which `aside usage` alone does not name after `aside login`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
+    let health = Router::new().route(
+        "/health",
+        get(|| async { Json(json!({"service": "aside-daemon", "ready": true})) }),
+    );
+    let (open, server) = serve(health).await;
+    let closed = "http://127.0.0.1:9";
+    let (current, old) = ("2.26.1229.110", "1.26.906.1630");
+    let (first, chosen) = (json!("other_account_signed_in"), Value::Null);
+    let ask_first = "account list --json|usage --json --account u0";
+    let ask_chosen = "usage --json --account u1";
+    for (app, version, account, kind, asked) in [
+        (closed, current, None, json!("browser_closed"), ""),
+        (&open, old, None, json!("cli_outdated"), ""),
+        (&open, current, None, first, ask_first),
+        (&open, current, Some("u1"), chosen, ask_chosen),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("argv.log");
+        let cli = fake_cli(
+            dir.path(),
+            &format!(
+                r#"echo "$*" >> "{}"
+case "$*" in
+  "account list --json") echo '{{"currentAccountId":0,"accounts":[{{"id":0}},{{"id":1,"hasSession":true}}]}}' ;;
+  *u0) echo 'Error: Account u0 is signed out. Sign in to it in Aside Browser.' >&2; exit 1 ;;
+  *) echo '{{"plan":{{"name":"Pro"}}}}' ;;
+esac"#,
+                log.display()
+            ),
+        );
+        let script = std::fs::read_to_string(&cli).expect("script");
+        let cmd = ["aside usage", "aside [options]"][usize::from(version == old)];
+        let script = script.replace(current, version).replace("aside usage", cmd);
+        std::fs::write(&cli, script).expect("version");
+        let cfg = AsideAcpConfig {
+            account: account.map(str::to_owned),
+            local_app: Some(app.to_owned()),
+            ..cli_config(dir.path(), cli)
+        };
+        let meta = new_session_model_meta(cfg.clone()).await;
+        assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
+        assert_eq!(meta["cliVersion"], version, "{meta}");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        // The skills are asked for beside the account.
+        let counts = |call: &&str| !call.starts_with("skills");
+        let calls: Vec<_> = calls.lines().filter(counts).collect();
+        assert_eq!(calls.join("|"), asked);
+        if app == closed {
+            let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
+            let errors = report.discovery_errors.iter();
+            let kinds: Vec<_> = errors.map(|error| json!(error.kind)).collect();
+            assert_eq!(kinds, [kind.clone(), kind.clone(), kind]);
+            assert!(!log.exists(), "nothing was asked");
+        }
+    }
+    server.abort();
 }
 
 /// The CLI refuses an account selector beside a token, which names its own account.
@@ -316,7 +374,7 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
+            r#"[ "$1" != usage ] || : > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
             started.display()
         ),
     );
