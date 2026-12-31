@@ -69,9 +69,9 @@ import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
 import si.goat.mobile.designsystem.components.isKeyboardOverWindow
 import si.goat.mobile.features.bots.tab.BotsScreen
-import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
+import si.goat.mobile.features.bots.tab.BotsSearchHeader
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
-import si.goat.mobile.features.bots.tab.botsSearchToggle
+import si.goat.mobile.features.bots.tab.botsSearchAction
 import si.goat.mobile.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxHistoryHeader
@@ -80,9 +80,10 @@ import si.goat.mobile.features.inbox.InboxTabHeaderTitle
 import si.goat.mobile.features.inbox.LocalInboxBiometricAuthorizer
 import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySearchHeader
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
 import si.goat.mobile.features.threads.ThreadsListClient
-import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.threads.list.WorkspaceSearchHeader
 import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsTabFilter
@@ -406,6 +407,7 @@ private fun WorkspaceScopedTabHeader(
     } else {
         false
     }
+    val librarySearchOpen = librarySearch.snapshot.collectAsStateWithLifecycle().value.searchOpen
     WorkspaceTabHeader(
         title = stringResource(tab.labelRes),
         accountInitial = accountInitial,
@@ -416,11 +418,7 @@ private fun WorkspaceScopedTabHeader(
             }
             WorkspaceTab.THREADS -> {
                 {
-                    ThreadsTabHeaderTrailing(
-                        isSearchOpen = threadsSearchOpen,
-                        onOpenSearch = tabs.threads::openSearch,
-                        onCancelSearch = tabs.threads::cancelSearch,
-                    )
+                    ThreadsTabHeaderTrailing(onOpenSearch = tabs.threads::openSearch)
                 }
             }
             WorkspaceTab.INBOX -> {
@@ -430,13 +428,13 @@ private fun WorkspaceScopedTabHeader(
                 { LibraryTabHeaderTrailing(librarySearch) }
             }
         },
-        subRow = if (tab == WorkspaceTab.THREADS && threadsSearchOpen) {
+        search = if (tab == WorkspaceTab.THREADS && threadsSearchOpen) {
             {
                 val threadsVm = tabs.threads
                 val searchQuery by remember(threadsVm) {
                     threadsVm.uiState.map { it.searchQuery }.distinctUntilChanged()
                 }.collectAsStateWithLifecycle(initialValue = threadsVm.uiState.value.searchQuery)
-                ThreadsInlineSearchRow(
+                WorkspaceSearchHeader(
                     query = searchQuery,
                     onQueryChange = threadsVm::updateSearchQuery,
                     onClear = { threadsVm.updateSearchQuery("") },
@@ -444,7 +442,9 @@ private fun WorkspaceScopedTabHeader(
                 )
             }
         } else if (tab == WorkspaceTab.BOTS && tabs.bots.searchOpen) {
-            { BotsInlineSearchRow(tabs.bots) }
+            { BotsSearchHeader(tabs.bots) }
+        } else if (tab == WorkspaceTab.LIBRARY && librarySearchOpen) {
+            { LibrarySearchHeader(librarySearch) }
         } else {
             null
         },
@@ -502,8 +502,7 @@ private fun BotsScopedHeaderTrailing(
         val apps by tabs.bots.connectApps.state.collectAsStateWithLifecycle()
         val bots = tabs.bots
         BotsTabHeaderTrailing(
-            searchOpen = bots.searchOpen,
-            onSearch = botsSearchToggle(coreClient, bots),
+            onSearch = botsSearchAction(coreClient, bots),
             showReauthDot = apps.view.showReauthDot,
             onConnectApps = if (hasHosts) ({ bots.connectAppsOpen = true }) else null,
         ) {

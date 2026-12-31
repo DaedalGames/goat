@@ -96,6 +96,8 @@ public struct GoatBotChatView: View {
         .onChange(of: ObjectIdentifier(viewModel)) { _, _ in
             if isViewAppeared { connectRows() }
         }
+        // A quote or an edit goes on in the composer.
+        .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in if isFindOpen { toggleFind() } }
         .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
             syncFindEntries(viewModel.rows)
@@ -232,7 +234,8 @@ public struct GoatBotChatView: View {
                 GoatBotQueuedTray(viewModel: viewModel)
                 GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotLinkedPromptNotice(viewModel: viewModel)
-                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval, isHidden: isFindOpen)
+                    .threadComposerSlotHidden(isFindOpen)
                     .layoutPriority(2)
                     .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
                         await chatApproval.prepare(viewModel)

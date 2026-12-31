@@ -1,12 +1,13 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.testsupport.EnabledControlScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
 import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.foundation.layout.Column
-import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
+import si.goat.mobile.features.bots.tab.BotsSearchHeader
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
-import si.goat.mobile.features.bots.tab.botsSearchToggle
+import si.goat.mobile.features.bots.tab.botsSearchAction
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -1195,9 +1196,9 @@ class Beta25BotsConnectorsInboxTest {
         val live = attachLive()
         val ui = renderBots(live)
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
-        assertFalse("No search row until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
+        assertFalse("No search until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
         ui.click("Search bots")
-        assertTrue("The button closes the search now", ui.has("Cancel search"))
+        assertTrue("The search has its own way out", ui.has("Cancel search"))
         ui.type("Search bots", "sco")
         ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
         ui.type("Search bots", "nobody")
@@ -1219,6 +1220,20 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the sheet") { ui.has("2 connected") }
         ui.click("Close")
         assertFalse(ui.has("2 connected"))
+    }
+
+    @Test
+    fun theSearchTakesThePlaceOfTheHeaderAndLeavesTheListWhereItIs() = runTest {
+        val live = attachLive()
+        val ui = renderShell(live)
+        ui.await("the roster") { ui.has("Scout") }
+        val before = ui.topOf("Scout")
+        ui.click("Search bots")
+        ui.await("the search") { ui.has("Cancel search") }
+        assertFalse("The header made room: ${ui.texts()}", ui.has("Connect apps"))
+        assertEquals(before, ui.topOf("Scout"), 0.5f)
+        ui.click("Cancel search")
+        ui.await("the header again") { ui.has("Connect apps") }
     }
 
     @Test
@@ -1256,6 +1271,22 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals(false, scope.onGenUiComposerPrefill?.invoke("git status"))
         assertTrue("The person is told", viewModel.uiState.value.draftOccupiedAlertVisible)
         assertEquals("half a thought", viewModel.uiState.value.composerText)
+    }
+
+    @Test
+    fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        val viewModel = GoatBotFullViewModel(service = live.chat())
+        val ui = render { GoatBotChatScreen(viewModel = viewModel, onBack = {}, onOpenArtifact = null) }
+        viewModel.updateComposer("half a thought")
+        ui.await("the composer") { ui.isPlaced("Send message") }
+        viewModel.openFind()
+        ui.await("find alone") { !ui.isPlaced("Send message") }
+        assertEquals("half a thought", viewModel.uiState.value.composerText)
+        viewModel.setQuote(QuotedMessage(excerpt = "the answer"))
+        ui.await("the composer again") { ui.isPlaced("Send message") }
+        assertFalse(viewModel.uiState.value.findOpen)
     }
 
     // ---- Harness ----
@@ -1397,8 +1428,8 @@ class Beta25BotsConnectorsInboxTest {
         // The shell puts the buttons and the field into the header of the tab.
         return render {
             Column {
-                BotsTabHeaderTrailing(searchOpen = state.searchOpen, onSearch = botsSearchToggle(live.client, state), onConnectApps = { state.connectAppsOpen = true }) { }
-                if (state.searchOpen) BotsInlineSearchRow(state)
+                BotsTabHeaderTrailing(onSearch = botsSearchAction(live.client, state), onConnectApps = { state.connectAppsOpen = true }) { }
+                if (state.searchOpen) BotsSearchHeader(state)
                 BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null)
             }
         }
@@ -1638,6 +1669,11 @@ class Beta25BotsConnectorsInboxTest {
             }
             throw AssertionError("No '$label' after scrolling; saw ${texts()}")
         }
+
+        fun topOf(label: String): Float = nodes().first { node -> textsOf(node).any { it == label } }.boundsInRoot.top
+
+        /** False for a control that its layout left out. */
+        fun isPlaced(label: String) = nodes().any { node -> textsOf(node).any { it == label } && node.layoutInfo.isPlaced }
 
         fun fieldExists(label: String): Boolean =
             nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.SetText) != null }

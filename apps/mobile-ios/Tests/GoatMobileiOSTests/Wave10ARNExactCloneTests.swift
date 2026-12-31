@@ -49,8 +49,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(headerSource.contains(".frame(width: 38, height: 38)"), "Leading avatar must be 38x38 solid bg-primary circle")
         XCTAssertTrue(headerSource.contains(".font(.system(size: 16, weight: .semibold))"), "Leading avatar initial must be 16pt semibold")
         XCTAssertTrue(headerSource.contains(".tracking(0.72)"), "CompactBrandTitle GOAT wordmark must use +0.72 tracking")
-        XCTAssertTrue(headerSource.contains(".frame(height: 48)"), "WorkspaceSearchField must be 48pt tall")
-        XCTAssertTrue(headerSource.contains("cornerRadius: 24"), "WorkspaceSearchField must use 24pt pill corner radius")
+        XCTAssertTrue(headerSource.contains(".frame(height: 48)"), "WorkspaceSearchHeader must be 48pt tall")
+        XCTAssertTrue(headerSource.contains("cornerRadius: 24"), "WorkspaceSearchHeader must use 24pt pill corner radius")
         XCTAssertFalse(headerSource.contains("Divider()"), "WorkspaceTabHeader must NOT render a full-width bottom divider border")
 
         let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
