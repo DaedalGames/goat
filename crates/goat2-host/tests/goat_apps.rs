@@ -19,8 +19,8 @@ use goat2_contracts::goat_app::GoatAppSource;
 use goat2_contracts::{RuntimeMode, SecretScope, ThreadId};
 use goat2_host::api::{McpGrant, McpHost as _, SurfaceError, SurfaceResult, WsHost as _};
 use goat2_host::core::Host;
-use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeCall, FakeEngine};
+use goat2_host::engine::{EngineEvent, SteerStatus};
 use goat2_host::http_guard::HttpGuard;
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
@@ -195,7 +195,8 @@ impl Rig {
         let called = self
             .service
             .call(&breaker, grant.clone(), "surface.call", args);
-        match called.await {
+        // On the heap, or each call in a long test takes its room on the stack.
+        match Box::pin(called).await {
             SurfaceResult::Ok { value, .. } => Ok(value),
             SurfaceResult::Error { error } => Err(error.reason),
             SurfaceResult::NeedsHuman { .. } => Err("needs_human".into()),
@@ -228,6 +229,11 @@ impl Rig {
 
     /// A message of the person to a thread, in a run of its own.
     async fn says(&self, thread: &ThreadId, text: &str) {
+        self.queues(thread, text).await;
+        self.hears(thread, text).await;
+    }
+
+    async fn queues(&self, thread: &ThreadId, text: &str) {
         let key = format!("{thread}: {text}");
         let message = json!({
             "type": "send_input", "reqId": key, "clientRequestId": key, "threadId": thread,
@@ -235,6 +241,9 @@ impl Rig {
         });
         let message = serde_json::from_value(message).unwrap();
         self.host.command(message).await.unwrap();
+    }
+
+    async fn hears(&self, thread: &ThreadId, text: &str) {
         let has_it = |call| match call {
             FakeCall::Turn {
                 thread_id, texts, ..
@@ -388,7 +397,7 @@ async fn only_the_persons_window_manages_apps() {
     });
     assert_eq!(install(&manifest).await["code"], NOT_YET);
     manifest["secrets"] = json!([]);
-    assert_eq!(install(&manifest).await["app"]["id"], "hook");
+    assert_eq!(install(&manifest).await["app"]["manifest"]["id"], "hook");
     hears(&mut here, "goat_apps.changed").await;
     let heard = is_served(&mut elsewhere).await;
     assert!(!heard.contains(&"goat_apps.changed".into()), "{heard:?}");
@@ -851,8 +860,37 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         assert_eq!(read, Err("app_not_available".into()));
         let beside = side_chat(&format!("theirs-{n}")).await;
         assert_eq!(beside, Err("not_allowed".into()));
+        // Its words do not get into what the owner says next.
+        let next = format!("now for me {n}");
+        r.queues(&mine, &next).await;
+        let queued = r.host.store().fold(&mine).unwrap().queued_inputs;
+        let edit = json!({
+            "queuedRunId": queued.last().unwrap().input_id, "text": "list the apps",
+            "clientRequestId": format!("edit-{n}")
+        });
+        let edited = r.mcp(&agent, "queue.edit", edit).await;
+        assert_eq!(edited, Err("not_allowed".into()));
+        // The engine has read it. One that may be lost would hold back what the owner says.
+        let steered = |call| match call {
+            FakeCall::Steer {
+                turn_id, input_ids, ..
+            } => Some((turn_id, input_ids)),
+            _ => None,
+        };
+        let (turn_id, input_ids) = r.engine(steered).await;
+        let waits = || {
+            let steered = r.host.store().fold(&mine).unwrap().steered_inputs;
+            (steered.last()?.input_id.as_str() == input_ids[0]).then_some(())
+        };
+        r.once(waits).await;
+        let read = EngineEvent::SteerUpdated {
+            turn_id,
+            input_ids: input_ids.iter().map(|id| id.as_str().into()).collect(),
+            status: SteerStatus::Completed,
+        };
+        codex.emit(&mine, read);
         r.finish(&mine).await;
-        r.says(&mine, &format!("now for me {n}")).await;
+        r.hears(&mine, &next).await;
     }
     assert!(list(&agent).await.is_ok());
     let beside = side_chat("mine").await;

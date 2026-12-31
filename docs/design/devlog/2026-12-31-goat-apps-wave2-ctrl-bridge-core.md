@@ -70,12 +70,17 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
     (`app_admission.rs`), and apps now use the same one in every mode. When the owner speaks in that thread again, the run
     is the owner's. For computer use the walk answers as before.
   - A run in which somebody speaks whom the log does not name. That is a scheduled task, a routine, a notice of the board,
-    an event of a connector or a question passed on from another thread. Follow-ups in which the host goes on with the
-    thread's own work are listed one by one in `OWN_WAKES`. A run with nothing but those, or with no input like a goal that
-    goes on, counts as the run before it. A new kind of message is refused until somebody adds it.
+    an event of a connector, an answer to a question of an agent, a question passed on from another thread or a report from
+    another machine. A new kind of message is refused until somebody adds it.
+  - A run with a follow-up in which the host goes on with the thread's own work (`OWN_WAKES`), or with no input like a goal
+    that goes on, unless everything the thread heard before is the owner's. The log does not say which run arranged it, and
+    an outsider's run could leave a program behind that speaks up after the owner did.
 
   The prompt of a side chat that an agent opens is now logged as a message of that agent. Before, it was logged as if the
   person had written it, for every rule that looks for the person.
+
+  A queued message keeps the name of whoever sent it when somebody edits it. So `queue.edit` is refused to a run that is not
+  the owner's by these rules, and to every agent on another machine. Both can cancel the message and send one of their own.
 
   Two outsiders were let in by the owner before, and stay so. A bot API key that acts as the owner has the owner's
   rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
@@ -190,9 +195,13 @@ Follow-ups of low priority, from the reviews:
 
 - The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
   generated schemas, so they wait for the next change of that contract.
-- The log does not say which run asked for a goal or a wake, so such a run counts as the one right before it. An answer to
-  a question that another agent gave names that agent only in its text, and counts the same way.
-- A scheduled task cannot use apps, also not the owner's. The task would have to keep who made or changed it.
+- Some runs of the owner cannot use apps until the log says more. A message the owner writes always opens one that can.
+  - A run that a scheduled task starts. The task would have to keep who made or changed it.
+  - A run that starts from the owner's answer to a question of an agent. The log does not say who answered.
+  - A run that starts from the report of a thread on another machine.
+  - A run with a follow-up of the host, once an outsider, a schedule or a notice has reached the thread, or a child that
+    reported there is deleted. After a restart also with more than 32 messages of other agents in the thread.
+- The description of `queue.edit` still offers `host`. The refusal says what to do instead.
 - A program that crashes between its handshake and a call is not tried again. The caller is told so.
 - Calls by the name `goat_apps.<action>` are not offered in code cells (`code_run/port.rs`). `goat_apps.manage` is.
 - The unpacked folder of a program stays on disk over a restart until the app starts or goes.

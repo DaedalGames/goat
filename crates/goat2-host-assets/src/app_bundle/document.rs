@@ -450,7 +450,7 @@ mod tests {
             // Without a byte of another file: a long page, and what is written for an empty file.
             ("<p>text</p>", 2, 2000),
             ("<img src=none.png>", 2, 1000),
-            (&quotes, 2, 100),
+            (&quotes, 2, 40),
         ] {
             let small = within(&part.repeat(few));
             assert!(small.is_ok(), "{part}: {small:?}");

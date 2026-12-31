@@ -24,8 +24,6 @@ use crate::store::ThreadStore;
 
 const MAX_LINEAGE_THREADS: usize = 32;
 const MAX_SENDING_RUNS: usize = 512;
-/// A bot that only ever wakes itself has a long way back to who spoke to it last, once after a restart.
-const MAX_OWNER_RUNS: usize = 4096;
 const RETRY_PREFIX: &str = "retry:";
 /// The host goes on with a run it stopped to change its account: `account-move:<run>`.
 const ACCOUNT_MOVE_PREFIX: &str = "account-move:";
@@ -40,10 +38,9 @@ pub(super) fn is_late_input(input: &goat2_contracts::InputAccepted) -> bool {
 }
 const MAX_CLEAN_RUNS: usize = 8192;
 
-/// Keys of the messages in which the host goes on with what an earlier run of the same thread arranged, asked or left
-/// open. Not of those that carry the words of another thread, such as `held-results:`.
-const OWN_WAKES: [&str; 8] = [
-    "answer:",
+/// Keys of the messages in which the host goes on with what an earlier run of the same thread arranged or left open.
+/// Not of those that may carry somebody else's words, such as `held-results:` and `answer:`: the log does not say whose.
+const OWN_WAKES: [&str; 7] = [
     "background-wait:",
     "bgproc:",
     "bot-wait:",
@@ -60,7 +57,8 @@ const APP_WEBHOOK_PREFIX: &str = "app-webhook:";
 pub(super) fn is_own_wake(input: &goat2_contracts::InputAccepted) -> bool {
     let key = &input.client_request_id;
     let is_wake = || OWN_WAKES.iter().any(|prefix| key.starts_with(prefix));
-    key.starts_with(RESUMED_PREFIX) || input.from == InputSource::System && is_wake()
+    let is_plain = input.from == InputSource::System && input.kind.is_none();
+    key.starts_with(RESUMED_PREFIX) || is_plain && is_wake()
 }
 
 pub(super) fn is_app_webhook(input: &goat2_contracts::InputAccepted) -> bool {
@@ -85,9 +83,10 @@ fn names_sender(input: &goat2_contracts::InputAccepted) -> bool {
 enum Asks {
     /// The per-app card of computer use. A wake is the host's own, and a run without an input is refused.
     Card,
-    /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside, a run with
-    /// nothing but wakes, or with no input like a goal that goes on, counts as the run before it, and an input that does
-    /// not say who it is from is refused.
+    /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside. An input that
+    /// does not say who it is from is refused, and so is a report from another machine. A run with a wake in it, or with
+    /// no input like a goal that goes on, passes only when everything its thread heard before does: the log does not say
+    /// which run arranged it.
     Owner,
 }
 
@@ -287,34 +286,44 @@ fn run_senders<'a>(
 ) -> Result<RunSenders, bool> {
     let mut known_runs = HashSet::new();
     let mut accepted = Vec::new();
-    let (mut started, mut before, mut last) = (None, None, None);
-    let mut in_run: HashSet<InputId> = HashSet::new();
+    let mut started = None;
+    let (mut in_run, mut before) = (HashSet::new(), HashSet::new());
     for event in events {
-        match event {
-            LogEvent::InputAccepted(input) => accepted.push(input),
+        let (of, inputs, is_in) = match event {
+            LogEvent::InputAccepted(input) => {
+                accepted.push(input);
+                continue;
+            }
             LogEvent::RunStarted(s) => {
                 known_runs.insert(&s.run_id);
                 if s.run_id == *run {
                     started = Some(!s.input_ids.is_empty());
-                    before = last;
-                    in_run.extend(s.input_ids.iter().cloned());
                 }
-                last = Some(&s.run_id);
+                (&s.run_id, s.input_ids.as_slice(), true)
             }
-            LogEvent::InputSteering(s) if s.run_id == *run => {
-                in_run.insert(s.input_id.clone());
-            }
-            LogEvent::InputDelivered(d) if d.run_id == *run => {
-                if matches!(
+            LogEvent::InputSteering(s) => (&s.run_id, std::slice::from_ref(&s.input_id), true),
+            LogEvent::InputDelivered(d) => {
+                let refused = matches!(
                     d.outcome,
                     DeliveryOutcome::Declined | DeliveryOutcome::Refused
-                ) {
-                    in_run.remove(&d.input_id);
-                } else {
-                    in_run.insert(d.input_id.clone());
-                }
+                );
+                (&d.run_id, std::slice::from_ref(&d.input_id), !refused)
             }
-            _ => {}
+            _ => continue,
+        };
+        let held = if of == run {
+            &mut in_run
+        } else if asks == Asks::Owner && started.is_none() {
+            &mut before
+        } else {
+            continue;
+        };
+        for input in inputs {
+            if is_in {
+                held.insert(input);
+            } else {
+                held.remove(input);
+            }
         }
     }
     if !started.ok_or(false)? && asks == Asks::Card {
@@ -324,17 +333,30 @@ fn run_senders<'a>(
         .into_iter()
         .map(|input| (input.input_id.as_str(), input))
         .collect();
+    let is_wake = |id: &&InputId| {
+        let input = by_id.get(id.as_str());
+        input.is_some_and(|input| is_own_wake(input))
+    };
+    let goes_on = asks == Asks::Owner && (in_run.is_empty() || in_run.iter().any(is_wake));
+    if goes_on {
+        // A view may have dropped runs, and the first run of a thread has nothing to go on with.
+        if !whole || (before.is_empty() && in_run.iter().all(is_wake)) {
+            return Err(!whole);
+        }
+        in_run.extend(before);
+    }
     let mut senders = RunSenders::default();
-    let mut goes_on = asks == Asks::Owner;
-    for id in &in_run {
+    for id in in_run {
         let mut input = *by_id.get(id.as_str()).ok_or(false)?;
         let mut repeats = 0;
         while is_late_input(input) {
             if let Some(earlier) = continued_run(&input.client_request_id) {
-                if known_runs.contains(&earlier) {
-                    senders.continued.push(earlier);
-                } else {
+                if !known_runs.contains(&earlier) {
                     return Err(!whole);
+                }
+                // With the runs before, its inputs are in here already.
+                if !goes_on {
+                    senders.continued.push(earlier);
                 }
             }
             let Some(first) = retried_input(&input.client_request_id) else {
@@ -346,9 +368,7 @@ fn run_senders<'a>(
                 return Err(false);
             }
         }
-        let is_wake = is_own_wake(input);
-        goes_on &= is_wake;
-        let is_known = is_wake || is_app_webhook(input) || is_late_input(input);
+        let is_known = is_own_wake(input) || is_app_webhook(input) || is_late_input(input);
         if asks == Asks::Owner && !is_known && !names_sender(input) {
             return Err(false);
         }
@@ -373,11 +393,6 @@ fn run_senders<'a>(
             _ => senders.from_channel = true,
         }
     }
-    if goes_on {
-        // A view may have dropped the run before.
-        let before = before.filter(|_| whole).ok_or(!whole)?;
-        senders.continued.push(before.clone());
-    }
     Ok(senders)
 }
 
@@ -385,11 +400,13 @@ type ThreadRun = (ThreadId, RunId);
 
 /// The runs on this machine behind `senders` of `thread`, and the inputs whose sending run is not recorded.
 /// `None` when an outsider is among them. A report from a thread this machine does not hold comes from a
-/// launch on another machine and is data, unless it names a channel conversation.
+/// launch on another machine and is data for computer use, unless it names a channel conversation. For
+/// what only the owner may do it counts as an outsider's: nobody here knows who stands behind it.
 fn sending_runs<H: CuaProvenanceHost>(
     host: &H,
     thread: &ThreadId,
     senders: RunSenders,
+    asks: Asks,
 ) -> Option<(Vec<ThreadRun>, Vec<DispatchedInputRef>)> {
     if senders.from_channel
         || !senders
@@ -412,7 +429,7 @@ fn sending_runs<H: CuaProvenanceHost>(
                 from_user: false,
             };
             inputs.push((dep, named));
-        } else if is_channel_thread(reporter.as_str()) {
+        } else if asks == Asks::Owner || is_channel_thread(reporter.as_str()) {
             return None;
         }
     }
@@ -624,10 +641,6 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
     let Ok(Some(senders)) = read else {
         return false;
     };
-    let most = match asks {
-        Asks::Card => MAX_SENDING_RUNS,
-        Asks::Owner => MAX_OWNER_RUNS,
-    };
     let mut met = HashSet::from([root.clone()]);
     let mut finished = Vec::new();
     let mut logs: HashMap<ThreadId, Arc<Vec<LogLine>>> = HashMap::new();
@@ -635,10 +648,14 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
     let mut current = Some((root.0, senders));
     loop {
         if let Some((thread, senders)) = current.take() {
-            let Some((runs, unrecorded)) = sending_runs(host, &thread, senders) else {
+            let Some((runs, unrecorded)) = sending_runs(host, &thread, senders, asks) else {
                 return false;
             };
             next.extend(runs);
+            // Each of them takes a look into two logs, and a run with a wake brings those of its whole thread.
+            if asks == Asks::Owner && unrecorded.len() > MAX_LINEAGE_THREADS {
+                return false;
+            }
             if !unrecorded.is_empty() {
                 let store = host.store();
                 let found = tokio::task::spawn_blocking(move || {
@@ -657,7 +674,7 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
             continue;
         }
         // The lineage is judged now also for a run known from before: trust may have changed.
-        if met.len() > most || !is_inside_thread(host, &sender.0, asks) {
+        if met.len() > MAX_SENDING_RUNS || !is_inside_thread(host, &sender.0, asks) {
             return false;
         }
         if host.clean_runs().has(asks, &sender) {
