@@ -86,7 +86,7 @@ struct RemoteBrowserHandoffBar: View {
     @Environment(\.locale) private var locale
     let handoff: RemoteBrowserHandoff
     let viewModel: RemoteBrowserViewModel
-    /// The picture has a height.
+    let isShort: Bool
     let hasRoom: Bool
     let onLeave: () -> Void
     /// The person has been on the tab of the step. Another one can come up when it closes, as after a sign-in.
@@ -103,7 +103,7 @@ struct RemoteBrowserHandoffBar: View {
             if let message = handoff.errorMessage {
                 Text(message)
                     .font(.caption)
-                    .lineLimit(3)
+                    .lineLimit(isShort ? 2 : 5)
                     .foregroundStyle(palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

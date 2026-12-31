@@ -41,7 +41,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
     private let container = CGSize(width: 390, height: 300)
 
     func testThePictureAndTheStepStayOnAShortScreen() {
-        XCTAssertEqual(RemoteBrowserBodyLayout.heights(in: 308, controls: 292, footer: 58), [96, 154, 58])
+        XCTAssertEqual(RemoteBrowserBodyLayout.heights(in: 308, controls: 292, footer: 58), [88, 162, 58])
         XCTAssertEqual(RemoteBrowserBodyLayout.heights(in: 700, controls: 292, footer: 58), [350, 292, 58])
     }
 

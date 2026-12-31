@@ -20,6 +20,7 @@ public struct RemoteBrowserScreenView: View {
     @State private var confirmsCloseTab = false
     @State private var showsTabsSheet = false
     @State private var height = CGFloat.infinity
+    @State private var pictureHeight: CGFloat = 0
 
     public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true, handoff: RemoteBrowserHandoff? = nil) {
         self.viewModel = viewModel
@@ -30,30 +31,28 @@ public struct RemoteBrowserScreenView: View {
 
     public var body: some View {
         let isShort = height < 620
-        // On less room first the header goes, then Stop scrolls too, so a whole row of the controls can always be used.
-        // Three lines of what went wrong with a step take 62 points.
-        let room = height - (handoff?.errorMessage == nil ? 0 : 62)
+        // While a whole row of the scrolling controls still fits under Stop. What went wrong with a step takes 44 points.
+        let pinsStop = isShort && height - (handoff?.errorMessage == nil ? 0 : 44) >= 314
         VStack(spacing: 0) {
-            if room >= 340 { header }
+            header
             RemoteBrowserBodyLayout {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(stageBackground)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pictureHeight = $0 }
                 VStack(spacing: 0) {
                     if viewModel.showsDock {
                         RemoteBrowserControlDock(
                             viewModel: viewModel,
-                            pinsStop: isShort && room >= 290,
+                            pinsStop: pinsStop,
                             onOpenTabsSheet: { showsTabsSheet = true },
                             onRequestCloseTab: { confirmsCloseTab = true }
                         )
                     }
                 }
                 VStack(spacing: 0) {
-                    if let handoff {
-                        if isShort { Divider().padding(.bottom, 8) }
-                        RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel, hasRoom: room >= 120) { onClose?() }
-                    }
+                    if isShort, handoff != nil { Divider().padding(.bottom, 8) }
+                    if let handoff { RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel, isShort: isShort, hasRoom: pictureHeight > 0) { onClose?() } }
                 }
             }
         }
@@ -278,12 +277,12 @@ public struct RemoteBrowserScreenView: View {
 }
 
 /// The picture, the controls and the step's button, in this order. The picture gets what the other two leave, and never less
-/// than 96 pt while there is room. The controls scroll then.
+/// than 88 pt while there is room. The controls scroll then.
 struct RemoteBrowserBodyLayout: Layout {
     static func heights(in height: CGFloat, controls: CGFloat, footer: CGFloat) -> [CGFloat] {
         let room = max(0, height - footer)
-        let dock = min(controls, room - min(96, room / 2))
-        return [room - dock, dock, footer]
+        let dock = min(controls, room - min(88, room / 2))
+        return [room - dock, dock, min(footer, height)]
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
