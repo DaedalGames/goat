@@ -259,7 +259,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     await cdp?.send("Network.setBlockedURLs", { urls: ["https://*"] });
     const frame = (src: string, style = "width:304px;height:78px") => `<iframe src="https://${src}" style="${style}"></iframe>`;
     const token = (name: string, value = "") => `<textarea name="${name}" style="display:none">${value}</textarea>`;
-    const turnstile = (value: string, name = "cf-turnstile-response") => `<div><div><div style="height:65px"></div><input type="hidden" name="${name}" id="cf-chl-widget-${name}_response" value="${value}"></div></div>`;
+    const turnstile = (value: string, name = "cf-turnstile-response") => `<div class="${name === "mine" ? "" : "cf-turnstile"}"><div><div style="height:65px"></div><input type="hidden" name="${name}" id="cf-chl-widget-${name}_response" value="${value}"></div></div>`;
     const [anchor, puzzle] = ["www.google.com/recaptcha/api2/anchor?k=1&size=", "www.recaptcha.net/recaptcha/enterprise/bframe?k=1"];
     const hcaptcha = "newassets.hcaptcha.com/captcha/v1/a/static/hcaptcha.html#frame=";
     for (const [html, vendor] of [
