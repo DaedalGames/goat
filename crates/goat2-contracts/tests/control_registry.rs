@@ -374,13 +374,7 @@ fn a_plan_never_shows_the_secrets_it_carries() {
         assert!(read_back.steps()[0].action.is_masked(), "{shown}");
         assert_eq!(read_back.plan_hash(), plan.plan_hash());
     }
-    let plain = json!([
-        "https://h/mcp?a=1",
-        "a:b",
-        "x=y",
-        "--format=value:json",
-        "--sort=key:asc"
-    ]);
+    let plain = json!(["https://h/mcp?a=1", "a:b x=y --format=value:json", "--sort=key:asc"]);
     assert!(!goat2_contracts::carries_secret(&plain));
     let named = json!({"secretRef": "secret:a"});
     assert!(goat2_contracts::carries_secret(&named));
