@@ -75,3 +75,12 @@ checked four sensitive inputs, two distinct approval keys and one ordinary
 read. A Rust probe against the compiled contracts library passed 336 checks
 covering tool names, wrappers, bridge commands and safe reads. The eight
 new test cases share existing suites and fixtures.
+
+At 683ab33d69 the reviewer identified two more pre-display boundaries. A complete
+GenUI block could wait for a closing fence until after a registration expired, and
+Pi's direct name test missed dotted tools. Both reproduced in isolated probes.
+The stream now matches before buffering for GenUI. A compiled probe using the
+updated stream module passed 4,164 three-part Unicode, JSON and URI cases, a guard
+drop with a complete first line pending, and EOF on a valid GenUI card with the
+guard dropped. The Pi hook passed eight sensitive calls including short dotted
+and long arguments-first forms, distinct keys and the ordinary workspace read.

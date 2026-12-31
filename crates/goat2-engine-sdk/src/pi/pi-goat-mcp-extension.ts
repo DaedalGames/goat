@@ -128,8 +128,12 @@ function toolInputSummary(name: string, input: unknown): string {
   let text: string;
   try { text = JSON.stringify(input, null, 2) ?? String(input); }
   catch { text = String(input); }
-  const hide = name.startsWith("mcp__goat__") && (/(?:vault_|secret_(?:set|save|create|rotate|delete|revoke))/.test(name) ||
-    /create_secret|rotate_secret|mcpServers|cliProxyEndpoint/.test(text) || (name.endsWith("goat_call") && text.length > 4_000));
+  const write = /vault[._]|secret[._](?:set|save|create|rotate|delete|revoke)/i;
+  const path = (input as { readonly path?: unknown } | null)?.path;
+  const resolved = typeof path === "string" && !/(?:goat_call|surface[._]call)$/.test(path);
+  const hide = name.startsWith("mcp__goat") && (write.test(name) ||
+    /create_secret|rotate_secret|mcpServers|cliProxyEndpoint/.test(text) ||
+    (resolved ? write.test(path) : text.length > 4_000 || write.test(text) || /"resource":\s*"(?:secret|vault)"/.test(text)));
   if (!hide && text.length <= 4_000) return text;
   const hash = NodeCrypto.createHash("sha256").update(text, "utf16le").digest("hex");
   if (hide) return "[redacted:vault.store] (sha256 " + hash + ")";
@@ -944,13 +948,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (!ownsTool(name)) return false;
     if (name === "mcp__goat__goat_run" || name === "mcp__goat__goat_code_run") return true;
     if (name !== "mcp__goat__goat_call" || typeof input !== "object" || input === null) return false;
-    const record = input as {
-      readonly path?: unknown;
-      readonly name?: unknown;
-      readonly tool?: unknown;
-      readonly resource?: unknown;
-      readonly verb?: unknown;
-    };
+    const record = input as Readonly<Record<string, unknown>>;
     const candidates: string[] = [];
     for (const candidate of [record.path, record.name, record.tool]) {
       if (typeof candidate === "string" && candidate.trim().length > 0) {

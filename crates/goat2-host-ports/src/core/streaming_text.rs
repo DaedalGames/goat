@@ -60,43 +60,40 @@ impl StreamingText {
     }
 
     pub fn gate_emit(&mut self, text: Option<&str>) -> Option<(u64, String)> {
+        use goat2_host_kit::genui_sanitize::GenUiStreamGate;
         use goat2_secret_redaction::{live, replacement};
-        use zeroize::Zeroize;
-        let ready =
-            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text);
+        use zeroize::{Zeroize, Zeroizing};
         let (tail, matched) = &mut self.secret_tail;
-        let mut out = if tail.is_empty() {
-            ready?
+        let gate = &mut self.genui_gate;
+        let out = if tail.is_empty() && live::live_secret_count() == 0 {
+            GenUiStreamGate::step_opt(gate, text)?
         } else {
-            let mut part = ready.unwrap_or_default();
-            let mut joined = String::with_capacity(tail.len() + part.len());
-            // A full first line may have been held for a longer, multiline match.
+            // GenUI can hold an entire block until after the registration expires.
+            let part = text.unwrap_or_default();
+            let mut joined = Zeroizing::new(String::with_capacity(tail.len() + part.len()));
             if *matched && live::find_first_live_secret_offset(tail.as_bytes()).is_none() {
                 joined.push_str(replacement());
             } else {
                 joined.push_str(tail);
             }
             tail.zeroize();
-            joined.push_str(&part);
-            part.zeroize();
-            joined
-        };
-        if live::live_secret_count() != 0 {
-            let (redacted, end) =
-                live::redact_prefix(&out, replacement().as_bytes(), text.is_none());
-            if end < out.len() {
-                tail.push_str(&out[end..]);
-                *matched = live::find_first_live_secret_offset(tail.as_bytes()).is_some();
-            }
-            if end < out.len() || redacted.is_some() {
-                let clean = redacted.unwrap_or_else(|| out[..end].to_owned());
-                out.zeroize();
-                out = clean;
+            joined.push_str(part);
+            let (clean, end) =
+                live::redact_prefix(&joined, replacement().as_bytes(), text.is_none());
+            tail.push_str(&joined[end..]);
+            *matched = live::find_first_live_secret_offset(tail.as_bytes()).is_some();
+            let safe = clean.as_deref().unwrap_or(&joined[..end]);
+            let mut out = GenUiStreamGate::push_opt(gate, safe).unwrap_or_default();
+            if text.is_none()
+                && let Some(rest) = GenUiStreamGate::finish_opt(gate)
+            {
+                out.push_str(&rest);
             }
             if out.is_empty() {
                 return None;
             }
-        }
+            out
+        };
         Some((self.push(&out), out))
     }
 
