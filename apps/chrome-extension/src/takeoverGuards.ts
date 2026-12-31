@@ -400,7 +400,9 @@ export class KeptPauses {
   }
 
   async keep({ humanYield, debuggerManager }: PauseOwners): Promise<void> {
-    const pauses = { paused: humanYield.getPausedTabIds(), canceled: debuggerManager.getUserCanceledTabIds() };
+    // Without the ones only a pause of the whole browser took: that is saved by itself, and its end gives them back.
+    const paused = humanYield.getPausedTabIds().filter((tabId) => humanYield.isHeldByPerson(tabId));
+    const pauses = { paused, canceled: debuggerManager.getUserCanceledTabIds() };
     const text = JSON.stringify(pauses);
     if (this.last === text) return;
     this.last = text;
@@ -424,5 +426,26 @@ export class KeptPauses {
       debuggerManager.grantUserReconsent(tabId);
     }
     this.recalled.clear();
+  }
+}
+
+/** What the capture answers within its time, or nothing once a person takes the tab: letting it go waits for this. */
+export async function captureInTime<T>(
+  { clock, humanYield }: Pick<SessionHelperContext, "clock" | "humanYield">,
+  tabId: number,
+  timeoutMs: number,
+  capture: () => Promise<T>,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const end = new Promise<undefined>((resolve, reject) => {
+    humanYield.onTaken.set(tabId, () => resolve(undefined));
+    const message = `Screenshot capture timed out after ${timeoutMs}ms (compositor surface unavailable).`;
+    timer = clock.setTimeout(() => reject(new BridgeOperationError({ code: "capture_surface_unavailable", message, nothingSent: true })), timeoutMs);
+  });
+  try {
+    return await Promise.race([capture(), end]);
+  } finally {
+    clock.clearTimeout(timer!);
+    humanYield.onTaken.delete(tabId);
   }
 }
