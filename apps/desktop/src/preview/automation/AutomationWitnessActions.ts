@@ -60,6 +60,14 @@ export interface AutomationWitnessPort {
   visibleChallenge?(ref: AgentTabRef): Promise<object | null>;
 }
 
+async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<object | null> {
+  const runInPage = ctx.tabs.runInPage;
+  if (!runInPage || "kind" in ctx.live(ref) || ctx.tabs.hasOpenDialog?.(ref.tabId)) return null;
+  const looked = await runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
+  const shown = looked !== null && typeof looked === "object" ? looked.value : null;
+  return typeof shown === "object" ? shown : null;
+}
+
 export function createWitnessActions(ctx: ActionContext): {
   actionProbe(ref: AgentTabRef, options?: ActionProbeOptions): Promise<ActionProbeResult | AutomationRefusal>;
   waitInPage(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
@@ -81,13 +89,7 @@ export function createWitnessActions(ctx: ActionContext): {
   return {
     primeWitness,
 
-    async visibleChallenge(ref) {
-      const runInPage = ctx.tabs.runInPage;
-      if (!runInPage || "kind" in ctx.live(ref) || ctx.tabs.hasOpenDialog?.(ref.tabId)) return null;
-      const looked = await runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
-      const shown = looked !== null && typeof looked === "object" ? looked.value : null;
-      return typeof shown === "object" ? shown : null;
-    },
+    visibleChallenge: (ref) => lookForChallenge(ctx, ref),
 
     async actionProbe(ref, options) {
       const first = ctx.live(ref);
