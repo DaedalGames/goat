@@ -69,7 +69,7 @@ export function PopoutWindowFrame({
         }}
       >
         {header}
-        <V1Boundary style={{ display: "contents" }}><UpdateButton /></V1Boundary>
+        <V1Boundary style={{ display: "contents" }}><UpdateButton side="bottom" /></V1Boundary>
       </div>
       <div
         data-main-well=""
