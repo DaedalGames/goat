@@ -63,3 +63,15 @@ The new call identities have no v1 equivalent to lift.
   PR body carry the final serial test results and independent review pinned to the bundle.
 - NOT RUN: packaged app, live provider sessions, macOS and Windows. This lane uses synthetic
   values and isolated Linux tests. The coordinator owns the combined Stage 2 run.
+
+## Follow-up review
+
+Review of 94c74f1eb2 found four P1 issues and one P2. Commit 4c6dd38b0c
+handles ACP child labels, Pi confirmations longer than the preview limit,
+a complete line held across registration expiry, and code-cell source after
+a sensitive tool resolves at runtime. Proxy file reads and benign JSON plans
+stay visible. A Node probe called the Pi extension's own approval hook and
+checked four sensitive inputs, two distinct approval keys and one ordinary
+read. A Rust probe against the compiled contracts library passed 336 checks
+covering tool names, wrappers, bridge commands and safe reads. The eight
+new test cases share existing suites and fixtures.
