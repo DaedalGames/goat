@@ -140,6 +140,18 @@ it("offers consent for the named account and then switches the model again", asy
   expect(q("[data-workspace-refusal]")).toBeNull();
 });
 
+it("settles the held send on the current account before a rejected model change", async () => {
+  const again = vi.fn();
+  setRefusedSwitch("t1", { refusal: { kind: "blocked", connectors: ["gmail"], receiver: "Grok", instanceId: "grok" }, again });
+  const current = { ...engine, modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" } };
+  const requests = held("This chat holds Google Workspace data (Gmail), and Codex needs your permission to receive it. Allow it, then try again.");
+  await show(<WorkspaceRefusal threadId="t1" machine={null} engine={current} onOpenThread={openThread} openRequests={requests} />);
+  await press("[data-workspace-allow]");
+  await press("[data-app-primary]");
+  expect(calls).toEqual([{ path: CONSENT, body: { connectorId: "gmail", fingerprint: "print-1", consented: true } }]);
+  expect(again).not.toHaveBeenCalled();
+});
+
 it("does not go back to a model the person has left while the consent was saved", async () => {
   const [first, second] = [vi.fn(), vi.fn()];
   const refusal = { kind: "consent", connectors: ["gmail"], receiver: "Codex", instanceId: "codex" } as const;

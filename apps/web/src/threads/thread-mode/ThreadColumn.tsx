@@ -900,7 +900,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
-        {card && !hidden && <WorkspaceRefusal threadId={card.id} machine={card.machine} engine={card.engine} onOpenThread={onOpenThreadKey} onChooseAi={requestModelPicker} openRequests={thread.openRequests} />}
+        {card && !hidden && <WorkspaceRefusal threadId={card.id} machine={card.machine} engine={card.engine} modePending={runtimeMode !== card.engine.runtimeMode} selectedModel={displayedSelection} onOpenThread={onOpenThreadKey} onChooseAi={requestModelPicker} openRequests={thread.openRequests} />}
         {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}

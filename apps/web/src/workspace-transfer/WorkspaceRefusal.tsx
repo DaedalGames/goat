@@ -14,7 +14,7 @@ const Notice = deferredSurface<WorkspaceRefusalNoticeProps>(
   { pending: words, failed: words },
 );
 
-export function WorkspaceRefusal({ machine, openRequests, ...chat }: Pick<WorkspaceRefusalNoticeProps, "threadId" | "engine" | "onOpenThread" | "onChooseAi"> & {
+export function WorkspaceRefusal({ machine, openRequests, ...chat }: Pick<WorkspaceRefusalNoticeProps, "threadId" | "engine" | "onOpenThread" | "onChooseAi" | "modePending" | "selectedModel"> & {
   /** Consent and marks belong to the machine that has the data. */
   readonly machine: MachineRef | null | undefined;
   readonly openRequests: readonly RequestOpened[];
@@ -29,16 +29,16 @@ export function WorkspaceRefusal({ machine, openRequests, ...chat }: Pick<Worksp
         {...chat} refusal={refusal} held={held} onAllowed={onAllowed} />
     </V1Boundary>
   );
+  for (const request of openRequests) {
+    const refusal = request.kind === "resend" ? workspaceRefusalOfText(request.context) : null;
+    if (refusal !== null) return notice(request.requestId, refusal, null);
+  }
   if (refused !== null) {
     return notice(null, refused.refusal, () => {
       if (refusedSwitch(threadId) !== refused) return;
       setRefusedSwitch(threadId, null);
       if (!held || refused.refusal.instanceId === chat.engine.modelSelection.instanceId) refused.again();
     });
-  }
-  for (const request of openRequests) {
-    const refusal = request.kind === "resend" ? workspaceRefusalOfText(request.context) : null;
-    if (refusal !== null) return notice(request.requestId, refusal, null);
   }
   return null;
 }
