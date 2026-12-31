@@ -37,6 +37,9 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../desktop/snapShot.ts";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
+import { composerDraftKeyForThread } from "./composerDraftStore.ts";
+import { AppComposerChipStrip } from "../goat-apps/AppComposerChipStrip.tsx";
+import { getActiveComposerDraftKey } from "../goat-apps/composerAppChips.ts";
 import { ComposerVoiceControl, type ComposerVoiceConfig } from "./ComposerVoiceControl.tsx";
 import {
   ComposerSnapShotButton,
@@ -551,6 +554,15 @@ export function V1ThreadComposer(props: {
                             focusComposer={focusEditor}
                           />
                         ) : null}
+                        <AppComposerChipStrip
+                          draftKey={
+                            threadId !== null
+                              ? composerDraftKeyForThread(threadId)
+                              : variant === "bot"
+                                ? getActiveComposerDraftKey()
+                                : composerDraftKeyForThread(null)
+                          }
+                        />
                         {(() => {
                           const visibleAttachments = uploads
                             ? uploads.items.filter((item) => item.pasteChipId === undefined)

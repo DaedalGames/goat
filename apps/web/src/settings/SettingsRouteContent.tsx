@@ -155,6 +155,7 @@ const MODE_LABEL_KEYS: Readonly<Record<SettingsReturnContext["mode"], WebTransla
   media: "mediaGen.nav",
   artifacts: "artifacts.nav",
   terminals: "nav.terminals",
+  apps: "nav.apps",
 };
 
 function resolveReturnControl(

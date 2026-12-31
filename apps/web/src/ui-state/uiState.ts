@@ -15,7 +15,7 @@ import {
 export interface CloudSessionRef { readonly id: string; readonly machine: MachineRef | null }
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals";
+  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals" | "apps";
   /** Fleet's tab (Table, Devices, Routing, Analysis); Table by default. */
   fleetTab?: "table" | "devices" | "routing" | "analysis";
   botId: string;

@@ -20,6 +20,7 @@ export const GOAT2_RAIL_DESTINATIONS = [
   "artifacts",
   "media",
   "terminals",
+  "apps",
 ] as const;
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
@@ -105,7 +106,7 @@ export function resolveGoat2RailDestinations(
       // setRailItemShown keeps an id in only one of shown/hidden: shown unless the person hid it.
       return { id, shown: context?.artifactsAvailable === true && !normalized.hidden.includes(id) };
     }
-    if (id === "terminals") return { id, shown: !normalized.hidden.includes(id) };
+    if (id === "terminals" || id === "apps") return { id, shown: !normalized.hidden.includes(id) };
     const v1Shown = v1Resolved.get(id);
     if (v1Shown !== undefined) {
       return { id, shown: v1Shown };

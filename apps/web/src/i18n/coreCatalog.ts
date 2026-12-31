@@ -108,6 +108,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/voiceModels.json",
     // groups/terminals.ts
     "!./translations/en/terminals.json",
+    // groups/goatApps.ts
+    "!./translations/en/goatApps.json",
     // groups/terminalPaste.ts
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts

@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "artifact",
   "media",
   "board",
+  "goat-app",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -116,7 +117,22 @@ export type RightPanelSurface =
       threadId: string;
       attachmentId: string;
       title: string;
+    }
+  | {
+      id: `goat-app:${string}`;
+      kind: "goat-app";
+      appId: string;
+      title: string;
+      slot?: "right_dock" | "tab";
     };
+
+export interface GoatAppTab {
+  readonly appId: string;
+  readonly title: string;
+  readonly slot?: "right_dock" | "tab" | undefined;
+}
+
+export const goatAppSurfaceId = (appId: string) => `goat-app:${appId}` as const;
 
 export interface MediaTab {
   /** The thread that made it and its attachment id (the library resolves the item from these). */
@@ -189,7 +205,7 @@ interface RightPanelStoreState {
   ) => boolean;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media" | "goat-app">,
   ) => void;
   /** Shows the Changes tab for the panel's thread, or for sourceThreadId (a Side Chat beside it). */
   openDiff: (ref: ScopedThreadRef, sourceThreadId?: string) => void;
@@ -255,6 +271,8 @@ interface RightPanelStoreState {
   openArtifact: (ref: ScopedThreadRef, tab: ArtifactTab) => void;
   /** GOAT 2 (Media Studio): shows a generated media item's tab (added at the end when new) and makes it active. */
   openMedia: (ref: ScopedThreadRef, tab: MediaTab) => void;
+  /** GOAT 2 (Track A-Web): mounts an installed GOAT App inside the right dock panel. */
+  openGoatApp: (ref: ScopedThreadRef, tab: GoatAppTab) => void;
   /**
    * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
    * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
@@ -275,7 +293,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media" | "goat-app">,
   ) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
@@ -538,6 +556,12 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       const raw = surface as unknown as Record<string, unknown>;
                       if (typeof raw.threadId !== "string" || typeof raw.attachmentId !== "string" || typeof raw.title !== "string") return [];
                       return [{ id: mediaSurfaceId(raw.attachmentId), kind: "media", threadId: raw.threadId, attachmentId: raw.attachmentId, title: raw.title }];
+                    }
+                    if (kind === "goat-app") {
+                      const raw = surface as unknown as Record<string, unknown>;
+                      if (typeof raw.appId !== "string" || typeof raw.title !== "string") return [];
+                      const slot = raw.slot === "tab" || raw.slot === "right_dock" ? raw.slot : undefined;
+                      return [{ id: goatAppSurfaceId(raw.appId), kind: "goat-app", appId: raw.appId, title: raw.title, ...(slot ? { slot } : {}) }];
                     }
                     if (kind === "agents") {
                       if (surface.id !== "agents") return [];
@@ -1170,6 +1194,28 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               return { ...current, isOpen: true, activeSurfaceId: id };
             }
             return upsertSurface(current, { id, kind: "media", threadId: tab.threadId, attachmentId: tab.attachmentId, title: tab.title });
+          }),
+        ),
+      openGoatApp: (ref, tab) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const id = goatAppSurfaceId(tab.appId);
+            const surface: RightPanelSurface = {
+              id,
+              kind: "goat-app",
+              appId: tab.appId,
+              title: tab.title,
+              ...(tab.slot ? { slot: tab.slot } : {}),
+            };
+            if (current.surfaces.some((entry) => entry.id === id)) {
+              return {
+                ...current,
+                isOpen: true,
+                activeSurfaceId: id,
+                surfaces: current.surfaces.map((entry) => (entry.id === id ? surface : entry)),
+              };
+            }
+            return upsertSurface(current, surface);
           }),
         ),
       reconcileSideChatSurfaces: (ref, live, gone) =>

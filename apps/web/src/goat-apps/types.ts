@@ -1,0 +1,242 @@
+// M0 Frozen Contracts (Contracts 1-4, INV-01..INV-08) for GOAT Apps Web UI.
+
+export type GoatAppSlot = "rail" | "right_dock" | "tab";
+
+export interface GoatAppMcpTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema?: Readonly<Record<string, unknown>> | undefined;
+}
+
+export interface GoatAppPermissions {
+  readonly storage: boolean;
+  readonly composerChip: boolean;
+  readonly network: boolean;
+  readonly localAgent: boolean;
+  readonly bots: boolean;
+  readonly externalAcp: boolean;
+}
+
+export const DEFAULT_GOAT_APP_PERMISSIONS: GoatAppPermissions = Object.freeze({
+  storage: true,
+  composerChip: true,
+  network: false,
+  localAgent: true,
+  bots: false,
+  externalAcp: false,
+});
+
+export interface GoatAppLevel1Runtime {
+  readonly entry: string;
+  readonly bundleMaxBytes: number;
+  readonly wasm: boolean;
+}
+
+export interface GoatAppSidecarSpec {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly idleTimeoutSecs: number;
+}
+
+export interface GoatAppLevel2Runtime {
+  readonly entry?: string | undefined;
+  readonly sidecar: GoatAppSidecarSpec;
+}
+
+export interface GoatAppManifest {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly level: 1 | 2;
+  readonly runtime: GoatAppLevel1Runtime | GoatAppLevel2Runtime;
+  readonly ui: {
+    readonly slots: readonly GoatAppSlot[];
+    readonly defaultSlot: GoatAppSlot;
+    readonly icon: string;
+  };
+  readonly permissions: GoatAppPermissions;
+  readonly mcp: {
+    readonly namespace: string;
+    readonly tools: readonly GoatAppMcpTool[];
+  };
+  readonly remixOf?: {
+    readonly repo: string;
+    readonly commitSha: string;
+  } | undefined;
+}
+
+export interface InstalledGoatApp {
+  readonly manifest: GoatAppManifest;
+  readonly permissions: GoatAppPermissions;
+  readonly source: {
+    readonly kind: "catalog" | "github" | "local";
+    readonly repoUrl?: string | undefined;
+    readonly commitSha: string;
+    readonly latestSha?: string | undefined;
+  };
+  readonly installedAtMs: number;
+  readonly updatedAtMs: number;
+  readonly renderUrl?: string | undefined;
+  readonly bridgeHandle?: string | undefined;
+  readonly frameGeneration?: number | undefined;
+  readonly remix?: {
+    readonly active: boolean;
+    readonly modifiedFiles: readonly string[];
+    readonly diffSummary: string;
+    readonly updatedAtMs: number;
+  } | undefined;
+  readonly sidecarConsentAccepted?: boolean | undefined;
+  readonly widenedPermissionsReconsent?: readonly string[] | undefined;
+}
+
+export interface CatalogAppEntry {
+  readonly id: string;
+  readonly rank: number;
+  readonly badge: "official" | "wasm" | "sidecar";
+  readonly repoUrl: string;
+  readonly pinnedSha: string;
+  readonly manifest: GoatAppManifest;
+  readonly category: "design" | "documents" | "presentations" | "sidecar";
+}
+
+export interface ComposerAppChip {
+  readonly appId: string;
+  readonly kind: string;
+  readonly id: string;
+  readonly label: string;
+  readonly summary?: string | undefined;
+  readonly meta?: Readonly<Record<string, unknown>> | undefined;
+}
+
+export interface KvChangedEvent {
+  readonly key: string;
+  readonly rev: number;
+  readonly op: "set" | "delete";
+  readonly source: string;
+}
+
+export interface ConflictCopyRecord {
+  readonly id: string;
+  readonly appId: string;
+  readonly originalKey: string;
+  readonly conflictKey: string;
+  readonly localValue: string | null;
+  readonly remoteValue: string | null;
+  readonly expectedRev: number | null;
+  readonly remoteRev: number | null;
+  readonly op: "set" | "delete";
+  readonly createdAtMs: number;
+  readonly resolved: boolean;
+}
+
+export interface GitHubImportPreview {
+  readonly repoUrl: string;
+  readonly commitSha: string;
+  readonly manifest: GoatAppManifest;
+  readonly bundleBytes?: number | undefined;
+  readonly shaVerified: boolean;
+}
+
+export interface PublishPrepareResult {
+  readonly appId: string;
+  readonly visibility: "private" | "public";
+  readonly repoName: string;
+  readonly files: readonly string[];
+  readonly excludedUserDataKeys: number;
+  readonly commitMessage: string;
+  readonly preparedAtMs: number;
+}
+
+export interface LocalRemixResult {
+  readonly appId: string;
+  readonly overlayPath: string;
+  readonly modifiedFiles: readonly string[];
+  readonly diffSummary: string;
+  readonly updatedAtMs: number;
+}
+
+export interface AppToolCallEvent {
+  readonly type: "app_tool_call";
+  readonly callId: string;
+  readonly appId: string;
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+export interface AppToolResultPayload {
+  readonly callId: string;
+  readonly ok: boolean;
+  readonly value?: unknown;
+  readonly code?: string | undefined;
+  readonly message?: string | undefined;
+}
+
+export interface AppOpenRender {
+  readonly renderUrl: string;
+  readonly expiresAt: number;
+  readonly artifactId: string;
+  readonly version: number;
+  readonly versionId: string;
+  readonly contentSha256: string;
+  readonly frameGeneration: number;
+  readonly bridgeHandle?: string | undefined;
+  readonly capabilities: {
+    readonly storage?: boolean | undefined;
+    readonly ai?: boolean | undefined;
+    readonly composerChip?: boolean | undefined;
+    readonly tools?: boolean | undefined;
+  };
+  readonly composerChip?: boolean | undefined;
+  readonly tools?: boolean | undefined;
+}
+
+export type AppStoragePollEvent =
+  | ({ readonly type: "kv_changed" } & KvChangedEvent)
+  | AppToolCallEvent;
+
+export interface AppStorageEventsBatch {
+  readonly seq: number;
+  readonly reset?: boolean | undefined;
+  readonly events: readonly AppStoragePollEvent[];
+}
+
+export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+
+export function isValidCommitSha(sha: string): boolean {
+  return PINNED_SHA_PATTERN.test(sha.trim());
+}
+
+export function isLevel2Runtime(
+  runtime: GoatAppLevel1Runtime | GoatAppLevel2Runtime,
+): runtime is GoatAppLevel2Runtime {
+  return "sidecar" in runtime && runtime.sidecar !== undefined;
+}
+
+export function sanitizeComposerAppChip(raw: unknown): ComposerAppChip | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const appId = typeof obj.appId === "string" ? obj.appId.trim().slice(0, 128) : "";
+  const kind = typeof obj.kind === "string" ? obj.kind.trim().slice(0, 64) : "";
+  const id = typeof obj.id === "string" ? obj.id.trim().slice(0, 128) : "";
+  const label = typeof obj.label === "string" ? obj.label.trim().slice(0, 200) : "";
+  if (!appId || !kind || !id || !label) return null;
+  const summary =
+    typeof obj.summary === "string" && obj.summary.trim().length > 0
+      ? obj.summary.trim().slice(0, 500)
+      : undefined;
+  const meta =
+    obj.meta && typeof obj.meta === "object" && !Array.isArray(obj.meta)
+      ? (obj.meta as Readonly<Record<string, unknown>>)
+      : undefined;
+  return {
+    appId,
+    kind,
+    id,
+    label,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(meta !== undefined ? { meta } : {}),
+  };
+}

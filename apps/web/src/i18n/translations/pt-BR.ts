@@ -63,6 +63,7 @@ import ns_fleetUpdates from "./pt-BR/fleetUpdates.json";
 import ns_forge from "./pt-BR/forge.json";
 import ns_fork from "./pt-BR/fork.json";
 import ns_genui from "./pt-BR/genui.json";
+import ns_goatApps from "./pt-BR/goatApps.json";
 import ns_goatSteps from "./pt-BR/goatSteps.json";
 import ns_handoff from "./pt-BR/handoff.json";
 import ns_help from "./pt-BR/help.json";
@@ -263,6 +264,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatApps,
   ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,

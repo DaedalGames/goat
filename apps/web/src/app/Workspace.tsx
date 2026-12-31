@@ -87,7 +87,8 @@ import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttent
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
-import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, GoatAppsRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { onOpenGoatAppsHub } from "../goat-apps/navigation.ts";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -129,9 +130,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
+    const stopAppsHub = onOpenGoatAppsHub(() => setUi({ mode: "apps" }));
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
-    return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); };
+    return () => { stopLink(); stopShelf(); stopAppsHub(); stopSource(); stopFollowing(); };
   }, [setUi, client]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
@@ -794,6 +796,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   } else if (ui.mode === "terminals") {
     // Lane T2: the dedicated Terminals workspace (no chat timeline, composer or drawer), its own chunk.
     screen = <TerminalsRoute top={renderTopBar(<TopBarTitle>{webT("nav.terminals")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} setUi={setUi} />;
+  } else if (ui.mode === "apps") {
+    screen = <GoatAppsRoute top={renderTopBar(<TopBarTitle>{webT("nav.apps")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} activeThreadId={ui.threadId} setUi={setUi} />;
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (

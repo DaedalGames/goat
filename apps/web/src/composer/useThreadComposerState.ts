@@ -50,6 +50,13 @@ import {
 import { dropVaultedSecretsForDraft } from "./composerSecretStore.ts";
 import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import {
+  clearAppComposerChips,
+  formatAppComposerChipsForSend,
+  getAppComposerChips,
+  setActiveComposerDraftKey,
+  useAppComposerChips,
+} from "../goat-apps/composerAppChips.ts";
 
 export interface ThreadComposerState {
   readonly draftKey: string;
@@ -146,6 +153,7 @@ export function useThreadComposerState(input: {
   const historyScopeKey = explicitDraftKey ?? threadId;
   const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
+  const appChips = useAppComposerChips(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
   const draftRef = useRef(draft);
@@ -161,6 +169,7 @@ export function useThreadComposerState(input: {
   const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
+    setActiveComposerDraftKey(draftKey);
     draftRef.current = draft;
     pastesRef.current = largePastes;
     contextRecordsRef.current = contextRecords;
@@ -296,9 +305,12 @@ export function useThreadComposerState(input: {
     uploadedPasteChipIds?: ReadonlySet<string>,
   ) => {
     const base = textOverride ?? draftRef.current;
-    return expandCapabilityChipsForSend(
+    const expanded = expandCapabilityChipsForSend(
       expandComposerPayload(base, pastesRef.current, uploadedPasteChipIds),
     );
+    const chipBlock = formatAppComposerChipsForSend(getAppComposerChips(draftKey));
+    if (!chipBlock) return expanded;
+    return expanded.trim().length > 0 ? `${chipBlock}\n\n${expanded}` : chipBlock;
   };
 
   const snapshotForSend = () => {
@@ -423,6 +435,7 @@ export function useThreadComposerState(input: {
       // Undecided keys stay in memory: the message carried only their names, and the agent may now ask for one.
       dropVaultedSecretsForDraft(historyScopeKey);
     }
+    clearAppComposerChips(draftKey);
   };
 
   const recordSent = (prompt: string, createdThreadKey?: string, keepInHistory = true) => {
@@ -525,7 +538,7 @@ export function useThreadComposerState(input: {
 
   if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
-  const hasContent = draft.trim().length > 0 || largePastes.length > 0;
+  const hasContent = draft.trim().length > 0 || largePastes.length > 0 || appChips.length > 0;
 
   return {
     draftKey,

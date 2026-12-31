@@ -14,6 +14,7 @@ import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
 import * as P from "../paper/parts.tsx";
 import type { TerminalsMode } from "../terminals/TerminalsMode.tsx";
+import type { GoatAppsMode } from "../goat-apps/GoatAppsMode.tsx";
 import type { ThreadMode } from "../threads/ThreadMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { BotChat } from "./BotChat.tsx";
@@ -43,6 +44,15 @@ export const TerminalsRoute = deferredSurface<Parameters<typeof TerminalsMode>[0
   {
     pending: ({ rail, top, wrapSidebar }) => framePending(rail, top, wrapSidebar ? wrapSidebar(<RouteSidebarPlaceholder />) : null),
     reloadGuard: "terminals-mode",
+  },
+);
+
+// Track A-Web: the GOAT Apps Hub & Full-Tab App Surface, loaded as its own chunk.
+export const GoatAppsRoute = deferredSurface<Parameters<typeof GoatAppsMode>[0]>(
+  () => import("../goat-apps/GoatAppsMode.tsx").then((m) => m.GoatAppsMode),
+  {
+    pending: ({ rail, top, wrapSidebar }) => framePending(rail, top, wrapSidebar ? wrapSidebar(<RouteSidebarPlaceholder />) : null),
+    reloadGuard: "goat-apps-mode",
   },
 );
 

@@ -63,6 +63,7 @@ import ns_fleetUpdates from "./ja/fleetUpdates.json";
 import ns_forge from "./ja/forge.json";
 import ns_fork from "./ja/fork.json";
 import ns_genui from "./ja/genui.json";
+import ns_goatApps from "./ja/goatApps.json";
 import ns_goatSteps from "./ja/goatSteps.json";
 import ns_handoff from "./ja/handoff.json";
 import ns_help from "./ja/help.json";
@@ -263,6 +264,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatApps,
   ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,

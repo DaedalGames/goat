@@ -43,5 +43,11 @@ describe("rail Pull Requests destination", () => {
     const termHtml = renderToStaticMarkup(createElement("div", null, termMeta.terminals.renderRailItem({})));
     expect(termHtml).toContain('data-active="true"');
     expect(termHtml).toContain('aria-current="page"');
+
+    const appsMeta = railMeta({ mode: "apps" });
+    const appsHtml = renderToStaticMarkup(createElement("div", null, appsMeta.apps.renderRailItem({})));
+    expect(appsHtml).toContain('data-rail-apps=""');
+    expect(appsHtml).toContain('data-active="true"');
+    expect(appsHtml).toContain('aria-current="page"');
   });
 });
