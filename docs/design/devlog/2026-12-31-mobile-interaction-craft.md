@@ -115,10 +115,16 @@ waits for the owner.
   - Independent review of `c7a68260ac8` (another model): two P1. The new lookup could answer with the provider the saved thread had
     instead of the account just picked, or with a thread of another computer. Both now have a test that failed first. After loading, only
     the composer names the recipient, a lookup must name the destination computer, and the recipient is checked again after the answer.
+  - Review of `1eb543d7a8e`: two more P1, both older than this change. A model picked while a photo was prepared, or while a card's message
+    waited, got a message agreed for another one. The model is now fixed when the person agreed, and a test failed first for both paths.
+    When the lookup timed out, the thread list's provider stood in, which can be the last one and not the next one. Now the question names
+    nobody then. NOT RUN: a test of that timeout, because the test client has no live thread list.
 - `scripts/mobile-paired-e2e.ts` with the released host: after about ten minutes the scratch host updated itself, changed the shared
   install and restarted outside the script. Stop such a run early, and check that no scratch host is left.
 
 ## Open
+- Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
+  name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
 - Review P2, for a later PR: on Android a tap that a button or row outside the field takes keeps the keyboard, while iOS closes it. On iOS
   a tap beside the field on the same line counts as inside. The provider lookup does not follow a cancelled caller.
 - Item 1: what sending from the Threads tab does when no project was chosen.

@@ -161,6 +161,27 @@ final class Build33StoreConsentTests: XCTestCase {
         model.draftText = "Second"
         let again = await model.sendDraft()
         XCTAssertTrue(again, "The same computer and provider do not ask twice")
+
+        // A model picked while the message still waits does not get it.
+        let shown = model.composerConfig
+        for viaCard in [true, false] {
+            model.composerConfig = shown
+            model.isSending = viaCard
+            if !viaCard {
+                let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+                try Data([1]).write(to: photo)
+                model.stagedAttachments = [
+                    ComposerAttachmentItem(id: "p", fileName: "a.png", mimeType: "image/png", sizeLabel: "1 B", localURI: photo.absoluteString),
+                ]
+            }
+            let waits = Task { viaCard ? await model.sendCardPrompt("From a card") : await model.sendDraft() }
+            for _ in 0..<2_000 where !model.isSending { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(viaCard ? 20 : 0))
+            model.composerConfig.providerInstanceID = "work-account"
+            if viaCard { model.isSending = false }
+            _ = await waits.value
+            XCTAssertEqual(client.sentConfigurations.last, shown, "card: \(viaCard)")
+        }
     }
 
     func testABotChatKeepsNothingToSendUntilThePersonAgrees() {

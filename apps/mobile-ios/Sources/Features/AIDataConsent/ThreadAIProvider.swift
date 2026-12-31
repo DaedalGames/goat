@@ -63,11 +63,12 @@ struct ThreadAIProvider: Equatable, Sendable {
     }
 
     /// Who to name in a question about a thread that has not loaded, by the rule its composer uses afterwards. The computer is asked for a
-    /// moment only, because the person has just tapped Send. After that the thread list's word counts.
+    /// moment only, because the person has just tapped Send. Without an answer nobody is named: the thread list knows who answered last,
+    /// and that is not always who answers next.
     @MainActor static func named(
         threadID: String, computerID: String?, client: any GoatCoreClientProtocol, within limit: Duration = .seconds(2)
     ) async -> AIDataRecipient? {
-        let found: AIDataRecipient? = await withCheckedContinuation { continuation in
+        await withCheckedContinuation { continuation in
             let answer = SingleAnswer<AIDataRecipient?> { continuation.resume(returning: $0) }
             let asking = Task { @MainActor in answer(await loaded(threadID: threadID, computerID: computerID, client: client)) }
             Task { @MainActor in
@@ -76,8 +77,6 @@ struct ThreadAIProvider: Equatable, Sendable {
                 answer(nil)
             }
         }
-        if let found { return found }
-        return await listed(threadID: threadID, computerID: computerID, client: client)?.recipient
     }
 
     @MainActor private static func loaded(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> AIDataRecipient? {

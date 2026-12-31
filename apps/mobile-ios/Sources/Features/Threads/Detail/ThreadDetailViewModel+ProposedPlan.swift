@@ -49,6 +49,8 @@ extension ThreadDetailViewModel {
                 )
                 return false
             }
+            // Another model can be picked while the computer switches the mode.
+            guard await agreesToAIData(in: aiDataFeedScope) else { return false }
             nextConfig = composerConfig
         }
 
