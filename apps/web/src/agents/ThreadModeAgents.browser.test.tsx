@@ -147,7 +147,13 @@ it('keeps only live workers in the graph and restores searchable history for 190
     expect(panel.querySelectorAll('[data-agent-row]')).toHaveLength(0)
     expect(panel.textContent).toContain('Launched 2 · Subagents 3')
     expect(panel.textContent).toContain('190 past workers hidden')
-    expect(panel.querySelector('button[aria-label="Stop this thread’s subagents"]')).not.toBeNull()
+    const stop = panel.querySelector<HTMLButtonElement>('button[aria-label="Stop this thread’s subagents"]')
+    expect(stop).not.toBeNull()
+    const graph = panel.querySelector<HTMLElement>('[data-worker-graph]')!
+    graph.style.width = '340px'
+    expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
+    expect(graph.scrollWidth).toBe(graph.clientWidth)
+    graph.style.removeProperty('width')
     expect(panel.querySelector('li li button')?.textContent).toContain('Check narrow panels')
     await userEvent.click(page.getByRole('button', { name: 'Subagents only' }))
     expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(3)
