@@ -9,19 +9,20 @@ import { useDictationShortcut } from "./useDictationShortcut.ts";
 const { cleanup, render } = createTestDom();
 afterEach(() => { cleanup(); localStorage.clear(); });
 
-function Composer({ name, log }: { readonly name: string; readonly log: (entry: string) => void }) {
+/** `slow` still shows its recording after stop, as the control does until the microphone has flushed. */
+function Composer({ name, log, slow }: { readonly name: string; readonly log: (entry: string) => void; readonly slow?: boolean }) {
   const root = useRef<HTMLSpanElement>(null);
   const [phase, setPhase] = useState("idle");
   const start = () => { log("start " + name); setPhase("listening"); };
-  const stop = () => { log("stop " + name); setPhase("idle"); };
+  const stop = () => { log("stop " + name); if (slow !== true) setPhase("idle"); };
   useDictationShortcut({ rootRef: root, disabled: false, phase, start, stop });
   return createElement("form", { "data-chat-composer-form": "" },
     createElement("textarea", { name }),
     createElement("span", { ref: root }, phase === "idle"
       ? createElement("button", { type: "button", "data-composer-voice-button": "", "data-voice-state": "ready", onClick: start }) : null));
 }
-const two = (log: (entry: string) => void) => render(createElement("div", null,
-  createElement(Composer, { name: "first", log }), createElement(Composer, { name: "second", log })));
+const two = (log: (entry: string) => void, slow = false) => render(createElement("div", null,
+  createElement(Composer, { name: "first", log, slow }), createElement(Composer, { name: "second", log })));
 const press = (target: Element, type = "keydown", init: KeyboardEventInit = {}) => act(() => {
   target.dispatchEvent(new KeyboardEvent(type, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...init }));
 });
@@ -45,13 +46,23 @@ it.each(["first", "second"])("toggle mode stops the %s composer from anywhere an
 it("ends the first recording when the microphone button starts one in another composer", () => {
   writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcutMode: "toggle" });
   const log = vi.fn();
-  const host = two(log);
+  const host = two(log, true);
   for (const name of ["first", "second"]) {
     act(() => host.querySelector<HTMLElement>("textarea[name=" + name + "] ~ span button")!.click());
   }
   expect(log.mock.calls.flat()).toEqual(["start first", "start second", "stop first"]);
   press(document.body);
   expect(log).toHaveBeenLastCalledWith("stop second");
+});
+
+it("a recording started in toggle mode still stops after the mode changes to hold", () => {
+  writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcutMode: "toggle" });
+  const log = vi.fn();
+  const first = two(log).querySelector("textarea")!;
+  press(first);
+  act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true }));
+  press(first);
+  expect(log.mock.calls.flat()).toEqual(["start first", "stop first"]);
 });
 
 it("hold mode ends when any key of the shortcut goes up and starts no second recording meanwhile", () => {

@@ -17,7 +17,7 @@ import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.t
 import { registerDictationCanceller, useLiveVoiceActive } from "../voice/liveVoiceStore.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { useDictationShortcut } from "./useDictationShortcut.ts";
+import { ownsDictationKey, useDictationShortcut } from "./useDictationShortcut.ts";
 
 export interface ComposerVoiceConfig {
   readonly scopeKey: string;
@@ -136,9 +136,10 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     if (effectiveDisabled && phase !== "idle") cancel();
     if (phase === "idle") return unregisterCancel;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isImeComposingEvent(event) && !escapeOwnedAbove(event.target)) {
+      if (event.key === "Escape" && !isImeComposingEvent(event) && !escapeOwnedAbove(event.target) && ownsDictationKey(rootRef, event.target)) {
         event.preventDefault();
-        event.stopPropagation();
+        // One Escape drops one recording.
+        event.stopImmediatePropagation();
         cancel();
       }
     };

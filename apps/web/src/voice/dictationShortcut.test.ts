@@ -19,3 +19,11 @@ it("leaves text typed with AltGr alone", () => {
   expect(matchesDictationShortcut(press({ ...altGr, modifierAltGraph: true }), "mod+alt+e", "Win32")).toBe(false);
   expect(matchesDictationShortcut(press(altGr), "mod+alt+e", "Win32")).toBe(true);
 });
+
+it("defaults to Option+Space on macOS only", () => {
+  const optionSpace = press({ key: "\u00a0", code: "Space", ctrlKey: false, altKey: true });
+  const ctrlShiftY = press({ key: "Y", code: "KeyY", shiftKey: true });
+  expect(["MacIntel", "Win32", "Linux x86_64"].map((platform) => [
+    matchesDictationShortcut(optionSpace, null, platform), matchesDictationShortcut(ctrlShiftY, null, platform),
+  ])).toEqual([[true, false], [false, true], [false, true]]);
+});

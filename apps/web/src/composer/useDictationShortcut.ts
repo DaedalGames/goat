@@ -6,7 +6,7 @@ import { useVoicePreferences } from "../voice/voicePreferences.ts";
 const COMPOSER_SCOPE = "[data-chat-composer-form]";
 const MODIFIERS = ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const;
 
-/** The one voice control that is recording, however it was started. A toggle press anywhere stops it. */
+/** The one voice control that is recording, however it was started. */
 let recording: { readonly rootRef: RefObject<HTMLElement | null>; readonly stop: () => void } | null = null;
 
 interface DictationShortcutTarget {
@@ -18,14 +18,20 @@ interface DictationShortcutTarget {
   readonly stop: () => void;
 }
 
+/** Whether a key press is for this voice control when several composers hold a recording or a transcript. */
+export function ownsDictationKey(rootRef: RefObject<HTMLElement | null>, target: EventTarget | null): boolean {
+  if (recording !== null) return recording.rootRef === rootRef;
+  const composer = target instanceof Element ? target.closest(COMPOSER_SCOPE) : null;
+  return composer === null || composer.contains(rootRef.current);
+}
+
 /** Hold mode records while the shortcut is down. Toggle mode records from one press to the next. */
 export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: DictationShortcutTarget): void {
   const { pushToTalkEnabled, shortcut, shortcutMode } = useVoicePreferences();
   const held = useRef<KeyboardEvent | null>(null);
   // ratchet-allow react-effect-hooks -- Subscribe to the dictation shortcut while Settings › Voice turns it on.
   useEffect(() => {
-    const active = phase === "starting" || phase === "listening";
-    if (active) {
+    if (phase === "starting" || phase === "listening") {
       // Only another control can still own it here: this one's cleanup has run.
       recording?.stop();
       recording = { rootRef, stop };
@@ -56,7 +62,8 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
     const handleDown = (event: KeyboardEvent) => {
       const { target } = event;
       if (!(target instanceof HTMLElement) || !matchesDictationShortcut(event, shortcut, navigator.platform)) return;
-      const stops = active && shortcutMode === "toggle";
+      // With no key held, the next press ends the recording from anywhere in the window.
+      const stops = recording?.rootRef === rootRef && held.current === null;
       if (!stops && rootRef.current?.closest(COMPOSER_SCOPE)?.contains(target) !== true) return;
       // The shortcut belongs to dictation here, so it never types into the prompt.
       event.preventDefault();

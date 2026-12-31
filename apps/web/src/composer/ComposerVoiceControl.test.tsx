@@ -227,6 +227,17 @@ describe("ComposerVoiceControl dictation preferences", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it("Escape cancels the running recording and keeps one that waits in another composer", async () => {
+    writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, transcribeAfterStop: false });
+    act(() => root.render(["one", "two"].map((id) => createElement("section", { key: id, id }, createElement(ComposerVoiceControl, { scopeKey: id, onTranscript: vi.fn() })))));
+    click("#one button"); await tick(); act(() => mic.speak(0.1));
+    click("#two button"); await tick();
+    expect(host.querySelector("#one")!.textContent).toContain("Recording ready");
+    act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(host.querySelector("#two")!.textContent).toBe("Voice");
+    expect(host.querySelector("#one")!.textContent).toContain("Recording ready");
+  });
+
   describe("push-to-talk", () => {
     let editor: HTMLTextAreaElement;
     const composer = () => {
@@ -305,19 +316,6 @@ describe("ComposerVoiceControl dictation preferences", () => {
       chord("keyup", editor); await tick();
       expect(mic.stopped).toHaveBeenCalledOnce();
       expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
-    });
-
-    it("uses Option+Space on macOS only", async () => {
-      const optionSpace = { key: "\u00a0", code: "Space", altKey: true };
-      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
-      composer();
-      expect(key("keydown", editor, optionSpace).defaultPrevented).toBe(false);
-      const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-      composer();
-      expect(chord("keydown", editor).defaultPrevented).toBe(false);
-      expect(key("keydown", editor, optionSpace).defaultPrevented).toBe(true); await tick();
-      platform.mockRestore();
-      expect(host.textContent).toContain("Listening");
     });
 
     it("starts while an IME is composing and leaves its plain Space and Enter alone", async () => {
