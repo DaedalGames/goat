@@ -28,6 +28,10 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   that appeared to cancel an upload, and English actions under the Korean notice. Android now reserves slots
   against the originating draft and holds its send until reads finish, like iOS `GoatBotUnsentFiles.swift:91–100`.
   A file in flight stays visible through completion. The menu uses the existing Android text resources.
+- After syncing with `bb7743ebc17a`, review of `3e62812936c6` found two more races. Android carries the
+  visible computer and raw thread through the send coroutine and checks them before signing and dispatch.
+  On iOS, the editor now reserves slots on the original chat before clipboard encoding. The completion
+  consumes its own reservation, so removing the computer also cancels that paste.
 
 ## Verification
 
@@ -48,6 +52,10 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - On `0b21472fdf3a`, the three Android audit probes failed in Robolectric. On the first correction,
   all six UI probes passed, including a delayed clipboard read, a refused upload with removal unlocked
   afterwards, and the Korean menu in Light and Dark. The live routing case also passed.
+- Two Android probes against `3e62812936c6` detected an upload URL request after either the visible host
+  or thread changed. Both passed with the fix, alongside the routing and removal tests. A SwiftPM probe
+  delayed the bot editor callback across a tab change. It failed on that revision and passed with the
+  fix, including the send guard and the attachment returning only to the original tab.
 - Final head, native captures and Stage 1 checks are recorded on the PR.
 
 NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.

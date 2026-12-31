@@ -93,9 +93,9 @@ extension GoatBotFullViewModel {
         stageData(data, fileName: fileName, mimeType: mimeType, failureTitle: failureTitle, in: home)
     }
 
-    private func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, in home: GoatBotAttachmentHome) {
+    func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, in home: GoatBotAttachmentHome) {
         let waiting = unsentFiles[home.chat]
-        guard waiting.attachments.count + waiting.beingFitted < GoatBotAttachmentLimits.maxCount else {
+        guard waiting.attachments.count + waiting.preparing < GoatBotAttachmentLimits.maxCount else {
             unsentFiles[home.chat].alert = GoatBotAlertMessage(
                 title: failureTitle,
                 message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)

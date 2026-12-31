@@ -16,6 +16,8 @@ final class GoatBotUnsentFiles {
         var attachments: [ComposerAttachmentItem] = []
         /// Photos being made small enough to send.
         var beingFitted = 0
+        var clipboardReads: [UUID: Int] = [:]
+        var preparing: Int { beingFitted + clipboardReads.values.reduce(0, +) }
         /// Why a file did not make it, shown when the person looks at this chat.
         var alert: GoatBotAlertMessage?
     }
@@ -28,7 +30,7 @@ final class GoatBotUnsentFiles {
 
     subscript(chat: String) -> Chat {
         get { chats[chat] ?? Chat() }
-        set { chats[chat] = newValue.attachments.isEmpty && newValue.beingFitted == 0 && newValue.alert == nil ? nil : newValue }
+        set { chats[chat] = newValue.attachments.isEmpty && newValue.preparing == 0 && newValue.alert == nil ? nil : newValue }
     }
 
     /// The computer was removed from this phone.
@@ -69,7 +71,7 @@ extension GoatBotFullViewModel {
     }
 
     /// Photos and videos that belong to the draft but cannot be sent yet.
-    var attachmentsBeingPrepared: Int { attachmentsBeingFitted + pendingAttachmentImports.count }
+    var attachmentsBeingPrepared: Int { unsentFiles[openAttachmentHome.chat].preparing + pendingAttachmentImports.count }
 
     var attachmentSlotsInUse: Int { attachments.count + attachmentsBeingPrepared }
 

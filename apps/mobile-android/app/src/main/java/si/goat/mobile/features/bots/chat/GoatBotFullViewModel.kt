@@ -248,7 +248,9 @@ class GoatBotFullViewModel(
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch(quoteContext(quote)) {
+        val sendContext = if (staged.isEmpty()) quoteContext(quote)
+            else quoteContext(quote) + LiveGoatBotSendAndProactive.AttachmentDestination(state.snapshot)
+        viewModelScope.launch(sendContext) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)

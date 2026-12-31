@@ -6,7 +6,10 @@ import si.goat.mobile.core.rpc.LiveRequestWire
 import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.InlineAskPayload
 import si.goat.mobile.features.threads.isMyAnswerInLog
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,9 +61,23 @@ internal object LiveGoatBotSendAndProactive {
 
     class UploadedAttachment(val scope: UploadScope, val wire: JSONObject)
 
-    private fun chatMoved(rawTid: String?, context: GoatBotSendContext?): M4CResult.Failure? {
-        val written = context?.threadId?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId) ?: return null
-        return if (written == rawTid) null else M4CResult.Failure(M4CServiceError.ValidationFailed(CHAT_CHANGED))
+    /** The displayed chat can lag behind the refreshed roster until its replacement's page has loaded. */
+    class AttachmentDestination(snapshot: GoatBotFullSnapshot?) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<AttachmentDestination>
+        private val host = snapshot?.environmentId
+        private val thread = snapshot?.activeThreadId
+
+        fun matches(route: BotTargetRoute, rawTid: String?): Boolean =
+            !host.isNullOrBlank() && !thread.isNullOrBlank() && host == route.effectiveEnvId && thread == rawTid
+    }
+
+    private suspend fun chatMoved(route: BotTargetRoute, rawTid: String?, context: GoatBotSendContext?): M4CResult.Failure? {
+        val destination = currentCoroutineContext()[AttachmentDestination]
+        val written = context?.threadId?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId)
+        if (destination?.matches(route, rawTid) == false || (written != null && written != rawTid)) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed(CHAT_CHANGED))
+        }
+        return null
     }
 
     suspend fun uploadAttachments(
@@ -74,7 +91,7 @@ internal object LiveGoatBotSendAndProactive {
         context: GoatBotSendContext? = null,
     ): M4CResult<List<GoatBotDraftAttachment>> {
         if (attachments.isEmpty()) return M4CResult.Success(emptyList())
-        chatMoved(rawTid, context)?.let { return it }
+        chatMoved(route, rawTid, context)?.let { return it }
         val inputs = attachments.map { it.toComposerAttachment() }
         providerAttachmentLimitError(inputs)?.let { limit ->
             val message = resources?.let { limit.resolve(it) } ?: "Attachments exceed the per-message limit."
@@ -142,7 +159,7 @@ internal object LiveGoatBotSendAndProactive {
         buildResult: () -> GoatBotFullSnapshot,
         context: GoatBotSendContext? = null,
     ): M4CResult<GoatBotFullSnapshot> {
-        chatMoved(rawTid, context)?.let { return it }
+        chatMoved(route, rawTid, context)?.let { return it }
         val transport = route.deliveryHost(runtime)
             ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
         val mode = GoatBotFollowUpBridge.take(route.effectiveEnvId, rawTid)
