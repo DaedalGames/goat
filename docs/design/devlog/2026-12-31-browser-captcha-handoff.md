@@ -78,9 +78,8 @@ The host removes that field before presenting an observation. A missing answer c
   `value.ref`. Done requires that exact reference, an explicit clear answer and an address outside the challenge pages.
   Active person control prevents acceptance. A released headless tab may still have a human controller.
 - `crates/goat2-host-core/src/core/actor/resolve.rs` consumes a one-use proof of that read and writes the answer
-  and follow-up together. The proof is removed before ordinary answer handling. The fixed follow-up is a person
-  input under `crates/goat2-host-mcp-dispatch/src/chrome_authorizer.rs`. It asks for a new observation, without
-  repeating the refused operation.
+  and follow-up together. The proof is removed before ordinary answer handling. The follow-up asks for a new
+  observation without repeating the refused operation. The review below covers its source.
 
 ### Boundaries of this change
 
@@ -90,13 +89,12 @@ The host removes that field before presenting an observation. A missing answer c
 - Desktop tabs borrowed from a person have a separate claim. The release operation in
   `crates/goat2-contracts/src/screen_relay/request.rs` has one sequence cutoff for the whole thread.
   `apps/desktop/src/preview/automation/AutomationPersonTabs.ts` releases all claims through it.
-  Keeping one borrowed tab across turns requires a per-tab exception in that protocol. This change leaves
-  the other tabs' cleanup intact.
+  The router excludes borrowed tabs from CAPTCHA cards. The existing turn cleanup stays intact.
 - The screen cell opens cards in `screen.run`. Code Mode can also send tab calls. A current hold blocks those
   actions at the router. The separate cell runner in `crates/goat2-host-mcp/src/mcp/code_run.rs` does not
   open a card for an initial refusal in Code Mode.
 
-### Verification
+### Verification before review
 
 - The screen test fails separately when the post-read lease comparison, person check, observation reference,
   takeover check or explicit clear check is removed. It also exercises cancellation during the read and a
@@ -109,9 +107,8 @@ The host removes that field before presenting an observation. A missing answer c
   passes, six failures and one ignored test. The last screen test binary ran again after tightening the
   route and close checks. It had 1,411 passes, seven failures and one ignored test.
   - Both runs failed the known selector, closed-shadow and WebGL cases.
-  - Three external tab tests expected input to be sent. The transport in
-    `crates/goat2-host-screen/src/direct_cdp/external_tab_tests.rs:66-92` gives no explicit clear answer.
-    It needs to return false for the probe before the general field handler. The file was outside the edit list.
+  - Three external tab tests expected input to be sent. The fake transport gave no explicit clear answer.
+    The review below covers the fixture fix.
   - The second run also hit the cell deadline in `screen/tabs/shot_browser_tests.rs:130` on cell 55.
     The isolated rerun timed out on the same cell. The first run passed it.
 - `cargo test --locked -p goat2-host-core --lib --features goat2-host-kit/test-support` passed 854 tests with three
@@ -127,3 +124,55 @@ The host removes that field before presenting an observation. A missing answer c
   concurrent build under the worktree target pushed total build output above the lane budget. Its files were
   left alone. The application, a real paired phone, an attached Chrome session and a full host restart
   were not exercised. Restart rejection was tested with a fresh router.
+
+### Review of the lease on 2026-12-31
+
+The review started at `41399dfc4ecd762d71a8dfc48ae1932886534586`. The comparison base for this stack is
+`d71827635f8eedbc759b5b6719bf84e53e348903`.
+
+- `cc7b16354b` uses the installed Chrome authorizer at refusal. Only owner provenance for the same run
+  can produce a user follow-up. A missing decision, a delegation or any other source gives a system follow-up.
+- The observation in `crates/goat2-host-screen/src/direct_cdp/ops.rs` supplies a weak reference to the
+  browser that answered. The proof checks the live tab, generation, lifecycle and active control after the
+  read and again in the actor. A human controller alone can remain after release.
+- The router remembers the returned tab reference of each successful built-in claim, including a selection
+  by mention that Desktop turns into a claim. It excludes those Desktop tabs and CLI engines from holds.
+  The ordinary refusal still reports `auth_wall` and `needsHuman`. Other tabs in the thread remain eligible.
+- A lease expires before it can block a claim. The Chrome subscription starts with the hold. The relay
+  gives the watcher the open tabs and a subscription under one lock. A missing or replaced tab ends the card.
+- Before the fixes, the attached Chrome test accepted both a human takeover and a removal after the clear
+  read. The CLI and borrowed Desktop tests both acquired holds. The closed and replaced tab checks both
+  stayed pending, and the expired claim was blocked. The focused run on `cc7b16354b` passed all 25
+  CAPTCHA and external-tab cases. The three original external-tab failures reproduced before `617e2c212d`.
+  `0590a146f6` groups the fake replies by script so the probe precedes field collection.
+- `33072bc5b2` releases leases for the resolution lines returned by a successful append. Both Stop and
+  interrupted run completion use this path. `538cad2de3` uses the verified source for the wake.
+- With the screen changes and the original actor, both MCP tests failed. The system run in
+  `crates/goat2-host-mcp-dispatch/src/core/mcp_ops/handoffs.rs:610` woke as User. At line 618 the
+  test injected a failed log sync during Stop. The thread fenced and the original card could no longer
+  obtain a read because its lease had already been removed.
+- On `538cad2de3` I removed each screen fix separately and ran the affected test with
+  `cargo test --locked --lib -p goat2-host-screen --features goat2-host-kit/test-support`.
+  The test in `crates/goat2-host-screen/src/direct_cdp/ops_observe_tests.rs:841` accepted a takeover
+  and a removal without the live check. Without the engine filter it admitted a CLI hold.
+  The test in `crates/goat2-host-screen/src/screen/handoff_lease.rs:422` admitted a borrowed tab without
+  the Desktop exclusion and still blocked the expired claim without expiry pruning. Without the relay
+  snapshot check that test missed a closed tab and `crates/goat2-host-screen/src/screen/tabs/tests.rs:5790`
+  missed a newer generation. All changes were restored before the full run.
+
+#### Final checks on code commit `538cad2de3`
+
+- `RUST_TEST_THREADS=4 cargo test --locked --lib -p goat2-host-screen -p goat2-host-core -p goat2-host-mcp-dispatch --features goat2-host-kit/test-support --no-fail-fast`
+  ended with status 101. Core passed 854 with three ignored. MCP passed 962 with one ignored, including
+  both wake sources and the failed Stop sync. Screen passed 1,418 with one ignored. The two failures
+  were the known `a_selector_does_not_reach_into_a_frame_an_observation_withholds` and
+  `a_real_headless_page_draws_webgl_and_webgl2`. Both failed again in a serial rerun of those two tests.
+  The closed-shadow and screenshot pixel tests passed. The final focused screen run passed all 25 cases.
+- `node scripts/check-discipline.ts d71827635f8eedbc759b5b6719bf84e53e348903` reported zero findings.
+  Net changes were +498 production lines, −14 test lines and −1 line in host-core.
+  `node scripts/check-ratchets.ts` passed after grouping the fake replies. The checked files passed rustfmt
+  and the diff passed the whitespace check.
+- NOT RUN: the workspace suite and packaged app. Machine preflight reported missing kache, wrapper and
+  OpenSSL development files. The scoped library suites built in the existing worktree target.
+- NOT RUN: a live attached Chrome session, real phone or Desktop UI. The tests used local fixtures,
+  the production transport event handler and the phone command path. No new live vendor checks were run.
