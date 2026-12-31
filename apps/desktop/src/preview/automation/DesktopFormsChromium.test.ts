@@ -231,9 +231,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const frame = (at: string) => `<iframe src="https://${at}" style="width:400px;height:90px"></iframe>`;
     const both = frame("js.stripe.com/number") + frame("js.stripe.com/rest");
     const gateway = `<script>document.write(location.pathname === "/number" ? '<input autocomplete="cc-number">' : '<input autocomplete="cc-exp"><input autocomplete="cc-csc"><input autocomplete="cc-number" style="display:none">')</script>`;
-    let body = "";
     const claimed: string[] = [];
-    let scripted = false;
+    let [body, scripted] = ["", false];
     const served = (_event: unknown, method: string, params: unknown, sessionId?: string): void => {
       if (method !== "Fetch.requestPaused") return;
       const { requestId, request } = params as { requestId: string; request: { url: string } };
@@ -269,6 +268,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       const all = [["complete", "number,expMonth,expYear,cvc,name"], ["07/31", number, "839", "Jun Kim"]];
       for (const html of [own + both, own + hidden + both, own + gift + both, own + `<div class="payment-method--giftcard">${other}</div>` + both, own + '<iframe src="/inner" style="width:500px;height:300px"></iframe>', own + "<div><template shadowrootmode=closed>" + both + "</template></div>"])
         assert.deepEqual(await fill(html), all, html);
+      // Another gateway's frame gets nothing, whatever it asks for.
+      assert.deepEqual(await fill(own + frame("js.stripe.com/number") + frame("eu.squareup.com/rest")), [["partial", "number,name"], [number, "Jun Kim"]]);
       assert.deepEqual([...new Set(claimed)], ["https://js.stripe.com"]);
       scripted = true;
       assert.deepEqual(await fill(own + both), ["redaction_refused", []]);

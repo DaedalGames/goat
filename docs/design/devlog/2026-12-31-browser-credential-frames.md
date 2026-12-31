@@ -73,7 +73,7 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   were not hidden, and the second a gift card field inside a gateway frame. Both are fixed and tested.
 - a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_page runs in real Chrome over https pages. It fails
   when one of these checks is taken out: hidden fields, hidden frames, gift cards, a second number field, self-moved frames.
-- On Desktop, DesktopFormsChromium.test.ts does the same in real Chrome with the listed hosts. Each of 13 checks was taken out
+- On Desktop, DesktopFormsChromium.test.ts does the same in real Chrome with the listed hosts. Each of 15 checks was taken out
   in turn, and the test failed every time.
 - NOT RUN: a card fill in the packaged Desktop app. Its Electron debugger was not exercised with gateway frames.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
