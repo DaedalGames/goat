@@ -464,15 +464,12 @@ val threadListRequiredUniFfiExports = listOf(
     "func_bot_visibility_running_coding_threads",
     "func_bots_fold_hold_note",
 )
-// The days and the chart series of Usage (usage_omitted_ffi). The rules are only in Rust.
-val usageSeriesRequiredUniFfiExports = listOf("func_usage_project_series_json", "func_usage_range_days")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports + composerContextRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports +
-    usageSeriesRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(
