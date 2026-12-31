@@ -133,6 +133,10 @@ waits for the owner.
     form closes at once. Android: the bot reply and Terminal Compose use `rememberGoatFormSheet`.
   - The webhook secret closes only with Done on both platforms.
   - `FormsAskBeforeClosingTest` failed first for Terminal Compose and the secret. K7 (Back) and N2 (app links) follow in their own PR.
+  - Editing a sent message whose own words start with a `>` block, in a message with a quote, counted as changed when it opened. The test in
+    `Build22ThreadDetailWiringTests` failed first. It needs the Rust core, so it is in `rust-list-tests.txt`.
+  - Tests on the branch with Batch #15: Android 547 Compose, 4,585 unit (22 skipped) and 712 Rust list tests, iOS 3,913 XCTest (13 skipped),
+    440 Swift Testing and 755 Rust list tests, no failures. NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too.
 
 ## Open
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
