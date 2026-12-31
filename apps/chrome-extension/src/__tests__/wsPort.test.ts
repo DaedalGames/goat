@@ -16,6 +16,7 @@ import { FakeClock, MemoryStorage } from "./testHelpers.ts";
 /** What the Rust host answered to the random values and the hello below: a pairing, then a second connection. */
 import host from "./wsPortHost.json" with { type: "json" };
 
+vi.mock("../wsPort.ts", { spy: true });
 afterEach(() => void vi.restoreAllMocks());
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
@@ -315,4 +316,34 @@ it("carries messages over a Pen stream and reads why the host ended it", async (
   pen.close();
   node.close();
   service.close();
+});
+
+it("keeps the Pen address while remote use lasts, and only that long", async () => {
+  const { carrier, connect, saved } = await recordedCarrier();
+  await carrier.pair(host.code);
+  connect();
+  const port = () => vi.mocked(connectWsPort).mock.calls.at(-1)![0];
+  expect(port().route).toBeNull();
+  port().onOpen(bytes(host.hostKey));
+  port().onRoute(ROUTE);
+  expect(await saved()).toMatchObject({ hostKey, route: ROUTE });
+  connect();
+  expect(port().route).toEqual(ROUTE);
+  // Nobody proved to be GOAT, so this decides nothing.
+  port().onClosed(4410);
+  expect(await saved()).toMatchObject({ route: ROUTE });
+  port().onClosed(null);
+  expect(carrier.failure).toContain("over Pen");
+  port().onOpen(bytes(host.hostKey));
+  port().onClosed(4410);
+  expect(await saved()).not.toHaveProperty("route");
+  port().onRoute(ROUTE);
+  port().onRoute(null);
+  expect(await saved()).toMatchObject({ hostKey });
+  expect(await saved()).not.toHaveProperty("route");
+  port().onRoute(ROUTE);
+  const late = port();
+  await carrier.forget();
+  late.onRoute(ROUTE);
+  expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
 });

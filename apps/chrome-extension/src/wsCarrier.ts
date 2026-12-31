@@ -104,13 +104,7 @@ export class WsCarrier {
       random,
       trust,
       route: attempt === null ? (saved.route ?? null) : null,
-      onRoute: (route) => {
-        const now = this.#saved;
-        // Not once this pairing was forgotten.
-        if (now?.hostKey === undefined || JSON.stringify(now.route ?? null) === JSON.stringify(route)) return;
-        const { browserKey, hostKey } = now;
-        void this.#save({ browserKey, hostKey, ...(route === null ? {} : { route }) }).catch(() => {});
-      },
+      onRoute: (route) => this.#keepRoute(route),
       isIdle,
       onOpen: (hostKey) => {
         opened = true;
@@ -123,10 +117,12 @@ export class WsCarrier {
           .finally(attempt.end);
       },
       onClosed: (code) => {
+        // From a proved host: the connection was turned off or this browser removed, so Pen is no way there either.
+        if (opened && code === 4410) this.#keepRoute(null);
         // A connection that worked and just ended says nothing about how to reach GOAT.
         const why = opened && code === 1006 ? LOST : FAILURES[code ?? 0];
         if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code ?? 0] ?? why ?? FAILED);
-        else this.failure = !opened && saved.route !== undefined && code === 1006 ? AWAY : (why ?? LOST);
+        else this.failure = !opened && saved.route !== undefined && (code ?? 1006) === 1006 ? AWAY : (why ?? LOST);
       },
       ...(createSocket === undefined ? {} : { createSocket }),
     });
@@ -160,6 +156,14 @@ export class WsCarrier {
     this.failure = null;
     await this.#deps.reconnect();
     await saved;
+  }
+
+  #keepRoute(route: Route | null): void {
+    const now = this.#saved;
+    // Not once this pairing was forgotten.
+    if (now?.hostKey === undefined || JSON.stringify(now.route ?? null) === JSON.stringify(route)) return;
+    const { browserKey, hostKey } = now;
+    void this.#save({ browserKey, hostKey, ...(route === null ? {} : { route }) }).catch(() => {});
   }
 
   #stop(failure: string | null): void {

@@ -174,7 +174,7 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     const here = openLocal(local, trust);
     current = route === null ? await here : await nearest(here, () => openPen(route, trust), clock);
     closeAll(current.connection);
-    if (current.connection !== local) probe = clock.setInterval(() => void probeLocal(trust), LOCAL_PROBE_MS);
+    if (current.connection !== local && !left) probe = clock.setInterval(() => void probeLocal(trust), LOCAL_PROBE_MS);
     return trust;
   };
 
