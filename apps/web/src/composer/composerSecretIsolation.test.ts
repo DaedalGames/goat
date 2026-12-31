@@ -1,6 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findComposerSecrets, formatMaskedSecretPreview, isSafeSecretName } from "./composerSecretIsolation.ts";
 import { normalizeComposerSecretScope, threadKeyForSecretScope } from "./composerSecretScope.ts";
+import { readSite } from "./composerSecretSite.ts";
 import { beginShieldCheck, dropSecretShield, replaceComposerSecrets } from "./composerSecretShield.ts";
 
 const OPENAI = "sk-proj-1234567890abcdef9876";
@@ -59,4 +60,69 @@ it("puts a paste into no other thread when the person moves on during the first 
     await vi.dynamicImportSettled();
     expect(insertText).toHaveBeenCalledTimes(moved ? 0 : 1);
   }
+});
+
+it("finds a key that is split and one that is glued to a word in the same text, at their real places", () => {
+  const split = GITHUB.slice(0, 8) + "\u200B" + GITHUB.slice(8);
+  const text = "token\u200B" + OPENAI + " and " + split + " with \u0645\u200C\u06CC";
+  const matches = findComposerSecrets(text);
+  expect(matches.map((match) => match.rawValue)).toEqual([OPENAI, GITHUB]);
+  expect(replaceComposerSecrets(text, matches, () => "#")).toBe("token\u200B# and # with \u0645\u200C\u06CC");
+});
+
+it("takes a quoted private key as a whole", () => {
+  const key = "> -----BEGIN PRIVATE KEY-----\n> " + "MIIEvQIBADANBgkqhkiG9w0BAQEF".repeat(2) + "\n> c2hvcnQ=\n> -----END PRIVATE KEY-----";
+  const text = "see\n" + key + "\nthanks";
+  expect(replaceComposerSecrets(text, findComposerSecrets(text), () => "#")).toBe("see\n> #\nthanks");
+  const cut = "-----BEGIN PRIVATE KEY----- is how it starts\nthanks";
+  expect(replaceComposerSecrets(cut, findComposerSecrets(cut), () => "#")).toBe("# is how it starts\nthanks");
+});
+
+it("stores a site as the host compares it, and nothing that can never match", () => {
+  expect(["", " API.Example.com/v1?x=1 ", "https://git.example.com:8443", "https://b\u00FCcher.example"].map(readSite)).toEqual(["", "api.example.com", "https://git.example.com:8443", "xn--bcher-kva.example"]);
+  for (const typed of ["*.example.com", "1234", "10.0.0.1", "[::1]", "localhost", "https:/a.com", "http://a.example.com", "https://me:pw@a.example.com", "two words"]) expect(readSite(typed), typed).toBeNull();
+});
+
+describe("a message sent while the detector loads", () => {
+  const setup = async () => {
+    vi.resetModules();
+    const { holdMessage } = await import("./composerSendCheck.ts");
+    const { dropSecretShield: drop } = await import("./composerSecretShield.ts");
+    let text = "a task-list";
+    const read = () => ({ descendants: (visit: (node: object, at: number) => void) => { visit({ isTextblock: true }, 0); visit({ isText: true, text }, 1); } }) as never;
+    return { drop, hold: (send: () => void) => holdMessage("draft:a", read, send), write: (next: string) => { text = next; } };
+  };
+
+  it("goes out once, the way that was asked for last", async () => {
+    const { hold } = await setup();
+    const [first, last] = [vi.fn(), vi.fn()];
+    expect([hold(first), hold(last)]).toEqual([true, true]);
+    await vi.dynamicImportSettled();
+    expect([first.mock.calls.length, last.mock.calls.length]).toEqual([0, 1]);
+    expect(hold(last)).toBe(false);
+  });
+
+  it("stays when the person left or wrote on", async () => {
+    for (const change of ["left", "wrote"]) {
+      const { drop, hold, write } = await setup();
+      const send = vi.fn();
+      hold(send);
+      if (change === "left") drop("draft:a");
+      else write("a task-list and mo");
+      await vi.dynamicImportSettled();
+      expect(send, change).not.toHaveBeenCalled();
+    }
+  });
+
+  it("is never stuck when the detector does not come", async () => {
+    const { hold } = await setup();
+    vi.useFakeTimers();
+    const send = vi.fn(() => { expect(hold(send)).toBe(false); });
+    hold(send);
+    vi.advanceTimersByTime(3_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    await vi.dynamicImportSettled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 });

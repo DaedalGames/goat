@@ -89,6 +89,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   const [sendingToMain, setSendingToMain] = useState(false);
   const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
   const sendToMain = async () => {
+    if (inputRef.current?.holdForSecrets?.(undefined, () => void sendToMain())) return;
     const snapshot = composer.snapshotForSend();
     const text = composer.buildSubmitPayload(snapshot.text).trim();
     if (!canSendToMain || !mainComposer || !text) return;
