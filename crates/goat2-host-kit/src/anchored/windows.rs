@@ -185,6 +185,18 @@ impl HeldFolder {
         Self::hold(&top)
     }
 
+    /// The folder at an absolute path. Links on the way are followed once, before anything is held.
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let real = std::fs::canonicalize(path)?;
+        let mut folder = Self::top_of(&real)?;
+        for component in real.components() {
+            if let Component::Normal(name) = component {
+                folder = folder.child(name)?;
+            }
+        }
+        Ok(folder)
+    }
+
     fn hold(path: &Path) -> io::Result<Self> {
         let handle = OpenOptions::new()
             // Only a handle that can read keeps others from renaming the folder.
