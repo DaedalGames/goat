@@ -52,6 +52,12 @@ function consoleText(params: unknown): string {
   );
 }
 
+/** The address of the page's main frame, or undefined for a frame inside it. */
+function mainFrameUrl(value: unknown): string | undefined {
+  const frame = value as { parentId?: unknown; url?: unknown } | undefined;
+  return frame?.parentId ? undefined : String(frame?.url);
+}
+
 /** Turns the console of one debugger session on for a reader, and off when the tab shows another site, which would see it too. */
 function createConsoleSwitch(session: { send(method: string, params: object): Promise<unknown> }, collector: LogCollector) {
   let enabling: Promise<void> | undefined;
@@ -163,12 +169,11 @@ export function createLogCollectors(deps: {
       } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
       else if (method === "Page.navigatedWithinDocument") deps.onDocument(runtimeTabId);
       else if (method === "Page.frameNavigated") {
-        const frame = p["frame"] as { parentId?: unknown; url?: unknown } | undefined;
-        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
-          hasNavigated = true;
-          page.showsPage(frame?.url);
-          deps.onDocument(runtimeTabId);
-        }
+        const url = mainFrameUrl(p["frame"]);
+        if (url === undefined) return;
+        hasNavigated = true;
+        page.showsPage(url);
+        deps.onDocument(runtimeTabId);
       }
     });
     const offDetach = session.onDetach(() => {

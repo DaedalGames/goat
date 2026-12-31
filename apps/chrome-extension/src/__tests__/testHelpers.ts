@@ -7,6 +7,7 @@ import { DownloadGuardManager, type DownloadChangedListener, type FilenameListen
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
 import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
+import type { PanelFallbackChromeApi } from "../uiPanelFallback.ts";
 import { UrlGuard } from "../urlGuard.ts";
 import type { VaultPermissionGate } from "../vaultPermissionGate.ts";
 
@@ -268,4 +269,22 @@ export function makeDownloadGuard(hasPermission = true) {
     filenameListeners.forEach((ask) => ask({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion)));
   };
   return { mgr, clock, events, filenameListeners, changedListeners, suggested, begun, download, ...spies };
+}
+
+/** The browser's windows, 1 an ordinary one and 2 an app's, and what the extension does with them. */
+export function makePanelApi() {
+  const windows = new Map<number, chrome.windows.Window>();
+  const add = (id: number, type: "normal" | "app" | "popup", focused = true): chrome.windows.Window => {
+    const win = { id, focused, incognito: false, state: "normal", type } as const;
+    windows.set(id, win);
+    return win;
+  };
+  add(1, "normal");
+  add(2, "app");
+  let nextId = 100;
+  const createWindow = vi.fn(async (props: chrome.windows.CreateData) => add(nextId++, "popup", props.focused === true));
+  const updateWindow = vi.fn(async (id: number) => windows.get(id) ?? Promise.reject(new Error("No window")));
+  const openSidePanel = vi.fn(async (_options: { readonly windowId: number }) => {});
+  const api: PanelFallbackChromeApi = { getWindow: async (id) => windows.get(id) ?? null, createWindow, updateWindow, openSidePanel, getPopupUrl: () => "chrome-extension://" + OWN_EXT_ID + "/popup.html" };
+  return { windows, api, createWindow, updateWindow, openSidePanel };
 }
