@@ -284,6 +284,7 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     }
     let resolved = Resolved::new(host, Some(caller), &args.plan)?;
     resolved.check_hash(args.plan_hash.as_deref())?;
+    resolved.check_caller(host, caller)?;
     let running = (approval::service(host).claim(&run_id)).ok_or_else(still_running)?;
     if approval::already_ran(host, &resolved, &run_id).await? {
         let receipt = receipts::find(host, &run_id).await?;
@@ -307,7 +308,11 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     let (task_host, caller) = (host.clone(), caller.clone());
     // In a task of its own, so a call that is cut off leaves no plan half sent.
     let sent = tokio::spawn(async move {
-        let stop = || approval::run_ended(&task_host, &caller);
+        let left_full_access = || {
+            let is_changed = resolved.check_mode(&task_host, &caller).is_err();
+            is_changed.then(approval::left_full_access)
+        };
+        let stop = || approval::run_ended(&task_host, &caller).or_else(left_full_access);
         Box::pin(run_steps(
             &task_host, &running, &resolved, &order, receipt, stop,
         ))

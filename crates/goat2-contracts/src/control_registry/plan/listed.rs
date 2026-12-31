@@ -142,8 +142,9 @@ pub(super) fn is_masked(value: &Value) -> bool {
     value.to_string().contains(MASK)
 }
 
+/// Whether it holds a secret or names one of this machine's Vault.
 pub fn carries_secret(value: &Value) -> bool {
-    masked(value.clone()) != *value
+    masked(value.clone()) != *value || value.to_string().contains("\"secretRef\":")
 }
 
 /// The value with every secret replaced by a mark. The mark differs for another secret, so the plan hash still tells
@@ -206,8 +207,11 @@ fn hide_pair(text: &str, separators: &[char]) -> String {
         return text.to_owned();
     };
     let (name, value) = (&text[..at], &text[at + 1..]);
-    if value.is_empty() || name.contains(' ') || !names_secret(name) {
+    if value.is_empty() || name.contains(' ') {
         return text.to_owned();
+    }
+    if !names_secret(name) {
+        return format!("{}{}", &text[..=at], hide_pair(value, separators));
     }
     format!("{}{}", &text[..=at], mark(value))
 }
@@ -227,8 +231,10 @@ fn names_secret(name: &str) -> bool {
 
 fn holds_secret(field: &str) -> bool {
     let field = field.to_lowercase();
+    // The name of a Vault item stays, so a person sees which one they approve.
     matches!(&*field, "value" | "email")
-        || ["token", "secret", "password", "apikey", "api_key"]
-            .iter()
-            .any(|part| field.contains(part))
+        || field != "secretref"
+            && ["token", "secret", "password", "apikey", "api_key"]
+                .iter()
+                .any(|part| field.contains(part))
 }

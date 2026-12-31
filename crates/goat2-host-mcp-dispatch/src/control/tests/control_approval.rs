@@ -838,6 +838,37 @@ async fn a_run_that_waits_for_a_command_holds_no_lock_of_its_thread_and_has_no_o
     assert_eq!(out["state"], "applied", "{out}");
     let again = ok_val(run(&host, &caller, args).await);
     assert_eq!(again, out);
+
+    // A turn that is narrowed while a step is out gets no further step above routine.
+    let held = host.command_lock().lock("test").await;
+    let steps = [
+        set("a", "promptSuggestions", json!(true)),
+        set("b", "codexAllowExtraCredits", json!(true)),
+    ];
+    let mut args = run_args(&steps, "narrowed");
+    args["plan"]["maxParallel"] = json!(1);
+    let task = {
+        let (host, caller) = (host.clone(), caller.clone());
+        tokio::spawn(async move { run(&host, &caller, args).await })
+    };
+    let saved = || std::fs::read_to_string(&receipts).unwrap();
+    let sending = async {
+        while !saved().contains("codexAllowExtraCredits") {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the first step is being sent
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(limit, sending).await.unwrap();
+    let gate = crate::control::exec_approval::global_control_exec_policy_gate();
+    let turn = format!("{}:{}", caller.thread_id, caller.run_id);
+    let (asking, full) = (RuntimeMode::ApprovalRequired, RuntimeMode::FullAccess);
+    gate.start_turn(&turn, &asking, &full);
+    drop(held);
+    let out = ok_val(answered(task).await);
+    gate.finish_turn(&turn);
+    let states = [&out["steps"][0]["state"], &out["steps"][1]["state"]];
+    assert_eq!(states, ["applied", "not_run"], "{out}");
+    assert!(!host.settings_store().get().codex_allow_extra_credits);
     host.shutdown().await;
 }
 

@@ -819,6 +819,15 @@ pub(super) fn run_ended(host: &Host, caller: &Caller) -> Option<SurfaceError> {
     })
 }
 
+pub(super) fn left_full_access() -> SurfaceError {
+    SurfaceError::new(
+        ErrorCode::FailedPrecondition,
+        "runtime_mode_changed",
+        "the thread left full access, so the rest of the plan did not run",
+        false,
+    )
+}
+
 /// Whether run_id already ran this plan. One that may have landed is never sent again, and its id is never given to
 /// another plan.
 pub(super) async fn already_ran(

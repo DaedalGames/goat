@@ -30,9 +30,13 @@ settings showed no value.
 - environment.settings_schema and environment.settings_read name control.run as the way to change a setting they called
   person-only.
 
-**Review.** Pre-PR review by gemini-4-hydrogen on ad367f1ed3 found 0 P0, 2 P1, 2 P2 and 4 P3. Both P1, both P2 and two P3 are
-fixed (capability check for remoteLiveAccess and pullRequestWatchPolicy, SSH review withdrawn after a failed retry). The other
-two P3 are the last two limits below.
+- The token of a new remote MCP client passes the router's token filter once: in the step that made it, in the direct answer of
+  control.run. Every other place hides it.
+
+**Review.** gemini-4-hydrogen, two rounds. At ad367f1ed3: 0 P0, 2 P1, 2 P2, 4 P3. At 6dea6cad6b: 0 P0, 1 P1, 2 P2 and at least 2 P3
+(the report arrived cut off). Every P1 and P2 is fixed. The P1 of round two: a turn narrowed while a plan ran still got its remaining
+steps, and now each batch checks the mode first. Not taken: hiding values in the plan that control.plan returns, because an agent
+sends that plan back and would save the hidden text as the value. The open P3 of round one are among the limits.
 
 **Limits.**
 
@@ -41,6 +45,7 @@ two P3 are the last two limits below.
 - `vaultFenceEnabled` and `enforceWorkspaceTransferInFullAccess` take no host. The other machine refuses both from a peer.
 - `machine.decommission` is no control action. Its own gate asks.
 - A key passed as a bare argument, without a flag or name that says so, is shown as written.
+- In a code cell the token of a new remote client stays hidden, because the cell keeps its answers. Make one with a direct call.
 - After a restart the marks change, so repeating a run that carried a secret is refused instead of answered from its receipt.
 - An account change sent as patch_provider_accounts cannot be taken back with Undo. set_default_account can.
 
