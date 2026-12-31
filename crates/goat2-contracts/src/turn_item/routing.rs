@@ -733,6 +733,101 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     )
 }
 
+static VAULT_TOOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:vault[._][a-z0-9_]+|secret[._](?:set|save|create|rotate|delete|revoke))\b").unwrap()
+});
+
+fn sensitive_action(text: &str) -> bool {
+    [
+        "create_secret",
+        "rotate_secret",
+        "mcpServers",
+        "cliProxyEndpoint",
+    ]
+    .iter()
+    .any(|action| text.contains(action))
+}
+
+fn control_name(raw: &str) -> bool {
+    [
+        "control.plan",
+        "control_plan",
+        "control.run",
+        "control_run",
+        "environment.settings_update",
+        "environment_settings_update",
+    ]
+    .iter()
+    .any(|n| raw.ends_with(n))
+}
+
+pub(super) fn vault_text(text: &str) -> bool {
+    VAULT_TOOL.is_match(text)
+        || sensitive_action(text)
+        || (text.contains("resource")
+            && text.contains("verb")
+            && (text.contains("vault") || text.contains("secret")))
+}
+
+/// A proxy can report a JSON string, and an engine may already have reduced a
+/// control call to its path. Without the action we cannot rule out a write.
+pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    use serde_json::Value;
+
+    fn sensitive(value: &Value, depth: usize) -> bool {
+        if depth > 32 {
+            return true;
+        }
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .any(|(k, v)| sensitive_action(k) || sensitive(v, depth + 1)),
+            Value::Array(list) => list.iter().any(|v| sensitive(v, depth + 1)),
+            Value::String(s) => sensitive_action(s) || s.trim_start().starts_with(['{', '[']),
+            _ => false,
+        }
+    }
+
+    fn check(name: Option<&str>, input: &Value, depth: usize) -> bool {
+        if depth > MAX_DISPATCH_DEPTH + 2 {
+            return true;
+        }
+        if let Some(text) = input.as_str() {
+            if let Some(parsed) = parse_string_arguments(text) {
+                return check(name, &parsed, depth + 1);
+            }
+            return name.is_some_and(|n| VAULT_TOOL.is_match(n) || control_name(n))
+                || vault_text(text);
+        }
+        let target = goat_call_target(input);
+        let names = name
+            .into_iter()
+            .chain(target.get("path").and_then(Value::as_str))
+            .chain(
+                ["path", "name", "tool", "ToolName", "tool_name"]
+                    .into_iter()
+                    .filter_map(|k| input.get(k).and_then(Value::as_str)),
+            );
+        for id in names.filter_map(canonical_tool_token) {
+            if VAULT_TOOL.is_match(id)
+                || (control_name(id)
+                    && (input.is_null()
+                        || input
+                            .as_object()
+                            .is_some_and(|m| m.len() == 1 && m.contains_key("path"))
+                        || sensitive(input, 0)))
+            {
+                return true;
+            }
+        }
+        ["tool_input", "Arguments", "arguments", "args", "input"]
+            .into_iter()
+            .filter_map(|k| input.get(k))
+            .any(|args| check(None, args, depth + 1))
+    }
+    check(name, input, 0)
+}
+
 /// True when a tool call is GOAT's own `thread.send`: called by name on GOAT's MCP server (`goat`,
 /// its `goat-direct` twin or a per-thread `goat-<thread>` name), or through `goat_call` with that path.
 /// A name another server qualifies does not match, and neither does a call that does not resolve.

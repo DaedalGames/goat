@@ -276,9 +276,9 @@ pub(super) async fn execute_code_run(
     let started = Instant::now();
     let started_at = crate::util::now_rfc3339();
     let args_bytes = request.code.len();
-    let redacted_script = Arc::new(redact_preserving_lines(&request.code, |line| {
-        service.host.redact_text(line)
-    }));
+    let mut script = redact_preserving_lines(&request.code, |line| service.host.redact_text(line));
+    goat2_contracts::redact_vault_call_text(&mut script);
+    let redacted_script = Arc::new(script);
     let provider_version = service.host.provider_version(&grant);
 
     let progress_queue = current_mcp_progress().map(OrderedProgressQueue::start_mcp);

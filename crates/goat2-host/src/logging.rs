@@ -8,6 +8,33 @@ use tracing_subscriber::filter::{EnvFilter, FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
 use tracing_subscriber::{Layer, fmt::MakeWriter};
 
+struct Redacted<W>(W);
+
+impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for Redacted<W> {
+    type Writer = Redacted<W::Writer>;
+    fn make_writer(&'a self) -> Self::Writer {
+        Redacted(self.0.make_writer())
+    }
+    fn make_writer_for(&'a self, meta: &tracing::Metadata<'_>) -> Self::Writer {
+        Redacted(self.0.make_writer_for(meta))
+    }
+}
+
+// The fmt layer calls write_all with one complete, formatted event.
+impl<W: std::io::Write> std::io::Write for Redacted<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut line = goat2_secret_redaction::redact_text(&String::from_utf8_lossy(bytes));
+        if goat2_contracts::redact_vault_call_text(&mut line) {
+            line.push('\n');
+        }
+        self.0.write_all(line.as_bytes())?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 const TRANSPORT_TARGETS: [&str; 3] = ["tungstenite", "tokio_tungstenite", "axum::extract::ws"];
 
 /// Whether a line may be written: everything except the transport's debug and trace lines.
@@ -126,7 +153,7 @@ where
 {
     let raft_calls = RaftCallWarnings::new(&filter);
     let fmt_layer = tracing_subscriber::fmt::layer()
-        .with_writer(writer)
+        .with_writer(Redacted(writer))
         .with_ansi(ansi)
         .with_filter(filter_fn(allowed));
     let host_layer = host_log.map(|log| log.tracing_layer().with_filter(filter_fn(allowed)));
@@ -154,7 +181,7 @@ where
     let allowed = filter_fn(allowed).with_max_level_hint(LevelFilter::TRACE);
     let shown = filter.and(allowed).and(raft_calls);
     let fmt_layer = tracing_subscriber::fmt::layer()
-        .with_writer(writer)
+        .with_writer(Redacted(writer))
         .with_ansi(ansi);
     let logs = fmt_layer.and_then(host_log.map(|log| log.tracing_layer()));
     tracing_subscriber::registry()

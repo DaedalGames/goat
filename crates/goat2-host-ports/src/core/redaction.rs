@@ -44,7 +44,29 @@ pub fn clean_started_item(
     }
 }
 
+fn visible_text(values: &ApprovalValues, text: &str) -> String {
+    let mut clean = values.redact(text);
+    if let Some(redacted) = goat2_secret_redaction::live::redact_prefix(
+        &clean,
+        goat2_secret_redaction::replacement().as_bytes(),
+        true,
+    )
+    .0
+    {
+        clean = redacted;
+    }
+    clean
+}
+
+pub fn redact_approval_text(values: &ApprovalValues, text: &mut String) {
+    if !goat2_contracts::redact_vault_call_text(text) {
+        *text = visible_text(values, text);
+    }
+}
+
 pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
+    item.redact_screen_tool();
+    let live = goat2_secret_redaction::live_secret_count() != 0;
     let scrub_live_and_pattern = |text: &str| -> String {
         let without_live = values.redact(text);
         crate::secrets::redact::redact_text(&without_live)
@@ -57,24 +79,32 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
             exact,
             ..
         } => {
-            let shown = (prompt.clone(), reason.clone());
-            if let Some(title) = &mut item.title {
-                *title = values.redact(title);
+            for text in [&mut item.title, prompt, reason].into_iter().flatten() {
+                let before = text.clone();
+                redact_approval_text(values, text);
+                *exact &= *text == before;
             }
-            if let Some(prompt) = prompt {
-                *prompt = values.redact(prompt);
-            }
-            if let Some(reason) = reason {
-                *reason = values.redact(reason);
-            }
-            *exact &= shown == (prompt.clone(), reason.clone());
-            if let Some(options) = options {
-                for option in options {
-                    option.label = values.redact(&option.label);
-                    if let Some(warning) = &mut option.warning {
-                        *warning = values.redact(warning);
-                    }
+            for option in options.iter_mut().flatten() {
+                redact_approval_text(values, &mut option.label);
+                if let Some(warning) = &mut option.warning {
+                    redact_approval_text(values, warning);
                 }
+            }
+        }
+        TurnItemBody::AssistantMessage { text, .. }
+        | TurnItemBody::UserMessage { text, .. }
+        | TurnItemBody::Reasoning { text, .. }
+        | TurnItemBody::ProposedPlan { markdown: text, .. }
+        | TurnItemBody::SystemNotice { message: text, .. }
+            if live =>
+        {
+            for text in std::iter::once(text).chain(&mut item.title) {
+                *text = visible_text(values, text);
+            }
+        }
+        TurnItemBody::CommandExecution { input, output, .. } if live => {
+            for text in std::iter::once(input).chain(output).chain(&mut item.title) {
+                *text = visible_text(values, text);
             }
         }
         TurnItemBody::DynamicTool {
@@ -82,8 +112,15 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
             input,
             tool_summary,
             output_meta,
+            output,
             ..
         } => {
+            if live || !values.is_empty() {
+                redact_json_values(values, input);
+                if let Some(output) = output {
+                    redact_json_values(values, output);
+                }
+            }
             let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
             if is_screen {
                 if let Some(title) = item.title.as_deref()
@@ -223,7 +260,7 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
         }
         _ => {
             if let Some(title) = &mut item.title {
-                *title = values.redact(title);
+                *title = visible_text(values, title);
             }
         }
     }
@@ -264,14 +301,14 @@ pub fn redact_tool_output_values(values: &ApprovalValues, body: &mut TurnItemBod
 fn redact_json_values(values: &ApprovalValues, value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
-        Value::String(s) => *s = values.redact(s),
+        Value::String(s) => *s = visible_text(values, s),
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| redact_json_values(values, item)),
         Value::Object(map) => {
             for (key, mut v) in std::mem::take(map) {
                 redact_json_values(values, &mut v);
-                let mut key = values.redact(&key);
+                let mut key = visible_text(values, &key);
                 // Two keys redacted alike stay two entries.
                 if map.contains_key(&key) {
                     key = (2..)
@@ -341,17 +378,17 @@ pub fn redact_approval_events(values: &ApprovalValues, events: &mut [goat2_contr
     for event in &mut *events {
         match event {
             LogEvent::RequestOpened(opened) if opened.kind == RequestKind::Approval => {
-                opened.summary = values.redact(&opened.summary);
+                redact_approval_text(values, &mut opened.summary);
                 if let Some(context) = &mut opened.context {
-                    *context = values.redact(context);
+                    redact_approval_text(values, context);
                 }
                 if let Some(item) = &mut opened.item {
                     redact_approval_item(values, item);
                 }
                 if let Some(options) = &mut opened.options {
                     for option in options {
-                        option.label = values.redact(&option.label);
-                        option.consequence = values.redact(&option.consequence);
+                        redact_approval_text(values, &mut option.label);
+                        redact_approval_text(values, &mut option.consequence);
                     }
                 }
             }

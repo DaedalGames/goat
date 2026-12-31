@@ -222,7 +222,8 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
-        if crate::mcp::saved_output::is_private_path(canonical_path) {
+        let sensitive = goat2_contracts::is_vault_call(Some(canonical_path), &args);
+        if sensitive || crate::mcp::saved_output::is_private_path(canonical_path) {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
 
@@ -235,7 +236,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             let idx = calls.len();
             calls.push(goat2_contracts::CodeRunInnerCall {
                 path: canonical_path.to_owned(),
-                args_summary: inner_args_summary,
+                args_summary: inner_args_summary.filter(|_| !sensitive),
                 status: "running".to_owned(),
                 duration_ms: None,
                 summary: None,
@@ -302,12 +303,12 @@ impl GoatCallPort for ServiceGoatCallPort {
             let fingerprint = meta
                 .fingerprint
                 .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
-            let raw_args = canonical_json(&args);
-            let redacted_args = self.redact_text(&raw_args);
-            let args_summary = Some(truncate_args_summary(
-                &redacted_args,
-                MAX_ARGS_SUMMARY_BYTES,
-            ));
+            let args_summary = (!sensitive).then(|| {
+                truncate_args_summary(
+                    &self.redact_text(&canonical_json(&args)),
+                    MAX_ARGS_SUMMARY_BYTES,
+                )
+            });
 
             // Inject host-authoritative lineageId idempotency key when the target accepts
             // `clientRequestId` and the script did not supply one.
@@ -405,7 +406,7 @@ impl GoatCallPort for ServiceGoatCallPort {
                 record.status = status.to_owned();
                 record.duration_ms = Some(serde_json::Number::from(elapsed_ms));
                 record.error_code = error_code;
-                record.summary = summary;
+                record.summary = summary.filter(|_| !sensitive);
             }
             let total = calls.len().min(u32::MAX as usize) as u32;
             (calls.clone(), total)

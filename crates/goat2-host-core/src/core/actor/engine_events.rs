@@ -309,11 +309,13 @@ impl Actor {
                 summary,
                 item,
             } => {
-                let summary = if kind == RequestKind::Approval {
-                    self.host.inner.secrets.approval_values().redact(&summary)
-                } else {
-                    summary
-                };
+                let mut summary = summary;
+                if kind == RequestKind::Approval {
+                    goat2_host_ports::core::redaction::redact_approval_text(
+                        self.host.inner.secrets.approval_values(),
+                        &mut summary,
+                    );
+                }
                 let mut item = item;
                 if kind == RequestKind::Approval
                     && let Some(item) = &mut item

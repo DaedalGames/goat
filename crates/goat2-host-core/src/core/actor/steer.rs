@@ -564,11 +564,13 @@ impl Actor {
         let restart_questions = crate::core::restart_recovery_helpers::restart_questions(
             item.as_ref().map(Box::as_ref),
         );
-        let summary = if kind == RequestKind::Approval {
-            self.host.inner.secrets.approval_values().redact(&summary)
-        } else {
-            summary
-        };
+        let mut summary = summary;
+        if kind == RequestKind::Approval {
+            goat2_host_ports::core::redaction::redact_approval_text(
+                self.host.inner.secrets.approval_values(),
+                &mut summary,
+            );
+        }
         let mut opened = RequestOpened {
             restart_questions,
             item_id: Some(item_id),

@@ -29,6 +29,7 @@ pub struct StreamingText {
     pub written: u64,
     pub after_seq: u64,
     pub at: String,
+    pub secret_tail: zeroize::Zeroizing<String>,
     pub genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
     /// Kept for a cut answer but never sent: nobody knows yet whether it is for the person
     /// (`Runtime::run_has_person`).
@@ -59,8 +60,32 @@ impl StreamingText {
     }
 
     pub fn gate_emit(&mut self, text: Option<&str>) -> Option<(u64, String)> {
-        let out =
-            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text)?;
+        use goat2_secret_redaction::{live, replacement};
+        use zeroize::Zeroize;
+        let ready =
+            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text);
+        let mut out = if self.secret_tail.is_empty() {
+            ready?
+        } else {
+            let mut joined = std::mem::take(&mut *self.secret_tail);
+            joined.push_str(ready.as_deref().unwrap_or_default());
+            joined
+        };
+        if live::live_secret_count() != 0 {
+            let (redacted, end) =
+                live::redact_prefix(&out, replacement().as_bytes(), text.is_none());
+            if end < out.len() {
+                self.secret_tail.push_str(&out[end..]);
+                out.truncate(end);
+            }
+            if let Some(clean) = redacted {
+                out.zeroize();
+                out = clean;
+            }
+            if out.is_empty() {
+                return None;
+            }
+        }
         Some((self.push(&out), out))
     }
 
