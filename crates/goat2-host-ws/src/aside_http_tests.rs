@@ -5,6 +5,7 @@ use std::path::Path;
 use axum::extract::Path as AxumPath;
 use axum::http::Request;
 use goat2_contracts::{BotProfile, MachineRef};
+use goat2_host_kit::auth::ClientTokenStore;
 use serde_json::Value;
 #[cfg(unix)]
 use tokio::net::TcpListener;
@@ -13,9 +14,12 @@ use tower_service::Service;
 use crate::api::{Command, CommandReply, WsHost};
 use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
+const DIAGNOSTICS: &str = "/api/providers/aside/diagnostics?instanceId=aside";
+
 struct StubHost {
     data_dir: PathBuf,
     store: Arc<dyn goat2_host_store::ThreadStore>,
+    tokens: ClientTokenStore,
 }
 
 impl StubHost {
@@ -24,6 +28,7 @@ impl StubHost {
         Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             store: Arc::new(store),
+            tokens: ClientTokenStore::new(data_dir),
         })
     }
 }
@@ -33,6 +38,9 @@ impl WsHost for StubHost {
     crate::empty_status_feeds!();
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+    }
+    fn client_tokens(&self) -> Option<&ClientTokenStore> {
+        Some(&self.tokens)
     }
     fn ui_token(&self) -> String {
         "ui-tok".into()
@@ -115,21 +123,21 @@ async fn call_app(app: &mut Router, req: Request<Body>) -> (StatusCode, HeaderMa
     (status, headers, json)
 }
 
+fn window_router(dir: &Path) -> Router {
+    let guard = HttpGuard::new(HttpGuardConfig::for_server(Some(4000)));
+    router(
+        StubHost::open(dir),
+        dir.to_path_buf(),
+        "ui-tok".to_owned(),
+        guard,
+    )
+}
+
 #[tokio::test]
 async fn rejects_unauthenticated_requests_and_sets_no_store_headers() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut app = router(
-        StubHost::open(dir.path()),
-        dir.path().to_path_buf(),
-        "ui-secret-token".to_owned(),
-        HttpGuard::new(HttpGuardConfig::for_server(Some(4000))),
-    );
-    let req = request(
-        "GET",
-        "/api/providers/aside/diagnostics?instanceId=aside",
-        false,
-        "",
-    );
+    let mut app = window_router(dir.path());
+    let req = request("GET", DIAGNOSTICS, false, "");
     let (status, headers, body) = call_app(&mut app, req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(headers["cache-control"], "no-store");
@@ -137,7 +145,7 @@ async fn rejects_unauthenticated_requests_and_sets_no_store_headers() {
 
     let revoke_req = request(
         "POST",
-        "/api/providers/aside/folder-grants/revoke",
+        PATH_REVOKE_GRANT,
         false,
         r#"{"path":"/Users/a/repo"}"#,
     );
@@ -158,12 +166,7 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             "/remote/hosts",
             get(|| async {
                 axum::Json(json!({
-                    "hosts": [{
-                        "id": "host-1",
-                        "deviceName": "Studio",
-                        "online": true,
-                        "remoteControlEnabled": true
-                    }]
+                    "hosts": [{ "id": "host-1", "deviceName": "Studio", "online": true, "remoteControlEnabled": true }]
                 }))
             }),
         )
@@ -197,53 +200,32 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             "instanceId": "aside",
             "driver": "aside",
             "enabled": true,
-            "config": {
-                "apiUrl": api_url,
-                "asideAccount": "u0",
-                "asideProfile": "prof-a",
-                "asideHost": "host-1"
-            },
+            "config": { "apiUrl": api_url, "asideAccount": "u0", "asideProfile": "prof-a", "asideHost": "host-1" },
             "secretConfig": ["apiToken"],
             "environment": ["ASIDE_BIN"]
-        }]))
+        }, { "instanceId": "here", "driver": "aside", "enabled": true, "config": {} }]))
         .expect("json"),
     )
     .expect("write instances");
     std::fs::write(
         dir.path().join("provider-secrets.json"),
         serde_json::to_vec(&json!({
-            "aside": {
-                "__config__:apiToken": token,
-                "ASIDE_BIN": cli.to_string_lossy()
-            }
+            "aside": { "__config__:apiToken": token, "ASIDE_BIN": cli.to_string_lossy() }
         }))
         .expect("json"),
     )
     .expect("write secrets");
 
-    let mut app = router(
-        StubHost::open(dir.path()),
-        dir.path().to_path_buf(),
-        "ui-tok".to_owned(),
-        HttpGuard::new(HttpGuardConfig::for_server(Some(4000))),
-    );
+    let mut app = window_router(dir.path());
 
-    let diag_req = request(
-        "GET",
-        "/api/providers/aside/diagnostics?instanceId=aside",
-        true,
-        "",
-    );
+    let diag_req = request("GET", DIAGNOSTICS, true, "");
     let (status, headers, body) = call_app(&mut app, diag_req).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let body_text = body.to_string();
-    assert!(!body_text.contains(token), "token leaked: {body_text}");
-    assert!(!body_text.contains("secret@example.com"), "email leaked");
-    assert!(
-        !body_text.contains("/Users/secret/path"),
-        "profilePath leaked"
-    );
+    for secret in [token, "secret@example.com", "/Users/secret/path"] {
+        assert!(!body_text.contains(secret), "{secret} leaked: {body_text}");
+    }
     assert_eq!(body["diagnostics"]["config"]["hasApiToken"], true);
     assert_eq!(body["diagnostics"]["config"]["account"], "u0");
     assert_eq!(body["diagnostics"]["grantsAvailable"], true);
@@ -257,43 +239,64 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     let tools = "/api/providers/aside/goat-tools?instanceId=aside";
     let (status, _, body) = call_app(&mut app, request("GET", tools, true, "")).await;
     assert_eq!((status, &body["state"]), (StatusCode::OK, &Value::Null));
-    // The key is made for this GOAT, whichever one the goat2 of the PATH belongs to.
-    let command = body["keyCommand"].as_str().expect("command");
-    let folder = format!("--data-dir '{}'", dir.path().display());
-    assert!(command.ends_with(&folder), "{command}");
-    for (windows, program, folder, expected) in [
-        (false, "/A b/goat2", "/it's", r"'/A b/goat2' ... '/it'\''s'"),
-        (
-            true,
-            r"\\?\C:\A b\goat2.exe",
-            r"D:\it's\x’y",
-            r"& 'C:\A b\goat2.exe' ... 'D:\it''s\x’’y'",
-        ),
-    ] {
-        let create = "auth client create --label Aside --mode full-access --data-dir";
-        let command = super::key_command(program.as_ref(), folder.as_ref(), windows);
-        assert_eq!(command, expected.replace("...", create));
+    // Only the window of the computer with GOAT and Aside gets a key, and only a key of Aside can be named.
+    let key = "/api/providers/aside/goat-tools/key?instanceId=";
+    let elsewhere = request("POST", &format!("{key}aside"), true, "");
+    let (status, _, body) = call_app(&mut app, elsewhere).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (StatusCode::FORBIDDEN, &json!("not_this_computer"))
+    );
+    let peer_dir = tempfile::tempdir().expect("tempdir");
+    let mut peer = peer_router(StubHost::open(peer_dir.path()), dir.path().to_path_buf());
+    let (status, _, _) =
+        call_app(&mut peer, request("POST", &format!("{key}here"), true, "")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) =
+        call_app(&mut app, request("POST", &format!("{key}here"), false, "")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let tokens = ClientTokenStore::new(dir.path());
+    let other = CreateClientTokenRequest {
+        label: "other".into(),
+        mode: None,
+        scopes: None,
+        ttl_secs: None,
+    };
+    let other = tokens.create(other).expect("token");
+    let revoke = async |app: &mut Router, id: &str| {
+        let revoke = request("DELETE", &format!("{key}here&id={id}"), true, "");
+        call_app(app, revoke).await.2["revoked"].clone()
+    };
+    assert_eq!(revoke(&mut app, &other.summary.id).await, false);
+    let (status, headers, made) =
+        call_app(&mut app, request("POST", &format!("{key}here"), true, "")).await;
+    if status == StatusCode::OK {
+        assert_eq!(headers["cache-control"], "no-store");
+        let grant = tokens
+            .verify(made["key"].as_str().expect("key"))
+            .expect("grant");
+        assert!(grant.is_aside_connection());
+        assert_eq!(revoke(&mut app, &grant.token_id).await, true);
+        assert!(!tokens.is_active(&grant.token_id));
+    } else {
+        // macOS and Windows look whether the Aside of this computer is open.
+        assert!(
+            cfg!(not(target_os = "linux")) && made["error"]["code"] == "aside_offline",
+            "{made}"
+        );
     }
     let (status, _, _) = call_app(&mut app, request("GET", tools, false, "")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // Traversal must be rejected with 400.
-    let bad_revoke = request(
-        "POST",
-        "/api/providers/aside/folder-grants/revoke",
-        true,
-        r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#,
-    );
+    let body = r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#;
+    let bad_revoke = request("POST", PATH_REVOKE_GRANT, true, body);
     let (status, _, _) = call_app(&mut app, bad_revoke).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Valid revoke succeeds.
-    let ok_revoke = request(
-        "POST",
-        "/api/providers/aside/folder-grants/revoke",
-        true,
-        r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#,
-    );
+    let body = r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#;
+    let ok_revoke = request("POST", PATH_REVOKE_GRANT, true, body);
     let (status, _, body) = call_app(&mut app, ok_revoke).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["revoked"], true);

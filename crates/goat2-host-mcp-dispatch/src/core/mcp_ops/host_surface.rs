@@ -223,10 +223,11 @@ impl McpSurface {
         if matched.is_some() {
             return matched;
         }
-        if let Some(client_grant) = self.secrets_state().client_tokens().verify(token) {
-            self.secrets_state()
-                .client_tokens()
-                .mark_used(&client_grant.token_id);
+        let tokens = self.secrets_state().client_tokens();
+        let client_grant = tokens.verify(token);
+        tokens.note_aside_sign_in(token, client_grant.as_ref());
+        if let Some(client_grant) = client_grant {
+            tokens.mark_used(&client_grant.token_id);
             return Some(McpGrant::outside_client(client_grant));
         }
         None

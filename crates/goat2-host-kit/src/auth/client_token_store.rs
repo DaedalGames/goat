@@ -55,6 +55,20 @@ pub(super) struct StoredClientToken {
 }
 
 impl StoredClientToken {
+    fn is_aside(&self) -> bool {
+        self.kind.as_deref() == Some(ASIDE_CONNECTION_KIND)
+    }
+
+    fn is_unused_aside(&self) -> bool {
+        self.is_aside() && self.last_used_at.is_none()
+    }
+
+    fn is_for(&self, raw_token: &str) -> bool {
+        URL_SAFE_NO_PAD
+            .decode(&self.salt)
+            .is_ok_and(|salt| verify_token_hash(&salt, raw_token, &self.token_hash))
+    }
+
     fn mode(&self) -> ClientTokenMode {
         match self.kind.as_deref() {
             None => self.mode,
@@ -112,6 +126,8 @@ struct ClientTokenStoreInner {
     write_mutex: Mutex<()>,
     cache: Mutex<CachedTokens>,
     last_used_writes: Mutex<HashMap<String, Instant>>,
+    /// The key of Aside that was refused last, until one works.
+    refused_aside: Mutex<Option<String>>,
 }
 
 /// Thread-safe, disk-backed store for external MCP client bearer tokens.
@@ -142,6 +158,7 @@ impl ClientTokenStore {
                 write_mutex: Mutex::new(()),
                 cache: Mutex::new(CachedTokens::default()),
                 last_used_writes: Mutex::new(HashMap::new()),
+                refused_aside: Mutex::default(),
             }),
         }
     }
@@ -213,6 +230,14 @@ impl ClientTokenStore {
         ));
 
         let is_aside = mode == ClientTokenMode::AsideConnection;
+        if is_aside {
+            // At most one waits for its first use.
+            for record in &mut store_file.tokens {
+                if record.is_unused_aside() && record.revoked_at.is_none() {
+                    record.revoked_at = Some(format_rfc3339(now));
+                }
+            }
+        }
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
@@ -281,6 +306,39 @@ impl ClientTokenStore {
         }
 
         matched
+    }
+
+    /// The keys Aside may sign in with, newest first.
+    pub fn aside_keys(&self) -> Vec<ClientTokenSummary> {
+        let mut keys = self.list().unwrap_or_default();
+        keys.retain(|key| key.mode == ClientTokenMode::AsideConnection);
+        keys
+    }
+
+    /// Notes that raw_token was let in or refused. Only a key that was made for Aside counts.
+    pub fn note_aside_sign_in(&self, raw_token: &str, grant: Option<&ClientTokenGrant>) {
+        let refused = match grant {
+            Some(grant) if grant.is_aside_connection() => None,
+            Some(_) => return,
+            None => {
+                let Ok(Some(tokens)) = self.load_cached_tokens() else {
+                    return;
+                };
+                let mut aside = tokens.iter().filter(|record| record.is_aside());
+                let Some(known) = aside.find(|record| record.is_for(raw_token)) else {
+                    return;
+                };
+                tracing::info!(token_id = %known.id, "a key of Aside that no longer counts was refused");
+                Some(known.id.clone())
+            }
+        };
+        *(self.inner.refused_aside.lock()).unwrap_or_else(|p| p.into_inner()) = refused;
+    }
+
+    /// Whether Aside still signs in with a key that ended or was revoked.
+    pub fn is_aside_key_refused(&self) -> bool {
+        let refused = self.inner.refused_aside.lock();
+        refused.unwrap_or_else(|p| p.into_inner()).is_some()
     }
 
     /// Returns `true` if `token_id` exists in the store and is neither revoked nor expired.
@@ -515,9 +573,19 @@ fn format_rfc3339(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// A key made for Aside ends when Aside does not use it in this time.
+const UNUSED_ASIDE_KEY_TTL: chrono::Duration = chrono::Duration::minutes(10);
+
 fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
     if record.revoked_at.is_some() {
         return false;
+    }
+    // The person never added it to Aside.
+    if record.is_unused_aside() {
+        let made = DateTime::parse_from_rfc3339(&record.created_at);
+        if made.is_ok_and(|made| made.with_timezone(&Utc) + UNUSED_ASIDE_KEY_TTL <= now) {
+            return false;
+        }
     }
     if let Some(expires_at) = &record.expires_at {
         let Ok(parsed) = DateTime::parse_from_rfc3339(expires_at) else {

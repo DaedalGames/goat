@@ -3,8 +3,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use super::client_token_store::{ClientTokensFile, inspect_tokens_file, write_tokens_file_atomic};
+use super::client_token_store::{
+    ClientTokensFile, StoredClientToken, inspect_tokens_file, write_tokens_file_atomic,
+};
 use super::*;
+
+const ASIDE: Option<ClientTokenMode> = Some(ClientTokenMode::AsideConnection);
 
 /// A token without scopes of its own.
 fn create(
@@ -23,6 +27,21 @@ fn create(
     store.create(request).unwrap()
 }
 
+/// Whether a token signs in, which has to be the same as whether it is active.
+fn signs_in(store: &ClientTokenStore, created: &CreatedClientToken) -> bool {
+    let is_active = store.is_active(&created.summary.id);
+    assert_eq!(store.verify(&created.token).is_some(), is_active);
+    is_active
+}
+
+/// Changes the last token in the file, whose permissions stay 0600.
+fn change_last(store: &ClientTokenStore, change: impl FnOnce(&mut StoredClientToken)) {
+    let saved = fs::read(store.tokens_path()).unwrap();
+    let mut file: ClientTokensFile = serde_json::from_slice(&saved).unwrap();
+    change(file.tokens.last_mut().unwrap());
+    write_tokens_file_atomic(store.tokens_path(), &file).unwrap();
+}
+
 #[test]
 fn create_verify_and_defaults() {
     let dir = tempfile::tempdir().unwrap();
@@ -36,22 +55,15 @@ fn create_verify_and_defaults() {
     assert_eq!(created.summary.mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
         created.summary.scopes,
-        vec![
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-        ]
+        [SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_OPERATE]
     );
     assert!(created.summary.revoked_at.is_none());
     assert!(created.summary.last_used_at.is_none());
 
     // Default expiry is ~90 days.
-    let created_dt = DateTime::parse_from_rfc3339(&created.summary.created_at)
-        .unwrap()
-        .with_timezone(&Utc);
-    let expires_dt = DateTime::parse_from_rfc3339(created.summary.expires_at.as_ref().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let diff_secs = (expires_dt - created_dt).num_seconds();
+    let time = |text: &str| DateTime::parse_from_rfc3339(text).unwrap();
+    let expires_at = time(created.summary.expires_at.as_ref().unwrap());
+    let diff_secs = (expires_at - time(&created.summary.created_at)).num_seconds();
     assert_eq!(diff_secs, (DEFAULT_CLIENT_TOKEN_TTL_DAYS * 86_400) as i64);
 
     let grant = store.verify(&created.token).expect("valid token verifies");
@@ -124,8 +136,7 @@ fn revoke_invalidates_token_and_is_idempotent() {
     assert_eq!(store.list().unwrap().len(), 1);
 
     assert!(store.revoke(&created.summary.id).unwrap());
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
     assert!(store.list().unwrap().is_empty());
 
     // Second revoke returns Ok(false).
@@ -140,14 +151,10 @@ fn expired_token_fails_verify_and_disappears_from_list() {
 
     let created = create(&store, "Expiring", None, Some(60));
 
-    // Rewrite expiresAt to the past using an atomic replacement so file permissions stay 0600.
-    let mut parsed: ClientTokensFile =
-        serde_json::from_slice(&fs::read(store.tokens_path()).unwrap()).unwrap();
-    parsed.tokens[0].expires_at = Some("2020-01-01T00:00:00.000Z".to_owned());
-    write_tokens_file_atomic(store.tokens_path(), &parsed).unwrap();
+    let past = "2020-01-01T00:00:00.000Z".to_owned();
+    change_last(&store, |token| token.expires_at = Some(past));
 
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
     assert!(store.list().unwrap().is_empty());
     assert!(!store.revoke(&created.summary.id).unwrap());
 }
@@ -170,12 +177,7 @@ fn restart_persistence_across_new_store_instances() {
     assert_eq!(store2.list().unwrap().len(), 1);
 
     // Aside's connection is saved as a token that an older GOAT, which does not know its kind, gives nothing.
-    let aside = create(
-        &store2,
-        "Aside",
-        Some(ClientTokenMode::AsideConnection),
-        None,
-    );
+    let aside = create(&store2, "Aside", ASIDE, None);
     let grant = store1.verify(&aside.token).unwrap();
     assert!(grant.is_aside_connection() && grant.scopes.is_empty());
     let saved = std::fs::read_to_string(store2.tokens_path()).unwrap();
@@ -185,6 +187,24 @@ fn restart_persistence_across_new_store_instances() {
         (&last["mode"], &last["scopes"]),
         (&"read-only".into(), &serde_json::json!([]))
     );
+    // The next key ends an unused one, and Aside is told apart from others when it comes with an old key.
+    let next = create(&store2, "Aside", ASIDE, None);
+    store2.note_aside_sign_in("goat_mcp_unknown", None);
+    assert!(store2.verify(&aside.token).is_none() && !store2.is_aside_key_refused());
+    store2.note_aside_sign_in(&aside.token, None);
+    assert!(store2.is_aside_key_refused());
+    store2.note_aside_sign_in(&next.token, store2.verify(&next.token).as_ref());
+    assert!(!store2.is_aside_key_refused());
+    // Unused for ten minutes it ends by itself, and once used it stays.
+    for (is_used, stays) in [(true, true), (false, false)] {
+        change_last(&store2, |last| {
+            last.created_at = (Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
+            last.last_used_at = is_used.then(|| last.created_at.clone());
+        });
+        assert_eq!(signs_in(&store2, &next), stays);
+        assert_eq!(store2.aside_keys().len(), usize::from(stays));
+    }
+    write_tokens_file_atomic(store2.tokens_path(), &serde_json::from_str(&saved).unwrap()).unwrap();
     // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
     let newer = saved.replace("aside-connection", "made-later");
     std::fs::write(store2.tokens_path(), newer).unwrap();
@@ -217,8 +237,7 @@ fn cross_instance_live_reload_without_restart() {
 
     // Instance B revokes t1; instance A immediately rejects it without restart.
     assert!(store_b.revoke(&t1.summary.id).unwrap());
-    assert!(store_a.verify(&t1.token).is_none());
-    assert!(!store_a.is_active(&t1.summary.id));
+    assert!(!signs_in(&store_a, &t1));
 }
 
 #[cfg(unix)]
@@ -231,18 +250,13 @@ fn unix_permissions_and_symlink_fail_closed() {
 
     let created = create(&store, "Perm Check", None, None);
 
-    let mode = fs::symlink_metadata(store.tokens_path())
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600);
+    let file = fs::symlink_metadata(store.tokens_path()).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
     assert!(store.verify(&created.token).is_some());
 
     // Loosening permissions to 0644 fails closed even after cache warm-up.
     fs::set_permissions(store.tokens_path(), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
 
     // Restoring 0600 restores verification.
     fs::set_permissions(store.tokens_path(), fs::Permissions::from_mode(0o600)).unwrap();
@@ -252,8 +266,7 @@ fn unix_permissions_and_symlink_fail_closed() {
     let real_copy = dir.path().join("real-client-tokens.json");
     fs::rename(store.tokens_path(), &real_copy).unwrap();
     symlink(&real_copy, store.tokens_path()).unwrap();
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
 }
 
 #[test]
@@ -297,15 +310,16 @@ fn mark_used_sets_timestamp_and_throttles_within_interval() {
 
 #[test]
 fn mode_and_scope_validation_rules() {
+    let resolve = |mode, scopes: &[&str]| {
+        let scopes: Vec<_> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
+        resolve_mode_and_scopes(mode, Some(&scopes))
+    };
     // Default mode & scopes.
     let (mode, scopes) = resolve_mode_and_scopes(None, None).unwrap();
     assert_eq!(mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
         scopes,
-        vec![
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-        ]
+        [SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_OPERATE,]
     );
 
     // FullAccess defaults to all 18 AUTH_STANDARD_CLIENT_SCOPES.
@@ -316,12 +330,9 @@ fn mode_and_scope_validation_rules() {
     assert!(!scopes.iter().any(|s| s == SCOPE_ORCHESTRATION_APPROVE));
 
     // orchestration:approve without orchestration:operate is rejected with exact v1 message.
-    let err = resolve_mode_and_scopes(
+    let err = resolve(
         None,
-        Some(&[
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
-        ]),
+        &[SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_APPROVE],
     )
     .unwrap_err();
     assert!(
@@ -331,69 +342,49 @@ fn mode_and_scope_validation_rules() {
     );
 
     // orchestration:approve WITH orchestration:operate succeeds.
-    let (mode, scopes) = resolve_mode_and_scopes(
+    let (mode, scopes) = resolve(
         None,
-        Some(&[
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-        ]),
+        &[
+            SCOPE_ORCHESTRATION_OPERATE,
+            SCOPE_ORCHESTRATION_APPROVE,
+            SCOPE_ORCHESTRATION_OPERATE,
+        ],
     )
     .unwrap();
     assert_eq!(mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
         scopes,
-        vec![
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
-        ]
+        [SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_APPROVE,]
     );
 
     // ReadOnly with write scopes is rejected.
-    let err = resolve_mode_and_scopes(
+    let err = resolve(
         Some(ClientTokenMode::ReadOnly),
-        Some(&[
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_FILESYSTEM_WRITE.to_owned(),
-        ]),
+        &[SCOPE_ORCHESTRATION_READ, SCOPE_FILESYSTEM_WRITE],
     )
     .unwrap_err();
     assert!(matches!(err, ClientTokenError::InvalidMode(_)));
 
     // ReadOnly with read scopes succeeds.
-    let (mode, scopes) = resolve_mode_and_scopes(
+    let (mode, scopes) = resolve(
         Some(ClientTokenMode::ReadOnly),
-        Some(&[
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_DIAGNOSTICS_READ.to_owned(),
-        ]),
+        &[SCOPE_ORCHESTRATION_READ, SCOPE_DIAGNOSTICS_READ],
     )
     .unwrap();
     assert_eq!(mode, ClientTokenMode::ReadOnly);
-    assert_eq!(
-        scopes,
-        vec![
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_DIAGNOSTICS_READ.to_owned(),
-        ]
-    );
+    assert_eq!(scopes, [SCOPE_ORCHESTRATION_READ, SCOPE_DIAGNOSTICS_READ,]);
 
     // Explicit scopes without mode and without orchestration:operate resolve to ReadOnly.
-    let (mode, scopes) =
-        resolve_mode_and_scopes(None, Some(&[SCOPE_ORCHESTRATION_READ.to_owned()])).unwrap();
+    let (mode, scopes) = resolve(None, &[SCOPE_ORCHESTRATION_READ]).unwrap();
     assert_eq!(mode, ClientTokenMode::ReadOnly);
-    assert_eq!(scopes, vec![SCOPE_ORCHESTRATION_READ.to_owned()]);
+    assert_eq!(scopes, [SCOPE_ORCHESTRATION_READ]);
 
     // Non-read-only explicit mode without orchestration:operate is rejected.
-    let err = resolve_mode_and_scopes(
-        Some(ClientTokenMode::Auto),
-        Some(&[SCOPE_ORCHESTRATION_READ.to_owned()]),
-    )
-    .unwrap_err();
+    let err = resolve(Some(ClientTokenMode::Auto), &[SCOPE_ORCHESTRATION_READ]).unwrap_err();
     assert!(matches!(err, ClientTokenError::InvalidMode(_)));
 
     // Unknown scope is rejected.
-    let err = resolve_mode_and_scopes(None, Some(&["admin:root".to_owned()])).unwrap_err();
+    let err = resolve(None, &["admin:root"]).unwrap_err();
     assert!(matches!(err, ClientTokenError::InvalidScope(_)));
 }
 
@@ -402,51 +393,30 @@ fn label_and_ttl_validation() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    assert!(matches!(
-        store.create(CreateClientTokenRequest {
-            label: "   ".to_owned(),
+    let long = "a".repeat(MAX_LABEL_CHARS + 1);
+    let huge = Some(MAX_CLIENT_TOKEN_TTL_SECS + 1);
+    let refused = |label: &str, ttl_secs| {
+        let label = label.to_owned();
+        let request = CreateClientTokenRequest {
+            label,
             mode: None,
             scopes: None,
-            ttl_secs: None,
-        }),
-        Err(ClientTokenError::InvalidLabel(_))
-    ));
-    assert!(matches!(
-        store.create(CreateClientTokenRequest {
-            label: "a".repeat(MAX_LABEL_CHARS + 1),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        }),
-        Err(ClientTokenError::InvalidLabel(_))
-    ));
-    assert!(matches!(
-        store.create(CreateClientTokenRequest {
-            label: "line1\nline2".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        }),
-        Err(ClientTokenError::InvalidLabel(_))
-    ));
-    assert!(matches!(
-        store.create(CreateClientTokenRequest {
-            label: "Zero TTL".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: Some(0),
-        }),
-        Err(ClientTokenError::InvalidTtl(_))
-    ));
-    assert!(matches!(
-        store.create(CreateClientTokenRequest {
-            label: "Huge TTL".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: Some(MAX_CLIENT_TOKEN_TTL_SECS + 1),
-        }),
-        Err(ClientTokenError::InvalidTtl(_))
-    ));
+            ttl_secs,
+        };
+        store.create(request).unwrap_err()
+    };
+    for label in ["   ", &long, "line1\nline2"] {
+        assert!(matches!(
+            refused(label, None),
+            ClientTokenError::InvalidLabel(_)
+        ));
+    }
+    for ttl_secs in [Some(0), huge] {
+        assert!(matches!(
+            refused("TTL", ttl_secs),
+            ClientTokenError::InvalidTtl(_)
+        ));
+    }
 }
 
 #[tokio::test]
