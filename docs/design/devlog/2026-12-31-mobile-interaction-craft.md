@@ -111,8 +111,14 @@ waits for the owner.
   - Real taps on the iOS Simulator with a paired, seeded host: one consent question on the first send and none on the next send or in
     another thread of the same computer. App Connections search: the X clears and keeps the keyboard, then closes. A tap outside closes the keyboard.
   - NOT RUN: Android emulator (this Mac lacks the NDK that packaging needs), `goat2-client-core` tests (no Rust file changed).
+  - Android Threads list with the Rust library, as in CI's second step: `:app:testPreviewDebugRustListUnitTest`, 698 tests, 0 failed.
+  - Independent review of `c7a68260ac8` (another model): two P1. The new lookup could answer with the provider the saved thread had
+    instead of the account just picked, or with a thread of another computer. Both now have a test that failed first. After loading, only
+    the composer names the recipient, a lookup must name the destination computer, and the recipient is checked again after the answer.
 - `scripts/mobile-paired-e2e.ts` with the released host: after about ten minutes the scratch host updated itself, changed the shared
   install and restarted outside the script. Stop such a run early, and check that no scratch host is left.
 
 ## Open
+- Review P2, for a later PR: on Android a tap that a button or row outside the field takes keeps the keyboard, while iOS closes it. On iOS
+  a tap beside the field on the same line counts as inside. The provider lookup does not follow a cancelled caller.
 - Item 1: what sending from the Threads tab does when no project was chosen.

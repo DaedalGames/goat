@@ -29,7 +29,7 @@ struct AIDataRecipient: Equatable, Sendable {
 
     /// The same computer and providers. Their display names can arrive while the question is open, and ask nothing new.
     func isSame(as other: AIDataRecipient?) -> Bool {
-        computerID == other?.computerID && providers.map(\.key) == other?.providers.map(\.key)
+        computerID == other?.computerID && Set(providers.map(\.key)) == other.map { Set($0.providers.map(\.key)) }
     }
 
     var provider: String? { providers.isEmpty ? nil : providers.map(\.name).formatted(.list(type: .or, width: .standard).locale(GoatL10n.activeLocale)) }

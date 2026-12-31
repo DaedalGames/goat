@@ -104,6 +104,10 @@ final class Build33StoreConsentTests: XCTestCase {
     }
 
     func testANameThatArrivesLateKeepsTheOpenQuestion() {
+        XCTAssertTrue(
+            AIDataRecipient(imageModel: nil, among: ["openai::a", "google::b"], computerID: "mac", computerName: nil)
+                .isSame(as: AIDataRecipient(imageModel: nil, among: ["google::b", "openai::a"], computerID: "mac", computerName: nil))
+        )
         XCTAssertFalse(gate.allows(AIDataRecipient(computerID: "mac", computerName: nil, drivers: ["claudeAgent"]), in: "s") {})
         let opened = gate.question(in: "s")?.id
         XCTAssertFalse(gate.allows(claude(), in: "s") {})
@@ -111,6 +115,23 @@ final class Build33StoreConsentTests: XCTestCase {
     }
 
     func testAThreadSendsNothingUntilThePersonAgrees() async throws {
+        // What the saved thread says never answers for an account picked since, nor for another computer.
+        let picked = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        await picked.load()
+        gate.store.agree(to: picked.aiDataRecipient)
+        picked.composerConfig.providerInstanceID = "work-account"
+        picked.composerConfig.modelID = "work-model"
+        let elsewhere = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "elsewhere", client: PreviewGoatCoreClient())
+        for (model, computer) in [(picked, "mac-studio"), (elsewhere, "elsewhere")] {
+            let asked = Task { await model.agreesToAIData() }
+            await waitForQuestion(in: model.draftKey)
+            XCTAssertEqual(gate.question(in: model.draftKey)?.recipient.computerID, computer)
+            gate.answer(model.draftKey, agrees: false)
+            let agreed = await asked.value
+            XCTAssertFalse(agreed)
+        }
+        gate.store.withdrawAll()
+
         // The sample thread waits for an answer, and then no message goes out at all.
         let client = TestGoatCoreClient(messagesByThreadID: ["thr-ios-scaffold": [
             ThreadMessageItem(id: "m1", role: .assistant, authorLabel: "GOAT", body: "Ready", timestampLabel: "", isStreaming: false),

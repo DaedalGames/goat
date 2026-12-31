@@ -44,6 +44,8 @@ struct ThreadAIProvider: Equatable, Sendable {
         return nil
     }
 
+    static func isConnected(_ client: any GoatCoreClientProtocol) -> Bool { live(client) != nil }
+
     /// All agents of the registry share one driver name. Their own id tells them apart, and a thread's card uses that id too.
     static func driver(_ driver: String?, instanceID: String?, computerID: String, client: (any GoatCoreClientProtocol)?) -> String? {
         // Without its model, an account such as "muse-2" still belongs to a driver.
@@ -89,7 +91,7 @@ struct ThreadAIProvider: Equatable, Sendable {
             )
             if recipient.namesKnownProvider { return recipient }
             // The computer's list of accounts can come after the thread. Only a connected client gets one.
-            guard live(client) != nil else { return nil }
+            guard isConnected(client) else { return nil }
             try? await Task.sleep(for: .milliseconds(100))
         }
         return nil
