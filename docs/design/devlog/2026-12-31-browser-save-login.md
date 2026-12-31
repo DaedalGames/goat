@@ -17,7 +17,7 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 
 ## Decisions
 
-- Four pull requests: the broker, then field rules with unlock and clipboard, then the capture in the page, then the bar. The
+- Four pull requests: the broker, then field rules with unlock, then the capture in the page, then the bar. The
   capture is off until the host can save a login. `mainSubsystemInstall.ts` passes no writer, and without one no page is armed.
 - Main decides whether a sign-in worked. It asks the page after 1 second, then less and less often, and after each navigation. The
   offer appears when no password field is visible. An error next to a visible password field, an HTTP error, 60 seconds or a
@@ -40,22 +40,23 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - A page with more than 100 visible fields, or with a field main cannot read, counts as not finished.
 - Unlock asks for Touch ID where the Mac has it, then opens the Vault and saves the logins that wait. It adds no consent: a password
   is replaced only if the person had agreed to that update before.
-- A copied password is tagged so clipboard histories skip it. After 30 seconds, or on quit, the clipboard is emptied if it still
-  holds that password.
+- A new password during the code step ends the attempt. Main cannot tell which of the two worked.
+- Copying the password of an offer comes with the bar. The repository policy reads the list of allowed clipboard writers from the
+  base branch, so the entry has to land before the code.
 
 ## Active Branches/SHAs
 
 | Branch | Scope |
 |---|---|
 | `feat/browser-w4b2-1-electron-save-login` | broker, IPC, bridge, registration |
-| `feat/browser-w4b2-1b-login-rules-unlock` | field rules, one-time-code step, unlock, clipboard |
+| `feat/browser-w4b2-1b-login-rules-unlock` | field rules, one-time-code step, unlock |
 
 ## Verification Proofs
 
-- Desktop typecheck and the touched suites pass. Fifty single guards were removed one at a time from the broker, its IPC, the
-  field rules and the clipboard, and the suite failed each time.
+- Desktop typecheck and the touched suites pass. Fifty-two single guards were removed one at a time from the broker, its IPC and the
+  field rules, and the suite failed each time.
 - NOT RUN: a real sign-in. It needs the capture and the host command.
-- NOT RUN: a real Touch ID prompt and a real clipboard history. The tests use stand-ins for both.
+- NOT RUN: a real Touch ID prompt. The tests use a stand-in.
 
 ## Open Gaps
 

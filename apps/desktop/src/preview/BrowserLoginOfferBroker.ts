@@ -82,6 +82,8 @@ interface HeldLogin {
   updateFor: string | null;
   /** The user name the person agreed to replace the password of. */
   consentFor: string | null;
+  /** Took its user name from an earlier step. */
+  readonly usedEarlier: boolean;
   state: "verifying" | "checking" | DesktopPreviewLoginOffer["state"];
   expiry: unknown;
 }
@@ -210,12 +212,6 @@ export class BrowserLoginOfferBroker {
     return "unlocked";
   }
 
-  /** Lends the password of an open offer for a copy the person asked for. */
-  async lendPassword(offerId: string, use: (password: Buffer) => Promise<boolean>): Promise<boolean> {
-    const held = [...this.#guests.values()].find((guest) => guest.held?.offer.offerId === offerId)?.held;
-    return held && publicOffer(held) ? withLogin(held, ({ password }) => use(password)) : false;
-  }
-
   dispose(): void {
     this.#offAvailability?.();
     for (const guest of this.#guests.values()) this.#release(guest);
@@ -317,11 +313,13 @@ export class BrowserLoginOfferBroker {
     const passwordField = loginFieldOf(raw["passwordField"]);
     if (!passwordField || !mayHoldLogin(passwordField)) return;
     const name = typed || (guest.earlier?.origin === issued.origin ? guest.earlier.username : "");
-    if (guest.secondStep || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
+    // The page may have dropped its code step and taken another password. Which one worked is unknown, so neither is offered.
+    if (guest.secondStep) return this.#drop(guest, "discarded");
+    if (guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password: copyOf(password), username: name, updateFor: null, consentFor: null, state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, updateFor: null, consentFor: null, usedEarlier: typed === "", state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
@@ -354,7 +352,7 @@ export class BrowserLoginOfferBroker {
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
     this.#stopProbes(guest);
-    this.#forgetEarlier(guest);
+    if (held.usedEarlier) this.#forgetEarlier(guest);
     held.state = "checking";
     let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | undefined;
     try {

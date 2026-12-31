@@ -5,7 +5,6 @@ import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOf
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
 import { loginFieldOf, mayHoldLogin } from "./loginFieldRules.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
-import { createSensitiveClipboard } from "./sensitiveClipboard.ts";
 
 // Every copy the broker makes. The received bytes are zeroed at once.
 const copies: Buffer[] = [];
@@ -162,7 +161,7 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
     let onTab: (tabId: string, state: object) => void = () => undefined;
     const manager = { mainWindowContents: () => main, subscribeStateChanges: (listener: typeof onTab) => { onTab = listener; }, isAgentControlledWebContents: () => false };
     installBrowserLoginOffers({
-      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { on: () => undefined }, manager, writer, platform: "darwin", clipboard: {},
+      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, writer, platform: "darwin",
       trustedInvoke: () => true, isAppUrl: () => true, contentsOf: () => guest, log: () => undefined,
       touchId: { canPromptTouchID: () => true, promptTouchID: async () => { throw new Error("cancelled"); } }, ...over,
     } as never).attachGuest(9);
@@ -220,16 +219,24 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
   h.submit();
   await h.page({ fields: [{ type: "tel", name: "otc", maxLength: 6 }] });
   const before = copies.length;
-  assert.equal(h.submit({ password: bytes("482913") }), before, "nothing replaces a login that waits for its code");
-  await h.page({}, 8_000);
+  h.submit({ password: bytes("482913"), passwordField: CODE });
+  assert.equal(wiped(), false, "a code changes nothing");
+  assert.equal(h.submit({ password: bytes("corrected") }), before);
+  assert.ok(wiped(), "two passwords, and no way to tell which one worked");
+  h.submit();
+  h.submit({ username: bytes("bob"), password: bytes("") });
+  await h.page({});
+  h.submit({ username: bytes(""), usernameField: null });
+  await h.page({});
+  assert.equal(h.broker.list()[0]!.username, "bob", "an offer for ann leaves the name bob just gave");
   const after = copies.length;
   for (const passwordField of [CODE, { type: "password", label: "CVC" }, { type: "tel", maxLength: 6 }, null]) assert.equal(h.submit({ passwordField }), after);
 });
 
 it("tells a login password from codes, PINs, card fields and search boxes", () => {
   const may = (hints: object) => mayHoldLogin(loginFieldOf(hints)!);
-  const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }];
-  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), { label: "Enter the code" }, { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
+  const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }, { id: "login", label: "Code utilisateur" }, { name: "userPw" }, { name: "memberPass" }];
+  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
     { autocomplete: "section-a cc-csc" }, { label: "주민등록번호" }, { type: "search" }, { label: "검색" }, { inputMode: "numeric", maxLength: 6 }];
   assert.deepEqual([login.filter((hints) => !may(hints)), other.filter(may)], [[], []]);
 });
@@ -253,32 +260,4 @@ it("unlocks only after the person confirmed, and saves what waited", async () =>
     await known.broker.unlock(async () => true);
   }
   assert.deepEqual(replaced, [false, false, true, true], "unlocking adds no consent");
-});
-
-it("empties the clipboard after 30 seconds only while it still holds the password", async () => {
-  const { port, clock } = makeTestPort();
-  let held = "";
-  const clipboard = { write: async ([item]: object[]) => { held = (item as Record<string, string>)["text/plain"]!; }, readText: async () => held, clear: () => { held = ""; } };
-  const sensitive = createSensitiveClipboard({ platform: "darwin", clipboard, createItem: (items: object) => items, setTimeout: port.setTimeout, clearTimeout: port.clearTimeout } as never);
-  for (const [later, left] of [["", ""], ["something else", "something else"]] as const) {
-    assert.ok(await sensitive.copy(Buffer.from("hunter2!")));
-    assert.equal(held, "hunter2!");
-    if (later) held = later;
-    clock.advance(30_000);
-    await flush();
-    assert.equal(held, left);
-  }
-  await sensitive.copy(Buffer.from("first"));
-  clock.advance(29_000);
-  await Promise.all([sensitive.copy(Buffer.from("second")), clock.advance(1_000)]);
-  await flush();
-  assert.equal(held, "second", "the timer of the first copy leaves the second");
-  await Promise.all([sensitive.copy(Buffer.from("third")), sensitive.clear()]);
-  assert.equal(held, "", "a quit clears a copy that is still being written");
-  clipboard.readText = async () => { throw new Error("busy"); };
-  await sensitive.copy(Buffer.from("fourth"));
-  await sensitive.clear();
-  assert.equal(held, "");
-  clipboard.write = async () => { throw new Error("busy"); };
-  assert.equal(await sensitive.copy(Buffer.from("fifth")), false);
 });

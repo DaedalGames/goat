@@ -16,7 +16,6 @@ export const loginOfferBridge = (ipc: LoginOfferIpc): DesktopPreviewLoginOffersB
     respond: (offerId, response) =>
       ipc.invoke("goat2:login-offer-respond", { offerId, response }) as ReturnType<DesktopPreviewLoginOffersBridge["respond"]>,
     unlock: (reason) => ipc.invoke("goat2:login-offer-unlock", reason) as ReturnType<DesktopPreviewLoginOffersBridge["unlock"]>,
-    copyPassword: (offerId) => ipc.invoke("goat2:login-offer-copy-password", offerId) as Promise<boolean>,
     onEvent: (listener) => {
       const wrapped: EventListener = (_event, offerEvent) => listener(offerEvent);
       ipc.on(EVENT_CHANNEL, wrapped);

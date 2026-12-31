@@ -414,8 +414,6 @@ export interface DesktopPreviewLoginOffersBridge {
   respond: (offerId: string, response: DesktopPreviewLoginOfferResponse) => Promise<DesktopPreviewLoginOfferResult>;
   /** Opens the Vault and saves what waits for it. reason completes the system prompt "GOAT is trying to ...". */
   unlock: (reason: string) => Promise<DesktopPreviewLoginUnlockResult>;
-  /** Copies the password of an open offer for 30 seconds. */
-  copyPassword: (offerId: string) => Promise<boolean>;
   onEvent: (listener: (event: DesktopPreviewLoginOfferEvent) => void) => () => void;
 }
 
