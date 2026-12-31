@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file The sandboxed frame and layout checks need Chromium, which the jsdom suite cannot provide.
 // discipline-allow: test-bloat-ratio Browser assertions cross the app shell, native sidebar, Vault and host RPC modules in one existing Chromium suite.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, Fragment } from "react";
@@ -396,7 +397,7 @@ it("publishes bounded rows from a real opaque app and opens the selected payload
     button(".goat-sidebar-action").click();
     expect(calls).toEqual([{ appId: canvas.id, tool: canvas.mcp.tools[0].name, args: {} }]);
     first.click();
-    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBe("goat-app:goat-canvas");
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref)).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:goat-canvas" });
     await vi.waitFor(() => expect(payloads).toEqual([{ id: "inbox", payload: { page: 4 } }]));
     button("[data-sidebar-item=next]").click();
     expect(tab).toBe(canvas.id);

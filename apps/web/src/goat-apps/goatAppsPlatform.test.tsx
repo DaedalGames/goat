@@ -1,9 +1,9 @@
+// discipline-allow: test-no-duplicate-sibling-file These jsdom checks of the store, RPC and consent UI cannot run in the Chromium bridge suite.
+// discipline-allow: test-bloat-ratio One suite covers the store, RPC client, outbox, import, permissions, publish and dock modules.
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useRightPanelStore, selectThreadRightPanelState } from "../rightPanelStore.ts";
-import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import {
   listGoatApps,
   previewGitHubApp,
@@ -16,8 +16,9 @@ import { ConflictResolverDrawer } from "./ConflictResolverDrawer.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
-import { openGoatAppInRightPanel } from "./navigation.ts";
 import { GoatAppsOutbox, type OutboxStorageBackend, type StorageExecutor } from "./outbox.ts";
+import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
+import type { InstalledGoatApp } from "./types.ts";
 
 function createMemoryStorageBackend(): OutboxStorageBackend {
   const map = new Map<string, string>();
@@ -28,8 +29,6 @@ function createMemoryStorageBackend(): OutboxStorageBackend {
     },
   };
 }
-import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
-import type { InstalledGoatApp } from "./types.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -209,31 +208,25 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
         rpcCalls.push({ path, body });
         if (path === "/api/apps/rpc/preview_github") {
-          return new Response(
-            JSON.stringify({
-              preview: {
-                repoUrl: openPeach.repoUrl,
-                commitSha: openPeach.pinnedSha,
-                manifest: openPeach.manifest,
-                bundleId: "bundle_openpeach_v1_sha256",
-                shaVerified: true,
-              },
-            }),
-            { status: 200 },
-          );
+          return Response.json({
+            preview: {
+              repoUrl: openPeach.repoUrl,
+              commitSha: openPeach.pinnedSha,
+              manifest: openPeach.manifest,
+              bundleId: "bundle_openpeach_v1_sha256",
+              shaVerified: true,
+            },
+          });
         }
         if (path === "/api/apps/rpc/install_github") {
-          return new Response(JSON.stringify({ app: installedOpenPeach }), { status: 200 });
+          return Response.json({ app: installedOpenPeach });
         }
         if (path === "/api/apps/rpc/set_permissions") {
-          return new Response(
-            JSON.stringify({
-              app: { ...installedOpenPeach, sidecarConsentAccepted: true, notGranted: [] },
-            }),
-            { status: 200 },
-          );
+          return Response.json({
+            app: { ...installedOpenPeach, sidecarConsentAccepted: true, notGranted: [] },
+          });
         }
-        return new Response(JSON.stringify({ code: "not_found", message: url }), { status: 404 });
+        return Response.json({ code: "not_found", message: url }, { status: 404 });
       }) as unknown as typeof fetch,
     });
 
@@ -290,7 +283,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
       },
     });
     expect(onInstalled).toHaveBeenCalledWith("openpeach");
-    expect(onClose).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("enforces 4-way permission defaults, INV-02 publish gate, and calls /api/apps/rpc/open + /api/apps/rpc/close when mounting Right Dock", async () => {
@@ -316,38 +309,35 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
         const url = String(input);
         rpcLog.push(url);
         if (url.endsWith("/api/apps/rpc/install_github")) {
-          return new Response(JSON.stringify({ app: installedApp }), { status: 200 });
+          return Response.json({ app: installedApp });
         }
         if (url.endsWith("/api/apps/rpc/list")) {
-          return new Response(JSON.stringify({ apps: [installedApp] }), { status: 200 });
+          return Response.json({ apps: [installedApp] });
         }
         if (url.endsWith("/api/apps/rpc/open")) {
-          return new Response(
-            JSON.stringify({
-              renderUrl: "/api/artifacts/render/tok-canvas/index.html",
-              expiresAt: 0,
-              artifactId: "goat-canvas",
-              version: 1,
-              versionId: "v1",
-              contentSha256: "abc",
-              frameGeneration: 12,
-              bridgeHandle: "handle-canvas-12",
-              capabilities: { storage: true, composerChip: true, tools: true },
-              composerChip: true,
-              tools: true,
-            }),
-            { status: 200 },
-          );
+          return Response.json({
+            renderUrl: "/api/artifacts/render/tok-canvas/index.html",
+            expiresAt: 0,
+            artifactId: "goat-canvas",
+            version: 1,
+            versionId: "v1",
+            contentSha256: "abc",
+            frameGeneration: 12,
+            bridgeHandle: "handle-canvas-12",
+            capabilities: { storage: true, composerChip: true, tools: true },
+            composerChip: true,
+            tools: true,
+          });
         }
         if (url.endsWith("/api/apps/rpc/close")) {
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return Response.json({ ok: true });
         }
         if (url.endsWith("/api/artifacts/storage/events")) {
           return new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
           });
         }
-        return new Response(JSON.stringify({ code: "not_found", message: url }), { status: 404 });
+        return Response.json({ code: "not_found", message: url }, { status: 404 });
       }) as unknown as typeof fetch,
     });
 
@@ -379,15 +369,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     });
     expect(publishBtn?.disabled).toBe(false);
 
-    // Mount into Right Dock App Surface and verify /api/apps/rpc/open -> iframe src -> /api/apps/rpc/close.
-    openGoatAppInRightPanel("thr-dock-test", { appId: "goat-canvas", title: "GOAT Canvas" });
-    const panelState = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("thr-dock-test"),
-    );
-    expect(panelState.isOpen).toBe(true);
-    expect(panelState.activeSurfaceId).toBe("goat-app:goat-canvas");
-
+    // The dock opens a render for its frame and closes that render when it goes away.
     const dockHost = document.createElement("div");
     document.body.appendChild(dockHost);
     const dockRoot = createRoot(dockHost);
@@ -447,12 +429,12 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
       fetcher: (async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.endsWith("/api/apps/rpc/install_github")) {
-          return new Response(JSON.stringify({ app: baseApp }), { status: 200 });
+          return Response.json({ app: baseApp });
         }
         if (url.endsWith("/api/apps/rpc/update_sha")) {
-          return new Response(JSON.stringify({ app: widenedApp }), { status: 200 });
+          return Response.json({ app: widenedApp });
         }
-        return new Response(JSON.stringify({ code: "not_found", message: url }), { status: 404 });
+        return Response.json({ code: "not_found", message: url }, { status: 404 });
       }) as unknown as typeof fetch,
     });
 
