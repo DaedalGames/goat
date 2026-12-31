@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
-import { useCardsSelector } from "../host/HostProvider.tsx";
+import { getAgentProjectionStore } from "./projectionStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useLocalMachineName, useLocalNodeId } from "../fleet/fleetSnapshot.ts";
@@ -61,7 +61,8 @@ function graphRows(tree: WorkerNode) {
 }
 
 export function useWorkerGraph(client: HostClient, threadId: string, entries: readonly AgentEntry[]) {
-  const cards = useCardsSelector(s => s.state.cards, Object.is);
+  const store = getAgentProjectionStore(client, threadId);
+  const cards = useSyncExternalStore(store.subscribeGraphCards, store.getGraphCards);
   const local = useLocalNodeId();
   const machine = useLocalMachineName();
   const pager = client.projectPages;

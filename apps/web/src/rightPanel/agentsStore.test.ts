@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { selectThreadRightPanelState, useRightPanelStore, migratePersistedRightPanelState } from '../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
+import { reopenClosedRightPanelView } from './reopenClosedTab'
 
 const ref = rightPanelThreadRef('agents-store-test')
 afterEach(() => useRightPanelStore.getState().removeThread(ref))
@@ -20,6 +21,9 @@ it('keeps one tab, updates selection, and closes and reopens it', () => {
   store.openAgents(ref, undefined, undefined, true)
   store.openAgents(ref, undefined, undefined, true)
   expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toEqual([{ id: 'agents', kind: 'agents', history: true, selectionRevision: 2 }])
+  store.closeSurface(ref, 'agents')
+  expect(reopenClosedRightPanelView(id => ({ known: id === ref.threadId, hasWorkspace: false }))).toBe(ref.threadId)
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toMatchObject([{ kind: 'agents', history: true }])
 })
 
 it('keeps valid persisted agents and rejects invalid identities', () => {

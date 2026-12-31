@@ -14,17 +14,16 @@ export interface WorkerNode {
 export const isSubagent = (card?: ThreadCard) => !card || !!card.parent || card.launchedBy?.via === "delegate_task";
 
 export function cardAgent(child: ThreadCard, parentThreadId: string): AgentEntry {
-  const archived = child.archivedAt !== null;
-  const activeRunId = child.activeRunId ?? null;
+  const viewThreadId = threadKey(child.id, child.machine);
   const updatedMs = Date.parse(child.updatedAt);
   const remotePeerLabel = child.machine?.name.trim() || child.machine?.nodeId;
   return {
-    key: `thread:${threadKey(child.id, child.machine)}`, origin: "app_owned", parentThreadId,
-    childThreadId: child.id, viewThreadId: threadKey(child.id, child.machine), itemId: null, runId: activeRunId,
+    key: `thread:${viewThreadId}`, origin: "app_owned", parentThreadId,
+    childThreadId: child.id, viewThreadId, itemId: null, runId: child.activeRunId ?? null,
     driver: child.engine.providerInstanceId || null, subagentId: null, title: child.title, task: null,
     providerInstanceId: child.engine.providerInstanceId, model: child.engine.modelSelection.model, effort: null,
     lifecycle: childLifecycle(child),
-    needsYou: !archived && cardNeedsYouCount(child) > 0,
+    needsYou: child.archivedAt === null && cardNeedsYouCount(child) > 0,
     createdAt: child.activeRunStartedAt ? Date.parse(child.activeRunStartedAt) : null,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
     summary: child.latestAnswerExcerpt || null,
