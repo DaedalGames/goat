@@ -185,6 +185,10 @@ describe("DesktopUpdaterIpc", () => {
     await invoke(IPC_CHANNELS.UPDATE_INSTALL);
     assert.equal(refreshes, 1);
     assert.equal(install.mock.callCount(), 1);
+    const expectedReady = { epoch: "stale", seq: 1, version: "2" };
+    const reply = await invoke(IPC_CHANNELS.UPDATE_INSTALL, { expectedReady }) as { accepted: boolean };
+    assert.equal(reply.accepted, false);
+    assert.equal(install.mock.callCount(), 1);
   });
 
   it("answers to the open question never wait for a refresh, so a later cancel cannot be overtaken", async () => {

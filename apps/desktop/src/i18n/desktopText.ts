@@ -33,7 +33,6 @@ export const DESKTOP_TEXT_EN = {
   updateDownloading: "Update downloading", updateDownloadingVersion: "{name} {version} is already downloading.",
   updateDownloadingGeneric: "A new version of {name} is already downloading.", updateReady: "Update ready",
   updateReadyVersion: "{name} {version} is ready to install.", updateReadyGeneric: "A new version of {name} is ready to install.",
-  updateMenuReady: "Use the update button for restart options. Restarting can interrupt running tasks.",
   updateRestartWarning: "{name} will restart to install it. Any running tasks will be interrupted.",
   updateInstallFailed: "Update installation failed", updateInstallFailedMessage: "Could not install the update.",
   updateTryLater: "Please try again later.", updateCheckFailed: "Update check failed",

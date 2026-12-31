@@ -1,6 +1,7 @@
 import type { BrowserWindow } from "electron";
 import type { UpdateMenuNotice } from "./menuUpdateCheck.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { matchesReadyTarget, readyTarget } from "./desktopUpdatesHelpers.ts";
 import { createReadySnooze } from "./readySnooze.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
@@ -78,6 +79,25 @@ const VALID_INSTALL_MODES = new Set<DesktopUpdateInstallMode>([
   "cancel",
 ]);
 
+async function installFromRenderer<TEvent extends UpdaterIpcEvent>(
+  options: InstallDesktopUpdaterIpcOptions<TEvent>, request: DesktopUpdateInstallRequest | undefined,
+  readySnooze: DesktopUpdaterIpcController["readySnooze"],
+) {
+  const { updates } = options;
+  // Only a new request reads the work first. An answer to the open question must not be overtaken by a later one.
+  if (options.beforeInstall !== undefined && (request?.mode ?? "interactive") === "interactive") {
+    try {
+      await options.beforeInstall();
+    } catch (error) {
+      options.log?.(`updates: beforeInstall refresh failed (continuing fail-closed): ${String(error)}`);
+    }
+  }
+  if (request?.expectedReady && !matchesReadyTarget(request.expectedReady, readyTarget(updates.getState(), readySnooze.get()))) {
+    return { accepted: false, completed: false, state: updates.getState() };
+  }
+  return updates.install(request);
+}
+
 function parseInstallRequest(raw: unknown): DesktopUpdateInstallRequest | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) {
@@ -98,7 +118,14 @@ function parseInstallRequest(raw: unknown): DesktopUpdateInstallRequest | undefi
     }
     attemptId = obj["attemptId"];
   }
+  const target = obj["expectedReady"];
+  if (target !== undefined && (!target || typeof target !== "object" ||
+    !("epoch" in target) || typeof target.epoch !== "string" || !("seq" in target) || !Number.isSafeInteger(target.seq) ||
+    !("version" in target) || typeof target.version !== "string" || (mode && mode !== "interactive"))) {
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update target" });
+  }
   return {
+    ...(target ? { expectedReady: target as NonNullable<DesktopUpdateInstallRequest["expectedReady"]> } : {}),
     ...(mode !== undefined ? { mode } : {}),
     ...(attemptId !== undefined ? { attemptId } : {}),
   };
@@ -291,15 +318,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event, rawRequest?: unknown): Promise<UpdateActionResult> => {
       assertTrusted(event);
       const request = parseInstallRequest(rawRequest);
-      // Only a new request reads the work first. An answer to the open question must not be overtaken by a later one.
-      if (options.beforeInstall !== undefined && (request?.mode ?? "interactive") === "interactive") {
-        try {
-          await options.beforeInstall();
-        } catch (error) {
-          options.log?.(`updates: beforeInstall refresh failed (continuing fail-closed): ${String(error)}`);
-        }
-      }
-      return updates.install(request);
+      return installFromRenderer(options, request, readySnooze);
     },
   );
 

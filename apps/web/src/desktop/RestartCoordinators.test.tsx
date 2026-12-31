@@ -54,6 +54,7 @@ afterEach(() => {
   }
   resetConfirmUpdateWorkspaceForTests();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -124,6 +125,7 @@ async function progressOverlay(initial: () => DesktopUpdateState, now: () => num
 
 describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
   it("restarts the guard when a new version appears and hides for paused or deferred updates", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     let now = 1000;
     let push: ((state: DesktopUpdateState) => void) | undefined;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
@@ -143,6 +145,8 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
     expect(document.querySelector("[data-update-ready-restart]")).toBeNull();
     open();
+    document.querySelector<HTMLElement>("[data-update-ready-popover] h2")!.checkVisibility = () => true;
+    act(() => { vi.advanceTimersToNextFrame(); vi.advanceTimersToNextFrame(); });
     now += 499;
     act(() => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
     expect(install).not.toHaveBeenCalled();
@@ -170,6 +174,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     unsub();
   });
   it("opens only on press, dismisses with Escape and guards restart for 500ms on every open", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     let now = 1000;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
     const { store, unsub } = subscribedStore(() => ({
@@ -195,6 +200,8 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     await act(async () => trigger.click());
     const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
     expect(button).not.toBeNull();
+    document.querySelector<HTMLElement>("[data-update-ready-popover] h2")!.checkVisibility = () => true;
+    act(() => { vi.advanceTimersToNextFrame(); vi.advanceTimersToNextFrame(); });
     now += 499;
     act(() => button?.click());
     expect(install).not.toHaveBeenCalled();

@@ -2,14 +2,15 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // Preserve the menu choices and native fallback from DesktopApplicationMenu.ts:71-160 @ 916b5ccc1b2.
 import type { MessageBoxOptions } from "electron";
 import type { UpdateActionResult } from "./DesktopUpdates.ts";
-import { isDownloadBlockedNoticeId, resolveInstallationNoticeId } from "./desktopUpdatesHelpers.ts";
-import type { DesktopUpdateState } from "./updateMachine.ts";
+import { readyTarget, isDownloadBlockedNoticeId, resolveInstallationNoticeId } from "./desktopUpdatesHelpers.ts";
+import type { DesktopUpdateInstallRequest, DesktopUpdateState, ReadyUpdateTarget } from "./updateMachine.ts";
 
 export interface UpdateMenuNotice {
   readonly title: string;
   readonly message: string;
   readonly detail?: string;
   readonly warning: boolean;
+  readonly ready?: ReadyUpdateTarget;
   readonly download?: { epoch: string; seq: number };
 }
 
@@ -19,9 +20,9 @@ export interface MenuUpdateCheckDeps {
   readonly readySnooze?: import("./DesktopUpdaterIpc.ts").DesktopUpdaterIpcController["readySnooze"];
   readonly updates: {
     getState?(): DesktopUpdateState;
-    check(): Promise<{ checked: boolean; state: DesktopUpdateState }>;
+    check(reason: "menu"): Promise<{ checked: boolean; state: DesktopUpdateState }>;
     download(): Promise<UpdateActionResult>;
-    install(): Promise<UpdateActionResult>;
+    install(request: DesktopUpdateInstallRequest): Promise<UpdateActionResult>;
   };
   readonly showInAppUpdateWindow?: (notice: UpdateMenuNotice) => Promise<boolean>;
   readonly showMessageBox: (options: MessageBoxOptions) => Promise<{ response: number }>;
@@ -29,9 +30,11 @@ export interface MenuUpdateCheckDeps {
 
 function menuPresenter(deps: MenuUpdateCheckDeps, state: DesktopUpdateState) {
   return async (box: MessageBoxOptions & { title: string }, action?: "download" | "ready") => {
-    const detail = action === "ready" ? (deps.translate ?? desktopText)("updateMenuReady") : box.detail;
+    const ready = action === "ready" && deps.updates.getState?.() === state && readyTarget(state, deps.readySnooze?.get());
+    const detail = action === "ready" ? state.installationNotice : box.detail;
     const notice: UpdateMenuNotice = {
       title: box.title, message: box.message, warning: box.type === "warning",
+      ...(ready ? { ready } : {}),
       ...(detail ? { detail } : {}),
       ...(action === "download" ? { download: { epoch: state.epoch, seq: state.seq } } : {}),
     };
@@ -43,19 +46,17 @@ function menuPresenter(deps: MenuUpdateCheckDeps, state: DesktopUpdateState) {
 }
 
 async function nativeReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState, box: MessageBoxOptions) {
-  const version = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
   const snooze = deps.readySnooze?.get();
-  const allowed = version && !state.pendingRestartReason && !state.hostCore && !state.errorContext &&
-    !state.lastInstallFailure && !state.notAppliedVersion && state.installPolicy !== "paused" &&
-    !(snooze?.version === version && snooze.untilMs > Date.now()) && deps.updates.getState?.() === state;
-  if (!allowed) {
-    await deps.showMessageBox({ ...box, buttons: [(deps.translate ?? desktopText)("ok")], defaultId: 0, cancelId: 0 });
+  const target = readyTarget(state, snooze);
+  if (!target || deps.updates.getState?.() !== state) {
+    const ok = (deps.translate ?? desktopText)("ok");
+    await deps.showMessageBox({ ...box, detail: state.installationNotice ?? "", buttons: [ok], defaultId: 0, cancelId: 0 });
     return { response: -1 };
   }
   const since = performance.now();
   const { response } = await deps.showMessageBox(box);
   if (deps.updates.getState?.() !== state || deps.readySnooze?.get() !== snooze) return { response: -1 };
-  if (response === 1) deps.readySnooze?.snooze(version);
+  if (response === 1) deps.readySnooze?.snooze(target.version);
   return { response: performance.now() - since < 500 ? -1 : response };
 }
 
@@ -80,7 +81,9 @@ async function presentReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState
     cancelId: 1,
   }, "ready");
   if (response !== 0) return;
-  const install = await updates.install();
+  const expectedReady = readyTarget(state, deps.readySnooze?.get());
+  if (!expectedReady || deps.updates.getState?.() !== state) return;
+  const install = await updates.install({ expectedReady });
   const { errorContext, message } = install.state;
   if (!install.accepted || (!install.completed && (errorContext === "install" || errorContext === "download"))) {
     await present({
@@ -96,7 +99,7 @@ async function presentReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState
 export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promise<void> {
   const { displayName, updates } = deps;
   const t = deps.translate ?? desktopText;
-  const result = await updates.check();
+  const result = await updates.check("menu");
   const state = result.state;
   const present = menuPresenter(deps, state);
 

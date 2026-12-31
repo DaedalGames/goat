@@ -167,7 +167,14 @@ export interface ConfirmUpdateWorkspaceResult {
   readonly appliedUpdate?: AppliedDesktopUpdateInfo;
 }
 
+export interface ReadyUpdateTarget {
+  readonly epoch: string;
+  readonly seq: number;
+  readonly version: string;
+}
+
 export interface DesktopUpdateInstallRequest {
+  readonly expectedReady?: ReadyUpdateTarget;
   readonly mode?: "interactive" | "force" | "when-work-finishes" | "ui-only" | "cancel";
   readonly attemptId?: string;
 }
@@ -178,6 +185,7 @@ export interface UpdateMenuResult {
   readonly message: string;
   readonly detail?: string;
   readonly warning: boolean;
+  readonly ready?: ReadyUpdateTarget;
   readonly download?: { epoch: string; seq: number };
   acknowledge(stage: "claim" | "shown"): Promise<boolean>;
 }

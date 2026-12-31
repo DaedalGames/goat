@@ -22,7 +22,7 @@ download details on desktop, and for a missing check result in both web projects
   the version, installation restrictions and failures. A download belongs to its updater snapshot.
 - `apps/web/src/updates/UpdateButton.tsx` uses the existing non-modal popover. Only the mounted
   rail accepts a menu request. Main grants a live ticket and watches for a visible frame before dropping the fallback.
-  The ready prompt still requires a button press. The existing snooze, half-second guard, active
+  The ready prompt requires an explicit menu choice or button press. The snooze, half-second guard, active
   work confirmation and main and popout draft checks remain in the restart path.
 - The service version in `apps/desktop/src/hostSupervisor.ts:243-244` belongs to a different owner.
   Keep `OlderHostBanner` visible. The fleet window can restart the attached stale host core.
@@ -50,3 +50,21 @@ and verifies the same snapshot, deferral and half-second guard before installing
 At `ed5375569a14780793892891482a087ce1a5b6aa`, the title mounted before Base UI finished positioning.
 Check visibility including ancestor opacity across two animation frames before reporting display.
 An explicit action also acknowledges receipt. The native and in-app guards remain independent.
+
+## Explicit menu choice
+
+The previous version at `b772656da588fca6d61ed3c7c18cf232788c6269` showed an extra OK step
+for a ready update. Both themes reproduced it. The menu now shares the button's Later and Restart
+now choices for the checked version. Removed the extra guidance from all nine languages.
+An ordinary result stays informational when a background download finishes.
+
+The first regression run returned ready after automatic download, allowed a stale request through
+IPC and omitted Restart now from a fresh menu result. The focused rerun passed. The menu returns
+the feed result before background completion. A visible prompt starts a fresh 500 ms delay and
+requires acknowledgement from main. Changes to the snapshot or snooze invalidate the prompt.
+Recheck the approved version after refreshing work and the feed. A refusal by the readiness gate
+cannot leave a delayed interactive retry. Preserve the automatic policy and explicit work choices.
+
+The dedicated menu test covers the feed, timing and version transition together. Existing renderer,
+IPC and restart tests cover delivery, actual presentation and stale requests. See #8152 for
+final checks, independent review, paired screenshots and limits of the isolated bridge.

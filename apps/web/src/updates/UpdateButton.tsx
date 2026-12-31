@@ -1,4 +1,4 @@
-import type { UpdateMenuResult } from "../env.d.ts";
+import type { ReadyUpdateTarget, UpdateMenuResult } from "../env.d.ts";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { isReadyDesktopUpdateStatus, sharedDesktopUpdatesStore, useDesktopUpdates, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import { useAppliedUpdate } from "../desktop/ConfirmUpdateWorkspace.tsx";
@@ -12,18 +12,22 @@ import { cn } from "../lib/utils";
 import { updateReadySnooze } from "./updateReadySnooze.ts";
 
 function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, inRail: boolean) {
-  if (!state || !isReadyDesktopUpdateStatus(state.status) || state.pendingRestartReason ||
-    state.lastInstallFailure || state.notAppliedVersion || state.errorContext === "install" ||
+  if (!state?.enabled || !isReadyDesktopUpdateStatus(state.status) || state.pendingRestartReason ||
+    state.lastInstallFailure || state.notAppliedVersion || state.errorContext ||
     state.installPolicy === "paused" || (inRail && state.hostCore)) return null;
-  return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
+  return state.stagedVersion ?? state.downloadedVersion;
 }
 
 type Notice = Omit<UpdateMenuResult, "acknowledge" | "deadline"> & {
+  prompt?: { state: ReturnType<DesktopUpdatesStore["getSnapshot"]>; snooze: ReturnType<typeof updateReadySnooze.getSnapshot>; armed(): boolean };
   mounted?: (element: HTMLElement | null) => void;
   seen?: () => void;
 };
 
-function watchPresentation({ acknowledge, deadline, ...content }: UpdateMenuResult, discard: (notice: Notice) => void): Notice {
+function watchPresentation(store: DesktopUpdatesStore, content: Notice, result: UpdateMenuResult | null, discard: (notice: Notice) => void, nowMs: () => number): Notice {
+  const deadline = result?.deadline ?? Infinity;
+  let since = Infinity;
+  let delivered = !result;
   let frame = 0;
   let reported = false;
   let title: HTMLElement | null = null;
@@ -33,12 +37,18 @@ function watchPresentation({ acknowledge, deadline, ...content }: UpdateMenuResu
     if (reported || !visible() || Date.now() >= deadline) return;
     reported = true;
     cancelAnimationFrame(frame);
-    void acknowledge("shown").catch(() => false).then((accepted) => {
+    since = nowMs();
+    void result?.acknowledge("shown").catch(() => false).then((accepted) => {
+      delivered = accepted;
       if (!accepted) discard(notice);
     });
   };
   const notice: Notice = {
     ...content,
+    ...(!result || content.ready ? { prompt: {
+      state: store.getSnapshot(), snooze: updateReadySnooze.getSnapshot(),
+      armed: () => delivered && nowMs() - since >= 500 && !!visible(),
+    } } : {}),
     seen,
     mounted(element) {
       cancelAnimationFrame(frame);
@@ -59,16 +69,32 @@ function watchPresentation({ acknowledge, deadline, ...content }: UpdateMenuResu
   return notice;
 }
 
-function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () => void) {
+function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, nowMs: () => number, focus: () => void) {
   const t = useWebT();
   const [menu, setMenu] = useState<Notice | null>(null);
+  const show = (content: Notice, result: UpdateMenuResult | null) => {
+    const discard = (notice: Notice) => setMenu(current => current === notice ? null : current);
+    setMenu(watchPresentation(store, content, result, discard, nowMs));
+  };
+  const showButtonPrompt = (version: string) => {
+    const state = store.getSnapshot();
+    if (readyVersion(state, inRail) !== version) return;
+    const target = state?.epoch && state.seq !== undefined ? { version, epoch: state.epoch, seq: state.seq } : null;
+    show({ title: t("desktop.updates.installAction"), message: version, warning: false, ...(target ? { ready: target } : {}) }, null);
+  };
   const attach = (button: HTMLButtonElement | null) => {
     if (!inRail || !button) return;
     const unsubscribe = window.goat2Desktop?.onUpdateMenu?.((result) => {
       if (!button.isConnected || button.closest("[inert]") || document.hidden || button.checkVisibility?.() === false) return;
       void result.acknowledge("claim").then((accepted) => {
-        if (!accepted || !button.isConnected) return;
-        setMenu(watchPresentation(result, (notice) => setMenu(current => current === notice ? null : current)));
+        if (!accepted || !button.isConnected || Date.now() >= result.deadline) return;
+        const { ready, ...content } = result;
+        const state = store.getSnapshot();
+        const snooze = updateReadySnooze.getSnapshot();
+        const matches = ready && state?.epoch && state.epoch === ready.epoch && state.seq === ready.seq &&
+          readyVersion(state, true) === ready.version && snooze !== undefined &&
+          !(snooze?.version === ready.version && snooze.untilMs > nowMs());
+        show(matches ? result : content, result);
       }).catch(() => { /* Main still owns delivery. */ });
     });
     return unsubscribe;
@@ -82,8 +108,9 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () 
     title: t("desktop.updateInstallFailed"), message: t("desktop.updateInstallFailedMessage"),
     detail: reason ?? t("desktop.updateTryLater"), warning: true,
   });
-  const restart = async () => {
-    const result = await store.installUpdate();
+  const restart = async (expectedReady?: ReadyUpdateTarget) => {
+    dismiss();
+    const result = await store.installUpdate(expectedReady ? { expectedReady } : undefined);
     if (!result?.accepted || (!result.completed && (result.state.errorContext === "install" || result.state.errorContext === "download"))) {
       const notice = failure(result?.state.message ?? store.getStoreSnapshot().actionError);
       setMenu((current) => current ?? notice);
@@ -98,7 +125,7 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () 
     const next = result?.completed ? null : failure(result?.state.message ?? result?.state.installationNotice ?? store.getStoreSnapshot().actionError);
     setMenu((current) => current === pending ? next : current);
   };
-  return { attach, menu, dismiss, restart, download };
+  return { attach, menu, dismiss, restart, download, showButtonPrompt, invalidate: () => setMenu(null) };
 }
 
 function MenuContent({ notice, state, store }: {
@@ -112,7 +139,7 @@ function MenuContent({ notice, state, store }: {
   const offer = menu.download;
   const canDownload = offer && state?.epoch === offer.epoch && state.seq === offer.seq && state.status === "available";
   return <>
-    <PopoverTitle ref={(node) => menu.mounted?.(node)}>{menu.title}</PopoverTitle>
+    <PopoverTitle ref={menu.mounted}>{menu.title}</PopoverTitle>
     <div role={menu.warning ? "alert" : "status"} className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
       <p>{menu.message}</p>
       {menu.detail && <p className="mt-1 whitespace-pre-line">{menu.detail}</p>}
@@ -160,10 +187,10 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
   const { desktop, state, snooze, ready: version, changed, count, label, activate } = useUpdateControl(fleet, store, nowMs);
   const ready = !!version;
   const trigger = useRef<HTMLButtonElement>(null);
-  const [prompt, setPrompt] = useState<{ version: string; since: number } | null>(null);
-  const notice = useUpdateNotice(!!fleet, store, () => trigger.current?.focus({ preventScroll: true }));
+  const notice = useUpdateNotice(!!fleet, store, nowMs, () => trigger.current?.focus({ preventScroll: true }));
   const { menu, dismiss } = notice;
-  if (prompt && (menu || !ready || prompt.version !== version)) setPrompt(null);
+  const prompt = menu?.prompt;
+  if (prompt && (!ready || prompt.state !== state || prompt.snooze !== snooze)) notice.invalidate();
   if (!ready && !fleet && !menu) return null;
   const usesPopover = ready || menu;
   const prefetch = usesPopover || changed ? undefined : fleet?.prefetch;
@@ -193,41 +220,37 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
   );
   if (!usesPopover) return <HintTooltip label={label} side={side}>{button}</HintTooltip>;
   return (
-    <Popover modal={false} open={!!menu || !!prompt} onOpenChange={(open, details) => {
-      if (open) {
-        if (ready && details.reason === "trigger-press") setPrompt({ version, since: nowMs() });
-        return;
-      }
-      if (menu) { dismiss(); return; }
-      setPrompt(null);
-      if (details.reason === "outside-press" || (details.reason === "focus-out" && details.event.type === "focusout")) {
-        // A click on a focusable surface can close via focusout before outside-press. Tab exits via the focus guard.
-        requestAnimationFrame(() => {
-          if (trigger.current?.ariaExpanded === "false") trigger.current.focus({ preventScroll: true });
-        });
-      }
+    <Popover modal={false} open={!!menu} onOpenChange={(open, details) => {
+      if (!open) { dismiss(); return; }
+      if (ready && details.reason === "trigger-press") notice.showButtonPrompt(version);
     }}>
-      <HintTooltip label={prompt || menu ? null : label} side={side}>
+      <HintTooltip label={menu ? null : label} side={side}>
         <PopoverTrigger render={button} />
       </HintTooltip>
       <PopoverPopup side={side} align="end" width="sm" contentGrows finalFocus={trigger}
-        data-update-ready-popover={menu ? undefined : ""} data-update-menu-popover={menu ? "" : undefined}>
-        {menu ? <MenuContent notice={notice} state={state} store={store} /> : ready ? <>
-          <PopoverTitle>{label}</PopoverTitle>
+        data-update-ready-popover={prompt ? "" : undefined} data-update-menu-popover={prompt ? undefined : ""}>
+        {prompt && ready && menu ? <>
+          <PopoverTitle ref={menu.mounted}>{label}</PopoverTitle>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {t(state?.installPolicy === "install-on-quit" ? "desktop.readySnooze.quit" : "desktop.readySnooze.idle", { version })}
           </p>
           <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => { void updateReadySnooze.snooze(version); }}>
+            <Button type="button" size="sm" variant="outline" onClick={() => {
+              if (store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
+              dismiss();
+              void updateReadySnooze.snooze(version);
+            }}>
               {t("desktop.readySnooze.later")}
             </Button>
-            <Button type="button" size="sm" data-update-ready-restart="" disabled={desktop.restartingPending} onClick={() => {
-              if (!prompt || nowMs() - prompt.since < 500 || store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
-              setPrompt(null);
-              void notice.restart();
+            <Button type="button" size="sm" data-update-ready-restart="" disabled={desktop.restartingPending}
+              onKeyDown={event => {
+                if ((event.key === " " || event.key === "Enter") && (event.repeat || !prompt.armed())) event.preventDefault();
+              }} onClick={() => {
+                if (!prompt.armed() || store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
+                void notice.restart(menu.ready);
             }}>{t("desktop.readySnooze.restart")}</Button>
           </div>
-        </> : null}
+        </> : <MenuContent notice={notice} state={state} store={store} />}
       </PopoverPopup>
     </Popover>
   );
