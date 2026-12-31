@@ -61,6 +61,7 @@ import { normalizeComposerSecretScope, type SecretDestination } from "./composer
 import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { holdMessage } from "./composerSendCheck.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
+import { focusAfterDictation } from "./useDictationShortcut.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 
 // One frame, like GOAT 1's select lock (ChatComposer.tsx:1838-1842): it only stops one Enter from both picking a menu
@@ -655,8 +656,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       const tr = state.tr.insertText(text, from, to);
       tr.setSelection(TextSelection.create(tr.doc, from + text.length));
       editor.view.dispatch(tr);
-      const focused = document.activeElement?.closest("[data-chat-composer-form]");
-      if (!focused || focused.contains(editor.view.dom)) editor.view.focus();
+      focusAfterDictation(editor.view);
     });
 
     // Stable, so that a save that ends later still reaches the editor of that moment.

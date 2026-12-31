@@ -25,6 +25,12 @@ export function ownsDictationKey(rootRef: RefObject<HTMLElement | null>, target:
   return composer === null || composer.contains(rootRef.current);
 }
 
+/** Focuses the editor a transcript went into, unless the person has moved to another composer by then. */
+export function focusAfterDictation(view: { readonly dom: HTMLElement; focus(): void }): void {
+  const composer = document.activeElement?.closest(COMPOSER_SCOPE);
+  if (!composer || composer.contains(view.dom)) view.focus();
+}
+
 /** Hold mode records while the shortcut is down. Toggle mode records from one press to the next. */
 export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: DictationShortcutTarget): void {
   const { pushToTalkEnabled, shortcut, shortcutMode } = useVoicePreferences();
