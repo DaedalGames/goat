@@ -565,6 +565,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         var uploadedWire: [[String: Any]] = []
         if !attachments.isEmpty {
             if !trimmedKey.isEmpty,
+               target.remoteMachine == nil,
                let cached = frames.botSettings.cachedUploadedBotAttachments(environmentID: transportEnv, clientKey: trimmedKey),
                cached.count == attachments.count {
                 uploadedWire = cached

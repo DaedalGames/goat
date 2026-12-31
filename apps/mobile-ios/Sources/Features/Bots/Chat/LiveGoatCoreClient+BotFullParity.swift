@@ -65,8 +65,10 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         guard let target = try? confirmedBotTarget(botID) else {
             guard let home = HostScopedThreadID.parse(botID)?.environmentID else { return state }
             let machines = botSettingsMachineSnapshot()
+            let cachedRemoteHubProfile = lock.withLock { cachedRemotePoolBotsByHub[home] != nil }
             state.attachmentRelayUnavailable = machines.statuses[home] != .online && machines.order.contains {
-                machines.statuses[$0] == .online && frames.botSettings.snapshot(for: $0).remoteHubBotsByNodeID[home] != nil
+                machines.statuses[$0] == .online &&
+                    (frames.botSettings.snapshot(for: $0).remoteHubBotsByNodeID[home] != nil || cachedRemoteHubProfile)
             }
             if state.attachmentRelayUnavailable { return state }
             guard machines.records[home] != nil, machines.statuses[home] != .online else { return state }
