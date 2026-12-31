@@ -68,6 +68,11 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -168,7 +173,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     // ---- The whole screen ----
 
-    private class RunningClient(thread: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
+    private open class RunningClient(thread: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(thread)
         val streaming = MutableStateFlow("")
         override fun threadKey(environmentId: String, threadId: String) = HostScopedThreadId.format(environmentId, threadId)
@@ -287,6 +292,57 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             val work = ThreadFeedRow.WorkRow("work", command, expanded = expanded)
             if (nested) List(16) { user("old-$it") } + work + List(16) { user("new-$it") } else listOf(work)
         }, capture)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun childQuestionsCanDisappearWhileTheOuterSlotWaitsToDraw() {
+        val base = PreviewGoatCoreClient()
+        val worker = ThreadSummary("$env::worker", "Builder", "", "Mac", "now", environmentId = env, parentThreadId = rawThread)
+        val client = object : RunningClient(snapshot(), base), InboxQueueClient by base {
+            override val workspace = MutableStateFlow(base.workspace.value.copy(threads = listOf(worker)))
+        }
+        val questions = InboxQueueSnapshot(List(8) {
+            InboxQueueItem("q$it", InboxQueueKind.QUESTION, env, "Mac", "Builder", "Question $it", env, "req$it", "worker")
+        })
+        base.setPreviewInboxQueue(questions)
+        screen(client) {
+            for (resolve in listOf(true, false)) {
+                val target = captureTarget()
+                val bounds = target.scrollBounds!!
+                assertEquals("The outer slot occupies 30% of the 891dp screen", 267 * 2, bounds.height())
+                assertTrue(bounds.contains(bounds.centerX(), requireNotNull(topOf("Question 0"))))
+                val tile = Rect(0, 0, bounds.width(), 80)
+                ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 2).use { reader ->
+                    val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
+                    val results = mutableListOf<Rect>()
+                    val main = Thread.currentThread()
+                    val originalHandler = main.uncaughtExceptionHandler
+                    val failures = mutableListOf<Throwable>()
+                    target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
+                    try {
+                        main.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, problem -> failures.add(problem) }
+                        shadowOf(Looper.getMainLooper()).idle()
+                        target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { results.add(it) }
+                        if (resolve) base.setPreviewInboxQueue(InboxQueueSnapshot())
+                        frames(6)
+                    } finally {
+                        try {
+                            target.callback.onScrollCaptureEnd {}
+                            frames(3)
+                        } finally {
+                            main.uncaughtExceptionHandler = originalHandler
+                        }
+                    }
+                    failures.firstOrNull()?.let { throw it }
+                    assertEquals(!resolve, has("Question 0"))
+                    assertEquals(listOf(if (resolve) Rect() else tile), results)
+                }
+                if (resolve) {
+                    base.setPreviewInboxQueue(questions)
+                    frames(6)
+                }
+            }
+        }
     }
 
     // ---- 3. The composer during tool calls ----
