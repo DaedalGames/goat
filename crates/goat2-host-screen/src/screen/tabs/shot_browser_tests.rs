@@ -594,6 +594,16 @@ const log = (entries) => {
 };
 const motion = (ahead) => { event.textContent = 'Motion ' + time(ahead); };
 const latest = () => { draw = () => {}; motion(0); document.body.replaceChildren(field, button, event); };
+const child = document.createElement('iframe');
+const framed = (role) => new Promise((done) => {
+  Object.assign(child, { onload: done, src: location.href.replace('127.0.0.1', 'localhost') + '#' + role }); document.body.append(child);
+});
+const ask = () => new Promise((done) => { onmessage = done; child.contentWindow.postMessage(1, '*'); });
+if (location.hash === '#clock') document.body.replaceChildren(clock);
+if (location.hash === '#form') {
+  draw = () => {}; document.body.replaceChildren(field);
+  onmessage = (e) => { field.value = 'no'; e.source.postMessage(1, '*'); };
+}
 </script>"##;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -622,11 +632,16 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
     let no_clock = r#"await t.evaluate('latest()'); held.push(await click('1'));
         changed.push(await click('motion(9000)'), await click('event.textContent = event.textContent'));
         held.push(await click('field.value = "no"'));"#;
+    let frames = r#"await t.evaluate('latest(), framed("clock")'); held.push(await click('1'), await click('1'));
+        changed.push(await click('field.value = "no"'));
+        await t.reload().then(() => t.evaluate('framed("form")')); held.push(await click('1'));
+        changed.push(await click('ask()'));"#;
     for (rest, held, changed) in [
         (unseen, 2, 7),
         (jumps, 1, 4),
         (events, 0, 6),
         (no_clock, 2, 2),
+        (frames, 3, 2),
     ] {
         let code = format!("{code}{rest} return {{ held, changed }};");
         let (out, _) = rig.cell((800, 600, 1, false), &code).await;

@@ -96,6 +96,7 @@
     reg.generation = 0;
     reg.clock = { last: performance.now() / 1000, unsure: 0 };
     reg.fields = new WeakMap();
+    reg.unseen = 0;
     reg.mutations = new MutationObserver(function (changes) {
       isOnlyTime = null;
       // Counted first, so that a change still counts when the check fails.
@@ -114,21 +115,22 @@
     reg.watched.add(root);
   }
   // What a script sets in a field, and a frame that loads again, change no node that is watched. The ticks of a clock
-  // used to cover for that, so it counts on a page where one was left out.
+  // used to cover for that, so the host counts them on a tab where one was left out.
   function countUnseenChanges() {
+    var hasNew = false;
     roots.forEach(function (root) {
       var state = 7;
       root.querySelectorAll("input,textarea,option").forEach(function (field) {
         var said = field.value + (field.checked || field.selected ? "\n+" : "\n");
-        for (var i = 0; i < said.length; i += 1) state = (state * 31 + said.charCodeAt(i)) | 0;
+        for (var i = 0; i < said.length; i += 1) state = Math.imul(state ^ said.charCodeAt(i), 16777619);
       });
-      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) reg.hasUnseen = true;
+      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) hasNew = true;
       reg.fields.set(root, state);
     });
+    // The observer lives on with this scope and would keep them alive.
+    roots.clear();
     reg.isRead = true;
-    if (!reg.hasUnseen || !reg.hasTicked) return;
-    reg.generation += 1;
-    reg.hasUnseen = false;
+    if (hasNew) reg.unseen += 1;
   }
   function trackDocument(doc) {
     watch(doc);
@@ -511,6 +513,8 @@
   countUnseenChanges();
   return {
     domGeneration: reg.generation,
+    unseenChanges: reg.unseen,
+    hasTicked: Boolean(reg.hasTicked),
     url: location.href.slice(0, MAX_ADDRESS),
     title: (document.title || "").slice(0, MAX_ADDRESS),
     contentType: isPdf ? "application/pdf" : undefined,
