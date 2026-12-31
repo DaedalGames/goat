@@ -480,11 +480,11 @@ class Beta21BotsWiringTest {
     private fun openChatDuringAnEdit() {
         lines.put(JSONObject("""{"seq":2,"type":"run.started","runId":"run-1","at":"2026-12-23T08:00:00Z"}"""))
             .put(JSONObject("""{"seq":3,"type":"input.accepted","inputId":"inp-1","text":"Later please","mode":"followup","at":"2026-12-23T08:00:01Z"}"""))
-        handOver("ship it")
         openChat(tabs = listOf("thr-two"), before = {
             viewModel.load()
             idle(20)
             viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+            handOver("ship it")
         })
         assertEquals("Later please" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
     }
@@ -592,11 +592,11 @@ class Beta21BotsWiringTest {
 
     @Test
     fun theDocksWordsNeverGoToARecipientPickedBefore() {
-        handOver("ship it")
         openChat(before = {
             viewModel.load()
             idle(20)
             viewModel.setComposerTarget(GoatBotComposerTarget("ops", "Ops"))
+            handOver("ship it")
         })
         assertEquals("ship it", viewModel.uiState.value.composerText)
         assertEquals(emptyList<String>(), shipItWasSentTo())
