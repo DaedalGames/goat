@@ -156,18 +156,9 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
-    let paced = frame["targetRef"]["id"].as_str().filter(|_| method.paced());
-    // The checks of dispatch_step come after the pause, so what the person changed meanwhile holds.
-    if let Some(tab) = paced
-        && let Some(refusal) = pace::host_pace().wait(ctx.thread, tab, ctx.deadline).await
-    {
-        return (refusal, false);
-    }
     let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
-    if let Some(tab) = paced.filter(|_| result.1) {
-        pace::host_pace().wrote(ctx.thread, tab);
-    }
     delivery.mutation.answered(method, frame, &result.0);
+    pace::after(method, frame, result.1, ctx.deadline).await;
     result
 }
 

@@ -62,13 +62,15 @@ Several CSS matches (fourth pull request):
   review found that keeping the element of the first lookup dropped on the wrong row of a list that reuses its elements.
 - After an action has been sent, a lookup that finds several matches is never answered as "nothing was sent".
 
-Pause between writes (fifth pull request):
+Pause after writes (fifth pull request):
 
-- `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds between the writes on one tab. It is off by default.
-- The pause starts when the write before has ended, and belongs to the thread and the tab. Clicks, keys, text, fields, drags,
-  uploads, fills and navigations keep it. Reads, scrolling, hovering and settings of the tab do not wait.
-- The pause comes before the checks of the call. An emergency stop during it ends the call, and the settings of the person and
-  the owner of the clipboard are checked after it.
+- `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds after each write on a tab. It is off by default.
+- The host holds the answer to the write back. The first version paused before a write. A review found that the element had been
+  looked up by then, so a click could land on what the page had put in its place meanwhile.
+- Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. Copy, cut and paste do not, because a
+  copy of the person could pass for one of the agent for longer. Secret fills do not, because they hold the permit of the vault.
+  `evaluate` and answers to dialogs do not either.
+- A pause leaves half a second of the cell's time for the answer. While it lasts, the cell keeps its turn in the browser.
 - A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
 
 ## Verification Proofs

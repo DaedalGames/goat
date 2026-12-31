@@ -53,6 +53,7 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     // would name another project's folder.
     "T3CODE_PROJECT_ROOT",
     "T3CODE_WORKTREE_PATH",
+    "GOAT2_BROWSER_PACE_MS",
 ];
 
 /// Returns `true` when `name` matches one of [HOST_RUNTIME_ENV_KEYS] (ASCII case-insensitive).
