@@ -13,6 +13,8 @@ const never = () => () => {};
 
 /** Shorter than the time after which the guard hides a value by itself. */
 const LONGEST_MS = 55_000;
+/** After the button changes, a second click of a double click still means the old one. */
+const SETTLE_MS = 500;
 
 /** The sign-in code of an entry. It goes away when it ends or the window loses the focus, and a new one takes another click. */
 export function SecretCode({ id }: { readonly id: string }) {
@@ -22,6 +24,7 @@ export function SecretCode({ id }: { readonly id: string }) {
   // Only until the code ends, and never in component state.
   const codeRef = useRef("");
   const asking = useRef(false);
+  const changedAt = useRef(0);
   const current = useRef<AbortController | null>(null);
   const [until, setUntil] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -46,6 +49,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       clearTimeout(timer);
       asking.current = false;
       codeRef.current = "";
+      changedAt.current = Date.now();
       setUntil(0);
     });
     window.addEventListener("blur", () => own.abort(), { signal });
@@ -67,6 +71,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       own.abort();
       guard.mask();
     }, end - Date.now());
+    changedAt.current = Date.now();
     setUntil(end);
     guard.toggleReveal();
   };
@@ -80,7 +85,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       {isShown ? <span role="timer" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{webT("settings.secrets.code.left", { seconds })}</span> : null}
       {/* One button for both, so that the focus stays on it. */}
       <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" aria-disabled={!guard.armed} onClick={() => {
-        if (!guard.armed) return;
+        if (!guard.armed || Date.now() - changedAt.current < SETTLE_MS) return;
         if (isShown) void guard.copyProtectedValue(codeRef.current).then(setCopied);
         else void show();
       }}>

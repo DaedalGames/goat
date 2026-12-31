@@ -44,9 +44,7 @@ it("shows a sign-in code until it ends or the window loses the focus, and asks o
   const { page, press, asked } = await mount(() => ({ ok: true, value: { vault: { type: "totp_code", code: "482913", expiresAt: "2026-12-31T00:00:30.000Z" } } }));
   const code = () => page.querySelector("[data-secret-code-value]")?.textContent;
   await press("Show code");
-  expect([code(), page.querySelector('[role="timer"]')?.textContent]).toEqual(["482913", "20 s left"]);
-  // The same button copies now, so the focus stays on it.
-  expect(page.querySelector("[data-secret-code] button")?.textContent).toBe("Copy code");
+  expect([code(), page.querySelector('[role="timer"]')?.textContent, page.querySelector("[data-secret-code] button")?.textContent]).toEqual(["482913", "20 s left", "Copy code"]);
   act(() => { window.dispatchEvent(new Event("blur")); });
   expect(page.textContent).not.toContain("482913");
   act(() => { window.dispatchEvent(new Event("focus")); });
@@ -64,8 +62,7 @@ it("drops a code that comes after the window lost the focus, or that cannot be p
   const reply = { ok: true, value: { vault: { type: "totp_code", code: "482913", expiresAt: "2026-12-31T00:00:30.000Z" } } };
   const { page, press, button } = await mount(() => new Promise((resolve) => { answer = resolve; }));
   await press("Show code");
-  act(() => { window.dispatchEvent(new Event("blur")); });
-  act(() => { window.dispatchEvent(new Event("focus")); });
+  act(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
   await wait(600);
   await act(async () => answer(reply));
   expect([page.textContent?.includes("482913"), page.querySelector('[role="alert"]')]).toEqual([false, null]);
@@ -73,8 +70,7 @@ it("drops a code that comes after the window lost the focus, or that cannot be p
   await press("Show code");
   await act(async () => answer(reply));
   await wait(1);
-  expect([page.textContent?.includes("482913"), page.querySelector('[role="alert"]')?.textContent]).toEqual([false, "GOAT couldn't protect the code from screen capture, so it isn't shown."]);
-  expect(button("Show code")?.getAttribute("aria-disabled")).toBe("false");
+  expect([page.textContent?.includes("482913"), page.querySelector('[role="alert"]')?.textContent, button("Show code")?.getAttribute("aria-disabled")]).toEqual([false, "GOAT couldn't protect the code from screen capture, so it isn't shown.", "false"]);
 });
 
 it("reads the activity page by page and keeps what it has when a page fails", async () => {
@@ -86,15 +82,14 @@ it("reads the activity page by page and keeps what it has when a page fails", as
     return { ok: true, value: { vault: { type: "audit", entries: [{ at, action: "from_a_newer_host", itemId: "s1" }] } } };
   });
   const lines = () => [...page.querySelectorAll("[data-vault-activity] > span")].map((line) => line.textContent);
-  const first = ["shop Used on https://shop.example · Agent", "An entry not in this list Deleted"];
+  const first = ["shop Used on https://shop.example · Agent", "An entry not in the loaded Vault list Deleted"];
   await press("Activity");
   expect(lines()).toEqual(first);
   await press("Show earlier");
   expect([lines(), page.querySelector('[role="alert"]')?.textContent]).toEqual([first, "Not readable"]);
   refuse = false;
   await press("Try again");
-  expect(lines()).toEqual([...first, "shop Something this version of GOAT doesn't know"]);
-  expect([asked().map((body) => body.cursor), document.activeElement?.id]).toEqual([[undefined, "c1", "c1"], "vault-credentials"]);
+  expect([lines(), asked().map((body) => body.cursor), document.activeElement?.id]).toEqual([[...first, "shop Something this version of GOAT doesn't know"], [undefined, "c1", "c1"], "vault-credentials"]);
 });
 
 it("offers neither for another machine, whose Vault these commands do not reach", async () => {

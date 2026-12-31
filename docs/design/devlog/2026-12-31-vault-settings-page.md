@@ -21,9 +21,10 @@ other sites of an entry. Its value is never part of that form.
 
 - **A code takes a click each time.** The host writes every call into the activity, so the page never asks for the next code by
   itself. The code is never in component state. It is dropped when it ends, when the window loses the focus, also while the answer is
-  on its way, when the page closes, and before the guard would hide it by itself. A code the desktop app cannot protect from
-  screen capture is not shown, and is dropped when it ends.
-- **One button shows and copies**, so the focus stays on it.
+  on its way, when the page closes, and before the guard would hide it by itself. When the desktop app fails to set up the
+  protection from screen capture, the code is not shown. Linux has no such protection, and the code is shown there.
+- **One button shows and copies**, so the focus stays on it. For half a second after it changes a click does nothing, because a double
+  click would copy the code too.
 - **Both go through `command`.** On the page of another machine that client refuses them. The named methods of the client would read the
   Vault of the connected host instead. The page does not offer them there.
 - **An activity line can be a use the site refused**, because the host writes it down before the value leaves. The page says so.
@@ -52,6 +53,7 @@ For the groups and the edit form, on `caf5c6ab08`, with goat2 `0bcbb62fd1` merge
 - `typecheck`, the web build, the entry bundle, `check:frontend` and `check:parity` passed on earlier commits of the branch. Only tests
   changed after them.
 
-For the activity and the codes the checks are in the pull request.
+For the activity and the codes, the unit tests of `src/settings/secrets` pass, and an independent review ran the races of a code
+(focus, a hidden page, a refused or late guard, quick clicks, leaving the page) against the sources.
 
 NOT RUN: the packaged app, a live host, a screen reader.
