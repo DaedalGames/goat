@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use super::rules::plain;
-use super::{GoatAppInvalid, GoatAppManifest, invalid};
+use super::{GoatAppInvalid, GoatAppManifest, GoatAppMcp, invalid};
 use crate::{BotId, ThreadId};
 
 const MAX_ORIGINS: usize = 32;
@@ -109,15 +109,22 @@ fn is_public_name(host: Option<Host<&str>>) -> bool {
         && !PRIVATE.iter().any(|end| name.ends_with(end))
 }
 
-/// `text` as a URL when a browser would read it the same way: no user, query, fragment or wildcard.
+/// `text` as a URL when everybody reads it the same way: no user, query, fragment or wildcard, and a host right after
+/// `://`, because a browser skips every slash there.
 fn plain_url(text: &str) -> Option<Url> {
     let odd = |c: char| c.is_whitespace() || c.is_control() || "\\*?#".contains(c);
-    let (_, rest) = text.split_once("://")?;
+    let (scheme, rest) = text.split_once("://")?;
     let authority = rest.split('/').next()?;
-    if text.contains(odd) || authority.contains(['@', '%', ',']) || authority.ends_with(':') {
+    if text.contains(odd)
+        || authority.is_empty()
+        || authority.contains(['@', '%', ','])
+        || authority.ends_with(':')
+    {
         return None;
     }
-    Url::parse(text).ok()
+    let url = Url::parse(text).ok()?;
+    let nobody = url.username().is_empty() && url.password().is_none();
+    (nobody && scheme.eq_ignore_ascii_case(url.scheme())).then_some(url)
 }
 
 /// `https://name[:port]` as a browser writes it, or none when it is no public https origin.
@@ -153,8 +160,13 @@ impl GoatAppRemoteMcp {
 }
 
 impl GoatAppBridge {
-    /// The bridge with its origins as a browser writes them, the server's own among them.
-    fn checked(self, manifest: &GoatAppManifest, by_owner: bool) -> Result<Self, GoatAppInvalid> {
+    /// The bridge with its origins as a browser writes them, the server's own among them, and with the slot of the
+    /// server's secret, also when nobody named it.
+    fn checked(
+        mut self,
+        manifest: &GoatAppManifest,
+        by_owner: bool,
+    ) -> Result<Self, GoatAppInvalid> {
         let mut allowlist = Vec::new();
         for text in &self.network.allowlist {
             let Some(origin) = public_https_origin(text) else {
@@ -166,7 +178,7 @@ impl GoatAppBridge {
                 allowlist.push(origin);
             }
         }
-        if let Some(server) = &self.remote_mcp {
+        if let Some(server) = &mut self.remote_mcp {
             if manifest.runtime.sidecar.is_some() {
                 return invalid("the program of an app answers its tools, so it has no remoteMcp");
             }
@@ -177,11 +189,13 @@ impl GoatAppBridge {
                     "remoteMcp.url must be an https address with a public name and without a query",
                 );
             }
-            if server.secret_slot.is_some() && manifest.bearer_slot(server).is_none() {
+            let slot = manifest.bearer_slot(server).map(str::to_owned);
+            if server.secret_slot.is_some() && slot.is_none() {
                 return invalid(
                     "remoteMcp.secretSlot must be a remote_mcp_bearer secret of the app",
                 );
             }
+            server.secret_slot = slot;
         }
         if allowlist.len() > MAX_ORIGINS {
             return invalid(format!(
@@ -235,10 +249,18 @@ impl GoatAppManifest {
         bridge.checked(self, true)
     }
 
-    /// The manifest with the owner's connections in place of the author's.
-    pub fn with_bridge(mut self, bridge: &GoatAppBridge) -> Self {
-        self.runtime.remote_mcp = bridge.remote_mcp.clone();
-        self.network = Some(bridge.network.clone());
+    /// The manifest as a window reads it: with the places the app connects to by `bridge`, and with an empty list of
+    /// tools when it has none.
+    pub fn for_window(mut self, bridge: &GoatAppBridge) -> Self {
+        if !bridge.is_empty() || self.runtime.remote_mcp.is_some() || self.network.is_some() {
+            self.runtime.remote_mcp = bridge.remote_mcp.clone();
+            self.network = Some(bridge.network.clone());
+        }
+        let slug = &self.slug;
+        self.mcp.get_or_insert_with(|| GoatAppMcp {
+            namespace: format!("app.{slug}"),
+            tools: Vec::new(),
+        });
         self
     }
 

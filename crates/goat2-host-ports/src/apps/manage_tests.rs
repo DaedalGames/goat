@@ -381,9 +381,11 @@ async fn an_owner_connects_an_app_that_has_no_page() {
     assert_eq!(set("bind_secret", no_ref).await, refused("invalid_request"));
 
     let allow = json!({"network": {"allowlist": ["https://a.example.com"]}});
-    let server = json!({"url": "https://a.example.com/v2/mcp", "auth": "oauth2"});
+    let mut server = json!({"url": "https://a.example.com/v2/mcp", "auth": "oauth2"});
     let bridge = json!({"remoteMcp": server, "network": {"allowlist": []}});
     let app = set("set_bridge", bridge).await.unwrap();
+    // The answer names the secret that goes there, also when the owner did not.
+    server["secretSlot"] = json!("token");
     assert_eq!(app["manifest"]["runtime"]["remoteMcp"], server);
     assert_eq!(app["manifest"]["network"], allow["network"]);
     assert_eq!(app["permissions"]["network"], true);

@@ -259,4 +259,17 @@ fn a_bearer_stays_with_the_origin_it_was_bound_for() {
         .db()
         .query_row("SELECT count(*) FROM app_settings", [], |row| row.get(0));
     assert_eq!(left, Ok(0));
+
+    // Bound while the app had no server. An update brings one, and the owner reads "unbound" beside it. Saving that
+    // address does not bring the secret back.
+    let mut without: serde_json::Value = serde_json::from_str(&bridge_manifest(one)).unwrap();
+    without["runtime"] = json!({});
+    let without = without.to_string();
+    store.install(&without, &source(SHA_A), &[]).unwrap();
+    store.configure("app", bind).unwrap();
+    let brought = (store.update(&bridge_manifest(one), &source(SHA_B), &[])).unwrap();
+    assert_eq!(brought.vault_key("token"), None);
+    let saved = store.configure("app", set(one)).unwrap();
+    assert_eq!(saved.vault_key("token"), None);
+    assert_eq!(saved.vault_key("key"), Some("bridge-key"));
 }

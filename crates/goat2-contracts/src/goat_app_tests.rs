@@ -103,6 +103,12 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
         (
             bridge(),
             server,
+            json!("https:///bridge.example.com@evil.example/mcp"),
+        ),
+        (bridge(), server, json!("https:/u:pw@evil.example/x://y")),
+        (
+            bridge(),
+            server,
             json!("https://bridge.example.com/mcp?token=x"),
         ),
         (bridge(), "/runtime/remoteMcp/secretSlot", json!("hook_key")),
@@ -191,12 +197,13 @@ fn the_owner_decides_where_an_app_connects() {
     let nowhere = GoatAppBridge::default();
     assert!(nowhere.is_within(&fewer) && !fewer.is_within(&nowhere));
 
-    let shown = json!(app.with_bridge(&here).for_window());
+    assert_eq!(server.secret_slot.as_deref(), Some("token"), "the only one");
+    let shown = json!(app.for_window(&here));
     assert_eq!(shown["runtime"]["remoteMcp"]["auth"], "oauth2");
     assert_eq!(shown["network"], json!({"allowlist": []}));
     let mut plain = canvas();
     plain.as_object_mut().unwrap().remove("mcp");
-    let shown = json!(parse(&plain).unwrap().for_window());
+    let shown = json!(parse(&plain).unwrap().for_window(&nowhere));
     assert_eq!(
         shown["mcp"],
         json!({"namespace": "app.goat_canvas", "tools": []})

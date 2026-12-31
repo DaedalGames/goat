@@ -21,7 +21,7 @@ fn unreadable(error: io::Error) -> GoatAppInvalid {
 /// The app in the folder at the absolute `path`, and where that folder really is.
 pub fn read_folder(path: &str) -> Result<(GoatAppOrigin, Unpacked), GoatAppInvalid> {
     // On Windows a path of another computer would send this person's sign-in there.
-    if !Path::new(path).is_absolute() || path.starts_with("//") || path.starts_with(r"\\") {
+    if !Path::new(path).is_absolute() || crate::files::file_io::is_network_path(Path::new(path)) {
         return Err(invalid(
             "path must be the absolute path of a folder on this machine",
         ));

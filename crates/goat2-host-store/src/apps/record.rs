@@ -69,7 +69,7 @@ impl AppRecord {
             ("storage", asked.storage, granted.storage),
             ("composerChip", asked.composer_chip, granted.composer_chip),
             ("localAgent", asked.local_agent, granted.local_agent),
-            ("network", asked.network, granted.network),
+            ("network", !self.bridge().is_empty(), granted.network),
             ("sidecar", sidecar, self.sidecar_consented()),
         ]
         .into_iter()
@@ -80,13 +80,8 @@ impl AppRecord {
 
     pub fn info(&self) -> GoatAppInfo {
         let changed = self.modified.len();
-        let manifest = self.manifest.clone();
-        let manifest = match &self.settings.bridge {
-            Some(bridge) => manifest.with_bridge(bridge),
-            None => manifest,
-        };
         GoatAppInfo {
-            manifest: manifest.for_window(),
+            manifest: self.manifest.clone().for_window(&self.bridge()),
             source: self.source.info(),
             permissions: self.permissions,
             sidecar_consent_accepted: self.sidecar_consented(),

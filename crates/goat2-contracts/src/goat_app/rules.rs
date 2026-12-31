@@ -222,16 +222,6 @@ impl GoatAppManifest {
             && (goat_app_mime(path).is_some()
                 || (self.runtime.sidecar.is_some() && is_program_file(path)))
     }
-
-    /// The manifest as a window reads it: an app without tools has an empty list of them.
-    pub fn for_window(mut self) -> Self {
-        let slug = &self.slug;
-        self.mcp.get_or_insert_with(|| GoatAppMcp {
-            namespace: format!("app.{slug}"),
-            tools: Vec::new(),
-        });
-        self
-    }
 }
 
 impl GoatAppSidecar {

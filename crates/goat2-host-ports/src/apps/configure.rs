@@ -12,7 +12,9 @@ use super::{AppsHub, invalid, store_refusal};
 use crate::api::SurfaceError;
 
 impl AppsHub {
-    /// One change of an app's grants or settings. What was opened with other rights than the app has now ends with it.
+    /// One change of an app's grants or settings. A window and a program that were opened with other rights than the app
+    /// has now lose their handles with it. A page that is on screen keeps the policy it came with until its window
+    /// loads it again.
     async fn configure(
         self: &Arc<Self>,
         app_id: String,

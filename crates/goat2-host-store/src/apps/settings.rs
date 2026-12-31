@@ -144,13 +144,20 @@ impl AppRecord {
     }
 
     /// Lets the app connect to `bridge` and nowhere else. An empty one takes the network away. A bearer stays with
-    /// the origin it was bound for: one that had no origin yet gets this one, and one of another origin is unbound.
+    /// the origin it was bound for, and one of another origin is unbound. One that was bound before the app had any
+    /// server gets the first one the owner names, but none that came with an update: the owner sees it as unbound.
     pub fn set_bridge(&mut self, bridge: GoatAppBridge) -> Result<(), AppStoreError> {
         let bridge = (self.manifest.owner_bridge(bridge)).or_else(|e| invalid(e.0))?;
         if let Some(origin) = bridge.remote_mcp.as_ref().and_then(|s| s.origin()) {
+            let first = self.bridge().remote_mcp.is_none();
             self.settings.secrets.retain(|_, binding| {
-                binding.target != GoatAppSecretTarget::RemoteMcpBearer
-                    || *binding.origin.get_or_insert_with(|| origin.clone()) == origin
+                if binding.target != GoatAppSecretTarget::RemoteMcpBearer {
+                    return true;
+                }
+                if first && binding.origin.is_none() {
+                    binding.origin = Some(origin.clone());
+                }
+                binding.origin.as_ref() == Some(&origin)
             });
         }
         self.permissions.network = !bridge.is_empty();

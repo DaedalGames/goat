@@ -45,9 +45,11 @@ impl Fetched {
     fn preview(&self) -> Value {
         let files = &self.app.files;
         let bytes: usize = files.iter().map(|file| file.bytes.len()).sum();
+        let manifest = &self.app.manifest;
+        let bridge = manifest.bridge().unwrap_or_default();
         json!({
             "source": self.source.info(),
-            "manifest": self.app.manifest.clone().for_window(),
+            "manifest": manifest.clone().for_window(&bridge),
             "bundleId": self.bundle_id,
             "bundleBytes": bytes,
             "files": files.iter().map(|file| &file.path).collect::<Vec<_>>(),
