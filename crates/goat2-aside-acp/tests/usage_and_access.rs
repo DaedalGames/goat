@@ -12,15 +12,11 @@ use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::remote::RemoteControlClient;
 #[cfg(unix)]
-use goat2_aside_acp::server::run_server;
-#[cfg(unix)]
 use serde_json::Value;
 use serde_json::json;
 use support::serve_remote;
 #[cfg(unix)]
 use support::{TestClient, cli_config, fake_cli, serve};
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 /// The `_meta` of the model option a new session answers with.
@@ -44,18 +40,12 @@ fn model_meta(answer: &Value) -> Value {
 
 #[cfg(unix)]
 async fn new_session_answer(config: AsideAcpConfig) -> Value {
-    let (mut to_server, server_in) = tokio::io::duplex(64 * 1024);
-    let (server_out, from_server) = tokio::io::duplex(64 * 1024);
-    let server = tokio::spawn(run_server(config, BufReader::new(server_in), server_out));
-    let request =
-        json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": ""}});
-    to_server
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .expect("write");
-    let mut lines = BufReader::new(from_server).lines();
-    let line = lines.next_line().await.expect("read").expect("a line");
-    server.abort();
+    let mut client = TestClient::start(config);
+    let request = json!({"cwd": ""});
+    client.send_request("session/new", request).await;
+    // Without a time limit, as a test moves the clock.
+    let line = client.reader.next_line().await;
+    let line = line.expect("read").expect("a line");
     serde_json::from_str(&line).expect("json")
 }
 
