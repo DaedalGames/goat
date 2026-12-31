@@ -25,14 +25,14 @@
   }
   function regionOf(el, tag) {
     if (frame.depth > 0) return flow.region;
-    var role = (el.getAttribute("role") || "").trim().toLowerCase();
+    var role = (attributeOf(el, "role") || "").trim().toLowerCase();
     if (tag === "MAIN" || role === "main") return "main";
     if (flow.region === "main" || flow.region === "live") return flow.region;
     // What speaks to the person wherever it stands on the page.
     if (tag === "DIALOG" || /^(?:alert|alertdialog|dialog|status)$/.test(role)) return "live";
     if (flow.region) return flow.region;
     if (tag === "NAV" || role === "navigation" || role === "contentinfo") return "side";
-    return tag === "FOOTER" && !el.closest("article, aside, main, nav, section") ? "side" : undefined;
+    return tag === "FOOTER" && !closestOf(el, "article, aside, main, nav, section") ? "side" : undefined;
   }
   // Many pages lay out their columns with a table.
   function isDataTable(el, tag, role) {
@@ -65,7 +65,7 @@
   function enterFlow(el) {
     var style = frame.win.getComputedStyle(el);
     if (!isDisplayed(el, style)) return null;
-    var tag = el.tagName.toUpperCase();
+    var tag = tagOf(el);
     var role = computeRole(el);
     var next = Object.assign({}, flow);
     next.hidden = isHiddenSelf(style);
@@ -76,7 +76,7 @@
       next.href = el.href;
       next.link = newFlowId();
     }
-    if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : el.getAttribute("aria-level")) || 2;
+    if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : attributeOf(el, "aria-level")) || 2;
     enterList(el, tag, role, next);
     enterTable(el, tag, role, next);
     var inline = /^(?:inline|contents|ruby)/.test(style.display);

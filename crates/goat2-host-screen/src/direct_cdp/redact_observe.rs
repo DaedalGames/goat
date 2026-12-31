@@ -43,8 +43,18 @@ impl ObserveLimits {
     pub(crate) fn retain(observation: &mut Value, mut keep: impl FnMut(&Value) -> bool) {
         let mut dropped: Vec<String> = Vec::new();
         if let Some(elements) = observation["elements"].as_array_mut() {
-            elements.retain(|el| {
+            let mut apart = false;
+            elements.retain_mut(|el| {
                 let kept = keep(el);
+                // What stood around a text that goes must not be read as one word.
+                if kept
+                    && std::mem::take(&mut apart)
+                    && el["flow"].is_object()
+                    && let Some(text) = el["text"].as_str()
+                {
+                    el["text"] = json!([" ", text].concat());
+                }
+                apart |= !kept;
                 if !kept && let Some(reason) = el["omitted"].as_str() {
                     dropped.push(reason.to_owned());
                 }
@@ -538,6 +548,7 @@ fn inline_text(line: &[&Value], markdown: bool) -> String {
         }
         let link = (run[0]["href"].as_str(), one_spaced(&words));
         if link.0.is_some() && link == before {
+            out.push(' ');
             continue;
         }
         match link.0.filter(|_| markdown && !link.1.is_empty()) {

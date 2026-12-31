@@ -23,7 +23,9 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - Hand-written cases missed leaks that a random test found within minutes. It splits known kinds of secrets at random places with random tags on real pages. Run it after every change to the joined search, and extend it with each shape a review reports.
 - A fix for one spacing broke its mirror image (space before or after a line break). Each line break is now tried as the one place that needs a space. A limit of eight such breaks was itself a leak, so each break now has its own short search, which goes further while a secret reaches its end.
 - The browser sends a character outside ASCII as six. A limit counted in characters let a page of Korean labels end the connection.
-- A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline.
+- A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline. Fixing one name at a time missed others, so the script now takes everything it asks an element for from the prototype.
+- A rule can depend on what follows a secret. A key that is not masked before a letter was delivered when a link came right after it, so searches also end where a text ends.
+- Whatever is taken out after masking can put two pieces together again. A space now stands in its place.
 - Searching to the end of the text from every line made the cost grow with the square of the lines. A list of 2,500 single words used up the budget and was hidden. Rules show within a few hundred bytes, except for web tokens and addresses with a password, so only those are searched at full length.
 - A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
 
@@ -32,4 +34,5 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
 - Harmless text beside a secret can be hidden with it.
 - A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.
-- A private key without its END line whose lines are separate boxes is not recognised.
+- A private key without its END line whose lines are separate boxes is not recognised, nor is the body of one whose BEGIN line is itself broken.
+- A word like Bearer that is broken over more than three lines is not recognised as the start of a token.

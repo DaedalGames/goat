@@ -56,7 +56,7 @@
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
   function flatParent(node) {
-    return (node.nodeType === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
+    return (nodeTypeOf(node) === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
   }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
@@ -67,10 +67,10 @@
   }
   // A layer drawn over the page. A transparent one takes the click but hides nothing.
   function isPaintedLayer(el, style) {
-    var tag = el.tagName.toUpperCase();
+    var tag = tagOf(el);
     if (tag === "DIALOG" || tag === "IFRAME") return true;
     var positioned = style.position === "fixed" || style.position === "absolute" || style.position === "sticky";
-    return positioned && (hasBackground(style) || el.getAttribute("aria-modal") === "true");
+    return positioned && (hasBackground(style) || attributeOf(el, "aria-modal") === "true");
   }
   // Whether what is on top at a point of the frame's viewport hides the target there.
   function isCoveredIn(at, target, x, y) {
@@ -84,8 +84,8 @@
     for (var up = target; up; up = flatParent(up)) around.add(up);
     var painted = false;
     for (var node = hit; node && !around.has(node); node = flatParent(node)) {
-      if (node.nodeType !== 1) continue;
-      if (node.tagName.toUpperCase() === "LABEL" && node.control === target) return false;
+      if (nodeTypeOf(node) !== 1) continue;
+      if (tagOf(node) === "LABEL" && node.control === target) return false;
       var style = at.win.getComputedStyle(node);
       painted = !isTransparent(style) && (painted || isPaintedLayer(node, style));
     }
@@ -94,7 +94,7 @@
   // Whether painted layers hide every sampled point of the part of el that is in view, in its own document and in the
   // documents around its frame.
   function isOccluded(el, rect, style) {
-    if (style.pointerEvents === "none" || isTransparent(style) || el.closest("[inert]")) return false;
+    if (style.pointerEvents === "none" || isTransparent(style) || closestOf(el, "[inert]")) return false;
     var left = Math.max(frame.x + rect.left * frame.scaleX, frame.clip.left);
     var top = Math.max(frame.y + rect.top * frame.scaleY, frame.clip.top);
     var right = Math.min(frame.x + rect.right * frame.scaleX, frame.clip.right);
@@ -150,7 +150,7 @@
   }
   // The frame inside a same-origin <iframe> element, or null when none of its document can show.
   function innerFrame(el, style, id, doc, win) {
-    var rect = el.getBoundingClientRect();
+    var rect = boxOf(el);
     if (!el.offsetWidth || !el.offsetHeight) return null;
     var scaleX = rect.width / el.offsetWidth;
     var scaleY = rect.height / el.offsetHeight;
@@ -242,7 +242,7 @@
     }
 
     function walk(node, parentId, inField, depth, fromSlot) {
-      var leave = reading && node && node.nodeType === 1 ? enterFlow(node) : null;
+      var leave = reading && node && nodeTypeOf(node) === 1 ? enterFlow(node) : null;
       try {
         walkComposed(node, parentId, inField, depth, fromSlot);
       } finally {
@@ -279,16 +279,16 @@
       if (visitedNodes.has(node)) return;
       visitedNodes.add(node);
 
-      if (node.nodeType === 3) {
+      if (nodeTypeOf(node) === 3) {
         if (inField) return;
         if (reading) addText(node, parentId, node.nodeValue);
         else if (fromSlot) addSlottedText(node, parentId);
         return;
       }
 
-      if (node.nodeType !== 1) return;
+      if (nodeTypeOf(node) !== 1) return;
       var current = node;
-      var tag = current.tagName.toUpperCase();
+      var tag = tagOf(current);
       if (TEXTLESS_TAGS[tag]) return;
 
       var style = frame.win.getComputedStyle(current);
@@ -329,7 +329,7 @@
         } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
           frameEntry.omitted = "unresolved";
         } else {
-          frameEntry.url = (innerUrl || current.getAttribute("src") || "about:blank").slice(0, MAX_ADDRESS);
+          frameEntry.url = (innerUrl || attributeOf(current, "src") || "about:blank").slice(0, MAX_ADDRESS);
           charsLeft -= sentSize(frameEntry);
           if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
         }
@@ -358,7 +358,7 @@
           var backendNodeId = getOrAssignId(current);
           parentIds.set(current, backendNodeId);
           var parentBackendNodeId = composedParentId(current, parentId);
-          var rect = current.getBoundingClientRect();
+          var rect = boxOf(current);
           var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
           if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");

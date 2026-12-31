@@ -75,7 +75,7 @@ fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize
     let (mut whole, mut from) = (String::new(), Vec::new());
     let mut lines = 0;
     for (n, (text, gap)) in texts.iter().enumerate() {
-        let line = n > 0 && *gap > 2;
+        let line = n > 0 && (*gap > 2 || way > 4 && *gap == 2);
         lines += usize::from(line);
         while line && way > 4 && whole.ends_with(' ') {
             whole.pop();
@@ -142,7 +142,26 @@ fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
         let end = end.unwrap_or(after.len()).max(512);
         Some(at..whole.floor_char_boundary(at + end))
     });
-    std::iter::once(0..whole.len()).chain(starts).collect()
+    // Some rules want no letter or digit after a secret, which the next text can begin with. They are for card numbers and
+    // for keys of a known length.
+    let ends = (13..whole.len()).filter(|at| {
+        from[*at].0 != from[*at - 1].0
+            && whole[..*at].ends_with(char::is_alphanumeric)
+            && whole[*at..].starts_with(char::is_alphanumeric)
+    });
+    let ending = ends.flat_map(|at| {
+        let before = &whole[whole.floor_char_boundary(at.saturating_sub(64))..at];
+        let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+        let other = |c: char| !(c.is_ascii_digit() || " -".contains(c));
+        let digits = before.rsplit(other).next().unwrap_or("");
+        let (word, digits) = (at - word.len(), at - digits.len());
+        let starts = word.min(digits)..at - 12;
+        let starts = starts
+            .filter(move |n| *n == word || *n == digits || *n > 0 && from[*n].0 != from[*n - 1].0);
+        starts.map(move |start| start..at)
+    });
+    let whole = std::iter::once(0..whole.len());
+    whole.chain(starts).chain(ending).collect()
 }
 
 /// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
@@ -203,8 +222,8 @@ pub(super) fn masked_texts(
         };
         let texts: Vec<(&str, u64)> = places.iter().map(text).collect();
         let mut searched = HashSet::new();
-        // A value can go on in the next line after space or without any. Around each new line both are tried.
-        let lines: Vec<usize> = (1..texts.len()).filter(|n| texts[*n].1 > 2).collect();
+        // A value can go on in the next line or box after space or without any. Around each of them both are tried.
+        let lines: Vec<usize> = (1..texts.len()).filter(|n| texts[*n].1 > 1).collect();
         let around = lines.iter().enumerate().map(|(line, at)| {
             let back = line.min(3);
             let start = if back < 3 { 0 } else { lines[line - 3] };
@@ -214,12 +233,16 @@ pub(super) fn masked_texts(
         let mut searches_left: Vec<_> = everywhere.into_iter().chain(around).collect();
         searches_left.reverse();
         // How far a search around a new line goes. Where it ends inside a secret, it is made again and goes further.
+        let unfinished = |text: &str, found: &[Range<usize>]| {
+            let end = text.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+            found.iter().any(|span| span.end >= end)
+        };
         let mut reach = 256;
         while let Some((first, way, line)) = searches_left.pop() {
             let mut size = 0;
             let near = |text: &&(&str, u64)| {
                 let goes_on = size < reach;
-                size += text.0.len();
+                size += text.0.split_whitespace().map(str::len).sum::<usize>() + 1;
                 goes_on
             };
             let end = match texts.get(line..) {
@@ -232,7 +255,8 @@ pub(super) fn masked_texts(
                 .map(|(n, at)| (n.saturating_add(first), at));
             let from: Vec<_> = from.collect();
             if line != usize::MAX {
-                left = left.saturating_sub(whole.len());
+                let read: usize = texts[first..end].iter().map(|text| text.0.len()).sum();
+                left = left.saturating_sub(whole.len().max(read / 8));
                 if left == 0 {
                     for n in first..texts.len() {
                         hidden
@@ -259,9 +283,7 @@ pub(super) fn masked_texts(
                 left = left.saturating_sub(if n > 0 { near.len() } else { 0 });
                 let mut found = hidden_in(near, redactor);
                 if near.len() < part.len()
-                    && (found.iter().any(|span| span.end == near.len())
-                        || near.contains("eyJ")
-                        || near.contains("://"))
+                    && (unfinished(near, &found) || near.contains("eyJ") || near.contains("://"))
                 {
                     left = left.saturating_sub(part.len());
                     found = hidden_in(&whole[part.clone()], redactor);
@@ -273,7 +295,7 @@ pub(super) fn masked_texts(
                 let found = found.into_iter();
                 spans.extend(found.map(|span| part.start + span.start..part.start + span.end));
             }
-            if end < texts.len() && spans.iter().any(|span| span.end >= whole.trim_end().len()) {
+            if end < texts.len() && unfinished(&whole, &spans) {
                 searches_left.push((first, way, line));
                 // At least one more text.
                 reach = size.max(reach * 2) + 1;
