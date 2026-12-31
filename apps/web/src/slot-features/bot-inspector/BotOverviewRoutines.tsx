@@ -7,6 +7,7 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 // opens the Routines page with a new routine for this bot.
 import { Suspense, useEffect, useId, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { useWebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
@@ -458,6 +459,7 @@ export default function HostBotOverviewRoutines({ machine = null, ...props }: Om
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
   const nodeId = machine?.nodeId ?? null;
+  const remoteRoutines = useHostCapability(machine ? client : null, "remoteRoutines");
   const storeOf = () => createHostRoutinesStore(client && machine ? remoteRoutinesClient(client, machine) : client);
   const [bound, setBound] = useState(() => ({ client, nodeId, store: storeOf(), generation: 0 }));
   if (bound.client !== client || bound.nodeId !== nodeId) setBound({ client, nodeId, store: storeOf(), generation: bound.generation + 1 });
@@ -465,6 +467,7 @@ export default function HostBotOverviewRoutines({ machine = null, ...props }: Om
     (s) => overviewConnection({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache }),
     Object.is,
   );
-  // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} connection={connection} now={now} {...props} />;
+  if (machine && remoteRoutines === false) return null;
+  const link = machine && remoteRoutines === null && connection === "open" ? "connecting" : connection;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} connection={link} now={now} {...props} />;
 }

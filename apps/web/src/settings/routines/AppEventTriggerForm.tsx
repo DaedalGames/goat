@@ -43,6 +43,16 @@ export function emptyAppEventTriggerValue(): AppEventTriggerValue {
   };
 }
 
+const LIST_KEYS: Readonly<Record<AppEventProvider, readonly AppEventListKey[]>> = {
+  email: ["allowedSenders"],
+  slack: ["channelIds", "keywords", "emoji"],
+  discord: ["channelIds", "keywords"],
+  telegram: ["channelIds", "keywords"],
+  sidecar: ["channelIds", "keywords"],
+  connector: ["channelIds", "keywords"],
+  github: ["repositories", "branches"],
+};
+
 function normalizedList(value: AppEventTriggerValue, key: AppEventListKey): string[] {
   const raw = value.listText?.[key];
   const parts = raw === undefined ? value.config[key] ?? [] : raw.split(",");
@@ -67,38 +77,27 @@ export function buildAppEventSchedule(
     value.coalesceWindowSeconds < 0 || value.coalesceWindowSeconds > 3600
   ) return { ok: false, errorKey: "coalesceInvalid" };
 
+  const sameSource = original?.provider === provider && original.connectionId === connection.connectionId;
   const config: AppEventSourceConfig = {};
+  for (const key of LIST_KEYS[provider]) {
+    const items = normalizedList(value, key);
+    if (items.length) config[key] = items;
+  }
   if (provider === "email") {
-    const allowedSenders = normalizedList(value, "allowedSenders");
-    if (allowedSenders.length === 0) return { ok: false, errorKey: "sendersRequired" };
-    config.allowedSenders = allowedSenders;
+    // Legacy email routines use a rule file until an inline sender list replaces it.
+    const fileRule = sameSource && !original.config.allowedSenders?.length && value.listText?.allowedSenders === undefined;
+    if (!config.allowedSenders && !fileRule) return { ok: false, errorKey: "sendersRequired" };
     for (const key of ["recipientFilter", "subjectContains", "selfAddress"] as const) {
       const field = value.config[key]?.trim();
       if (field) config[key] = field;
     }
     if (value.config.requireVerifiedAuth) config.requireVerifiedAuth = true;
-  } else if (["slack", "discord", "telegram"].includes(provider)) {
-    const channelIds = normalizedList(value, "channelIds");
-    const keywords = normalizedList(value, "keywords");
-    if (channelIds.length > 0) config.channelIds = channelIds;
-    if (keywords.length > 0) config.keywords = keywords;
-    if (provider === "slack") {
-      const emoji = normalizedList(value, "emoji");
-      if (emoji.length > 0) config.emoji = emoji;
-    }
   } else if (provider === "github") {
-    const repositories = normalizedList(value, "repositories");
-    const branches = normalizedList(value, "branches");
-    if (repositories.length > 0) config.repositories = repositories;
-    if (branches.length > 0) config.branches = branches;
     config.transport = connection.transport;
   }
 
   // The host catalog need not name the account that restricts an existing event source.
-  const sameSource = original?.provider === provider && original.connectionId === connection.connectionId;
-  const accountId = sameSource && original.accountId
-    ? original.accountId
-    : connection.accountId?.trim();
+  const accountId = sameSource ? original.accountId : connection.accountId?.trim();
   return {
     ok: true,
     schedule: {
@@ -159,13 +158,6 @@ export function AppEventTriggerForm({
   const connections = catalog.filter((item) => item.provider === value.provider);
   const providerAvailable = catalog.some((item) => item.provider === value.provider && item.available);
   const updateConfig = (config: AppEventSourceConfig) => onChange({ ...value, config });
-  const listKeys: readonly AppEventListKey[] = value.provider === "email"
-    ? ["allowedSenders"]
-    : value.provider === "github"
-      ? ["repositories", "branches"]
-      : ["slack", "discord", "telegram"].includes(value.provider)
-        ? value.provider === "slack" ? ["channelIds", "keywords", "emoji"] : ["channelIds", "keywords"]
-        : [];
   const listLabels: Readonly<Record<AppEventListKey, string>> = {
     allowedSenders: labels.allowedSendersLabel,
     channelIds: labels.channelsLabel,
@@ -261,7 +253,7 @@ export function AppEventTriggerForm({
       </div>
 
       <div style={FORM_GRID}>
-        {listKeys.map((key) => {
+        {LIST_KEYS[value.provider].map((key) => {
           const raw = value.listText?.[key] ?? (value.config[key] ?? []).join(", ");
           return (
             <div style={FIELD_STYLE} key={key}>

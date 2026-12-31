@@ -249,7 +249,6 @@ export function BotInspector({
   );
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
-  const remoteRoutines = useHostCapability(client, "remoteRoutines") === true;
   const handoffs = useBoardHandoffs(client, remoteMachine ? null : bot.threadId);
   const ledgerWork = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
   // A worker archived here leaves the Tasks list even while the host still holds its row (#5893).
@@ -485,9 +484,9 @@ export function BotInspector({
                   <BotOverviewTasks key={bot.botId + ":slack"} allDone={bucket === "done"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
                 </div>
               ) : null}
-              {!remoteMachine || remoteRoutines ? (
-                <Suspense fallback={null}><LazyHostBotOverviewRoutines RoutineEdit={RoutineEdit} machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} /></Suspense>
-              ) : null}
+              <Suspense fallback={null}>
+                <LazyHostBotOverviewRoutines RoutineEdit={RoutineEdit} machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              </Suspense>
               {!remoteMachine ? (
                 <Suspense fallback={null}>
                   <LazyHostActiveWaitsPanel botId={bot.botId} onOpenThread={onOpenTask} />

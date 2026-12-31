@@ -78,6 +78,11 @@ describe("buildAppEventSchedule", () => {
     delete source.accountId;
     const edit = valueFor("discord", { connection: source, eventType: "message", coalesceWindowSeconds: 30 });
     expect(buildAppEventSchedule(edit, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 30 } });
+    for (const provider of ["sidecar", "connector"] as const) {
+      const config = { channelIds: ["inbox"], keywords: ["review, please"] };
+      const prior = { ...saved, provider, connectionId: provider + "-1", config };
+      expect(buildAppEventSchedule(valueFor(provider, { config }), prior)).toMatchObject({ ok: true, schedule: { config } });
+    }
   });
 
   it("builds provider-specific chat and GitHub filters", () => {
@@ -99,6 +104,10 @@ describe("buildAppEventSchedule", () => {
 
   it("requires a connection and email senders", () => {
     expect(buildAppEventSchedule(valueFor("email", { connection: null }))).toEqual({ ok: false, errorKey: "connectionRequired" });
+    const fileRule = valueFor("email", { config: {}, coalesceWindowSeconds: 45 });
+    const saved: RoutineAppEventSchedule = { type: "app_event", provider: "email", connectionId: "email-1", eventType: "*", sameConversation: false, config: {} };
+    expect(buildAppEventSchedule(fileRule, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 45 } });
+    expect(buildAppEventSchedule(fileRule, { ...saved, config: { allowedSenders: ["alice@example.com"] } })).toMatchObject({ ok: false, errorKey: "sendersRequired" });
     expect(buildAppEventSchedule(valueFor("email", { listText: { allowedSenders: " , " } }))).toEqual({ ok: false, errorKey: "sendersRequired" });
   });
 

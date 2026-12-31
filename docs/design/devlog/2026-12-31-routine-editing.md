@@ -40,6 +40,14 @@ and the original account stays attached to an unchanged event source. A webhook 
 conditions outside the text builder and the exact custom signature prefix. The workspace supplies
 the deferred editor through the inspector slot. No feature boundary, compilation or size limit changed.
 
+Review of `648805dfe9f` found that a host disconnect remounted the page, comma-bearing
+webhook list items changed during an unrelated edit and existing email file rules needed an
+exception to the new-sender requirement. All three failed in the focused run (3 failed, 37 passed).
+The page now resets on computer selection, holds the draft through reconnect and blocks offline writes.
+The editor retains non-representable filters unchanged and permits a file rule only for its existing source.
+Two additional failures covered offline saves in the bot inspector and sidecar or connector filters.
+After those fixes the three affected suites passed 61 tests. The permission and transport contracts are unchanged.
+
 ## Native follow-up
 
 At the same base, scheduled tasks already edit through

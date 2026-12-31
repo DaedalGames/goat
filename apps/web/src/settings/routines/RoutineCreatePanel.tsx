@@ -123,7 +123,8 @@ export function RoutineEditButton({ routine, disabled, onUpdate, children, ...pa
         {children}
       </button>
       {editing && <RoutineCreatePanel {...panel} copy={getRoutinesCopy(panel.locale)} editing={editing}
-        bots={ownerBots} onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
+        bots={ownerBots} blocked={disabled ? webT("settings.routines.error.notConnected") : null}
+        onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
     </>
   );
 }

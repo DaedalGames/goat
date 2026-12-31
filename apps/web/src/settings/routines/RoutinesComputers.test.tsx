@@ -126,7 +126,8 @@ function makeHost(world: World) {
       }
     },
   };
-  return { client: new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" }), transport, sent, setB, setReach };
+  const reconnect = () => { for (const cb of stateCbs) cb("open"); };
+  return { client: new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" }), transport, sent, setB, setReach, reconnect };
 }
 
 const mounted: Array<() => Promise<void>> = [];
@@ -167,7 +168,8 @@ async function open(world: World, selected: string | null = null) {
     await click([...main().querySelectorAll("button")].find((b) => b.textContent === "Edit"));
     return document.querySelector<HTMLFormElement>('[role="dialog"] form')!;
   };
-  return { ...host, container, q, main, click, edit, opened, selected: () => machine };
+  const updates = () => host.sent.filter((frame) => frame.type === "update_scheduled_task");
+  return { ...host, container, q, main, click, edit, updates, opened, selected: () => machine };
 }
 
 const lists = (sent: readonly Sent[], nodeId: string | null) =>
@@ -242,12 +244,12 @@ describe("Changes go to the computer that owns the routine", () => {
     await fill(form, { routineTitle: "Release health", routinePrompt: "  ", intervalMinutes: "0" });
     await submit(form);
     expect(form.querySelectorAll('[aria-invalid="true"]')).toHaveLength(2);
-    expect(page.sent.filter((f) => f.type === "update_scheduled_task")).toHaveLength(0);
+    expect(page.updates()).toHaveLength(0);
     await fill(form, { routinePrompt: "List build failures", intervalMinutes: "45" });
     await submit(form);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     const fields = { title: "Release health", prompt: "List build failures", schedule: { type: "interval", everyMs: 2_700_000 } };
-    expect(page.sent.filter((f) => f.type === "update_scheduled_task")).toEqual([{
+    expect(page.updates()).toEqual([{
       type: "update_scheduled_task", scheduledTaskId: "t1", machine: B, reqId: expect.any(String),
       clientRequestId: expect.any(String), ...fields,
     }]);
@@ -262,34 +264,29 @@ describe("Changes go to the computer that owns the routine", () => {
 
   it("clears the last webhook filter without resending credentials or changing the signature", async () => {
     const signature = { header: "X-Build", prefix: "HMAC ", encoding: "hex", secretSet: true, scheme: "hmac" };
-    const hook = task("hook", "Build notices", {
-      webhookAuth: "hmac", webhookSignature: "set",
-      schedule: { type: "webhook", signature, filters: [{ path: "body.branch", op: "equals", value: "main" }] },
-    });
-    const page = await open({ tasks: computerTasks([hook]) });
+    const schedule = { type: "webhook", signature, filters: [{ path: "body.branch", op: "equals", value: "main" }] };
+    const page = await open({ tasks: computerTasks([task("hook", "Build notices", { webhookAuth: "hmac", webhookSignature: "set", schedule })]) });
     const form = await page.edit();
     expect(form.querySelector("input[type=password]")).toBeNull();
     expect(new FormData(form).get("webhookFilterValue-0")).toBe("main");
     await page.click(form.querySelector<HTMLButtonElement>("[data-webhook-remove-filter]"));
     await submit(form);
-    const sent = page.sent.find((f) => f.type === "update_scheduled_task");
-    expect(sent?.schedule).toEqual({ type: "webhook", signature, filters: [] });
+    expect(page.updates()[0]?.schedule).toEqual({ type: "webhook", signature, filters: [] });
   });
 
   it("keeps a draft through a fleet change and preserves typed filters on save", async () => {
-    const fixed = [{ path: "body.retry", op: "equals", value: false }, { path: "body.count", op: "notEquals", value: 4 }];
+    const fixed = [{ path: "body.retry", op: "equals", value: false }, { path: "body.count", op: "notEquals", value: 4 },
+      { path: "body.label", op: "in", value: ["a,b"] }];
     const branch = { path: "body.branch", op: "equals", value: "main" };
-    const tasks = computerTasks([task("hook", "Deploys", { schedule: { type: "webhook", filters: [...fixed, branch] } })]);
-    const page = await open({ tasks });
+    const schedule = { type: "webhook", filters: [...fixed, branch] };
+    const page = await open({ tasks: computerTasks([task("hook", "Deploys", { schedule })]) });
     const form = await page.edit();
     await fill(form, { "webhookFilterValue-0": "release" });
     page.setB(B, "offline");
     await settle();
     expect(form.isConnected).toBe(true);
     await submit(form);
-    expect(page.sent.find((f) => f.type === "update_scheduled_task")?.schedule).toEqual({
-      type: "webhook", filters: [...fixed, { ...branch, value: "release" }],
-    });
+    expect(page.updates()[0]?.schedule).toEqual({ type: "webhook", filters: [...fixed, { ...branch, value: "release" }] });
   });
 
   it("preserves a remote webhook on a text-only edit and keeps refused edits open", async () => {
@@ -298,13 +295,17 @@ describe("Changes go to the computer that owns the routine", () => {
     const form = await page.edit();
     expect(form.querySelector('[name="intervalMinutes"]')).toBeNull();
     await fill(form, { routinePrompt: "Inspect event" });
+    await act(async () => page.transport.close());
+    expect(form.isConnected).toBe(true);
+    await submit(form);
+    expect(page.updates()).toHaveLength(0);
+    await act(async () => page.reconnect());
     tasks[B.nodeId] = [];
     await submit(form);
     expect(form.querySelector('[role="alert"]')?.textContent).toContain("not found on node-b");
     expect(new FormData(form).get("routinePrompt")).toBe("Inspect event");
-    const sent = page.sent.find((f) => f.type === "update_scheduled_task");
-    expect(sent).toMatchObject({ scheduledTaskId: "hook", prompt: "Inspect event", machine: B });
-    expect(sent).not.toHaveProperty("schedule");
+    expect(page.updates()[0]).toMatchObject({ scheduledTaskId: "hook", prompt: "Inspect event", machine: B });
+    expect(page.updates()[0]).not.toHaveProperty("schedule");
   });
 
   it("pauses by the routine's own id, although both computers use the same id", async () => {

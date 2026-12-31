@@ -183,7 +183,7 @@ describe("BotOverviewRoutines", () => {
       saved = { ...saved, title: "Review" };
       return { ok: true as const, routine: saved };
     });
-    const { host } = await show({ ...fakeStore(async () => ({ ok: true, routines: [saved] })), updateRoutine });
+    const { host, rerender } = await show({ ...fakeStore(async () => ({ ok: true, routines: [saved] })), updateRoutine });
     const button = host.querySelector<HTMLButtonElement>('[data-routine-row] button[aria-haspopup="dialog"]');
     expect(button).toBeTruthy();
     await act(async () => button!.click());
@@ -193,6 +193,12 @@ describe("BotOverviewRoutines", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Review");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    rerender({ connection: "offline" });
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).not.toHaveBeenCalled();
+    rerender({ connection: "open" });
+    await flush();
+    expect(input.value).toBe("Review");
     await act(async () => input.form!.requestSubmit());
     expect(updateRoutine).toHaveBeenCalledWith("r1", { title: "Review" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();

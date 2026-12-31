@@ -8,6 +8,7 @@ import type {
 import type { RoutineWebhookDedupe, RoutineWebhookSchedule } from "./types.ts";
 import {
   classifyWebhookDeliverySource,
+  FILTER_LIST_ITEM_PATTERN,
   getWebhookPreset,
   inferWebhookPreset,
   type WebhookCapturedSample,
@@ -34,7 +35,8 @@ export function parseWebhookFilters(raw: unknown): readonly ScheduledTaskWebhook
 export function editableWebhookFilter(filter: ScheduledTaskWebhookFilter): filter is WebhookFilterValue {
   const { op, value } = filter;
   if (op === "exists") return value === undefined;
-  if (op === "in") return Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (op === "in") return Array.isArray(value) && value.length > 0 &&
+    value.every((item) => typeof item === "string" && FILTER_LIST_ITEM_PATTERN.test(item));
   return (op === "equals" || op === "notEquals" || op === "startsWith") && typeof value === "string" && value.length > 0;
 }
 
