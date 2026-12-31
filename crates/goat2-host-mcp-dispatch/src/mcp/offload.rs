@@ -696,7 +696,9 @@ async fn prepare(
         &entry.instance_id == provider
             && entry.enabled
             && (entry.probe.status == ServerProviderState::Ready
-                || crate::providers::capability_manifest::account_signed_out(&entry.probe))
+                // Signed out, only models of connected providers work.
+                || (!card.engine.model_selection.model.starts_with("aside/")
+                    && crate::providers::capability_manifest::account_signed_out(&entry.probe)))
     });
     if !ready {
         return Err(format!("{name} cannot run {} yet.", provider.as_str()));

@@ -29,6 +29,7 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
 const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
 
 #[cfg(unix)]
+#[allow(dead_code)]
 pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");

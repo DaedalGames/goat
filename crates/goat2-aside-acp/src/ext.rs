@@ -137,7 +137,12 @@ fn discovery_error(scope: &str, err: &AsideError) -> AsideDiscoveryError {
     AsideDiscoveryError {
         scope: scope.to_owned(),
         kind: kind.to_owned(),
-        message: fixed_discovery_message(kind).to_owned(),
+        message: if err.to_string().contains("requires the Pro plan") {
+            "Aside Remote Control requires the Pro plan."
+        } else {
+            fixed_discovery_message(kind)
+        }
+        .to_owned(),
     }
 }
 
