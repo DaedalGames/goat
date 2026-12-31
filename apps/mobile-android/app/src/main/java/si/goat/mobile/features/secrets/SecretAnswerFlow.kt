@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.inboxSecretValid
@@ -17,7 +18,7 @@ internal const val ANSWER_START_TIMEOUT_MS = 5_000L
 private const val APPROVAL_CHECK_MS = 5_000L
 private const val APPROVAL_WAIT_MS = 180_000L
 
-enum class SecretFlowNotice { VAULT_REFUSED, VAULT_FAILED, SEAL_CANCELLED, SEAL_EXPIRED, SEAL_NOT_SENT, SEAL_KEY_REPLACED }
+enum class SecretFlowNotice { VAULT_REFUSED, VAULT_FAILED, SEAL_CANCELLED, SEAL_EXPIRED, SEAL_NOT_SENT, SEAL_KEY_REPLACED, CARD_NOT_CONFIRMED, CARD_GONE }
 
 /**
  * One open secret card: asks the host how the answer will travel, asks again right before sending, and stops when the answer
@@ -65,6 +66,12 @@ internal class SecretAnswerFlow(
 
     /** A target refuses a saved item that came through another computer, and the request would be used up by then. */
     val hidesReferences: Boolean get() = context.route.tier == SecretRouteTrustTier.HUB_FORWARDED_SEALED
+
+    /** The cards in the Vault of the computer that asks. */
+    val savedCards: List<VaultChoiceItem>
+        get() = if (draft.kind == InboxSecretKind.CARD && !hidesReferences) context.choices.filter { it.provider == LOCAL_VAULT_PROVIDER } else emptyList()
+
+    private val cardIsOffered: Boolean get() = draft.savedCard?.let { card -> savedCards.any { it.id == card.id } } == true
 
     /** Only a single value can be saved, and only when the host says that it takes saves from a phone. */
     val canSaveToVault: Boolean
@@ -123,6 +130,10 @@ internal class SecretAnswerFlow(
         context = resolve(if (refused) asked.at(SecretRouteTrustTier.UNVERIFIED) else asked, path)
         // The source switch is hidden on a sealed way, so a reference could not be taken back there.
         if (hidesReferences) draft.selectProvider("")
+        if (draft.savedCard != null && !context.inputLocked && !cardIsOffered) {
+            draft.selectCard(null)
+            notice = SecretFlowNotice.CARD_GONE
+        }
     }
 
     /** Null unless this phone's own pairing knows the computer the offer is from. */
@@ -185,11 +196,11 @@ internal class SecretAnswerFlow(
                 password = values[SecretRequestDraft.FIELD_PASSWORD].orEmpty(),
                 key = values[SecretRequestDraft.FIELD_AUTHENTICATOR].orEmpty(),
             )
-            InboxSecretKind.CARD -> InboxSecretReply.Card(values)
+            InboxSecretKind.CARD -> draft.savedCard?.let { InboxSecretReply.SavedCard(it.id, values["cvc"].orEmpty()) } ?: InboxSecretReply.Card(values)
         }
     }
 
-    val replyValid: Boolean get() = inboxSecretValid(draft.kind, reply())
+    val replyValid: Boolean get() = inboxSecretValid(draft.kind, reply()) && (draft.savedCard == null || cardIsOffered)
 
     suspend fun submitDraft() {
         if (replyValid) submit(reply(), saveFirst = draft.saveToVault && canSaveToVault)
@@ -203,7 +214,10 @@ internal class SecretAnswerFlow(
         notice = null
         try {
             val agreed = draft.target ?: current
+            val card = draft.savedCard
             if (!stillAgreed(agreed)) return
+            // The question can stay open for long, so everything is checked again after it.
+            if (card != null && (draft.savedCard != card || !confirmCard(card) || !stillAgreed(agreed) || draft.savedCard != card)) return
             if (saveFirst) {
                 if (!saveToVault(reply.fields[SecretRequestDraft.FIELD_SECRET].orEmpty())) return
                 // The save can take long enough for the phone to change its connection.
@@ -216,6 +230,16 @@ internal class SecretAnswerFlow(
             if (draft.submission == SecretSubmission.SEALING) if (envelopeLeft) draft.sealedUnclear() else draft.sealingStopped()
             working = false
         }
+    }
+
+    private suspend fun confirmCard(card: VaultChoiceItem): Boolean {
+        val site = listOfNotNull(context.canonicalOrigin, context.route.targetMachine).joinToString(" · ")
+        notice = when (connections.confirmPerson?.invoke(SecretVaultStrings.of().useCard(card.name), site)) {
+            BiometricAuthorizationResult.Authorized -> return true
+            is BiometricAuthorizationResult.Cancelled -> SecretFlowNotice.SEAL_CANCELLED
+            is BiometricAuthorizationResult.Unavailable, null -> SecretFlowNotice.CARD_NOT_CONFIRMED
+        }
+        return false
     }
 
     private suspend fun stillAgreed(agreed: SecretAnswerTarget): Boolean {

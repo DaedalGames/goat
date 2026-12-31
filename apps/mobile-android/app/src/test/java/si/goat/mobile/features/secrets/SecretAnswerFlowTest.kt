@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
@@ -37,10 +38,13 @@ class SecretAnswerFlowTest {
         var asked = 0
         var save: SecretSaveResult = SecretSaveResult.Saved("sec_1")
         val saves = mutableListOf<String>()
+        var onIntake: suspend () -> Unit = {}
+        var onSave: suspend () -> Unit = {}
         override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
-        override suspend fun openIntake(path: SecretAnswerPath, requestId: String) = intake.also { asked++ }
+        override suspend fun openIntake(path: SecretAnswerPath, requestId: String) = intake.also { asked++; onIntake() }
         override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String): SecretSaveResult {
             saves += "$name|$value|$domain|$clientRequestId"
+            onSave()
             return save
         }
     }
@@ -70,15 +74,19 @@ class SecretAnswerFlowTest {
     /** Stands for the real sender, which SealedSecretSenderTest covers. */
     private class Sender(var state: SealingState = SealingState.READY, var result: SealedSendResult = SealedSendResult.Sent) : SecretEnvelopeSender {
         val sealed = mutableListOf<InboxSecretReply>()
+        var prompt: suspend () -> Unit = {}
+        /** The answer to an envelope that left, and not what stopped it before. */
+        var refusal: SealedSendResult.Reason? = null
         override fun state(path: SecretAnswerPath, request: SecretOfferBinding?, offer: SecretIntakeOffer?) =
             if (path.hub == null) SealingState.NOT_NEEDED else if (state == SealingState.READY && offer == null) SealingState.NO_OFFER else state
         override suspend fun send(
             path: SecretAnswerPath, request: SecretOfferBinding, offer: SecretIntakeOffer, reply: InboxSecretReply, reason: String, mayLeave: () -> Boolean,
         ): SealedSendResult {
             if (result is SealedSendResult.NotSent) return result
+            prompt()
             if (!mayLeave()) return SealedSendResult.NotSent(SealedSendResult.Reason.CANCELLED)
             sealed += reply
-            return result
+            return refusal?.let(SealedSendResult::NotSent) ?: result
         }
     }
 
@@ -304,9 +312,10 @@ class SecretAnswerFlowTest {
     }
 
     @Test
-    fun aComputerThePhoneNeverPairedWithCannotBeSwapped() = runTest {
+    fun aComputerCannotBeSwappedWhetherPairedOrNot() = runTest {
         fun behindMini(id: String) = SecretAnswerPath(mini, null, transport = "mini", machine = """{"nodeId":"$id"}""")
-        for ((first, second) in listOf(behindMini("a") to behindMini("b"), SecretAnswerPath(transport = "a") to SecretAnswerPath(transport = "b"))) {
+        val paired = SecretAnswerPath(null, studio) to SecretAnswerPath(null, SecretPairedHost("host-2", "Studio"))
+        for ((first, second) in listOf(paired, behindMini("a") to behindMini("b"), SecretAnswerPath(transport = "a") to SecretAnswerPath(transport = "b"))) {
             var path = first
             val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL))).copy(path = { path })).also { it.check() }
             flow.trustHub()
@@ -321,13 +330,8 @@ class SecretAnswerFlowTest {
     @Test
     fun aReportAboutAWayThatIsGoneDoesNotCount() = runTest {
         var path = SecretAnswerPath(null, studio, transport = "env-studio")
-        val calls = object : SecretVaultCalls {
-            override suspend fun openIntake(path: SecretAnswerPath, requestId: String) =
-                reported(SecretRouteTrustTier.DIRECT_ENCRYPTED).also { moved() }
-            override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
-            override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
-            fun moved() { path = SecretAnswerPath(mini, studio, transport = "mini", machine = "{}") }
-        }
+        val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED))
+        calls.onIntake = { path = SecretAnswerPath(mini, studio, transport = "mini", machine = "{}") }
         val flow = flow(connections(calls).copy(path = { path })).also { it.check() }
         assertEquals(SecretRouteTrustTier.CHECK_FAILED, flow.context.route.tier)
         flow.submitDraft()
@@ -336,16 +340,6 @@ class SecretAnswerFlowTest {
         flow.check()
         assertEquals(SecretRouteTrustTier.HUB_NOT_SEALED, flow.context.route.tier)
         assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun anotherPairedComputerIsARouteChange() = runTest {
-        var target = studio
-        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED))).copy(path = { SecretAnswerPath(null, target) })).also { it.check() }
-        flow.rememberTarget()
-        target = SecretPairedHost("host-2", "Studio")
-        flow.submitDraft()
-        assertTrue(sent.isEmpty() && flow.routeChanged)
     }
 
     @Test
@@ -367,14 +361,7 @@ class SecretAnswerFlowTest {
     @Test
     fun theRouteIsCheckedAgainAfterASave() = runTest {
         var hub: SecretHub? = null
-        val calls = object : SecretVaultCalls {
-            override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
-            override suspend fun openIntake(path: SecretAnswerPath, requestId: String) = reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, vault = true)
-            override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String): SecretSaveResult {
-                hub = SecretHub("a", "Mini")
-                return SecretSaveResult.Saved("sec_1")
-            }
-        }
+        val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, vault = true)).apply { onSave = { hub = SecretHub("a", "Mini") } }
         val flow = flow(connections(calls).copy(path = { SecretAnswerPath(hub, studio) })).also { it.check() }
         flow.rememberTarget()
         flow.draft.saveToVault = true
@@ -385,11 +372,7 @@ class SecretAnswerFlowTest {
     @Test
     fun aReplacedFlowSendsNothing() = runTest {
         val gate = CompletableDeferred<Unit>()
-        val calls = object : SecretVaultCalls {
-            override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
-            override suspend fun openIntake(path: SecretAnswerPath, requestId: String) = reported(SecretRouteTrustTier.LOCAL).also { gate.await() }
-            override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
-        }
+        val calls = Calls(reported(SecretRouteTrustTier.LOCAL)).apply { onIntake = { gate.await() } }
         val flow = flow(connections(calls))
         val check = launch { flow.check() }
         gate.complete(Unit)
@@ -401,9 +384,14 @@ class SecretAnswerFlowTest {
     }
 
     @Test
-    fun anUnreadableAddressInTheOfferLocksTheInput() = runTest {
-        val missing = SecretIntakeOffer("host", "thr", "req", "secret", null, null, Long.MAX_VALUE, "{}")
-        assertTrue(flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = missing)))).also { it.check() }.context.inputLocked)
+    fun anUnreadableOrAnotherAddressInTheOfferLocksTheInput() = runTest {
+        for (address in listOf(null, "https://b.com")) {
+            val offer = SecretIntakeOffer("host", "thr", "req", "secret", null, address, Long.MAX_VALUE, "{}")
+            val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer)))).also { it.check() }
+            assertTrue(flow.context.inputLocked)
+            flow.submitDraft()
+        }
+        assertTrue(sent.isEmpty())
         val bad = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://bank.com@evil.com", Long.MAX_VALUE, "{}")
         val blank = parseSecretIntake(
             org.json.JSONObject("""{"routeTrust":{"kind":"local"},"offer":{"meta":{"hostId":"host","threadId":"thr","requestId":"req","kind":"secret","canonicalOrigin":"","expiresAt":9,"version":1,"suite":"s","intakePub":"${"k".repeat(43)}"},"hostSignPub":"${"p".repeat(43)}","hostSig":"${"g".repeat(86)}"}}"""),
@@ -422,22 +410,6 @@ class SecretAnswerFlowTest {
         assertTrue(scanOnly.cannotCompareNumber && scanOnly.canScanMachine && !scanOnly.canCheckMachine)
         val both = flow(connections(calls, checks = Checks())).also { it.check() }
         assertTrue(both.canCheckMachine && !both.cannotCompareNumber)
-    }
-
-    @Test
-    fun anOfferForAnotherAddressLocksTheInput() = runTest {
-        val other = SecretIntakeOffer("host", "thr", "req", "secret", null, "https://b.com", Long.MAX_VALUE, "{}")
-        val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = other)))).also { it.check() }
-        assertTrue(flow.context.inputLocked)
-        flow.submitDraft()
-        assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun aOneTimeCodeIsNeverSaved() = runTest {
-        val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)))
-        assertTrue(flow(connections).also { it.check() }.canSaveToVault)
-        assertFalse(flow(connections.copy(context = connections.context.copy(oneTimeCode = true))).also { it.check() }.canSaveToVault)
     }
 
     @Test
@@ -533,15 +505,10 @@ class SecretAnswerFlowTest {
     @Test
     fun aRefusalAfterTheEnvelopeLeftEndsTheRequest() = runTest {
         for (reason in listOf(SealedSendResult.Reason.REFUSED, SealedSendResult.Reason.NOT_CONNECTED)) {
-            val sender = object : SecretEnvelopeSender {
-                override fun state(path: SecretAnswerPath, request: SecretOfferBinding?, offer: SecretIntakeOffer?) = SealingState.READY
-                override suspend fun send(
-                    path: SecretAnswerPath, request: SecretOfferBinding, offer: SecretIntakeOffer, reply: InboxSecretReply, reason: String, mayLeave: () -> Boolean,
-                ): SealedSendResult = if (mayLeave()) SealedSendResult.NotSent(answer) else error("the card is open")
-                private val answer = reason
-            }
+            val sender = Sender().apply { refusal = reason }
             val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer())), throughHub = true, sender = sender)).also { it.check() }
             flow.submitDraft()
+            assertEquals(1, sender.sealed.size)
             // Without a connection nothing went out, so the person can try again.
             val isFinal = reason == SealedSendResult.Reason.REFUSED
             assertEquals("$reason", isFinal, flow.isOver)
@@ -566,18 +533,7 @@ class SecretAnswerFlowTest {
     @Test
     fun aCardThatGoesAwayDuringThePromptSendsNothing() = runTest {
         val prompt = CompletableDeferred<Unit>()
-        var left = false
-        val sender = object : SecretEnvelopeSender {
-            override fun state(path: SecretAnswerPath, request: SecretOfferBinding?, offer: SecretIntakeOffer?) = SealingState.READY
-            override suspend fun send(
-                path: SecretAnswerPath, request: SecretOfferBinding, offer: SecretIntakeOffer, reply: InboxSecretReply, reason: String, mayLeave: () -> Boolean,
-            ): SealedSendResult {
-                prompt.await()
-                if (!mayLeave()) return SealedSendResult.NotSent(SealedSendResult.Reason.CANCELLED)
-                left = true
-                return SealedSendResult.Sent
-            }
-        }
+        val sender = Sender().apply { this.prompt = { prompt.await() } }
         fun open() = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, offer = offer())), throughHub = true, sender = sender))
         val cancelled = open().also { it.check() }
         val job = launch { cancelled.submitDraft() }
@@ -592,8 +548,7 @@ class SecretAnswerFlowTest {
         retired.retire()
         prompt.complete(Unit)
         other.join()
-        assertFalse(left)
-        assertTrue(sent.isEmpty() && !retired.isOver)
+        assertTrue(sender.sealed.isEmpty() && sent.isEmpty() && !retired.isOver)
     }
 
     @Test
@@ -655,7 +610,10 @@ class SecretAnswerFlowTest {
     }
 
     @Test
-    fun savingIsOfferedForSingleValuesOnly() = runTest {
+    fun savingIsOfferedForSingleLastingValuesOnly() = runTest {
+        val connections = connections(Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)))
+        assertTrue(flow(connections).also { it.check() }.canSaveToVault)
+        assertFalse(flow(connections.copy(context = connections.context.copy(oneTimeCode = true))).also { it.check() }.canSaveToVault)
         for (kind in listOf(InboxSecretKind.LOGIN, InboxSecretKind.CARD)) {
             val flow = flow(connections(Calls(reported(SecretRouteTrustTier.LOCAL, vault = true))), kind, value = null)
             flow.check()
@@ -668,12 +626,7 @@ class SecretAnswerFlowTest {
 
     @Test
     fun closingTheCardDuringASaveLeavesItUsable() = runTest {
-        val never = CompletableDeferred<SecretSaveResult>()
-        val calls = object : SecretVaultCalls {
-            override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
-            override suspend fun openIntake(path: SecretAnswerPath, requestId: String) = reported(SecretRouteTrustTier.LOCAL, vault = true)
-            override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String) = never.await()
-        }
+        val calls = Calls(reported(SecretRouteTrustTier.LOCAL, vault = true)).apply { onSave = { CompletableDeferred<Unit>().await() } }
         val flow = flow(connections(calls))
         flow.check()
         flow.draft.saveToVault = true
@@ -712,6 +665,50 @@ class SecretAnswerFlowTest {
         // The same claim through a hub stays locked.
         val hub = flow(connections(calls, throughHub = true, checks = checks)).also { it.check() }
         assertTrue(hub.context.inputLocked)
+    }
+
+    @Test
+    fun aSavedCardGoesOutOnlyWithItsCodeAndAPersonWhoConfirmed() = runTest {
+        val visa = VaultChoiceItem("sec_1", "Work Visa")
+        val offered = reported(SecretRouteTrustTier.LOCAL).copy(choices = listOf(visa, VaultChoiceItem("op", "x", provider = "1password")))
+        val calls = Calls(offered)
+        val asked = mutableListOf<String>()
+        var answer: () -> BiometricAuthorizationResult = { BiometricAuthorizationResult.Authorized }
+        val direct = connections(calls).copy(confirmPerson = { title, site -> asked += "$title|$site"; answer() })
+        suspend fun chosen(connections: SecretCardConnections = direct) = flow(connections, InboxSecretKind.CARD, value = null).also {
+            it.check()
+            assertEquals(listOf(visa), it.savedCards)
+            it.draft.fill("number", "4000000000000000")
+            it.draft.selectCard(visa)
+            assertFalse(it.draft.hasValue || it.replyValid)
+            it.draft.fill("cvc", "123")
+            it.rememberTarget()
+        }
+        // Nobody confirmed, or something changed while the phone asked.
+        val cancelled = BiometricAuthorizationResult.Cancelled("")
+        for ((outcome, notice) in listOf(cancelled to SecretFlowNotice.SEAL_CANCELLED, BiometricAuthorizationResult.Unavailable("") to SecretFlowNotice.CARD_NOT_CONFIRMED)) {
+            answer = { outcome }
+            val flow = chosen().also { it.submitDraft() }
+            assertTrue(flow.notice == notice && flow.draft.hasValue && !flow.busy)
+        }
+        assertEquals(SecretFlowNotice.CARD_NOT_CONFIRMED, chosen(direct.copy(confirmPerson = null)).also { it.submitDraft() }.notice)
+        answer = { calls.intake = offered.copy(choices = emptyList()); BiometricAuthorizationResult.Authorized }
+        val gone = chosen().also { it.submitDraft() }
+        assertTrue(gone.notice == SecretFlowNotice.CARD_GONE && gone.draft.savedCard == null && !gone.draft.hasValue)
+        calls.intake = offered
+        answer = { calls.intake = offered.copy(route = SecretRouteTrust(SecretRouteTrustTier.HUB_WEB_RELAYED, "Studio")); BiometricAuthorizationResult.Authorized }
+        assertTrue(chosen().also { it.submitDraft() }.routeChanged)
+        assertTrue(sent.isEmpty())
+
+        calls.intake = offered
+        answer = { BiometricAuthorizationResult.Authorized }
+        chosen().submitDraft()
+        assertEquals("""{"type":"use_saved_card","vaultItemId":"sec_1","cvc":"123"}""", encodeSecretAnswerJson(sent.single()).toString())
+        assertTrue(isSecretReplyValid(InboxSecretKind.CARD, sent.single()) && !isSecretReplyValid(InboxSecretKind.LOGIN, sent.single()))
+        assertTrue(asked.last().contains("Work Visa") && asked.last().endsWith("|https://a.com · Studio"))
+        // Another computer would refuse it.
+        calls.intake = reported(SecretRouteTrustTier.HUB_FORWARDED_SEALED, offer = offer()).copy(choices = listOf(visa))
+        assertTrue(flow(connections(calls, throughHub = true, sender = Sender()), InboxSecretKind.CARD, null).also { it.check() }.savedCards.isEmpty())
     }
 
     @Test

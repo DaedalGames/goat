@@ -124,6 +124,21 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
     // Vault choices and sources
     val savedChoicesTitle = t("저장된 항목으로 답하기", "Answer with a saved item")
     fun savedChoice(name: String, username: String?) = if (username == null) name else "$name · $username"
+    val savedCardsTitle = t("카드 고르기", "Choose a card")
+    val anotherCard = t("다른 카드 입력", "Enter another card")
+    val savedCardCode = t(
+        "보안 코드는 금고에 저장되지 않아요. 카드에 적힌 코드를 입력해 주세요.",
+        "The vault does not keep security codes. Type the one on this card.",
+    )
+    fun useCard(name: String) = t("$name 카드 사용", "Use $name")
+    val cardNotConfirmed = t(
+        "지문, 얼굴 또는 화면 잠금으로 확인하지 못해 보내지 않았어요. 폰 설정에서 확인하거나 다른 카드를 입력해 주세요.",
+        "This phone could not confirm it is you with a fingerprint, face or screen lock, so nothing was sent. Check its settings, or enter another card.",
+    )
+    val cardGone = t(
+        "고른 카드를 이 요청에 더 쓸 수 없어서 보내지 않았어요. 다른 카드를 골라 주세요.",
+        "The card you chose can no longer be used for this request, so nothing was sent. Choose another one.",
+    )
     val fromThisPhoneTitle = t("이 폰에 있는 값", "On this phone")
     fun useFromPhone(name: String) = t("이 폰의 $name 사용", "Use $name from this phone")
     val sourceLabel = t("입력 방법", "Source")

@@ -206,7 +206,8 @@ internal fun SecretRequestSheetContent(
 
         context.previewImageDataUrl?.let { SecretPagePreview(it) }
 
-        context.skip?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
+        // The list of cards says it already.
+        context.skip?.takeUnless { it == SecretVaultSkipReason.ACCOUNT_CHOICE && flow.savedCards.isNotEmpty() }?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
 
         if (flow.hidesReferences && (context.choices.isNotEmpty() || request.providers.isNotEmpty() && draft.kind == InboxSecretKind.SECRET)) {
             Text(text.sealedNeedsTyping, style = type.caption, color = colors.foregroundMuted)
@@ -221,6 +222,15 @@ internal fun SecretRequestSheetContent(
                         onClick = { actions.onChoose(choice) },
                     )
                 }
+            }
+        }
+
+        if (flow.savedCards.isNotEmpty()) {
+            SecretChoiceGroup(text.savedCardsTitle) {
+                flow.savedCards.forEach { card ->
+                    GoatChip(card.name, selected = draft.savedCard?.id == card.id, enabled = fieldsEnabled, onClick = { draft.selectCard(card) })
+                }
+                GoatChip(text.anotherCard, selected = draft.savedCard == null, enabled = fieldsEnabled, onClick = { draft.selectCard(null) })
             }
         }
 
@@ -338,7 +348,12 @@ private fun SecretFields(request: SecretRequestDescription, flow: SecretAnswerFl
                 onFocused = onFocused,
             )
         }
-        InboxSecretKind.CARD -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        InboxSecretKind.CARD -> if (draft.savedCard != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GoatRecessedSecretField(
+                draft.field("cvc"), text.cvc, enabled = enabled, keyboardType = KeyboardType.NumberPassword, showPaste = false, onFocused = onFocused,
+            )
+            Text(text.savedCardCode, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
+        } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GoatRecessedSecretField(
                 draft.field("number"), text.cardNumber, enabled = enabled, keyboardType = KeyboardType.NumberPassword,
                 imeAction = ImeAction.Next, onFocused = onFocused,
@@ -379,6 +394,8 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
         flow.notice == SecretFlowNotice.SEAL_CANCELLED -> text.sealCancelled
         flow.notice == SecretFlowNotice.SEAL_EXPIRED -> text.sealExpired
         flow.notice == SecretFlowNotice.SEAL_NOT_SENT -> text.sealNotSent
+        flow.notice == SecretFlowNotice.CARD_NOT_CONFIRMED -> text.cardNotConfirmed
+        flow.notice == SecretFlowNotice.CARD_GONE && flow.draft.savedCard == null -> text.cardGone
         flow.notice == SecretFlowNotice.SEAL_KEY_REPLACED -> text.sealKeyReplaced(flow.context.route.hubName)
         flow.draft.submission == SecretSubmission.NOT_SENT -> text.notSent
         else -> return
