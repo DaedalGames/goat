@@ -34,7 +34,10 @@ click under the bar is part of suite 8.
 - After the tab went to another site, what a page logs is lost if the tab leaves that page before anyone reads. Before, a tab
   whose logs had been read once kept such lines.
 - On Desktop a screen recording hears of a new shadow root at once while the console is on. After it went off, the regular
-  scan finds the shadow root, as on a tab whose console nobody ever read. Its fields are covered either way.
+  scan finds the shadow root, as on a tab whose console nobody ever read, also when the console comes back during the same
+  recording. Its fields are covered either way.
+- A page that is too busy to turn its console off within two seconds gives a reader an answer without its lines. The next
+  read has them.
 - A page can still make a failed expression look as if it never ran: by replacing `Error` or the functions of `Object` GOAT
   asks with, by a proxy in the prototypes of `Error`, by hiding the frames only while the expression runs, or by throwing a
   SyntaxError whose `stack` it changed. A page could mislead the old check as well.

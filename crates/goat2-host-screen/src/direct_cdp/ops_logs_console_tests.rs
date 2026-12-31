@@ -1,7 +1,7 @@
 //! The console that turns on at the first read, against a real browser.
 
 use super::{LogBuffer, MAX_STORED_TEXT_BYTES};
-use crate::direct_cdp::test_support::*;
+use crate::direct_cdp::{tab::TabHandle, test_support::*};
 use serde_json::{Value, json};
 
 fn texts(logs: &Value) -> Vec<String> {
@@ -39,6 +39,20 @@ fn shown_of(all: u64, read: &Value, what: &str) -> Vec<String> {
     let withheld = read["dropped"].as_u64().unwrap();
     assert_eq!(shown.len() as u64 + withheld, all, "{what}: {read}");
     shown
+}
+
+async fn handle_of(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> TabHandle {
+    let browser = port.running_browser().await.unwrap();
+    let id = tab["tabId"].as_str().unwrap().to_owned();
+    TabHandle {
+        session_id: browser.with_tab(&id, |t| t.session_id.clone()).unwrap(),
+        browser,
+        tab_id: id,
+        external_tab_id: None,
+        request_id: String::new(),
+        deadline: soon(),
+        frame: None,
+    }
 }
 
 async fn click(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) {
@@ -525,6 +539,45 @@ async fn the_console_goes_off_on_another_site_and_stays_on_the_same_one() {
     port.shutdown().await;
 }
 
+/// A reader meets the console on its way off, before or after asking for it. The page is busy, and logs a line meanwhile.
+#[tokio::test]
+async fn a_reader_who_meets_the_console_going_off_misses_nothing_and_sees_nothing_twice() {
+    let Some((port, _server, tab)) = opened("<body><p>page done</p>").await else {
+        return;
+    };
+    let handle = handle_of(&port, &tab).await;
+    let (browser, id) = (&handle.browser, &handle.tab_id);
+    let is_on = || !super::is_off(&browser.state.lock().unwrap(), id, &handle.session_id);
+    let leave = || super::leave_site(browser, &mut browser.state.lock().unwrap(), id);
+    logs(&port, &tab).await;
+    for (n, asks_first) in [(1, false), (2, true)] {
+        let busy = format!(
+            "(() => {{ const work = () => {{ for (let i = 0, x = 0; i < 2e8; i++) x += i; }}; work(); console.log('line {n}'); work(); }})()"
+        );
+        let run = json!({"expression": busy});
+        let busy = handle.cdp("Runtime.evaluate", run);
+        let (_, read, ()) = tokio::join!(busy, logs(&port, &tab), async {
+            while asks_first && !is_on() {
+                tokio::task::yield_now().await;
+            }
+            leave();
+        });
+        let line = format!("line {n}");
+        let shown = texts(&read);
+        assert_eq!(shown.iter().filter(|t| **t == line).count(), 1, "{shown:?}");
+        assert_eq!(texts(&logs(&port, &tab).await), shown);
+        leave();
+        // Asked before the console was even told to go off, which would then be the last word.
+        super::enable_console(&handle).await;
+        let run = json!({"expression": "console.log('last')"});
+        handle.cdp("Runtime.evaluate", run).await.unwrap();
+        let shown = texts(&logs(&port, &tab).await);
+        assert_eq!(shown.iter().filter(|t| *t == "last").count(), n);
+        leave();
+    }
+    port.shutdown().await;
+}
+
 /// While the console is off nothing says which site a frame's scripts are of, and what was known before is out of date.
 #[tokio::test]
 async fn a_closed_frame_stays_closed_after_the_tab_showed_its_site_and_came_back() {
@@ -583,17 +636,7 @@ async fn lines_older_than_the_history_are_withheld_and_counted() {
         return;
     };
     // A document whose history did not start with it, as when the script could not be registered.
-    let browser = port.running_browser().await.unwrap();
-    let id = tab["tabId"].as_str().unwrap().to_owned();
-    let handle = crate::direct_cdp::tab::TabHandle {
-        session_id: browser.with_tab(&id, |t| t.session_id.clone()).unwrap(),
-        browser,
-        tab_id: id,
-        external_tab_id: None,
-        request_id: String::new(),
-        deadline: soon(),
-        frame: None,
-    };
+    let handle = handle_of(&port, &tab).await;
     let forget = "(function () { delete globalThis.__goat2_sensitive_history__; return true; })";
     assert_eq!(handle.call_world(forget, &[]).await.unwrap(), true);
     let read = logs(&port, &tab).await;

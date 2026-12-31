@@ -3,6 +3,7 @@
 import { vi } from "vitest";
 import type { KeyValueStorage } from "../auth.ts";
 import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
+import type { DebuggerManagerCallbacks } from "../debuggerPolicy.ts";
 import { DownloadGuardManager, type DownloadChangedListener, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
@@ -165,7 +166,7 @@ export function makeDebuggerHarness(options: {
   readonly attachImpl?: () => Promise<void>;
   readonly mitigateImpl?: (tabId: number) => Promise<number>;
   readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly onCdpNetworkInspect?: () => boolean;
+  readonly onCdpNetworkInspect?: DebuggerManagerCallbacks["onCdpNetworkInspect"];
   readonly windowType?: "popup";
   /** Runs the scripts of the control bar and the watchers through sendCommandImpl. */
   readonly isWatched?: boolean;
@@ -181,7 +182,7 @@ export function makeDebuggerHarness(options: {
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
   });
-  const detachSpy = vi.fn(async () => {});
+  const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {});
   const mitigateSpy = options.mitigateImpl ? vi.fn(options.mitigateImpl) : undefined;
   const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
 

@@ -50,11 +50,17 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   const before = switches();
   shows("https://a.test/next");
   assert.deepEqual(switches(), before);
+  let isOff = (_answer: object): void => {};
+  h.setOnSend((method) => (method === "Runtime.disable" ? new Promise((resolve) => { isOff = resolve; }) : undefined));
   shows("https://b.test/");
-  // Logged before the console was off, and repeated when it comes back.
+  // Logged while a reader waits for the console to go off, and repeated when it comes back.
   const early = () => h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "early b" }], timestamp: 5 });
+  const reader = port.logs(ref, 0);
+  await flush();
   early();
-  await port.logs(ref, 0);
+  assert.deepEqual(switches().slice(before.length), ["Runtime.disable"]);
+  isOff({});
+  await reader;
   early();
   assert.equal(JSON.stringify(await port.logs(ref, 0)).split("early b").length, 2);
   assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);

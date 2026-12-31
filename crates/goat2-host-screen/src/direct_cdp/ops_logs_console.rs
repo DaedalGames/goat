@@ -23,6 +23,8 @@ use tokio::time::Instant;
 
 /// Longest a read waits for the console of the tab and all its child frames.
 const CONSOLE_ENABLE_BUDGET: Duration = Duration::from_secs(2);
+/// Longest a page of another site may take to turn it off. A reader waits no longer than for the console itself.
+const LEAVE_BUDGET: Duration = Duration::from_secs(30);
 /// Sensitive values kept per tab for masking its log lines.
 const MAX_LOG_SECRETS: usize = 4096;
 
@@ -57,6 +59,8 @@ pub(crate) struct Console {
     on: HashMap<String, (f64, HashMap<Option<String>, f64>)>,
     /// The page's time of the newest message kept per frame (None: the tab's own documents).
     newest: HashMap<Option<String>, f64>,
+    /// Closes once the console is off after the tab went to another site.
+    leaving: Option<tokio::sync::watch::Receiver<()>>,
     secrets: Vec<String>,
     secrets_overflow: bool,
 }
@@ -76,12 +80,6 @@ impl Console {
         self.on
             .insert(session.to_owned(), (now_ms(), self.newest.clone()));
         true
-    }
-
-    /// Starts over for a session whose console somebody asked for while it was being turned off.
-    fn claim_again(&mut self, session: &str) -> bool {
-        let now = (now_ms(), self.newest.clone());
-        self.on.get_mut(session).map(|on| *on = now).is_some()
     }
 
     /// None for a message the ring already holds (a reattached session replays it), else whether it was
@@ -164,12 +162,9 @@ pub(crate) async fn enable_if_wanted(
     session: &str,
     deadline: Instant,
 ) {
-    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) == Some(true) {
-        turn_on(browser, tab_id, session, deadline).await;
+    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) != Some(true) {
+        return;
     }
-}
-
-async fn turn_on(browser: &Browser, tab_id: &str, session: &str, deadline: Instant) {
     let answered = browser
         .call_target(
             &CdpTarget::session(session.to_owned()),
@@ -199,32 +194,22 @@ pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str
     for session in &sessions {
         state.child_contexts.forget(session);
     }
-    let (browser, tab_id) = (browser.clone(), tab_id.to_owned());
-    let deadline = Instant::now() + CONSOLE_ENABLE_BUDGET;
+    let (done, leaving) = tokio::sync::watch::channel(());
+    console.leaving = Some(leaving);
+    let browser = browser.clone();
     tokio::spawn(async move {
+        let deadline = Instant::now() + LEAVE_BUDGET;
         for session in sessions {
-            let target = CdpTarget::session(session.clone());
+            let target = CdpTarget::session(session);
             let _ = browser
                 .call_target(&target, "Runtime.disable", json!({}), deadline)
                 .await;
-            // What came before the answer is handled first, so the replay below repeats none of it.
-            if let Some(handled) = browser.transport.mark_events() {
-                let _ = tokio::time::timeout_at(deadline, handled).await;
-            }
-            // A reader who asked meanwhile was overtaken by this.
-            let asked = {
-                let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-                let tab = state.tabs.get_mut(&tab_id);
-                let asked = tab.is_some_and(|t| t.logs.console.claim_again(&session));
-                if asked {
-                    state.child_contexts.forget(&session);
-                }
-                asked
-            };
-            if asked {
-                turn_on(&browser, &tab_id, &session, deadline).await;
-            }
         }
+        // The last events from before the answers are ignored first.
+        if let Some(handled) = browser.transport.mark_events() {
+            let _ = tokio::time::timeout_at(deadline, handled).await;
+        }
+        drop(done);
     });
 }
 
@@ -248,32 +233,49 @@ pub(crate) async fn enable(handle: &TabHandle) {
     if !is_available(handle) {
         return;
     }
-    let Some(sessions) = handle.with_tab(|t| {
-        if t.dialog.is_some() {
-            return Vec::new();
-        }
-        t.logs.console.wanted = true;
-        let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
-        sessions.push(t.session_id.clone());
-        let current = &sessions;
-        t.logs.console.on.retain(|on, _| current.contains(on));
-        sessions
-    }) else {
-        return;
-    };
-    if sessions.is_empty() {
-        return;
-    }
     let until = handle.deadline.min(Instant::now() + CONSOLE_ENABLE_BUDGET);
-    futures_util::future::join_all(
-        sessions
-            .iter()
-            .map(|session| enable_if_wanted(&handle.browser, &handle.tab_id, session, until)),
-    )
-    .await;
-    // The replayed messages were queued before the answers: wait until they are handled.
-    if let Some(handled) = handle.browser.transport.mark_events() {
-        let _ = tokio::time::timeout_at(until, handled).await;
+    // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
+    for _ in 0..2 {
+        // On only after off: then the page repeats all it logged, and nothing of it arrives twice.
+        let leaving = handle
+            .with_tab(|t| t.logs.console.leaving.clone())
+            .flatten();
+        if let Some(mut leaving) = leaving
+            && tokio::time::timeout_at(until, leaving.changed())
+                .await
+                .is_err()
+        {
+            return;
+        }
+        let Some(sessions) = handle.with_tab(|t| {
+            if t.dialog.is_some() {
+                return Vec::new();
+            }
+            t.logs.console.wanted = true;
+            let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
+            sessions.push(t.session_id.clone());
+            let current = &sessions;
+            t.logs.console.on.retain(|on, _| current.contains(on));
+            sessions
+        }) else {
+            return;
+        };
+        if sessions.is_empty() {
+            return;
+        }
+        futures_util::future::join_all(
+            sessions
+                .iter()
+                .map(|session| enable_if_wanted(&handle.browser, &handle.tab_id, session, until)),
+        )
+        .await;
+        // The replayed messages were queued before the answers: wait until they are handled.
+        if let Some(handled) = handle.browser.transport.mark_events() {
+            let _ = tokio::time::timeout_at(until, handled).await;
+        }
+        if handle.with_tab(|t| t.logs.console.wanted) != Some(false) {
+            return;
+        }
     }
 }
 
