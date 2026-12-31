@@ -371,8 +371,8 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
         "extract",
         r##"[
       ["tab_evaluate", {}, {"v":{"result":["ok",true,"[redacted]",[
-        [["see opaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"bcaa"],
-        [["Name Ada"],["Name",false,null,null],"Baaa"]]]}}],
+        [["Bearer\nopaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"b c a a"],
+        [["Name Ada"],["Name",false,null,null],"B a a a"]]]}}],
       ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}]
     ]"##,
     );

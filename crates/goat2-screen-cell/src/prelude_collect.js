@@ -29,22 +29,26 @@ const __extractRows = async (tab, call, given) => {
     maxRows: __extractLimit('maxRows', options.maxRows ?? 50, 200),
     maxChars: __extractLimit('maxChars', options.maxChars ?? 20000, 48000),
   };
-  const answer = await call('tab_evaluate', { expression: __EXTRACT_PAGE_FN + '(' + __safeStringify(spec) + ')' });
+  const expression = __EXTRACT_PAGE_FN + '(' + __safeStringify(spec) + ')';
+  // Desktop refuses a longer one without naming the reason.
+  if (expression.length > 16384) throw __locatorProblem('The selectors of extract are too long');
+  const answer = await call('tab_evaluate', { expression });
   const [status, more, total, read] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem('extract got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
   if (!whole)
     throw new ScreenError('unknown_outcome', 'extract got no whole answer from the page. It only reads, so try again with fewer rows.', false);
+  const flat = (text) => text.replace(/\s+/g, ' ').trim();
   let withheld = 0;
   const rows = read.map(([pieces, values, marks]) => Object.fromEntries(fields.map(({ name, get }, index) => {
-    const value = values[index];
+    const value = typeof values[index] === 'string' ? flat(values[index]) : values[index];
     if (value === null || value === '' || (get !== 'text' && value !== false)) return [name, value];
-    const mark = marks.charCodeAt(index);
+    const mark = marks.charCodeAt(2 * index);
     const cut = mark < 97;
-    // Every piece that had the text must still have it after masking. In one it may stand without the word that shows a secret.
+    // Every piece that had the text must still have it after masking: one alone may lack the word that shows a secret.
     const had = mark - (cut ? 65 : 97);
-    if (value !== false && had > 0 && pieces.filter((piece) => piece.includes(value)).length >= had) return [name, cut ? value + '…' : value];
+    if (value !== false && had > 0 && pieces.filter((piece) => flat(piece).includes(value)).length >= had) return [name, cut ? value + '…' : value];
     withheld += 1;
     return [name, null];
   })));

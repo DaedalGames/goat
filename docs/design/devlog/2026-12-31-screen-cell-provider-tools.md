@@ -131,6 +131,10 @@ Reading rows (eighth pull request):
 - A review found that one long comment failed the whole call on Desktop, and that Desktop had masked the names in the answer after a row
   such as `password=`. The answer is now a list without names.
 - Desktop masks neighbouring texts together. A harmless row beside `password=` is withheld too.
+- The second review found two leaks. The script had taken the line breaks out before the masking, and a Cookie header or a private key
+  shows only by its lines. A token after Bearer shows only on the same line. The text of a row now goes out in both forms.
+  A random test in Chrome put eight kinds of secrets at random places in 10,800 rows and compared the answer with a masked evaluate of
+  the same elements. It found 30 leaks in 600 rows of the version that failed the review, and none in this one.
 - Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
 
 ## Verification Proofs
