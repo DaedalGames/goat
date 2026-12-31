@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.R
 import si.goat.mobile.features.threads.PendingUserInput
 import java.time.Instant
 import java.time.ZoneId
@@ -684,15 +685,15 @@ data class GoatBotDraftAttachment(
  * Composer `+` menu actions in exact RN order (`GoatBotComposerMenu.tsx:37-61`).
  */
 enum class GoatBotComposerMenuAction(
-    val label: String,
+    @get:androidx.annotation.StringRes val label: Int,
     val destructive: Boolean = false,
 ) {
-    PHOTO_LIBRARY("Photo Library"),
-    TAKE_PHOTO("Take Photo"),
-    CHOOSE_FILES("Choose Files"),
-    NEW_ROUTINE("New routine"),
-    RESET_SESSION("Reset session"),
-    RESET_BOT_MEMORY("Reset bot memory", destructive = true),
+    PHOTO_LIBRARY(R.string.a8_composer_menu_photo_library),
+    TAKE_PHOTO(R.string.a8_composer_menu_take_photo),
+    CHOOSE_FILES(R.string.a8_composer_menu_choose_files),
+    NEW_ROUTINE(R.string.bot_home_new_routine),
+    RESET_SESSION(R.string.b23_bot_reset_session),
+    RESET_BOT_MEMORY(R.string.b23_bot_reset_memory, destructive = true),
 }
 
 /** Resolves available `+` menu actions per RN availability rules (`GoatBotComposerMenu.tsx:37-82`). */

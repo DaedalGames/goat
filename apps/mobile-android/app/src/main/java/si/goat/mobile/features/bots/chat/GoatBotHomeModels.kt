@@ -477,6 +477,7 @@ data class GoatBotFullUiState(
     val findSelectedIndex: Int = -1,
     val focusedFindMatch: ConversationFindMatch? = null,
     val attachments: List<GoatBotDraftAttachment> = emptyList(),
+    val preparingAttachments: Boolean = false,
     val pendingResetMemoryConfirmation: Boolean = false,
     val isResettingMemory: Boolean = false,
     val isResettingSession: Boolean = false,
@@ -624,7 +625,7 @@ internal fun renderGoatBotUiState(
     return state.copy(
         rows = nextRows,
         nowMillis = now,
-        canSubmit = snap?.canSubmitDraft(state.composerText, state.attachments.size) == true,
+        canSubmit = !state.preparingAttachments && snap?.canSubmitDraft(state.composerText, state.attachments.size) == true,
         visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
         findMatchEntryIds = findMatchEntryIds,
         findMatches = findMatches,

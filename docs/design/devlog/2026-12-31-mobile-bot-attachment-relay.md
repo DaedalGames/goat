@@ -24,6 +24,10 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - Two probes failed on `cf96b55dcdd`. A batch of nine 9 MiB images requested upload URLs and a retry on
   a paired offline owner kept the previous relay's draft. The Android upload step now checks the existing
   composer limits first and queues local files again when a fresh attempt goes to a paired offline computer.
+- The UI audit on `0b21472fdf3a` identified a late read that could enter the next tab, a removal button
+  that appeared to cancel an upload, and English actions under the Korean notice. Android now reserves slots
+  against the originating draft and holds its send until reads finish, like iOS `GoatBotUnsentFiles.swift:91–100`.
+  A file in flight stays visible through completion. The menu uses the existing Android text resources.
 
 ## Verification
 
@@ -41,6 +45,9 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   also verified that a staged photo survives an owner transition and can be sent after recovery.
 - With the last Android correction, both probes and the retained routing regression passed together
   in `:app:testPreviewDebugUnitTest` (3 passed, no failures, errors or skips).
+- On `0b21472fdf3a`, the three Android audit probes failed in Robolectric. On the first correction,
+  all six UI probes passed, including a delayed clipboard read, a refused upload with removal unlocked
+  afterwards, and the Korean menu in Light and Dark. The live routing case also passed.
 - Final head, native captures and Stage 1 checks are recorded on the PR.
 
 NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.

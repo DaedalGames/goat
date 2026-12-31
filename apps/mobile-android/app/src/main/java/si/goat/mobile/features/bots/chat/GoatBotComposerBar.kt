@@ -52,8 +52,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -198,86 +198,50 @@ private fun GoatBotComposerBarContent(
     val coreClient = LocalRichContentScope.current?.host as? GoatCoreClient
     val canSend = slice.canSend
     val oversize = GoatBotComposerRules.isOversize(slice.composerText)
-    val latestExistingCount by rememberUpdatedState(slice.attachments.size)
-    val latestMaxUploadBytes by rememberUpdatedState(slice.maxUploadBytes)
     val triggers = rememberGoatBotComposerTriggerController(slice, viewModel, coreClient, scope)
 
-    fun ingestPickedUris(
-        uris: List<Uri>,
-        fromVisualMediaPicker: Boolean,
-        resolve: suspend (Uri) -> GoatBotAttachmentResolution = { uri ->
-            resolveGoatBotAttachmentFromUri(
-                context = context,
-                uri = uri,
-                fromVisualMediaPicker = fromVisualMediaPicker,
-                maxVideoBytes = latestMaxUploadBytes,
-            )
-        },
-        onRead: () -> Unit = {},
-    ) {
-        if (uris.isEmpty()) return onRead()
-        scope.launch {
-            try {
-                val remaining = (COMPOSER_MAX_ATTACHMENTS - latestExistingCount).coerceAtLeast(0)
-                if (remaining <= 0) {
-                    viewModel.reportAttachmentError("You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message.")
-                    return@launch
-                }
-                val cappedUris = uris.take(remaining)
-                val overflow = uris.size > remaining
-                val resolved = cappedUris.map { uri -> resolve(uri) }
-                val accepted = resolved.mapNotNull { it.attachment }
-                val firstError = resolved.firstNotNullOfOrNull { it.errorMessage }
-                    ?: if (overflow) "You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message." else null
-                if (accepted.isNotEmpty()) viewModel.addAttachments(accepted)
-                if (firstError != null) viewModel.reportAttachmentError(firstError)
-            } finally {
-                onRead()
-            }
-        }
-    }
-
+    val limitMessage = stringResource(R.string.a8_composer_err_max_attachments, COMPOSER_MAX_ATTACHMENTS)
     val attachmentNotice = if (slice.attachmentRelayUnavailable) stringResource(R.string.bot_attachment_relay_unavailable) else null
-    val ingestPastedUris = { uris: List<Uri>, onRead: () -> Unit ->
+    val ingestPastedUris: (List<Uri>, () -> Unit) -> Unit = { uris, onRead ->
         if (attachmentNotice != null) {
             onRead()
             viewModel.reportAttachmentError(attachmentNotice)
-        } else ingestPickedUris(uris, fromVisualMediaPicker = true, onRead = onRead, resolve = { uri ->
-            val pasted = BotPastedImages.copy(context, uri)
+        } else viewModel.importAttachments(slice.draftKey, uris.size, limitMessage, onRead) { index ->
+            val pasted = BotPastedImages.copy(context, uris[index])
             if (pasted == null) {
                 GoatBotAttachmentResolution(errorMessage = "Could not read the pasted image.")
             } else {
-                val copied = resolveGoatBotAttachmentFromUri(context, pasted.file, fromVisualMediaPicker = true, maxVideoBytes = latestMaxUploadBytes)
+                val copied = resolveGoatBotAttachmentFromUri(context, pasted.file, fromVisualMediaPicker = true, maxVideoBytes = slice.maxUploadBytes)
                 copied.copy(attachment = copied.attachment?.copy(mimeType = pasted.mimeType))
             }
-        })
+        }
     }
     val latestIngestPasted by rememberUpdatedState(ingestPastedUris)
     val onDroppedImageUris = remember { { uris: List<Uri> -> latestIngestPasted(uris) {} } }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = DynamicPickVisualMediaContract,
-    ) { uris ->
-        ingestPickedUris(uris, fromVisualMediaPicker = true)
+    var pickerDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickerLimit by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun acceptPicked(uris: List<Uri>, media: Boolean) {
+        val key = pickerDraft
+        val limit = pickerLimit
+        pickerDraft = null
+        pickerLimit = null
+        viewModel.importAttachments(key, uris.size, limitMessage) { index ->
+            resolveGoatBotAttachmentFromUri(context, uris[index], fromVisualMediaPicker = media, maxVideoBytes = limit)
+        }
     }
+    val photoPickerLauncher = rememberLauncherForActivityResult(DynamicPickVisualMediaContract) { acceptPicked(it, true) }
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { acceptPicked(it, false) }
     val takePhoto = rememberGoatBotTakePhoto(
-        onPhoto = { uri ->
-            val resolved = resolveGoatBotAttachmentFromUri(
-                context = context,
-                uri = uri,
-                fromVisualMediaPicker = true,
-                maxVideoBytes = latestMaxUploadBytes,
-            )
-            resolved.attachment?.let { viewModel.addAttachments(listOf(it)) }
-            resolved.errorMessage?.let(viewModel::reportAttachmentError)
+        onPhoto = { key, read ->
+            viewModel.importAttachments(key, 1, limitMessage) {
+                val uri = read()
+                if (uri == null) GoatBotAttachmentResolution(errorMessage = "Could not read the captured photo.")
+                else resolveGoatBotAttachmentFromUri(context, uri, fromVisualMediaPicker = true, maxVideoBytes = null)
+            }
         },
         onError = viewModel::reportAttachmentError,
     )
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        ingestPickedUris(uris, fromVisualMediaPicker = false)
-    }
 
     val clearTracker = remember(slice.conversationKey) {
         GoatBotExternalClearTracker(initialSendGeneration = slice.sendGeneration)
@@ -416,7 +380,7 @@ private fun GoatBotComposerBarContent(
                                 GoatBotComposerMenuAction.PHOTO_LIBRARY -> {
                                     val remaining = (COMPOSER_MAX_ATTACHMENTS - slice.attachments.size).coerceAtLeast(0)
                                     if (remaining <= 0) {
-                                        viewModel.reportAttachmentError("You can attach up to $COMPOSER_MAX_ATTACHMENTS items per message.")
+                                        viewModel.reportAttachmentError(limitMessage)
                                     } else {
                                         val maxItems = minOf(remaining, platformPickImagesMaxLimit()).coerceAtLeast(1)
                                         val mediaType = resolveGoatBotMediaPickerType(
@@ -424,6 +388,8 @@ private fun GoatBotComposerBarContent(
                                             maxUploadBytes = slice.maxUploadBytes,
                                         )
                                         runCatching {
+                                            pickerDraft = slice.draftKey
+                                            pickerLimit = slice.maxUploadBytes
                                             photoPickerLauncher.launch(
                                                 DynamicPickVisualMediaInput(
                                                     request = PickVisualMediaRequest(mediaType),
@@ -431,15 +397,20 @@ private fun GoatBotComposerBarContent(
                                                 ),
                                             )
                                         }.onFailure {
-                                            viewModel.reportAttachmentError("Could not open Photo Library.")
+                                            viewModel.reportAttachmentError(context.getString(R.string.a8_composer_err_could_not_open_photo_library))
                                         }
                                     }
                                 }
-                                GoatBotComposerMenuAction.TAKE_PHOTO -> takePhoto()
+                                GoatBotComposerMenuAction.TAKE_PHOTO -> {
+                                    if (slice.attachments.size >= COMPOSER_MAX_ATTACHMENTS) viewModel.reportAttachmentError(limitMessage)
+                                    else takePhoto(slice.draftKey)
+                                }
                                 GoatBotComposerMenuAction.CHOOSE_FILES -> runCatching {
+                                    pickerDraft = slice.draftKey
+                                    pickerLimit = slice.maxUploadBytes
                                     filePickerLauncher.launch(arrayOf("*/*"))
                                 }.onFailure {
-                                    viewModel.reportAttachmentError("Could not open file picker.")
+                                    viewModel.reportAttachmentError(context.getString(R.string.a8_composer_err_could_not_open_file_picker))
                                 }
                                 GoatBotComposerMenuAction.NEW_ROUTINE -> viewModel.requestNewRoutineDraft()
                                 GoatBotComposerMenuAction.RESET_SESSION -> viewModel.resetSession()
@@ -459,7 +430,9 @@ private fun GoatBotComposerBarContent(
                         slice.quote?.let { quote ->
                             ComposerQuote(quote, onRemove = if (slice.isSending || slice.editsQueued) null else ({ viewModel.setQuote(null) }))
                         }
-                        if (slice.attachments.isNotEmpty()) GoatBotAttachmentStrip(attachments = slice.attachments, onRemove = viewModel::removeAttachment)
+                        if (slice.attachments.isNotEmpty()) GoatBotAttachmentStrip(
+                            attachments = slice.attachments, onRemove = viewModel::removeAttachment, canRemove = !slice.isSending,
+                        )
                     }
                 }
             },
@@ -586,7 +559,7 @@ private fun GoatBotComposerPlusMenu(
                     enabled = !blocked,
                     text = {
                         Text(
-                            text = action.label,
+                            text = stringResource(action.label),
                             style = MaterialTheme.typography.bodyMedium,
                             color = tint,
                         )
@@ -613,6 +586,7 @@ private fun GoatBotComposerPlusMenu(
 internal fun GoatBotAttachmentStrip(
     attachments: List<GoatBotDraftAttachment>,
     onRemove: (String) -> Unit,
+    canRemove: Boolean = true,
 ) {
     val mapped = remember(attachments) {
         attachments.map { item ->
@@ -632,6 +606,7 @@ internal fun GoatBotAttachmentStrip(
         ComposerAttachmentStrip(
             attachments = mapped,
             onRemove = onRemove,
+            canRemove = canRemove,
             onOpen = rememberComposerAttachmentViewer(mapped),
         )
     }
