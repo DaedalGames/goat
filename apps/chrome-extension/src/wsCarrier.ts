@@ -118,12 +118,11 @@ export class WsCarrier {
           .finally(attempt.end);
       },
       onClosed: (code) => {
-        // From a proved host: the connection was turned off or this browser removed, so Pen is no way there either.
-        if (opened && code === 4410) this.#keepRoute(null);
-        // A connection that worked and just ended says nothing about how to reach GOAT.
-        const why = opened && code === 1006 ? LOST : FAILURES[code ?? 0];
-        if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code ?? 0] ?? why ?? FAILED);
-        else this.failure = !opened && saved.route !== undefined && (code ?? 1006) === 1006 ? AWAY : (why ?? LOST);
+        // One that never worked did not answer. One that worked and just ended says nothing about how to reach GOAT.
+        const known = code ?? 1006;
+        const why = opened && known === 1006 ? LOST : FAILURES[known];
+        if (attempt !== null && this.#running === attempt) this.#stop((code === null ? null : (PAIRING_FAILURES[code] ?? why)) ?? FAILED);
+        else this.failure = !opened && saved.route !== undefined && known === 1006 ? AWAY : (why ?? LOST);
       },
       ...(createSocket === undefined ? {} : { createSocket }),
     });
@@ -136,6 +135,8 @@ export class WsCarrier {
       this.failure = "A code has six letters and numbers.";
       return;
     }
+    // The reading at the start may have failed, and a new key would take the place of the paired one.
+    if (this.#saved === null) await this.load();
     // Saved before the host learns the key: it must be the same one after a failure.
     if (this.#saved === null) await this.#save({ browserKey: base64UrlEncode(generateX25519(random).privateKey) });
     this.#stop(FAILED);

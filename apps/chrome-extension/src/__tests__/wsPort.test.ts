@@ -282,6 +282,100 @@ it("takes a Pen address only in the form a host sends", () => {
   expect(line.onRoute).toHaveBeenCalledWith(ROUTE);
 });
 
+/** A Pen node whose service gives the recorded answers of a second connection. */
+async function penHost() {
+  const service = createServer((stream) => {
+    const answers = host.again.map(bytes);
+    let got = Buffer.alloc(0);
+    stream.on("data", (data) => {
+      for (got = Buffer.concat([got, data]); got.length >= 4 && got.length >= 4 + got.readUInt32BE(); ) {
+        const length = got.readUInt32BE();
+        got = got.subarray(4 + length);
+        const answer = length === 16 ? undefined : answers.shift();
+        if (answer) stream.write(Buffer.concat([Buffer.from(Uint32Array.of(answer.length).buffer).swap32(), answer]));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const key = generateX25519(random);
+  const node = startLoopbackNode({ nodeId: ROUTE.nodeId, key, target: { host: "127.0.0.1", port: (service.address() as AddressInfo).port }, random });
+  const route = { ...ROUTE, noisePub: Buffer.from(key.publicKey).toString("base64url"), relays: ["wss://one.example"] };
+  return { node, route, random, close: () => (node.close(), service.close()) };
+}
+
+it("moves to Pen when nobody proves to be the host here, and home again only while idle", async () => {
+  const pen = await penHost();
+  const clock = new FakeClock();
+  const locals: RecordedHost[] = [];
+  const relays: { readonly readyState: number }[] = [];
+  const seen = { opened: 0, closed: [] as unknown[], disconnected: 0 };
+  let idle = false;
+  // How many random values a Pen session takes. After one for the local handshake that fails and these, the recorded line begins.
+  let forPen = 0;
+  const counted = (length: number) => (forPen++, pen.random(length));
+  const browserKey = generateX25519(fixedRandom(0x40));
+  (await dialPen(pen.route, { browserKey, proto: "pen", random: counted }, SYSTEM_CLOCK, () => pen.node.factory("") as unknown as WebSocket)).close();
+  let calls = 0;
+  const protos = [LOCAL_HOST.proto, "pen", LOCAL_HOST.proto, LOCAL_HOST.proto];
+  const port = connectWsPort({
+    url: LOCAL_HOST.url,
+    // The test node speaks another prologue than GOAT's own.
+    get proto() {
+      return protos.shift()!;
+    },
+    extensionId: EXTENSION_ID,
+    browserKey,
+    random: (length) => (calls++ > forPen ? new Uint8Array(length).fill(0x20) : pen.random(length)),
+    trust: bytes(host.hostKey),
+    route: pen.route,
+    isIdle: () => idle,
+    onRoute: () => {},
+    onOpen: () => (seen.opened += 1),
+    onClosed: (code) => seen.closed.push(code),
+    createSocket: (url) => {
+      if (url === LOCAL_HOST.url) {
+        locals.push(new RecordedHost(locals.length === 0 ? [Uint8Array.of(0)] : host.again.map(bytes)));
+        return locals.at(-1) as unknown as WebSocket;
+      }
+      const socket = pen.node.factory(url);
+      relays.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    clock,
+  });
+  port.onDisconnect.addListener(() => (seen.disconnected += 1));
+  port.postMessage(HELLO);
+  await vi.waitFor(() => expect(seen.opened).toBe(1));
+  expect([locals.length, relays.length]).toEqual([1, 1]);
+  expect(locals[0]!.close).toHaveBeenCalledTimes(1);
+
+  // In steps, so that the relay's pings are answered.
+  const fiveMinutes = async () => {
+    for (let at = 0; at < 60; at += 1) {
+      clock.advance(5_000);
+      await new Promise(setImmediate);
+    }
+  };
+  await fiveMinutes();
+  expect([locals.length, seen.disconnected]).toEqual([1, 0]);
+  idle = true;
+  await fiveMinutes();
+  await vi.waitFor(() => expect(seen.disconnected).toBe(1));
+  expect([locals.length, seen.closed]).toEqual([2, []]);
+  expect(locals[1]!.close).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(relays[0]!.readyState).toBeGreaterThan(1));
+  pen.close();
+});
+
+it("closes a port that is not the host at once, and the relays it is still dialing with the port", async () => {
+  const { port, socket, seen } = dial([Uint8Array.of(0)], bytes(host.hostKey), 1, ROUTE);
+  await vi.waitFor(() => expect(seen.dialed).toHaveLength(3));
+  expect(socket.close).toHaveBeenCalledTimes(1);
+  port.disconnect();
+  await vi.waitFor(() => expect(socket.close.mock.calls.length).toBeGreaterThanOrEqual(3));
+});
+
 it("dials no relay after the port was closed", async () => {
   const { port, clock, socket, seen } = dial([], bytes(host.hostKey), 1, ROUTE);
   await vi.waitFor(() => expect(socket.sent).toBe(1));
@@ -338,10 +432,10 @@ it("keeps the Pen address while remote use lasts, and only that long", async () 
   expect(await saved()).toMatchObject({ route: ROUTE });
   port().onClosed(null);
   expect(carrier.failure).toContain("over Pen");
+  // A close code is sent outside the encryption, also on a connection where the host proved itself.
   port().onOpen(bytes(host.hostKey));
   port().onClosed(4410);
-  expect(await saved()).not.toHaveProperty("route");
-  port().onRoute(ROUTE);
+  expect(await saved()).toMatchObject({ route: ROUTE });
   port().onRoute(null);
   expect(await saved()).toMatchObject({ hostKey });
   expect(await saved()).not.toHaveProperty("route");

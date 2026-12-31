@@ -409,7 +409,7 @@ export class BridgeController {
     });
   }
 
-  /** No tab is in use and no command runs, so a new worker or connection interrupts nothing. */
+  /** No tab is in use, no command runs and nothing is allowed that ends with the connection. */
   private isIdle(): boolean {
     return (
       this.knowsAttachedTabs &&
@@ -418,7 +418,9 @@ export class BridgeController {
       this.debuggerManager.getAttachedTabIds().length === 0 &&
       this.debuggerManager.getUserCanceledTabIds().length === 0 &&
       !this.humanYield.hasAnyPausedTab() &&
-      !this.tabLifecycle.isMakingTab()
+      !this.tabLifecycle.isMakingTab() &&
+      !this.vaultGate.hasGrants() &&
+      this.downloadGuard.activeWindowCount() === 0
     );
   }
 

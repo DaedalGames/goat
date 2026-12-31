@@ -22,7 +22,7 @@ export interface WsPortOptions extends LineOptions {
   readonly route: Route | null;
   /** The host is proved and accepts this browser. After a pairing, from now on `trust` is `hostKey`. */
   readonly onOpen: (hostKey: Uint8Array) => void;
-  /** The proved host told its address on Pen, or null once a person turned remote use off. */
+  /** The proved host told its address on Pen, or null once a person took that way away. */
   readonly onRoute: (route: Route | null) => void;
   /** Whether ending the connection now would interrupt nothing. */
   readonly isIdle: () => boolean;
@@ -49,6 +49,7 @@ function event<T extends readonly unknown[]>() {
 /** The socket's messages in order, and its end. */
 function readSocket(socket: WebSocket): Connection & { readonly opened: Promise<void> } {
   const inbox: Uint8Array[] = [];
+  let closing = false;
   let ended: Error | null = null;
   let code: number | null = null;
   let wake: () => void = () => {};
@@ -76,7 +77,13 @@ function readSocket(socket: WebSocket): Connection & { readonly opened: Promise<
   return {
     opened,
     code: () => code,
-    close: () => socket.close(),
+    close() {
+      if (closing) return;
+      closing = true;
+      end("The connection was closed.");
+      inbox.length = 0;
+      socket.close();
+    },
     send: (message) => socket.send(new Uint8Array(message)),
     async next() {
       for (;;) {
@@ -131,8 +138,14 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     else current.line.seal(frame).forEach(current.connection.send);
   };
   const openLocal = async (connection: ReturnType<typeof readSocket>, hostKey: Uint8Array): Promise<Open> => {
-    await connection.opened;
-    return { line: await openLine(connection, options, hostKey), connection };
+    try {
+      await connection.opened;
+      return { line: await openLine(connection, options, hostKey), connection };
+    } catch (error) {
+      // Not the host, so nothing more is taken from it while Pen is dialed.
+      connection.close();
+      throw error;
+    }
   };
   const openPen = async (to: Route, hostKey: Uint8Array): Promise<Open> => {
     const dial = (url: string) => {
@@ -183,7 +196,7 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     const { line, connection } = current!;
     let address: Route | null | undefined;
     line.onRoute = (told) => {
-      // Null means not now, and keeps the address. False means that a person turned it off.
+      // Null means not now, and keeps the address. False means that a person took this way away.
       address = told === false ? null : (readRoute(told) ?? undefined);
       if (hostKey === null && address !== undefined) options.onRoute(address);
     };
