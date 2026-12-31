@@ -29,11 +29,12 @@ public struct RemoteBrowserScreenView: View {
     }
 
     public var body: some View {
-        // In a landscape or split screen with the keyboard open, only the picture, the field and the step's button stay.
-        let isTiny = height < 240
         let isShort = height < 620
+        // On less room first the header goes, then Stop scrolls too, so a whole row of the controls can always be used.
+        // Three lines of what went wrong with a step take 62 points.
+        let room = height - (handoff?.errorMessage == nil ? 0 : 62)
         VStack(spacing: 0) {
-            if !isTiny { header }
+            if room >= 340 { header }
             RemoteBrowserBodyLayout {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -42,7 +43,7 @@ public struct RemoteBrowserScreenView: View {
                     if viewModel.showsDock {
                         RemoteBrowserControlDock(
                             viewModel: viewModel,
-                            pinsStop: isShort && !isTiny,
+                            pinsStop: isShort && room >= 290,
                             onOpenTabsSheet: { showsTabsSheet = true },
                             onRequestCloseTab: { confirmsCloseTab = true }
                         )
@@ -51,7 +52,7 @@ public struct RemoteBrowserScreenView: View {
                 VStack(spacing: 0) {
                     if let handoff {
                         if isShort { Divider().padding(.bottom, 8) }
-                        RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel) { onClose?() }
+                        RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel, hasRoom: room >= 120) { onClose?() }
                     }
                 }
             }

@@ -86,12 +86,14 @@ struct RemoteBrowserHandoffBar: View {
     @Environment(\.locale) private var locale
     let handoff: RemoteBrowserHandoff
     let viewModel: RemoteBrowserViewModel
+    /// The picture has a height.
+    let hasRoom: Bool
     let onLeave: () -> Void
     /// The person has been on the tab of the step. Another one can come up when it closes, as after a sign-in.
     @State private var wasOnTab = false
 
     private var showsTab: Bool {
-        viewModel.frameImage != nil && viewModel.unavailableReason == nil && (handoff.tabID == nil || viewModel.activeTabId == handoff.tabID)
+        hasRoom && viewModel.frameImage != nil && viewModel.unavailableReason == nil && (handoff.tabID == nil || viewModel.activeTabId == handoff.tabID)
     }
 
     var body: some View {
