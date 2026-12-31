@@ -317,7 +317,11 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
     // A locator observes the tab by itself, so an observation must not let a retry click again.
     let vals_b = &out_b.frame["value"];
     let ended = |n: usize| match &vals_b[n]["error"] {
-        stop if stop["nextStep"].to_string().contains("in a new cell") => "stopped",
+        stop if stop["code"] == "not_run"
+            && stop["nextStep"].to_string().contains("in a new cell") =>
+        {
+            "stopped"
+        }
         error => error["code"].as_str().unwrap_or("ran"),
     };
     let expected = "unknown_outcome ran stopped stopped ran stopped ran stopped";
