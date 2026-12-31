@@ -68,6 +68,8 @@ fn is_grant_watched_read_op(op: &str) -> bool {
             | "live_frame"
             | "export_state"
             | "browser.export_state"
+            | "extract"
+            | "collect"
     )
 }
 
@@ -125,6 +127,7 @@ pub(crate) async fn dispatch(
             | "drag"
             | "select"
             | "select_text"
+            | "paste"
     ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
     {
         return refusal;
@@ -873,7 +876,7 @@ pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]
 /// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
 pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     handle
-        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.to_vec()))
         .flatten()
 }
 
