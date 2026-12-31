@@ -212,12 +212,14 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
     let page = format!("{}{}", r.base, frame["renderUrl"].as_str().unwrap());
     let page = r.http.get(page).send().await.unwrap();
     let policy = page.headers()["content-security-policy"].to_str().unwrap();
-    // No form, base, script or data of the page reaches another place.
+    // No form, base, script or data of the page reaches another place, and the page cannot go there itself:
+    // `frame-src 'none'` binds the frame it lies in.
     for rule in [
         "default-src 'none'",
         "script-src 'wasm-unsafe-eval' 'unsafe-inline'",
         "connect-src blob: data:",
         "form-action 'none'",
+        "frame-src 'none'",
         "base-uri 'none'",
         "sandbox allow-scripts allow-forms",
         "frame-ancestors goat2://app",
@@ -228,8 +230,9 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
         );
     }
     let page = page.text().await.unwrap();
+    let (_, page) = page.split_once(" srcdoc=\"").unwrap();
     assert!(page.contains("<script>start()</script>"));
-    assert!(page.contains("\"dist/engine.wasm\":[\"application/wasm\""));
+    assert!(page.contains("dist/engine.wasm&quot;:[&quot;application/wasm&quot;"));
 
     let handle = frame["bridgeHandle"].as_str().unwrap();
     let events = async |since: Value| {
@@ -262,6 +265,31 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
 
     r.rpc("close", json!({"bridgeHandle": handle})).await;
     assert_eq!(call().await, Err("app_not_open".into()));
+}
+
+/// The main bot of this host asks as itself: the host knows its thread, whatever the call says.
+#[tokio::test]
+async fn a_bot_reaches_no_app_until_a_person_lets_bots_in() {
+    let r = rig().await;
+    r.install().await;
+    let bot = r.host.bots_snapshot().remove(0).session_thread_id;
+    let as_bot = async || {
+        let caller = goat2_host::api::Caller {
+            thread_id: bot.clone(),
+            run_id: goat2_contracts::RunId::new("run_bot"),
+            process_generation: 1,
+            kind: goat2_contracts::ThreadKind::User,
+        };
+        let called = r.host.mcp().dispatch_extra(&caller, TOOL, json!({}));
+        match called.await.unwrap() {
+            SurfaceResult::Error { error } => error.reason,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(as_bot().await, "app_not_available");
+    let open = json!({"appId": "canvas", "permissions": {"bots": true}});
+    r.rpc("set_permissions", open).await;
+    assert_eq!(as_bot().await, "app_not_open");
 }
 
 /// A client from outside GOAT with full access, through the router: no app, no name, until a person turns

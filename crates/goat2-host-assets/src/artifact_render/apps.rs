@@ -43,6 +43,21 @@ pub(super) fn allow_wasm(headers: &mut [(&'static str, String)]) {
     }
 }
 
+/// The app's page inside a page of GOAT's. A sandboxed page may still send itself anywhere, with data in the
+/// address, and only the `frame-src` of the page around it forbids that. A shell may have to allow other
+/// sites there, so this page, whose policy has `frame-src 'none'`, stands between them. It hands the first
+/// hello of the app's page on to `shell`, with its port.
+pub(super) fn sealed(page: &str, shell: &str) -> String {
+    let page = page.replace('&', "&amp;").replace('"', "&quot;");
+    let shell = serde_json::json!(shell).to_string().replace('<', "\\u003c");
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><style>html,body,iframe{{margin:0;border:0;width:100%;height:100%;display:block}}body{{overflow:hidden}}</style>\
+<script>(function(){{\"use strict\";var done=false;addEventListener(\"message\",function(ev){{var app=document.querySelector(\"iframe\");\
+if(done||!app||ev.source!==app.contentWindow||!ev.data||ev.data.type!==\"goat.bridge.hello\")return;done=true;parent.postMessage(ev.data,{shell},ev.ports);}});}})();</script>\
+<iframe sandbox=\"allow-scripts allow-forms\" srcdoc=\"{page}\"></iframe>"
+    )
+}
+
 impl ArtifactRenderService {
     /// Turns the frames of installed apps on. The first call wins.
     pub fn set_apps(&self, apps: Arc<AppStore>) {

@@ -85,8 +85,20 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     assert!(one.composer_chip && one.tools);
     let token = one.render.render_url.split('/').nth(4).unwrap();
     let (html, _) = f.svc.serve(token, RENDER_SLUG).unwrap();
-    assert!(html.contains("bridges:[\"storage\",\"composer\",\"tools\"]"));
-    assert!(html.ends_with("<p>canvas</p>"));
+    // The app's page lies whole inside the page that keeps it from going elsewhere.
+    let (seal, page) = html.split_once(" srcdoc=\"").unwrap();
+    assert!(seal.contains("parent.postMessage(ev.data,\"goat2://app\",ev.ports)"));
+    assert!(seal.ends_with("<iframe sandbox=\"allow-scripts allow-forms\""));
+    let page = page.strip_suffix("\"></iframe>").unwrap();
+    assert!(
+        !page.contains('"'),
+        "nothing in the page ends its attribute"
+    );
+    let page = page.replace("&quot;", "\"").replace("&amp;", "&");
+    assert!(page.starts_with("<!doctype html>"));
+    assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\"]"));
+    assert!(page.contains("__goatSandboxEgressLocked"));
+    assert!(page.ends_with("<p>canvas</p>"));
     assert!(f.svc.runs_wasm(token));
 
     let set = |frame, value: &str, rev: u64, keep: bool| {

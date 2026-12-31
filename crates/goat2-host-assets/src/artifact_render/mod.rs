@@ -603,11 +603,19 @@ impl ArtifactRenderService {
         let text = neutralize_declarative_shadow(&text);
         let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
+            bridges if matches!(claim.source, Source::App { .. }) => {
+                // The parent of the app's page is the sealing page, whose origin has no name.
+                let bridges = bridges.as_ref().map(|(shell, granted)| (shell, *granted));
+                let bridge = bridges.map(|(_, granted)| bridge_bootstrap("*", granted));
+                let scripts = format!("{prelude}{lockdown}{}", bridge.unwrap_or_default());
+                let shell = bridges.map(|(shell, _)| shell.as_str());
+                apps::sealed(&with_bootstrap(&text, &scripts), shell.unwrap_or_default())
+            }
             Some((origin, granted)) => with_bootstrap(
                 &text,
-                &format!("{prelude}{lockdown}{}", bridge_bootstrap(origin, *granted)),
+                &format!("{lockdown}{}", bridge_bootstrap(origin, *granted)),
             ),
-            None => with_bootstrap(&text, &format!("{prelude}{lockdown}")),
+            None => with_bootstrap(&text, lockdown),
         };
         Ok((html, claim.ancestor))
     }
