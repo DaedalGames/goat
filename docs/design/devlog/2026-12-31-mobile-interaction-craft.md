@@ -141,6 +141,9 @@ waits for the owner.
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
   name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
 - Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
+- PR 2, review P2: a draft for a relayed default computer changes its computer while it loads. The dock counts that as a change, so the words
+  stay in the composer and the person sends them.
+- PR 2, review P2: Android loads the saved drafts at app start. If Find were open before that read ends, a loaded draft would close it.
 - For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
   (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.

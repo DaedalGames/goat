@@ -285,7 +285,8 @@ fun NewTaskDraftScreen(
             isFree = state.attachments.isEmpty(),
             choices = listOf(
                 project.ref, state.attachments, state.readingImages, state.selection.takeIf { state.selectionChosen }, state.runtimeMode,
-                state.interactionMode, state.workspaceMode.takeIf { state.workspaceChosen }, state.startFromOrigin.takeIf { state.startFromOriginChosen },
+                state.interactionMode, state.workspaceMode.takeIf { state.workspaceChosen }, state.selectedBranch,
+                state.startFromOrigin.takeIf { state.startFromOriginChosen },
             ),
             canSend = !state.submitting && newTaskSendGate(state, project, catalog).let { it.allowed && it.reason == null },
             onText = { controller.setText(requestId, it) },

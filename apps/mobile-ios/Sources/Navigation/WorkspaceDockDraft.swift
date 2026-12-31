@@ -76,12 +76,13 @@ extension NewTaskDraftViewModel {
         await send()
     }
 
-    /// The draft without what the app fills in while it loads: the default model, the branch and the project's workspace.
+    /// The draft without what the app fills in while it loads: the default model and the project's branch and workspace.
     private var chosenByPerson: NewTaskDraftRecord? {
         guard var draft = record else { return nil }
         draft.revision = 0
         draft.updatedAt = .distantPast
-        if draft.workspaceFollowsProject == true { draft.workspace = NewTaskWorkspaceSelection() } else { draft.workspace.branch = nil }
+        // The store ends this as soon as the person picks a branch or a workspace.
+        if draft.workspaceFollowsProject == true { draft.workspace = NewTaskWorkspaceSelection() }
         return draft
     }
 }
@@ -100,7 +101,8 @@ extension GoatBotFullViewModel {
         }
         composerText = message.text
         guard message.sends, await WorkspaceDockDraft.waits(until: { canSubmit }, unchanged: {
-            [composerText, chatID, addressedBotTarget.map { "\($0)" }, composerQuote.map { "\($0)" }, "\(attachmentSlotsInUse)"]
+            [composerText, chatID, addressedBotTarget.map { "\($0)" }, composerQuote.map { "\($0)" }, "\(attachmentSlotsInUse)",
+             (activeModelState ?? bot?.modelState).map { "\($0.providerID ?? "") \($0.configuration)" }]
         }), approvals.isEmpty else { return }
         sendWithComposerTriggers()
     }
