@@ -432,6 +432,8 @@ fn cgate_r1_regressions_pagination_pending_requests_stalls_attribution_and_strea
         .find(|i| i["hostRequestId"] == "req-hooks-merge")
         .unwrap();
     assert_eq!(hooks["isNoticeOnly"], true);
+    let answered = req_items.iter().find(|i| i["hostRequestId"] == "req-run");
+    assert_eq!(answered.unwrap()["resolved"], true);
 
     // P1 #4 + P2 #7 + P1 #5: prepass resets active_run at inherited -> own boundary,
     // watchdog stall notices deduplicate by stall.dedup_key, and non-human attribution inherits

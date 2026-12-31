@@ -7,8 +7,8 @@ two questions come in the wrong order.
 
 ## Cause
 
-A checkpoint line keeps the requests that are still open. Each one names its request and the item of the engine it belongs to. The
-projection in Swift reads both. The one in Rust read them from `request.opened` lines only.
+A checkpoint line keeps the requests that are still open. Each one names its request, and the item of the engine if it belongs to one.
+The projection in Swift reads both. The one in Rust read them from `request.opened` lines only.
 
 - So Rust gave an approval item the id of the item, where the request has another id. Swift found no request under that id and made a
   second card.
@@ -36,5 +36,5 @@ NOT RUN at the time of this commit: `Build19ModelSwitchResendTests` on a Mac.
 
 ## Not in this change
 
-When a thread has several messages and two open questions, Swift still gives the second question to the earlier message, by the rule
-above. This comes from reading `attachAskRequest` and was not reproduced.
+When two messages without a question are there before the checkpoint is read, Swift still gives the second of two open questions to
+the earlier message, by the rule above. This comes from reading `attachAskRequest` and was not reproduced.
