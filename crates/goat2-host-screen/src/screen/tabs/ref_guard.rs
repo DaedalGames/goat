@@ -85,6 +85,8 @@ const MAX_SIDE_ROWS: usize = 64;
 const MAX_DRIFT: f64 = 4.0;
 /// An unnamed picture of at least this width and height may be what the target is about.
 const TELLING_PICTURE: f64 = 96.0;
+/// How far a clock may be from the time that passed, in seconds.
+const MAX_CLOCK_ERROR: u64 = 3;
 const MAX_NESTING: usize = 128;
 
 #[derive(Clone)]
@@ -93,21 +95,57 @@ pub(super) struct RefGuard {
     signature: u64,
     // A delta reuses the previous handle for each unchanged row, updating its observation id.
     issued: HashMap<Node, (u64, Identity)>,
-    places: Arc<HashMap<Node, (f64, f64)>>,
+    read_at: Instant,
+    places: Arc<HashMap<Node, Place>>,
 }
 
 /// What must stay the same for a ref to still mean the element the agent saw.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Identity {
     /// The element and the rows that say what it acts on.
     Local {
         words: u64,
-        /// No other row has its label, so nothing but its place tells which row a shared toolbar belongs to.
-        is_single: bool,
+        /// The times of day around it, in seconds. The words leave them out.
+        times: Vec<u64>,
         is_disabled: bool,
     },
     /// Its surroundings cannot tell it apart, so only an unchanged page will do.
     Page,
+}
+
+impl Identity {
+    /// Whether this still describes the live page some seconds later.
+    fn holds(&self, live: &Self, passed: u64) -> bool {
+        const HALF_A_DAY: u64 = 43_200;
+        let Self::Local {
+            words,
+            times,
+            is_disabled,
+        } = self
+        else {
+            return false;
+        };
+        let Self::Local {
+            words: live_words,
+            times: live_times,
+            is_disabled: is_now_disabled,
+        } = live
+        else {
+            return false;
+        };
+        // A clock went on by the time that passed and a countdown went back by it. Any other new time is another item.
+        let has_ticked = |(was, is): (&u64, &u64)| {
+            let ahead = (HALF_A_DAY + is % HALF_A_DAY - was % HALF_A_DAY) % HALF_A_DAY;
+            was == is
+                || [ahead, HALF_A_DAY - ahead]
+                    .iter()
+                    .any(|moved| moved.abs_diff(passed) <= MAX_CLOCK_ERROR)
+        };
+        words == live_words
+            && (*is_disabled || !is_now_disabled)
+            && times.len() == live_times.len()
+            && times.iter().zip(live_times).all(has_ticked)
+    }
 }
 
 fn key(item: &Value) -> Option<Node> {
@@ -134,24 +172,34 @@ fn has_state(element: &Value, wanted: &[&str]) -> bool {
     states.any(|state| state.as_str().is_some_and(|s| wanted.contains(&s)))
 }
 
-fn places(page: &Value) -> HashMap<Node, (f64, f64)> {
+struct Place {
+    at: (f64, f64),
+    /// Text stays with its page. The buttons of a toolbar move together.
+    is_text: bool,
+}
+
+fn places(page: &Value) -> HashMap<Node, Place> {
     let elements = page["elements"].as_array().into_iter().flatten();
     let place = |element: &Value| {
         let bounds = &element["bounds"];
-        let at = (bounds["x"].as_f64()?, bounds["y"].as_f64()?);
-        Some((node_of(element, "backendNodeId")?, at))
+        let is_control = matches!(
+            element["role"].as_str(),
+            Some("button" | "link" | "menuitem" | "img" | "image")
+        );
+        let place = Place {
+            at: (bounds["x"].as_f64()?, bounds["y"].as_f64()?),
+            is_text: !is_control && element["field"].is_null(),
+        };
+        Some((node_of(element, "backendNodeId")?, place))
     };
     elements.filter_map(place).collect()
 }
 
-/// Whether an element went somewhere most of its document did not go: not a scroll, but a control moved to another row.
-fn moved_alone(
-    node: &Node,
-    then: &HashMap<Node, (f64, f64)>,
-    now: &HashMap<Node, (f64, f64)>,
-) -> bool {
+/// Whether an element went somewhere most text of its document did not go: not a scroll, but a control moved to another
+/// row.
+fn moved_alone(node: &Node, then: &HashMap<Node, Place>, now: &HashMap<Node, Place>) -> bool {
     let shift = |node: &Node| {
-        let (was, is) = (then.get(node)?, now.get(node)?);
+        let (was, is) = (then.get(node)?.at, now.get(node)?.at);
         Some((is.0 - was.0, is.1 - was.1))
     };
     let is_near = |a: (f64, f64), b: (f64, f64)| {
@@ -160,19 +208,17 @@ fn moved_alone(
     let Some(own) = shift(node).filter(|own| !is_near(*own, (0.0, 0.0))) else {
         return false;
     };
-    let others = then
-        .keys()
-        .filter(|other| other.0 == node.0)
-        .filter_map(shift);
-    let (all, along) = others.fold((0, 0), |(all, along), other| {
-        (all + 1, along + usize::from(is_near(own, other)))
-    });
-    along * 2 <= all
+    let texts = then
+        .iter()
+        .filter(|(other, place)| other.0 == node.0 && place.is_text);
+    let shifts: Vec<_> = texts.filter_map(|(other, _)| shift(other)).collect();
+    let along = shifts.iter().filter(|other| is_near(own, **other)).count();
+    along * 2 <= shifts.len()
 }
 
-/// Times with seconds, which a clock changes without changing what a control does.
+/// A time of day or a duration, as a clock shows it.
 static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"\b\d{1,2}:\d{2}:\d{2}\b").expect("a valid pattern")
+    regex::Regex::new(r"\b(\d{1,2}):([0-5]\d):([0-5]\d)\b").expect("a valid pattern")
 });
 
 struct Row<'a> {
@@ -182,8 +228,9 @@ struct Row<'a> {
     parent: Option<usize>,
     label: u64,
     words: u64,
-    /// The words without times.
+    /// The words without the times in them, and those times in seconds.
     calm_words: u64,
+    times: Vec<u64>,
     /// Not all of its words are known.
     is_opaque: bool,
 }
@@ -208,8 +255,17 @@ impl<'a> Row<'a> {
         let is_picture = matches!(element["role"].as_str(), Some("img" | "image"));
         let id = element["backendNodeId"].as_u64().unwrap_or_default();
         let is_closed = (CLOSED_SHADOW_ID_OFFSET..OOPIF_ID_OFFSET).contains(&id);
+        let times = said
+            .iter()
+            .flat_map(|s| CLOCK.captures_iter(s))
+            .map(|time| {
+                let parts = [&time[1], &time[2], &time[3]]
+                    .map(|part| part.parse::<u64>().unwrap_or_default());
+                parts[0] * 3_600 + parts[1] * 60 + parts[2]
+            });
         Self {
             element,
+            times: times.collect(),
             document: (element["frameId"].as_str(), is_closed),
             parent,
             label: hash_of(label),
@@ -274,7 +330,9 @@ impl<'a> Surroundings<'a> {
             .filter(|element| {
                 has_state(
                     element,
-                    &["active", "checked", "mixed", "pressed", "selected"],
+                    &[
+                        "active", "checked", "expanded", "mixed", "pressed", "selected",
+                    ],
                 )
             })
             .map(|element| {
@@ -332,11 +390,10 @@ impl<'a> Surroundings<'a> {
             .copied()
             .filter(|&row| self.rows[row].label == target.label)
             .collect();
-        let is_single = twins.len() == 1;
         let place = same.partition_point(|&row| row < index);
         let own: Vec<usize>;
         let mut around: Vec<usize>;
-        if is_single {
+        if twins.len() == 1 {
             let end = same.len().min(place + 1 + MAX_SIDE_ROWS);
             if self.is_cut && end == same.len() {
                 return Some(Identity::Page);
@@ -388,10 +445,9 @@ impl<'a> Surroundings<'a> {
             }
             own = [side(index, false), side(index, true)].concat();
             // The title of the whole list stands above its first row.
-            let above = self.between(index, 0, twins[0]);
-            around = above[..above.len().saturating_sub(least)].to_vec();
-            around.extend(self.headings_above(index));
+            around = self.between(index, 0, twins[0]);
         }
+        around.extend(self.headings_above(index));
         let parents = std::iter::successors(target.parent, |&row| self.rows[row].parent);
         around.extend(parents.take(MAX_NESTING));
         // Where a document stands in the one around it is not known, so all others count.
@@ -407,25 +463,25 @@ impl<'a> Surroundings<'a> {
         {
             return Some(Identity::Page);
         }
-        let mut state = DefaultHasher::new();
-        let own_field = (!is_single).then(|| &target.element["field"]["value"]);
-        (self.page, target.words, own_field).hash(&mut state);
-        for (rows, is_own) in [(&own, true), (&around, false)] {
-            for &at in rows {
-                let row = &self.rows[at];
-                let field = &row.element["field"];
-                (at == index, if is_own { row.words } else { row.calm_words }).hash(&mut state);
-                is_own
-                    .then(|| (&field["value"], &field["selected"]))
-                    .hash(&mut state);
-            }
-        }
-        for open in ["expanded", "collapsed"] {
-            has_state(target.element, &[open]).hash(&mut state);
-        }
+        let own = own.iter().chain([&index]).map(|&at| {
+            let row = &self.rows[at];
+            (
+                at.cmp(&index),
+                row.words,
+                (twins.len() > 1).then(|| &row.element["field"]),
+            )
+        });
+        around.retain(|&at| at != index);
+        let calm = around
+            .iter()
+            .map(|&at| (at < index, self.rows[at].calm_words));
         Some(Identity::Local {
-            words: state.finish(),
-            is_single,
+            words: hash_of((self.page, own.collect::<Vec<_>>(), calm.collect::<Vec<_>>())),
+            times: around
+                .iter()
+                .flat_map(|&at| &self.rows[at].times)
+                .copied()
+                .collect(),
             is_disabled: has_state(target.element, &["disabled"]),
         })
     }
@@ -498,6 +554,7 @@ impl RefGuard {
             request: Arc::new(request),
             signature: signature(page),
             issued,
+            read_at: Instant::now(),
             places: Arc::new(places(page)),
         }
     }
@@ -533,7 +590,7 @@ pub(super) async fn verify(
     thread: &goat2_contracts::ThreadId,
     deadline: Instant,
 ) -> Result<(), Value> {
-    let (request, signature_then, places_then, targets) = {
+    let (request, signature_then, read_at, places_then, targets) = {
         let table = tabs.lock().unwrap();
         let stored = table.tabs.get(id).ok_or_else(stale)?;
         if method.effecting()
@@ -565,10 +622,16 @@ pub(super) async fn verify(
             if item["generation"] != *generation {
                 return Err(stale());
             }
-            targets.push((node, *generation, *seen));
+            targets.push((node, *generation, seen.clone()));
         }
         let places = guard.places.clone();
-        (guard.request.clone(), guard.signature, places, targets)
+        (
+            guard.request.clone(),
+            guard.signature,
+            guard.read_at,
+            places,
+            targets,
+        )
     };
     let live = send_and_unwrap(port, thread, (*request).clone(), deadline, false)
         .await
@@ -579,30 +642,15 @@ pub(super) async fn verify(
         let is_cut = live.truncated || live.value["truncated"] == true;
         let page = Surroundings::read(&live.value, &request, is_cut);
         let places_now = places(&live.value);
-        let is_same = |node: &Node, seen: Identity| {
+        let passed = read_at.elapsed().as_secs();
+        let is_same = |node: &Node, seen: &Identity| {
             let now = page.as_ref().and_then(|page| page.identity(node));
-            let (
-                Identity::Local {
-                    words,
-                    is_single,
-                    is_disabled,
-                },
-                Some(Identity::Local {
-                    words: now,
-                    is_disabled: off,
-                    ..
-                }),
-            ) = (seen, now)
-            else {
-                return false;
-            };
-            words == now
-                && (is_disabled || !off)
-                && !(is_single && moved_alone(node, &places_then, &places_now))
+            now.is_some_and(|now| seen.holds(&now, passed))
+                && !moved_alone(node, &places_then, &places_now)
         };
         targets
             .iter()
-            .map(|(node, _, seen)| !is_same(node, *seen))
+            .map(|(node, _, seen)| !is_same(node, seen))
             .collect()
     };
     let mut table = tabs.lock().unwrap();

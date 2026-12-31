@@ -119,23 +119,23 @@ fn page_of(rows: &str) -> Value {
 /// Each line is a case, what replaces what between the observation and the click of element 9, and the page. The ref
 /// holds in those with a plus.
 const CASES: &str = "
-+a clock in the header; :01 -> :02; 1 text 12:00:01 | 2 heading Home | 9 button Save
 +a clock beside it; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
++a countdown; :02 -> :01; 1 dialog Signed out in 00:09:02 | 9 button Stay
 +a clock over a list; :01 -> :02; 1 text 12:00:01 | 2 text Ann | 3 button Drop | 4 text Bob | 9 button Drop
 +far away; Old -> New; 9 button Save ~ | 8 text Old
-+another row; Ann -> Zoe; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop
++another row; Di -> Zoe; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop | 7 text Di | 8 button Drop
 +a scroll under a fixed header; @1 -> @5; 1@0 text Top | 2@100 heading Home | 3@120 text Hello | 9@140 button Save
 +its own turn; disabled -> focused; 2 heading Home | 9 button:disabled Save
 the control itself; Save -> Send; 1 text Home | 9 button Save
 a new element in its place; 9 -> 7; 1 text Home | 9 button Save
 switched off; button -> button:disabled; 1 text Home | 9 button Save
 a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop
-a short row after it; Bob -> Dan; 1 text Bob | 2 text Admin | 3 text Active | 9 button Drop | 4 text Cy | 5 button Drop
-a pane with one button; 41 -> 42; 1 heading Queue | 2 text Invoice 41 | 9 button Approve
+an alarm that looks like a clock; 15:22 -> 17:40; 1 text Door forced 09:15:22 | 9 button Seen
 a name above the last heading; Ann -> Bob; 1 heading Order | 2 text For Ann | 3 heading Actions | 9 button Refund
 a name below it; Ann -> Bob; 9 button Refund | 1 heading Order | 2 text For Ann
 the day above a list; Mon -> Tue; 1 heading Mon | 2 text 09 | 3 button Book | 4 text 10 | 9 button Book
 the day as plain text; Mon -> Tue; 1 text Mon | 2 text 09 | 3 button Book | 4 text 10 | 9 button Book
+an order whose rows go on after the button; 41 -> 42; 1 text Order 41 | 2 text Hat | 3 button Refund | 4 text Sent | 5 text Shoe | 9 button Refund | 7 text Packed
 the day between two lists; Tue -> Wed; 1 heading Mon | 2 text 09 | 3 button Book | 4 heading Tue | 5 text 09 | 6 button Book | 7 text 10 | 9 button Book
 buttons in their own column; Bob -> Dan; 1 text Ann | 2 text Bob | 3 button Drop | 9 button Drop
 equal rows; Old -> New; 1 text Ann | 2 button Drop | 3 text Ann | 9 button Drop ~ | 8 text Old
@@ -143,6 +143,8 @@ a frame; 41 -> 42; 1 text Queue | 9 button Approve ~ | 8%g text Invoice 41
 another selected row; option Bob -> option:selected Bob; 9 button Drop ~ | 1 option Ann | 2 option Bob
 a tick; :pointer -> :checked; 9 button Drop ~ | 8 checkbox:pointer Bob
 a shared toolbar; 9@0 -> 9@100; 1@0 text Ann | 2@100 text Bob | 3@200 text Cy | 9@0 button Drop
+a shared toolbar with a twin; 9@100 -> 9@200; 1@0 button Drop | 2@100 text Ann | 3@200 text Bob | 9@100 button Drop
+an open menu elsewhere; :pointer More -> :expanded More; 9 button Drop ~ | 8 button:pointer More
 withheld words; Tip 1 -> Tip 2; 1 text [REDACTED] | 9 button Drop ~ | 8 text Tip 1
 interactiveOnly; :01 -> :02; 1 text 12:00:01 | 9 button Save
 query; :01 -> :02; 1 text 12:00:01 | 9 button Save
