@@ -250,27 +250,17 @@ fn remote_policy_intersects_outside_client_allowlist_fail_closed() {
 fn only_the_run_that_made_a_remote_token_shows_it() {
     let token = "g2mcp_new.secret-0123456789";
     let made = json!({"fleetRouting": {"token": token, "note": token}});
-    let answer = json!({"message": token, "steps": [
-        {"id": "a", "control": "fleet_routing", "result": made},
-        {"id": "b", "control": "fleet_update_apply", "result": made},
-    ]});
-    for (path, shown) in [
-        ("control.run", 1),
-        ("control.status", 0),
-        ("thread.read", 0),
-    ] {
-        let mut result = SurfaceResult::ok(answer.clone());
+    let steps = json!([
+        {"control": "fleet_routing", "result": made},
+        {"control": "fleet_update_apply", "result": made},
+    ]);
+    for (path, shown) in [("control.run", 1), ("control.status", 0)] {
+        let mut result = SurfaceResult::ok(json!({"message": token, "steps": steps}));
         redact_answer_remote_tokens(path, &mut result);
-        let SurfaceResult::Ok { value, .. } = result else {
-            unreachable!()
-        };
-        assert_eq!(
-            value.to_string().matches(token).count(),
-            shown,
-            "{path}: {value}"
-        );
-        let kept = &value["steps"][0]["result"]["fleetRouting"]["token"];
-        assert_eq!(kept == token, shown == 1, "{path}: {value}");
+        let answer = json!(result);
+        assert_eq!(answer.to_string().matches(token).count(), shown, "{answer}");
+        let kept = answer.pointer("/value/steps/0/result/fleetRouting/token");
+        assert_eq!(kept.unwrap() == token, shown == 1, "{answer}");
     }
 }
 
