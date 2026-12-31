@@ -115,11 +115,14 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   `resourceType`, `failedOnly`, `limit` (1..200). URLs never carry query values, credentials or fragments; only
   content-type, content-length, content-encoding, cache-control, access-control-allow-origin and server show values,
   other headers are listed by name. Bodies are never returned. The answer has a `cursor`, the number of its newest request.
-- To wait for the request an action makes, read the cursor first: `const { cursor } = await tab.network()`, act, then
-  `await tab.waitForResponse({ url: "/api/save", after: cursor })`. It takes the filters above except `limit`, and
-  `timeoutMs` (0 to 30000, default 10000). The answer is `{ met: true, response, cursor }` for the first finished or failed
-  request after the cursor, or `{ met: false }`. Pass the new cursor to wait for the next one. A request that started
-  earlier and is still open is then passed over.
+- To wait for the request an action makes, read the cursor first without filters: `const { cursor } = await tab.network()`.
+  Then act, and `await tab.waitForResponse({ url: "/api/save", after: cursor })`. It takes the filters above except `limit`,
+  and `timeoutMs` (0 to 30000, default 10000, about 10 of the cell's calls). The answer is `{ met: true, response, cursor }`
+  for the first request after the cursor that has a status or failed. Its body may still be loading. CORS preflights are
+  left out unless you ask for `method: "OPTIONS"`. `earlierOmitted: true` says that older requests no longer fit in the
+  answer. Pass the new cursor to wait for the next one. A request that started earlier and has no answer yet is then
+  passed over. `{ met: false }` has the reason `timeout`, or `record_restarted` when the tab slept or was claimed again.
+  Read `tab.network()` in that case.
 - `await tab.wsFrames({ direction: "received", limit: 20 })` lists recorded WebSocket frames (socket url, direction,
   opcode, size, a masked 256-character preview).
 - `await tab.analyze()` returns page url/origin/title, navigation timing (TTFB, DOMContentLoaded, load), API
@@ -127,7 +130,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   counts, localStorage/sessionStorage key names (never values) and the active emulation.
 - An attached Chrome tab records from the agent's first action or read on it, and again after its debugger was
   detached: `recordedSince` says when (epoch milliseconds). Reload the page to record its load.
-- After a secret fill on a page, network, wsFrames and analyze answer `redaction_refused` until the page navigates
+- After a secret fill on a page, network, waitForResponse, wsFrames and analyze answer `redaction_refused` until the page navigates
   to a new document or closes.
 
 ## Test tools: locators, waits, profiles, PDF, annotated screenshots, HAR and routes

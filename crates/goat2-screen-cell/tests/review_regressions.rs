@@ -1380,7 +1380,7 @@ fn low_level_typing_and_navigation_retire_bound_tab_screenshot_points() {
 }
 
 #[test]
-fn a_response_wait_starts_after_its_cursor_and_skips_open_requests() {
+fn a_response_wait_starts_after_its_cursor_and_skips_open_requests_and_preflights() {
     let mut p = ChildProcess::new();
     p.cell(
         "net",
@@ -1388,23 +1388,31 @@ fn a_response_wait_starts_after_its_cursor_and_skips_open_requests() {
       const { cursor } = await tab.network();
       const first = await tab.waitForResponse({url:'/api', after:cursor});
       const next = await tab.waitForResponse({after:first.cursor, timeoutMs:0});
+      const cut = await tab.waitForResponse({method:'options', after:20});
+      const slept = await tab.waitForResponse({after:180, timeoutMs:0});
       let code; try { await tab.waitForResponse({url:'/api'}); } catch (e) { code = e.code; }
-      return [cursor, first.response.seq, first.cursor, next, code];"#,
+      return [cursor, first, next, [cut.cursor, cut.earlierOmitted], slept, code];"#,
     );
     p.reply_to_bind("net", &target_ref("tab", "one"));
+    // The request 9 failed after its preflight 10 was answered.
     play(
         &mut p,
         "net",
         r#"[
-          ["tab_network", {}, {"v":{"entries":[{"seq":3,"status":200},{"seq":7,"status":200}]}}],
-          ["tab_network", {"url":"/api","after":null}, {"v":{"entries":[{"seq":7,"status":200},{"seq":9}]}}],
-          ["tab_network", {"url":"/api"}, {"v":{"entries":[{"seq":7,"status":200},{"seq":9},{"seq":10,"failed":"net::ERR"},{"seq":12,"status":200}]}}],
-          ["tab_network", {}, {"v":{"entries":[{"seq":9},{"seq":10,"failed":"net::ERR"}]}}]
+          ["tab_network", {"limit":null}, {"v":{"entries":[{"seq":3,"status":200},{"seq":7,"status":200}]}}],
+          ["tab_network", {"url":"/api","after":null,"limit":200}, {"v":{"entries":[{"seq":7,"status":200},{"seq":8},{"seq":9},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"url":"/api"}, {"v":{"entries":[{"seq":7},{"seq":8},{"seq":9,"status":500},{"seq":10,"status":204,"resourceType":"preflight"},{"seq":12,"status":200}],"matched":9}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":8},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":10}]}}],
+          ["tab_network", {"method":"options"}, {"v":{"entries":[{"seq":31,"status":204,"resourceType":"preflight"}],"matched":80}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":4,"status":200}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":4,"status":200}]}}]
         ]"#,
     );
     assert_eq!(
         p.next_work()["value"],
-        json!([7, 10, 10, {"met":false,"reason":"timeout","cursor":10}, "invalid_argument"])
+        json!([7, {"met":true,"response":{"seq":9,"status":500},"cursor":9}, {"met":false,"reason":"timeout","cursor":9},
+            [31, true], {"met":false,"reason":"record_restarted","cursor":0}, "invalid_argument"])
     );
 }
 

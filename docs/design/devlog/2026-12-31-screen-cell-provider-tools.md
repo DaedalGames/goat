@@ -44,7 +44,10 @@ Request wait (third pull request):
 
 - `tab.waitForResponse` needs only the cell, because each recorded request already has a rising number. It asks for the cursor. A
   default would have to guess whether a request that ended just before the wait belongs to the action.
-- It takes the first request that ended. One that started earlier and never ends, such as a stream, would block it otherwise.
+- It takes the first request with a status or a failure. One that started earlier and gets no answer would block it otherwise.
+- It leaves out CORS preflights. A review found that a preflight answered with 204 hid the real request, which had failed: the
+  request has the lower number, so the next wait skipped it.
+- The numbers start again when a tab slept or was claimed again. A wait that ends without a match checks for that.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused

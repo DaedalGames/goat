@@ -189,11 +189,13 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+const __networkEntries = (answer) =>
+  (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
+const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
 // tab.network() with a cursor: the number of the newest request in the answer.
 const __readNetwork = async (call, query) => {
   const answer = await call('tab_network', query);
-  const entries = answer && Array.isArray(answer.entries) ? answer.entries : [];
-  return { ...answer, cursor: entries.reduce((newest, entry) => Math.max(newest, Number.isSafeInteger(entry.seq) ? entry.seq : 0), 0) };
+  return { ...answer, cursor: __newestSeq(answer) };
 };
 // Waits for a request recorded after the cursor to be answered or to fail. The cursor is asked for, because a
 // request that ended before the wait began would otherwise be missed without a word.
@@ -203,15 +205,28 @@ const __waitForResponse = async (call, given) => {
     throw __locatorProblem('waitForResponse needs after: read const { cursor } = await tab.network() before the action, then pass after: cursor');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > __LOCATOR_MAX_WAIT_MS)
     throw __locatorProblem('timeoutMs is a whole number from 0 to ' + __LOCATOR_MAX_WAIT_MS + '; 0 looks once');
+  // The browser asks a server of another origin for permission first. That preflight gets a later number than its
+  // request and an earlier answer, so it would hide the real one.
+  const preflights = query.resourceType === 'preflight' || String(query.method).toUpperCase() === 'OPTIONS';
   const end = __locatorNow() + timeoutMs;
   for (let turn = 0; ; turn += 1) {
-    const { entries = [] } = await __readNetwork(call, query);
-    const response = entries.filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined))
+    const answer = await call('tab_network', { ...query, limit: 200 });
+    const entries = __networkEntries(answer);
+    const response = entries
+      .filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined) && (preflights || entry.resourceType !== 'preflight'))
       .reduce((first, entry) => (first === undefined || entry.seq < first.seq ? entry : first), undefined);
-    if (response !== undefined) return { met: true, response, cursor: response.seq };
+    if (response !== undefined) {
+      const cut = answer.truncated === true || answer.matched > entries.length || answer.dropped > 0;
+      const omitted = cut && entries.every((entry) => entry.seq > after);
+      return { met: true, response, cursor: response.seq, ...(omitted ? { earlierOmitted: true } : {}) };
+    }
     const left = end - __locatorNow();
-    if (left <= 0) return { met: false, reason: 'timeout', cursor: after };
-    await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
+    if (left <= 0) {
+      // A tab that slept or was claimed again counts from the start.
+      const restarted = after > 0 && __newestSeq(await call('tab_network', { limit: 1 })) < after;
+      return restarted ? { met: false, reason: 'record_restarted', cursor: 0 } : { met: false, reason: 'timeout', cursor: after };
+    }
+    await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[turn] ?? 2000));
   }
 };
 const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
