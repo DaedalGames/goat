@@ -61,11 +61,21 @@ public final class RemoteBrowserHandoff: Hashable {
 }
 
 extension RemoteBrowserViewModel {
-    /// Returns whether this phone holds no control any more.
+    /// Returns whether this phone holds no control of the thread's pages any more.
     func handBackControl() async -> Bool {
-        if isInControl || isControlBusy || activeLease != nil { return await releaseControl() }
-        // Takes and releases run in turn, so this also waits for those that a change of the tab left behind.
-        return await enqueueControl { await self.reconcilePendingReleases() }
+        if isInControl || isControlBusy || activeLease != nil, await !releaseControl() { return false }
+        // Takes and releases run in turn, so this comes after those that a change of the tab left behind. Without a tab the
+        // computer ends every control of this phone in the thread, also one whose grant never arrived here.
+        return await enqueueControl { [self] in
+            do {
+                _ = try await service.releaseControl(surface: surface, threadId: threadId, tabId: nil)
+                pendingReleases.removeAll()
+                return true
+            } catch {
+                errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.releaseFailed))
+                return false
+            }
+        }
     }
 }
 
