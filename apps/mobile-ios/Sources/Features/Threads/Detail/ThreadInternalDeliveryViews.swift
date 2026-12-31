@@ -100,7 +100,7 @@ private struct ThreadSingleRemoteReportCard: View {
         let status = self.status
         VStack(alignment: .leading, spacing: 0) {
             ThreadDeliverySummary(
-                title: title, note: status.label, statusColor: status.color,
+                title: title, note: status.label, marker: .status(status.color),
                 machine: report.machine ?? target?.machineName,
                 preview: report.preview, target: target, isExpanded: isExpanded,
                 toggleLabel: reportToggleLabel(isExpanded, effectiveLocale)
@@ -427,7 +427,7 @@ struct ThreadInternalDeliveryCardView: View {
                 childWakeHeader(title: title, target: sourceTarget)
             } else if presentation.kind == .crossThread {
                 ThreadDeliverySummary(
-                    title: title, note: timestampLabel, statusColor: nil,
+                    title: title, note: timestampLabel, marker: .symbol(iconName),
                     machine: presentation.senderMachine ?? sourceTarget?.machineName,
                     preview: collapsedLine, target: sourceTarget, isExpanded: isExpanded,
                     toggleLabel: isExpanded ? CrossThreadCopy.hideMessage(effectiveLocale) : CrossThreadCopy.showMessage(effectiveLocale),

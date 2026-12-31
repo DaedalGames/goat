@@ -5,9 +5,13 @@ struct ThreadDeliverySummary: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.goatOpenThreadReference) private var openThread
     @Environment(\.locale) private var locale
+    enum Marker {
+        case status(Color), symbol(String)
+    }
+
     let title: String
     let note: String
-    let statusColor: Color?
+    let marker: Marker
     let machine: String?
     let preview: String
     let target: ThreadDeliveryResolvedTarget?
@@ -36,11 +40,12 @@ struct ThreadDeliverySummary: View {
         HStack(spacing: 0) {
             Button(action: openOrToggle) {
                 Group {
-                    if let statusColor {
+                    switch marker {
+                    case .status(let statusColor):
                         Circle().fill(statusColor)
                             .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
-                    } else {
-                        Image(systemName: "bubble.left.and.bubble.right")
+                    case .symbol(let name):
+                        Image(systemName: name)
                             .font(.footnote)
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     }

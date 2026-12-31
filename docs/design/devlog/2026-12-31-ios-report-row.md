@@ -53,4 +53,8 @@ The delivery symbol crowded the text at the 82% accessibility slider setting. Ca
 symbols at the largest standard size and leave all content free to grow. Verify the final
 render and checks against the PR head.
 
+Independent review at `e15eacd5a7e5293608c43d6cdaf07258650d30c0` found no P0/P1.
+The P3 finding was a duplicate delivery symbol. Pass the existing kind’s icon into the
+summary so both paths use the same mapping.
+
 NOT RUN: Physical device and release builds. The change targets the Debug simulator workflow.
