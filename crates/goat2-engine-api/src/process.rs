@@ -49,11 +49,12 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_OTLP_HEADERS",
     // This host's idle timeout for emulators it booted (goat2-host-device `emulator_idle`).
     "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
+    // This host's pause after a browser write (goat2-host-screen screen/tabs/pace.rs).
+    "GOAT2_BROWSER_PACE_MS",
     // GOAT 1 set these in its terminals and scripts. GOAT 2 no longer sets them, so a value inherited from there
     // would name another project's folder.
     "T3CODE_PROJECT_ROOT",
     "T3CODE_WORKTREE_PATH",
-    "GOAT2_BROWSER_PACE_MS",
 ];
 
 /// Returns `true` when `name` matches one of [HOST_RUNTIME_ENV_KEYS] (ASCII case-insensitive).
