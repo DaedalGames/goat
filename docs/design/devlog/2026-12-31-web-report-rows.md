@@ -14,5 +14,7 @@ GOAT 1 at 916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4 folds agent messages and offe
 - The focused web unit run passed 197 tests in 20 files. A demo with a local ID collision and a report naming another known machine stayed on the receiving thread and showed the unavailable message.
 - cxc 0.7.0+codex.20261231060000 lint failed on the base and candidate. TimelineUserMessageRow fell from 841 to 837 code lines. UserTimelineRow stayed at 428 lines and 111 branches. The existing branch counts for markdownThreadFindText, visit and ThreadFind stayed at 50, 43 and 85. The five-line comment finding in the E2E was removed. Repository ceilings are unchanged.
 
+At 650b7183f612fc7be092743d08ea82ecde13b255 the focused unit, browser and E2E runs passed 197, 20 and 2 tests. Discipline had zero findings. The ratchet detected two native title tooltips. Move the full title and machine into the existing open button tooltip.
+
 Final commit checks, independent review and theme captures are recorded on the Stage 1 PR.
 NOT RUN: native builds and release suites are outside this web change.

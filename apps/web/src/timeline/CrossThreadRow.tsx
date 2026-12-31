@@ -70,7 +70,7 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
               <MessagesSquareIcon aria-hidden className="size-4 text-muted-foreground" />
             </span>
           )}
-          <span className={cn("max-w-[45%] truncate font-semibold", !report && "shrink-0")} title={report ? props.name : undefined}>
+          <span className={cn("max-w-[45%] truncate font-semibold", !report && "shrink-0")}>
             {props.title ?? props.name}
           </span>
           {bot ? (
@@ -82,7 +82,6 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
             <span
               className="shrink-0 truncate text-2xs text-muted-foreground"
               style={{ maxWidth: report ? "20%" : "25%" }}
-              title={report ? props.machine : undefined}
               data-cross-thread-machine=""
             >
               {report ? null : "· "}{props.machine}

@@ -163,7 +163,10 @@ function RemoteReportCard({ report, findActive, timestamp }: {
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
         onOpen={canOpen ? open : null}
-        openDetail={canOpen ? t("chat.remoteReport.openThread") : t("chat.crossThread.unavailable")}
+        openDetail={[
+          canOpen ? t("chat.remoteReport.openThread") : t("chat.crossThread.unavailable"),
+          title, machine,
+        ].filter(Boolean).join(" · ")}
         keepMounted={findActive}
         bodyRef={revealRef}
         footer={
