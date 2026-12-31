@@ -35,8 +35,8 @@ impl From<Refusal> for SurfaceResult {
                 return Self::err(
                     ErrorCode::Conflict,
                     "partly_deleted",
-                    "The value is gone, but its name is still listed. Make the same call again to finish.",
-                    true,
+                    "The value is gone, but its name may still be listed. Delete it again only if nobody saved a new value.",
+                    false,
                 );
             }
             Refusal::OtherSite => {

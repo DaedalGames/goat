@@ -82,6 +82,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "receipt_store_unavailable" => before(Unavailable),
         "vault_unavailable" => before(Unavailable),
         "vault_locked" => fixable(FailedPrecondition),
+        // The value is gone. A repeat could delete one that a person saved under the name since.
+        "partly_deleted" => c(Conflict),
         "remote_hosts_unavailable" => before(Unavailable),
         "machine_not_found" => before(NotFound),
         "ambiguous_host" => before(InvalidRequest),
@@ -389,8 +391,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         // queued_run.start (core actor check_queued_start): decided by the thread's actor before
         // anything starts.
         "thread_running" => before(FailedPrecondition),
-        // A move or a deletion that stopped halfway: the same key runs again and does the rest.
-        "partly_moved" | "partly_deleted" => FailureClass {
+        // A move that stopped halfway: the same key runs again and moves the rest.
+        "partly_moved" => FailureClass {
             code: Conflict,
             nothing_ran: false,
             releases_key: true,

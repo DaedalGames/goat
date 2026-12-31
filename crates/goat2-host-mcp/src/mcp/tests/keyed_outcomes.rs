@@ -424,10 +424,10 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Conflict, "partly_moved", true),
             Settle::Release,
         ),
-        // secret.delete the same way, and a Vault that a person unlocks first.
+        // secret.delete removed the value and not the name. A locked Vault changed nothing.
         (
-            err(ErrorCode::Conflict, "partly_deleted", true),
-            Settle::Release,
+            err(ErrorCode::Conflict, "partly_deleted", false),
+            Settle::Unknown,
         ),
         (
             err(ErrorCode::FailedPrecondition, "vault_locked", false),
