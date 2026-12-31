@@ -27,6 +27,7 @@ export interface VaultLogin {
 export interface VaultLoginWriter {
   available(): boolean;
   onAvailabilityChange(listener: () => void): () => void;
+  /** Asked once for each sign-in. It is rate limited, so it may throw. */
   check(login: VaultLogin): Promise<"new" | "changed" | "same" | "locked">;
   /** Answers exists and changes nothing when the site and user name have another password and replace is false. */
   save(login: VaultLogin, replace: boolean): Promise<"created" | "updated" | "unchanged" | "exists" | "locked">;
@@ -72,9 +73,8 @@ interface HeldLogin {
   readonly offer: Omit<DesktopPreviewLoginOffer, "username" | "update" | "state">;
   readonly password: Buffer;
   username: string;
-  update: boolean;
-  /** The user name the Vault last answered check for. */
-  checked: string | null;
+  /** The user name the Vault has another password for. */
+  updateFor: string | null;
   state: "verifying" | "checking" | DesktopPreviewLoginOffer["state"];
   expiry: unknown;
 }
@@ -93,7 +93,7 @@ interface Guest {
 const publicOffer = (held: HeldLogin): DesktopPreviewLoginOffer | null =>
   held.state === "verifying" || held.state === "checking"
     ? null
-    : { ...held.offer, username: held.username, update: held.update, state: held.state };
+    : { ...held.offer, username: held.username, update: held.updateFor === held.username, state: held.state };
 /** The writer reads its own copy, so a page that closes meanwhile can wipe the held one. */
 const withLogin = async <A>(held: HeldLogin, call: (login: VaultLogin) => Promise<A>): Promise<A> => {
   const password = copyOf(held.password);
@@ -278,7 +278,7 @@ export class BrowserLoginOfferBroker {
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password: copyOf(password), username: name, update: false, checked: null, state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, updateFor: null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
@@ -305,37 +305,22 @@ export class BrowserLoginOfferBroker {
     }
     if (guest.held !== held) return;
     if (answer === "same" || guest.agentTouched) return this.#drop(guest, "discarded");
-    if (answer === "new" || answer === "changed") held.checked = held.username;
-    held.update = answer === "changed";
+    if (answer === "changed") held.updateFor = held.username;
     this.#expireIn(guest, held, OFFER_TTL_MS);
     this.#show(guest, held, "offered");
   }
 
-  /** Overwrites a password only when the person saw update for this very user name. */
+  /** Replaces a password only when the person saw update for this very user name. The Vault answers exists otherwise. */
   async #commit(guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<DesktopPreviewLoginOfferResult> {
-    let answer: Awaited<ReturnType<VaultLoginWriter["save"]>> | null = null;
-    if (held.checked !== held.username) {
-      const known = await withLogin(held, (login) => vault.check(login));
-      if (guest.held !== held) return "gone";
-      held.update = false;
-      if (known === "same") answer = "unchanged";
-      if (known === "locked") answer = "locked";
-      if (known === "changed") answer = "exists";
-    }
-    answer ??= await withLogin(held, (login) => vault.save(login, held.update));
+    const answer = await withLogin(held, (login) => vault.save(login, held.updateFor === held.username));
     if (answer !== "locked" && answer !== "exists") {
       if (guest.held === held) this.#drop(guest, answer);
       return answer;
     }
     if (guest.held !== held) return "gone";
-    if (answer === "exists") {
-      held.checked = held.username;
-      held.update = true;
-      this.#show(guest, held, "offered");
-      return "confirm-update";
-    }
+    if (answer === "exists") held.updateFor = held.username;
     this.#expireIn(guest, held, OFFER_TTL_MS);
-    this.#show(guest, held, "locked");
-    return "locked";
+    this.#show(guest, held, answer === "exists" ? "offered" : "locked");
+    return answer === "exists" ? "confirm-update" : "locked";
   }
 }

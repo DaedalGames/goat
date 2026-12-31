@@ -93,20 +93,36 @@ it("wipes every login that failed, was agent work, expired or came from the wron
 });
 
 it("asks before it replaces a password, keeps a login for a locked Vault and never repeats a known one", async () => {
-  const answers = { check: "same" as "same" | "new" | "changed", save: "locked" as "locked" | "updated" };
-  const h = setup({ check: async () => answers.check, save: async (_login, replace) => (answers.save === "updated" && !replace ? "exists" : answers.save) });
-  assert.ok((h.submit(), await h.page({}), h.events.length === 0));
-  answers.check = "new";
+  const passwords = new Map([["bob", "older"]]);
+  let locked = true;
+  let known: "same" | "changed" | null = "same";
+  const h = setup({
+    check: async () => { if (known === null) throw new Error("resource_exhausted"); return known; },
+    save: async ({ username, password }, replace) => {
+      if (locked) return "locked";
+      if (passwords.has(username) && !replace) return "exists";
+      passwords.set(username, password.toString());
+      return "updated";
+    },
+  });
   h.submit();
   await h.page({});
-  const { offerId } = h.broker.list()[0]!;
-  assert.equal(await h.broker.respond(offerId, { action: "save" }), "locked");
-  answers.save = "updated";
-  assert.equal(await h.broker.respond(offerId, { action: "save" }), "confirm-update", "another tab saved it meanwhile");
-  answers.check = "changed";
-  assert.equal(await h.broker.respond(offerId, { action: "save", username: "bob" }), "confirm-update");
-  assert.deepEqual([h.broker.list()[0]!.update, h.broker.list()[0]!.username], [true, "bob"]);
-  assert.equal(await h.broker.respond(offerId, { action: "save" }), "updated");
+  assert.equal(h.events.length, 0);
+  known = null;
+  h.submit();
+  await h.page({});
+  const { offerId, update } = h.broker.list()[0]!;
+  const save = (username?: string) => h.broker.respond(offerId, { action: "save", ...(username === undefined ? {} : { username }) });
+  assert.deepEqual([update, await save()], [false, "locked"]);
+  locked = false;
+  assert.deepEqual([await save("bob"), h.broker.list()[0]!.update, passwords.get("bob")], ["confirm-update", true, "older"]);
+  passwords.set("ann", "from another tab");
+  assert.deepEqual([await save("ann"), await save("bob"), await save()], ["confirm-update", "confirm-update", "updated"]);
+  assert.deepEqual([...passwords], [["bob", "hunter2!"], ["ann", "from another tab"]]);
+  known = "changed";
+  h.submit();
+  await h.page({});
+  assert.equal(h.broker.list()[0]!.update, true);
 });
 
 it("takes one late sign-in of the page before, ignores old answers and survives a failed save and a lost Vault", async () => {
