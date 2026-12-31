@@ -21,6 +21,7 @@ use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost as _};
 use crate::bot::capabilities::{authorize_local_owner, lineage_owned};
 use crate::core::actor::{InputAck, Msg, NewInput, OwningBotResolution, resolve_owning_bot_status};
 use crate::core::commands::{ask_answered, is_bot_work_caller};
+use crate::cua::desk::is_inside_run;
 
 /// The parts of `host` that its apps use.
 pub fn parts(host: &Host) -> AppParts {
@@ -54,15 +55,16 @@ fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
 }
 
 /// Only a conversation that this machine's owner, or a bot of theirs, has here. The first check is the one of every tool
-/// that manages this machine. The second also leaves out what a client from outside started, and what another machine
-/// started, because that machine does not say whether such a client stands behind it there.
-fn owner_only(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError>> {
+/// that manages this machine. The second also leaves out what somebody outside asked for ([who]).
+async fn owner_only(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError>> {
     const ACTION: &str = "Managing GOAT apps";
     authorize_local_owner(host, caller, ACTION)?;
-    if let GoatAppCaller::LocalAgent | GoatAppCaller::Bot = who(host, caller) {
+    if let GoatAppCaller::LocalAgent | GoatAppCaller::Bot = who(host, caller).await {
         return Ok(());
     }
-    let why = format!("{ACTION} needs a conversation that this machine's owner started here.");
+    let why = format!(
+        "{ACTION} needs a run that this machine's owner, or an agent of theirs here, asked for. A message from outside GOAT in it closes it, and a scheduled task or a notice of the board does not count. Ask the owner to send a message in this thread, then try again."
+    );
     Err(refusal(ErrorCode::PermissionDenied, "not_allowed", &why))
 }
 
@@ -99,7 +101,7 @@ pub(crate) async fn authorize(
     args: &Value,
 ) -> Result<(), SurfaceResult> {
     let refused = |e: Box<SurfaceError>| SurfaceResult::from(*e);
-    owner_only(host, caller).map_err(refused)?;
+    owner_only(host, caller).await.map_err(refused)?;
     let mut call = decode(args.clone()).map_err(refused)?;
     let apps = hub(host).map_err(refused)?;
     match apps.describe(&mut call).await {
@@ -117,7 +119,10 @@ pub(crate) async fn dispatch(
     let done = match path {
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
-            Ok(apps) => Ok(answer(apps.dispatch(who(host, caller), path, args).await)),
+            Ok(apps) => {
+                let who = who(host, caller).await;
+                Ok(answer(apps.dispatch(who, path, args).await))
+            }
             Err(gone) => Err((*gone).into()),
         },
     };
@@ -131,7 +136,7 @@ async fn for_owner(
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
     let refused = |e: Box<SurfaceError>| SurfaceResult::from(*e);
-    owner_only(host, caller).map_err(refused)?;
+    owner_only(host, caller).await.map_err(refused)?;
     let apps = hub(host).map_err(refused)?;
     if path == LIST {
         return Ok(answer(apps.list(args).await));
@@ -146,9 +151,11 @@ async fn for_owner(
 }
 
 /// Who a call is for. A thread that others than the owner reach counts as from outside, also when it is a bot's: a guest
-/// of a channel talks there.
-fn who(host: &Host, caller: &Caller) -> GoatAppCaller {
-    if !lineage_owned(host, &caller.thread_id) {
+/// of a channel talks there. So does a run of the owner's own thread that such a guest or an outside client has a part
+/// in, directly or through other threads. When the owner speaks there again, that run is the owner's.
+async fn who(host: &Host, caller: &Caller) -> GoatAppCaller {
+    let (thread, run) = (&caller.thread_id, &caller.run_id);
+    if !lineage_owned(host, thread) || !is_inside_run(host, thread, run).await {
         return GoatAppCaller::ExternalAcp;
     }
     caller_of(

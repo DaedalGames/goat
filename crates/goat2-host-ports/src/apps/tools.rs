@@ -300,7 +300,7 @@ impl AppsHub {
             SidecarError::Unavailable(why) => refusal(
                 ErrorCode::Unavailable,
                 "app_tool_unavailable",
-                &format!("The app's program is not running: {why}"),
+                &format!("The app's program gave no answer: {why}"),
             ),
             SidecarError::Timeout => refusal(
                 ErrorCode::Timeout,
@@ -382,7 +382,7 @@ pub(super) fn not_available() -> Box<SurfaceError> {
     refusal(
         ErrorCode::NotFound,
         "app_not_available",
-        "No app tool of this name is open to you. goat_apps.discover lists the ones that are.",
+        "No app tool of this name is open to you. goat_apps.discover lists the ones that are. In a run that nobody asked for in GOAT, such as a scheduled task, no app is: ask the owner to send a message in this thread, then try again.",
     )
 }
 

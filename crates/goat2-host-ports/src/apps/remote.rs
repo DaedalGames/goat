@@ -102,6 +102,8 @@ impl AppsHub {
                     message,
                 ));
             };
+            // No server is called without a secret.
+            hub.parts.vault.refuse_closed()?;
             let slot = app.manifest.bearer_slot(&server);
             let Some(key) = slot.and_then(|slot| app.vault_key(slot)) else {
                 let message = "No secret is bound for the app's server. Its owner binds one with bind_secret.";

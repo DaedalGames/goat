@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use goat2_contracts::ArtifactId;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -52,6 +52,21 @@ pub(super) fn ensure(conn: &mut Connection) -> Result<(), KvError> {
     tx.commit().map_err(sql)
 }
 
+fn checked(rev: i64) -> Result<u64, KvError> {
+    u64::try_from(rev).map_err(|_| error(KvErrorCode::Corrupt, "invalid storage revision"))
+}
+
+/// The value of `key` and its revision. In one statement: another connection can write between two, and the caller
+/// would save over that with the revision of a value it never saw.
+pub(super) fn entry(conn: &Connection, key: &str) -> Result<Option<(String, u64)>, KvError> {
+    let entry = "SELECT value, rev FROM kv WHERE key = ?1";
+    let entry = conn.query_row(entry, [key], |row| Ok((row.get(0)?, row.get(1)?)));
+    let entry = entry.optional().map_err(sql)?;
+    entry
+        .map(|(value, rev)| Ok((value, checked(rev)?)))
+        .transpose()
+}
+
 /// The revision `key` has now; 0 when it is not there.
 pub(super) fn current(conn: &Connection, key: &str) -> Result<u64, KvError> {
     let rev: i64 = conn
@@ -61,7 +76,7 @@ pub(super) fn current(conn: &Connection, key: &str) -> Result<u64, KvError> {
             |row| row.get(0),
         )
         .map_err(sql)?;
-    u64::try_from(rev).map_err(|_| error(KvErrorCode::Corrupt, "invalid storage revision"))
+    checked(rev)
 }
 
 /// Refuses a write whose caller saw another revision. `Some(0)`: the key must not be there yet.
@@ -195,14 +210,36 @@ mod tests {
     use super::*;
     use crate::artifacts::kv::KvLimits;
 
-    fn fixture() -> (tempfile::TempDir, ArtifactKv, ArtifactId) {
-        let dir = tempfile::tempdir().unwrap();
+    fn open(dir: &tempfile::TempDir) -> ArtifactKv {
         let limits = KvLimits {
             min_free_disk_bytes: 0,
+            max_writes_per_minute: u32::MAX,
             ..KvLimits::default()
         };
-        let kv = ArtifactKv::new(dir.path().join("kv"), limits, Arc::new(|| 1));
+        ArtifactKv::new(dir.path().join("kv"), limits, Arc::new(|| 1))
+    }
+
+    fn fixture() -> (tempfile::TempDir, ArtifactKv, ArtifactId) {
+        let dir = tempfile::tempdir().unwrap();
+        let kv = open(&dir);
         (dir, kv, ArtifactId::new(format!("art_{}", "a".repeat(32))))
+    }
+
+    /// Another connection writes all the time, each time the number of its write. What a reader gets has the revision
+    /// of its own value, so what it saves cannot undo a write it never saw.
+    #[test]
+    fn a_value_comes_with_its_own_revision() {
+        let (dir, writer, id) = fixture();
+        let reader = open(&dir);
+        writer.set(&id, "n", "1").unwrap();
+        std::thread::scope(|threads| {
+            let write = |n: u32| writer.set(&id, "n", &n.to_string()).unwrap();
+            let writes = threads.spawn(move || (2..=400).for_each(write));
+            while !writes.is_finished() {
+                let (value, rev) = reader.get_with_rev(&id, "n").unwrap().unwrap();
+                assert_eq!(value, rev.to_string());
+            }
+        });
     }
 
     /// Two writers that saw the same revision: the second writes nothing, and its value can be kept

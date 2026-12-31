@@ -2,6 +2,7 @@
 //! that only a window can carry out: for those an agent asks the windows. The caller of this module has checked who asks.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use goat2_contracts::goat_app::{
     GoatAppBridge, GoatAppManifest, GoatAppSecretTarget, GoatAppWebhookTarget, GoatAppWindowEvent,
@@ -16,12 +17,15 @@ use crate::mcp::goat_apps::{ACTIONS, ListArgs, ManageArgs};
 
 /// Most changed files that a question names one by one.
 const NAMED: usize = 8;
-const KEEPS: &str = "It keeps what it stored and what it was allowed.";
+/// How long an agent waits for the windows it asked to show or close an app.
+const WINDOW_ANSWER: Duration = Duration::from_secs(5);
+const KEEPS: &str = "It keeps what it stored. New or changed tools close it to agents, bots and outside clients, another address turns its network off, and its program has to be allowed again.";
 
-/// A change of an agent, in the words that somebody agreed to.
+/// A call of an agent, and what it changes in the words that somebody agreed to. None: nobody was asked, because it
+/// changed nothing.
 pub(super) struct Agreed {
     pub call: ManageArgs,
-    pub change: String,
+    pub change: Option<String>,
 }
 
 /// The parts of an app that a change is about. `goat_apps.list` with its appId has all of it.
@@ -93,7 +97,15 @@ fn connection(app: &AppRecord, bridge: GoatAppBridge) -> Result<String, Box<Surf
     if then.bridge().is_empty() {
         return Ok(format!("disconnect {name} from everything outside."));
     }
-    Ok(format!("connect {name}.{}", reach(&then)))
+    let mut change = format!("connect {name}.{}", reach(&then));
+    let slots = app.manifest.secrets.iter().map(|secret| &secret.slot);
+    let has_key = |app: &AppRecord, slot: &str| app.vault_key(slot).is_some();
+    for slot in slots.filter(|slot| has_key(app, slot) && !has_key(&then, slot)) {
+        change.push_str(&format!(
+            " The secret of its slot {slot:?} was for another server and is unbound."
+        ));
+    }
+    Ok(change)
 }
 
 impl AppsHub {
@@ -117,18 +129,16 @@ impl AppsHub {
         change: Option<String>,
     ) -> Result<Value, Box<SurfaceError>> {
         let ManageArgs { action, args, .. } = call;
-        let agreed = change.map(|change| {
-            let call = ManageArgs {
-                action: action.clone(),
-                args: args.clone(),
-                client_request_id: String::new(),
-            };
-            Agreed { call, change }
-        });
+        let call = ManageArgs {
+            action: action.clone(),
+            args: args.clone(),
+            client_request_id: String::new(),
+        };
+        let agreed = Agreed { call, change };
         let mut done = match action.as_str() {
             "open" => self.ask_windows(read(args)?, true).await?,
             "close" => self.ask_windows(read(args)?, false).await?,
-            action if ACTIONS.contains(&action) => self.run(action, args, agreed.as_ref()).await?,
+            action if ACTIONS.contains(&action) => self.run(action, args, Some(&agreed)).await?,
             _ => return Err(unknown_action()),
         };
         if !done["app"].is_null() {
@@ -153,8 +163,6 @@ impl AppsHub {
                 message,
             ));
         }
-        let render = self.parts.render.as_ref();
-        let is_open = render.is_some_and(|render| render.app_is_open(&app_id));
         let id = app_id.clone();
         let asked = (self.windows).send(GoatAppWindowEvent::Window {
             app_id: id,
@@ -162,10 +170,21 @@ impl AppsHub {
             slot,
         });
         // An error only says that no window is open.
-        Ok(json!({ "appId": app_id, "askedWindows": asked.unwrap_or(0), "isOpenNow": is_open }))
+        let asked = asked.unwrap_or(0);
+        let render = self.parts.render.as_ref();
+        let is_open = || render.is_some_and(|render| render.app_is_open(&app_id));
+        // The next call of an agent is often one of the app's tools, which need its page.
+        let deadline = tokio::time::Instant::now() + WINDOW_ANSWER;
+        while asked > 0 && is_open() != open && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(json!({ "appId": app_id, "askedWindows": asked, "isOpenNow": is_open() }))
     }
 
-    async fn record(self: &Arc<Self>, app_id: &str) -> Result<AppRecord, Box<SurfaceError>> {
+    pub(super) async fn record(
+        self: &Arc<Self>,
+        app_id: &str,
+    ) -> Result<AppRecord, Box<SurfaceError>> {
         let app_id = app_id.to_owned();
         self.blocking(move |hub| hub.store.get(&app_id).map_err(store_refusal))
             .await
@@ -207,16 +226,23 @@ impl AppsHub {
                     new.bundle_id
                 );
                 let find = move |hub: &Self| match hub.store.get(&new.app.manifest.id) {
-                    Ok(old) if old.source.is_same_place(&new.source) => Ok(format!(
-                        "replace {} by the code {version} {KEEPS}",
-                        name(&old)
-                    )),
+                    Ok(old) if new.is_installed_as(&old) => Ok(None),
+                    Ok(old) if old.source.is_same_place(&new.source) => {
+                        let name = name(&old);
+                        Ok(Some(format!(
+                            "replace {name} by the code {version} {KEEPS}"
+                        )))
+                    }
                     Ok(_) | Err(AppStoreError::NotFound) => {
-                        Ok(format!("install {} {version}", named(&new.app.manifest)))
+                        let name = named(&new.app.manifest);
+                        Ok(Some(format!("install {name} {version}")))
                     }
                     Err(error) => Err(store_refusal(error)),
                 };
-                self.blocking(find).await?
+                let Some(change) = self.blocking(find).await? else {
+                    return Ok(None);
+                };
+                change
             }
             "update_sha" => {
                 let UpdateSha { app_id, commit_sha } = read(args)?;
@@ -259,6 +285,7 @@ impl AppsHub {
                 connection(&app, request.bridge()?)?
             }
             "bind_secret" => {
+                self.parts.vault.refuse_closed()?;
                 let request: BindSecret = read(args)?;
                 let app = self.record(&request.app_id).await?;
                 let (name, slot) = (name(&app), &request.slot);
@@ -286,6 +313,7 @@ impl AppsHub {
                 format!("use the Vault entry {label:?} for the slot {slot:?} of {name}. {use_}")
             }
             "bind_webhook" => {
+                self.parts.vault.refuse_closed()?;
                 let request: BindWebhook = read(args)?;
                 let name = name(&self.record(&request.app_id).await?);
                 let hook = &request.hook_id;
@@ -338,7 +366,10 @@ impl AppsHub {
             action @ ("open" | "close") => {
                 let request: AskWindow = read(args)?;
                 let name = name(&self.record(&request.app_id).await?);
-                format!("{action} the window of {name}.")
+                let slot = request
+                    .slot
+                    .map(|slot| format!(" in its slot {}", json!(slot)));
+                format!("{action} the window of {name}{}.", slot.unwrap_or_default())
             }
             _ => return Err(unknown_action()),
         }))

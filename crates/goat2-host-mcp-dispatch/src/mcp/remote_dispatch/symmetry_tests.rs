@@ -313,6 +313,12 @@ async fn a_full_peer_reads_and_changes_a_queue_under_its_mode_and_never_above_it
         left.iter().all(|q| q.input_id.as_str() != low_ids[0]),
         "the cancelled input left the queue"
     );
+    // It takes a message away, but changes none: the new words would keep the name of whoever sent it.
+    let mut edit = cancel(&low, &low_ids[1]);
+    edit["text"] = json!("words of another machine");
+    let edited = queue(FULL, mode, "queue.edit", edit).await;
+    assert_eq!(reason(&edited), "not_allowed");
+    assert_eq!(host.store().fold(&low).unwrap().queued_inputs, left);
     assert_eq!(
         host.store().fold(&high).unwrap().queued_inputs.len(),
         2,

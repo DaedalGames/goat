@@ -157,7 +157,7 @@ impl AppsHub {
     /// Ends every program of the hub of `data_dir`, before the host itself ends.
     pub async fn stop(data_dir: &Path) {
         if let Some(hub) = Self::of(data_dir) {
-            hub.parts.sidecars.stop_where(|_| true).await;
+            hub.parts.sidecars.close().await;
         }
     }
 
@@ -166,12 +166,7 @@ impl AppsHub {
         self.windows.subscribe()
     }
 
-    /// The answer to a change of `app`, of which every window hears.
-    fn changed(&self, app: &AppRecord) -> Value {
-        self.tell_changed(app.app_id());
-        json!({ "app": app.info() })
-    }
-
+    /// Every window hears of a change.
     fn tell_changed(&self, app_id: &str) {
         let app_id = Some(app_id.to_owned());
         // An error only says that no window is open.
@@ -192,7 +187,7 @@ impl AppsHub {
     ) -> Result<OwnedRwLockWriteGuard<()>, Box<SurfaceError>> {
         let alone = self.lock(app_id).write_owned().await;
         if let Some(Agreed { call, change }) = agreed
-            && self.describe(&mut call.clone()).await?.as_ref() != Some(change)
+            && self.describe(&mut call.clone()).await? != *change
         {
             let message =
                 "The app has changed since this was allowed, so nothing was done. Call again.";

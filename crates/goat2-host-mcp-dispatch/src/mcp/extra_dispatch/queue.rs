@@ -129,6 +129,15 @@ async fn queue_write(
     {
         return refusal.into();
     }
+    // An edited message keeps the name of whoever sent it, so nobody from outside may stand behind the edit.
+    if matches!(call, RemoteQueueCall::Edit(_))
+        && !crate::cua::desk::is_inside_run(host, &caller.thread_id, &caller.run_id).await
+    {
+        return refusal::denied(
+            "not_allowed",
+            "Somebody other than this machine's owner may stand behind this run, so it cannot change a queued message. It can send one of its own.",
+        );
+    }
     queue_effect(host, &card, call, &|k| mcp_command_key(caller, path, k)).await
 }
 

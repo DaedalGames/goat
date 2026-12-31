@@ -88,6 +88,12 @@ pub async fn is_full_access_app_run(
     is_full_access_app_run_with_views(host, views, thread_id, run_id, app).await
 }
 
+/// Whether nobody from outside stands behind the run ([is_inside_run_with_views]).
+pub async fn is_inside_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) -> bool {
+    let views = host.cua_desk().map(|desk| &desk.views);
+    is_inside_run_with_views(host, views, thread_id, run_id).await
+}
+
 #[async_trait]
 impl ApprovalDesk for HostDesk {
     fn audit(&self, record: &crate::cua::audit_log::Record) -> std::io::Result<()> {

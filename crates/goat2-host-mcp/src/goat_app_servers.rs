@@ -62,6 +62,19 @@ fn unopened(why: Unopened) -> RemoteError {
     }
 }
 
+/// The `result` of a JSON-RPC answer, or the words of its `error`. An answer with neither does not say that anything was done.
+pub(crate) fn outcome(mut answer: Value) -> Result<Result<Value, String>, &'static str> {
+    if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
+        let message = error["message"].as_str().unwrap_or("no message");
+        return Ok(Err(message.to_owned()));
+    }
+    let result = answer.get_mut("result").map(Value::take);
+    let result = result.filter(Value::is_object);
+    result.map(Ok).ok_or(
+        "its answer has neither a result nor an error, so nobody knows whether it did what you asked for",
+    )
+}
+
 impl GoatAppServers {
     pub fn new(guard: NetGuard) -> Self {
         Self {
@@ -138,22 +151,17 @@ impl GoatAppServers {
                     return Err(RemoteError::Protocol(why.into()));
                 }
                 status => {
-                    // Many servers say 400 about a session they have forgotten. The next call opens another one.
-                    if status == 400 {
+                    // Many servers say this about a session they have forgotten. The next call opens another one.
+                    if matches!(status, 400 | 410) {
                         forget().await;
                     }
                     return Err(RemoteError::Protocol(format!("HTTP {status}")));
                 }
             }
             let answer = read_answer(answer, &id).await;
-            let mut answer = answer.map_err(RemoteError::Protocol)?;
-            return match answer.get("error") {
-                Some(error) => {
-                    let message = error["message"].as_str().unwrap_or("no message");
-                    Err(RemoteError::Refused(message.to_owned()))
-                }
-                None => Ok(answer["result"].take()),
-            };
+            let answer = answer.map_err(RemoteError::Protocol)?;
+            let outcome = outcome(answer).map_err(|why| RemoteError::Protocol(why.into()))?;
+            return outcome.map_err(RemoteError::Refused);
         }
     }
 }

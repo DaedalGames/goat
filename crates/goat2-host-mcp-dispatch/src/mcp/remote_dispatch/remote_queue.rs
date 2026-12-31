@@ -243,6 +243,13 @@ pub async fn handle_remote_queue(
             Ok(target) => target,
             Err(e) => return *e,
         };
+    // An edited message keeps the name of whoever sent it, and nobody here knows who stands behind an agent there.
+    if matches!(call, RemoteQueueCall::Edit(_)) {
+        return refusal::denied(
+            "not_allowed",
+            "An agent on another machine cannot change a queued message here. Cancel it with queue.cancel and send your own with thread.send.",
+        );
+    }
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }

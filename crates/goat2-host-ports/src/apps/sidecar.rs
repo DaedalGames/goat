@@ -28,7 +28,7 @@ pub struct SidecarSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidecarError {
-    /// It did not start, was stopped, or ended before it answered.
+    /// It did not start, was stopped, ended before it answered, or sent an answer that says nothing.
     Unavailable(String),
     Timeout,
     /// The program's own JSON-RPC error.
@@ -53,6 +53,8 @@ pub trait SidecarRunner: Send + Sync {
     /// Ends the program of an app and returns once it is gone.
     async fn stop(&self, app_id: &str);
     async fn stop_where(&self, ends: Which);
+    /// Ends every program and starts none after that, also none for a call that is still on its way.
+    async fn close(&self);
 }
 
 #[async_trait]

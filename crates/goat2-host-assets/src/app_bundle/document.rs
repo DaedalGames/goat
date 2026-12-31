@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use base64::Engine as _;
-use goat2_contracts::goat_app::{GoatAppInvalid, goat_app_mime};
+use goat2_contracts::goat_app::{GOAT_APP_MAX_BUNDLE_BYTES, GoatAppInvalid, goat_app_mime};
 use regex::{Captures, Regex};
 
 /// The bytes of a bundle by path.
@@ -17,6 +17,10 @@ pub type Bundle = BTreeMap<String, Vec<u8>>;
 /// The base of every URL inside a bundle. The egress lockdown refuses http(s) URLs only, so an
 /// `import.meta.url` rewritten to it still reaches the bundle's own `fetch`.
 const BUNDLE_URL: &str = "goat-app://bundle/";
+
+/// Most bytes of a page with everything that is written into it. It may name one file many times, and the file is written
+/// into it each time. An app of the largest size fits with each of its files in the page once.
+const MAX_PAGE_BYTES: usize = 2 * GOAT_APP_MAX_BUNDLE_BYTES as usize;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AppPage {
@@ -27,6 +31,10 @@ pub struct AppPage {
 
 fn invalid<T>(message: impl Into<String>) -> Result<T, GoatAppInvalid> {
     Err(GoatAppInvalid(message.into()))
+}
+
+fn too_large<T>() -> Result<T, GoatAppInvalid> {
+    invalid("the page is larger than 64 MiB with the files it names written into it")
 }
 
 /// What a page has to be before it is installed: it names only files the bundle holds, and no script
@@ -41,6 +49,15 @@ pub fn app_page(
     bundle: &Bundle,
     origins: &[String],
 ) -> Result<AppPage, GoatAppInvalid> {
+    page_within(MAX_PAGE_BYTES, entry, bundle, origins)
+}
+
+fn page_within(
+    most: usize,
+    entry: &str,
+    bundle: &Bundle,
+    origins: &[String],
+) -> Result<AppPage, GoatAppInvalid> {
     let patterns = PATTERNS.as_ref().or_else(|e| invalid(e.to_string()))?;
     let page = text(entry, bundle)?;
     let mut written = Inliner {
@@ -49,35 +66,38 @@ pub fn app_page(
         bundle,
         deferred: String::new(),
         used: vec![entry.to_owned()],
+        left: most,
     };
+    written.count(page.len())?;
     let mut html = written.inline(page)?;
     let end = html.rfind("</body").unwrap_or(html.len());
     html.insert_str(end, &written.deferred);
-    let files: serde_json::Map<_, _> = bundle
-        .iter()
-        .filter(|(path, _)| !written.used.contains(path))
-        .filter_map(|(path, bytes)| {
-            // None: a file of the program beside the page.
-            let mime = goat_app_mime(path)?;
-            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-            Some((path.clone(), serde_json::json!([mime, data])))
-        })
-        .collect();
-    if files.is_empty() && origins.is_empty() {
-        return Ok(AppPage {
-            html,
-            prelude: String::new(),
-        });
+    let mut files = serde_json::Map::new();
+    for (path, bytes) in bundle {
+        // None: a file of the program beside the page.
+        let mime = goat_app_mime(path).filter(|_| !written.used.contains(path));
+        if let Some(mime) = mime {
+            let data = written.base64(bytes)?;
+            files.insert(path.clone(), serde_json::json!([mime, data]));
+        }
     }
-    let files = serde_json::Value::Object(files).to_string();
-    let base = serde_json::json!(format!("{BUNDLE_URL}{}/", written.folder)).to_string();
-    let [files_at, base_at, origins_at, rest] = BUNDLE_FETCH;
-    let prelude = format!(
-        "{files_at}{}{base_at}{}{origins_at}{}{rest}",
-        escape_script(patterns, &files),
-        escape_script(patterns, &base),
-        serde_json::json!(origins),
-    );
+    let prelude = if files.is_empty() && origins.is_empty() {
+        String::new()
+    } else {
+        let files = serde_json::Value::Object(files).to_string();
+        let base = serde_json::json!(format!("{BUNDLE_URL}{}/", written.folder)).to_string();
+        let [files_at, base_at, origins_at, rest] = BUNDLE_FETCH;
+        format!(
+            "{files_at}{}{base_at}{}{origins_at}{}{rest}",
+            escape_script(patterns, &files),
+            escape_script(patterns, &base),
+            serde_json::json!(origins),
+        )
+    };
+    // The files were counted before they were written. This counts what stands around them, too.
+    if html.len() + prelude.len() > most {
+        return too_large();
+    }
     Ok(AppPage { html, prelude })
 }
 
@@ -149,9 +169,25 @@ struct Inliner<'a> {
     deferred: String,
     /// Files that are in the document already.
     used: Vec<String>,
+    /// The bytes that may still be written into it.
+    left: usize,
 }
 
 impl Inliner<'_> {
+    /// Counts `bytes` before they are written into the page.
+    fn count(&mut self, bytes: usize) -> Result<(), GoatAppInvalid> {
+        let Some(left) = self.left.checked_sub(bytes) else {
+            return too_large();
+        };
+        self.left = left;
+        Ok(())
+    }
+
+    fn base64(&mut self, bytes: &[u8]) -> Result<String, GoatAppInvalid> {
+        self.count(bytes.len().div_ceil(3) * 4)?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     fn inline(&mut self, page: &str) -> Result<String, GoatAppInvalid> {
         let mut out = String::with_capacity(page.len());
         let mut at = 0;
@@ -218,7 +254,9 @@ impl Inliner<'_> {
             ));
         }
         let url = serde_json::json!(format!("{BUNDLE_URL}{path}")).to_string();
-        let code = code.replace("import.meta.url", &url);
+        const OWN_URL: &str = "import.meta.url";
+        self.count(code.len() + code.matches(OWN_URL).count() * url.len())?;
+        let code = code.replace(OWN_URL, &url);
         let module = tag.get("type").is_some_and(|kind| kind == "module");
         let open = if module {
             "<script type=\"module\">"
@@ -235,19 +273,30 @@ impl Inliner<'_> {
     }
 
     fn style(&mut self, path: &str) -> Result<String, GoatAppInvalid> {
+        let patterns = self.patterns;
         let css = text(path, self.bundle)?;
+        self.count(css.len())?;
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let css = self
-            .patterns
-            .css_url
-            .replace_all(css, |url: &Captures<'_>| {
-                let named = (1..=3).find_map(|i| url.get(i)).map_or("", |m| m.as_str());
-                self.path(folder, named)
-                    .and_then(|path| self.data_url(&path).ok())
-                    .map_or_else(|| url[0].to_owned(), |data| format!("url({data})"))
-            });
-        let css = self
-            .patterns
+        let mut refused = None;
+        let css = patterns.css_url.replace_all(css, |url: &Captures<'_>| {
+            let named = (1..=3).find_map(|i| url.get(i)).map_or("", |m| m.as_str());
+            let path = self.path(folder, named);
+            // What the app does not hold stays as it is.
+            let Some(path) = path.filter(|path| self.bundle.contains_key(path)) else {
+                return url[0].to_owned();
+            };
+            match self.data_url(&path) {
+                Ok(data) => format!("url({data})"),
+                Err(error) => {
+                    refused = Some(error);
+                    String::new()
+                }
+            }
+        });
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+        let css = patterns
             .style_break
             .replace_all(&css, r"<\/$1")
             .into_owned();
@@ -255,15 +304,16 @@ impl Inliner<'_> {
         Ok(format!("<style>{css}</style>"))
     }
 
-    fn data_url(&self, path: &str) -> Result<String, GoatAppInvalid> {
+    fn data_url(&mut self, path: &str) -> Result<String, GoatAppInvalid> {
         let Some(bytes) = self.bundle.get(path) else {
             return invalid(format!(
                 "the page needs {path}, which the app does not hold"
             ));
         };
         let mime = goat_app_mime(path).unwrap_or("application/octet-stream");
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        Ok(format!("data:{};base64,{data}", mime.replace(' ', "")))
+        let head = format!("data:{};base64,", mime.replace(' ', ""));
+        self.count(head.len())?;
+        Ok(head + &self.base64(bytes)?)
     }
 
     /// The bundle path `url` names from `folder`; none for a URL of another place. `/x` is a file of the
@@ -377,6 +427,40 @@ mod tests {
                 .contains(r#"origins=["https://api.example.com"]"#)
         );
         assert_eq!(written.prelude.matches("</script").count(), 1);
+    }
+
+    /// A small app that names one file again and again does not become a large page.
+    #[test]
+    fn a_file_is_written_into_a_page_only_so_often() {
+        let (file, urls) = ("x".repeat(1000), "a{background:url(a.png)}".repeat(100));
+        let app = |page: &str| {
+            let few = &urls[..24];
+            let files = [("a.png", file.as_str()), ("a.js", &file), ("few.css", few)];
+            let more = [("none.png", ""), ("many.css", &urls), ("index.html", page)];
+            bundle(&[files, more].concat())
+        };
+        let within = |page: &str| page_within(20_000, "index.html", &app(page), &[]);
+        let many_urls = "<link rel=stylesheet href=many.css>";
+        let quotes = format!("<img src=none.png alt='{}'>", "\"".repeat(100));
+        for (part, few, many) in [
+            ("<img src=a.png>", 2, 100),
+            ("<script src=a.js></script>", 2, 100),
+            ("<link rel=stylesheet href=few.css>", 2, 100),
+            (many_urls, 0, 1),
+            // Without a byte of another file: a long page, and what is written for an empty file.
+            ("<p>text</p>", 2, 2000),
+            ("<img src=none.png>", 2, 1000),
+            (&quotes, 2, 40),
+        ] {
+            let small = within(&part.repeat(few));
+            assert!(small.is_ok(), "{part}: {small:?}");
+            let refused = within(&part.repeat(many)).unwrap_err().0;
+            assert!(refused.contains("larger than"), "{part}: {refused}");
+        }
+        let mut real = app(&"<img src=a.png>".repeat(100));
+        assert_eq!(check_page("index.html", &real), Ok(()));
+        real.insert("a.png".into(), vec![0; 50 << 20]);
+        assert!(check_page("index.html", &real).is_err());
     }
 
     #[test]

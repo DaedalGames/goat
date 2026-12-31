@@ -232,15 +232,23 @@ impl Actor {
         if crate::bot::capabilities::passes_limits_on(&self.host, &owner) {
             return Err(thread_actions::refuse(detach::CARRIES_LIMITS.into()));
         }
-        // Private connector content is followed over the link: keep the mark on both ends.
+        // Private connector content is followed over the link: keep the mark on both ends. So is who started it all.
         self.host.carry_private_output(&owner, &self.id);
+        let origin_client = detach::outside_origin(&self.id, |id| store.card(id));
         let seq = store.last_seq(&owner).unwrap_or(0);
         let dispatch = self.host.inner.mesh.remote_dispatch();
         let card = dispatch.cut_local_launch(&self.id, seq, || {
             let mut refused = missing();
             let written = self.host.append_decided(&self.id, |card| {
                 match detach::decide(card, running, ceiling.as_ref()) {
-                    Ok(change) => return vec![LogEvent::ThreadChanged(Box::new(change))],
+                    Ok(change) => {
+                        let origin_client = origin_client.clone();
+                        let change = goat2_contracts::ThreadChanged {
+                            origin_client,
+                            ..change
+                        };
+                        return vec![LogEvent::ThreadChanged(Box::new(change))];
+                    }
                     Err(refusal) => refused = refusal,
                 }
                 Vec::new()

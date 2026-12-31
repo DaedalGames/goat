@@ -602,6 +602,89 @@ async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
     h.assert_no_card(&task, "its task").await;
 }
 
+/// What only the owner may do asks for the outsider alone, in any mode. A run that nobody sent anything into, such as a
+/// goal that goes on or a follow-up of the host, answers for all that its thread heard before. One that does not say who is
+/// behind it, such as a scheduled task or a report from another machine, is nobody's.
+#[tokio::test]
+async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
+    let h = Harness::open().await;
+    let asks = |title: &str| h.new_thread(h.plain(title, RuntimeMode::ApprovalRequired), None);
+    for is_inside in [true, false] {
+        let thread = asks("first");
+        if is_inside {
+            h.person_says(&thread, "k", "go", "followup").await;
+        } else {
+            h.remote_agent_send(&thread, "mcp:client:send:k", None).await;
+        }
+        let first = h.caller(&thread, None).await;
+        let mut runs = vec![h.relays(&first, &asks("next")).await];
+        h.finish(&thread, &first).await;
+        for key in ["background-wait:k", "guard:fake-async-promise:k"] {
+            let woken = h.input(&thread, key, InputSource::System, None).await;
+            h.finish(&thread, &woken).await;
+            runs.push(woken);
+        }
+        // Last, because the host ends a run that it did not start itself as soon as the thread hears anything.
+        let goal = Caller { run_id: RunId::new("run_goal"), ..first.clone() };
+        let start = goat2_contracts::RunStarted {
+            run_id: goal.run_id.clone(),
+            input_ids: Vec::new(),
+            generation: 1,
+            engine_ref: None,
+        };
+        h.host.append(&thread, vec![LogEvent::RunStarted(start)]).unwrap();
+        runs.extend([first, goal]);
+        for run in runs {
+            let found = crate::cua::desk::is_inside_run(&h.host, &run.thread_id, &run.run_id);
+            assert_eq!(found.await, is_inside, "{run:?}");
+        }
+    }
+    let thread = asks("scheduled");
+    h.person_says(&thread, "mine", "go", "followup").await;
+    let mine = h.caller(&thread, None).await;
+    h.finish(&thread, &mine).await;
+    let there = InputSource::Child { thread_id: ThreadId::new("thr_on_another_machine") };
+    for (key, from) in [
+        ("fire_k", InputSource::System),
+        ("decision-route:k", InputSource::System),
+        ("answer:k", InputSource::System),
+        ("remote-report:k", there),
+    ] {
+        let fired = h.input(&thread, key, from, None).await;
+        let found = crate::cua::desk::is_inside_run(&h.host, &thread, &fired.run_id).await;
+        assert!(!found, "{key}");
+        h.finish(&thread, &fired).await;
+    }
+
+    // What an outsider's run left behind speaks up after the owner did, in a run of its own or into the owner's.
+    let thread = asks("left behind");
+    let inside = async |run: &Caller| {
+        crate::cua::desk::is_inside_run(&h.host, &run.thread_id, &run.run_id).await
+    };
+    h.remote_agent_send(&thread, "mcp:client:send:left", None).await;
+    let mut last = h.caller(&thread, None).await;
+    for key in ["after", "again"] {
+        h.finish(&thread, &last).await;
+        h.person_says(&thread, key, "go", "followup").await;
+        let mine = h.caller(&thread, Some(&last.run_id)).await;
+        assert!(inside(&mine).await, "{key}");
+        last = mine;
+        if key == "after" {
+            h.finish(&thread, &last).await;
+            last = h.input(&thread, "bgproc:k:ev:1", InputSource::System, None).await;
+            assert!(!inside(&last).await);
+        }
+    }
+    h.pr_watch_wake(&thread, "bgproc:k:ev:2", Some(InputMode::Steer)).await;
+    until(&h.host, "the wake is in the run", |host| {
+        let lines = host.store().read_after(&thread, 0).unwrap();
+        let mut events = lines.iter().map(|line| &line.event);
+        events.any(|e| matches!(e, LogEvent::InputSteering(s) if s.run_id == last.run_id))
+    })
+    .await;
+    assert!(!inside(&last).await);
+}
+
 /// A bot that works in rounds of task and report for a long time, and the same after a restart, when
 /// nothing in memory names the sending runs any more.
 #[tokio::test]

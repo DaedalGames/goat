@@ -156,9 +156,14 @@ export class AppsRig {
   }
 
   async tell(threadId: string, calls: ReadonlyArray<AgentCall>, options: Record<string, unknown> = {}) {
+    return this.answersOf(threadId, calls.length, () => this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup", ...options }));
+  }
+
+  /** What the agent of a thread answers to a run that something else starts. */
+  async answersOf(threadId: string, count: number, start: () => Promise<unknown>) {
     const before = (await this.answers(threadId, 0)).map(answer => answer.id);
-    await this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup", ...options });
-    return this.answers(threadId, calls.length, before);
+    await start();
+    return this.answers(threadId, count, before);
   }
 
   /** Waits for the agent's own lines: each call is answered in one message. */

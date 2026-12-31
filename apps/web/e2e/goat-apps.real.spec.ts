@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
-import { AGENT, AppsRig, type AgentAnswer } from "./support/goatAppsHost.ts";
+import { AGENT, AppsRig, prompt, type AgentAnswer } from "./support/goatAppsHost.ts";
 
 type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
 const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "505c6253089a5019d3508316af9a3fa717702866" };
@@ -379,9 +379,7 @@ test.describe("keeping work", () => {
   });
 });
 
-test("an app that was left open for more than an hour still saves", async ({ page, rig }) => {
-  test.skip(!process.env.GOAT2_E2E_HOUR, "It waits for an hour. Set GOAT2_E2E_HOUR to run it.");
-  test.setTimeout(80 * 60_000);
+test("an app that was left open for more than an hour still saves and answers its agent @hour", async ({ page, rig }) => {
   await install(rig, CANVAS, NOVEL);
   await goat(page, rig);
   const behind = await page.context().newPage();
@@ -396,6 +394,9 @@ test("an app that was left open for more than an hour still saves", async ({ pag
   await novelSaved(novel);
   const refused = [canvas, novel].map((frame) => frame.page().waitForResponse((answer) => answer.url().includes("/api/artifacts/storage/") && answer.status() === 403, { timeout: 70 * 60_000 }));
   await Promise.all(refused);
+  const edit = [{ path: "app.goat_canvas.find_layers", args: { query: "Before the hour" } }];
+  const [seen] = (await rig.agent(edit)).answers;
+  expect(seen!.text, said(seen)).toContain("Before the hour");
   await writer(novel).fill("한 시간 뒤의 원고");
   await behind.bringToFront();
   await retype(canvas, /^Before the hour$/, "After the hour");
@@ -642,6 +643,51 @@ test.describe("rights", () => {
       expect(answers[2]!.text).toContain("app_not_open");
     }
     expect((await rig.rpc("get", { appId: NOVEL.id })).json.app.railPinned).toBe(true);
+  });
+});
+
+test.describe("refusals that say what to do next", () => {
+  test("a scheduled task gets no apps until its owner writes in the thread", async ({ rig }) => {
+    await install(rig, NOVEL);
+    const calls = [{ path: "goat_apps.discover" }, { path: "goat_apps.list" }, { path: "app.goat_novel.list_books" },
+      { path: "goat_apps.manage", args: { action: "uninstall", args: { appId: NOVEL.id }, clientRequestId: "gone" } }];
+    const { threadId } = await rig.agent([]);
+    const made = await rig.ws.command({ type: "create_scheduled_task", title: "Apps", prompt: prompt(calls), schedule: { type: "interval", everyMs: 3_600_000 }, boundThreadId: threadId });
+    const [found, ...refused] = await rig.answersOf(threadId, calls.length, () => rig.ws.command({ type: "run_scheduled_task", scheduledTaskId: (made.scheduledTask as { id: string }).id }));
+    expect(found!.text).not.toContain("goat_novel");
+    for (const answer of refused) expect(answer.text, said(answer)).toContain("send a message in this thread");
+    expect(await installedIds(rig)).toEqual([NOVEL.id]);
+    const [again] = await rig.tell(threadId, [{ path: "goat_apps.list" }]);
+    expect(again!.text).toContain(NOVEL.id);
+  });
+
+  test("an app that needs a secret, a webhook or a server of its own is refused in window, RPC and tools", async ({ page, rig }) => {
+    const { path } = localApp(rig, "needy", (manifest) => {
+      manifest.secrets = [{ slot: "signature", label: "Signature", target: "webhook_hmac" }];
+      manifest.webhooks = [{ id: "inbox", secretSlot: "signature" }];
+    });
+    for (const op of ["preview_local", "install_local"]) {
+      const { status, json } = await rig.rpc(op, { path });
+      expect([status >= 400, json.code], op).toEqual([true, "app_secrets_not_available"]);
+    }
+    await install(rig, NOVEL);
+    const bind = [["bind_secret", { appId: NOVEL.id, slot: "signature", vaultKeyRef: "KEY" }], ["bind_webhook", { appId: NOVEL.id, hookId: "inbox", target: { kind: "bot", botId: "main" } }]] as const;
+    const { answers } = await rig.agent(bind.map(([action, args]) => ({ path: "goat_apps.manage", args: { action, args, clientRequestId: action } })));
+    for (const [n, [op, body]] of bind.entries()) {
+      expect((await rig.rpc(op, body)).json.code, op).toBe("app_secrets_not_available");
+      expect(said(answers[n])).toContain("does not support either for apps yet");
+    }
+    const hook = await fetch(rig.base + "/api/apps/webhooks/goat-novel/inbox", { method: "POST", body: "{}" });
+    expect(hook.status).toBe(404);
+    await goat(page, rig);
+    await toHub(page);
+    await page.locator("[data-open-github-import-main]").click();
+    await page.locator("[data-import-mode=local_dir]").click();
+    await page.locator("[data-import-folder]").fill(path);
+    await page.locator("[data-preview-import]").click();
+    await expect(page.locator("[data-import-error]")).toContainText("does not support either for apps yet");
+    await expect(page.locator("[data-confirm-import]")).toBeDisabled();
+    await shot(page, "needs-secret");
   });
 });
 

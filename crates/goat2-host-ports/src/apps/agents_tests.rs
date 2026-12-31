@@ -26,7 +26,12 @@ async fn an_agent_manages_apps_without_a_window() {
         (
             "set_bridge",
             bridge(there),
-            r#"connect the GOAT app "Bridge" (bridge). Its server is "https://b.example.com/mcp". Its pages may reach "https://b.example.com"."#,
+            r#"connect the GOAT app "Bridge" (bridge). Its server is "https://b.example.com/mcp". Its pages may reach "https://b.example.com". The secret of its slot "token" was for another server and is unbound."#,
+        ),
+        (
+            "open",
+            json!({"appId": "bridge", "slot": "sidebar"}),
+            r#"open the window of the GOAT app "Bridge" (bridge) in its slot "sidebar"."#,
         ),
         (
             "set_bridge",
@@ -135,9 +140,21 @@ async fn only_what_was_agreed_to_happens() {
     assert_eq!(done(first).await, refused("bundle_changed"));
     let (second, twin) = (install().await, install().await);
     let app = done(second).await.unwrap();
-    // Now the same call replaces an app that has rights, which it did not say.
+    // Now the same call replaces nothing, which it did not say either.
     assert_eq!(done(twin).await, refused("app_changed"));
+    let mut same = call("install_local", json!({"path": path}));
+    assert_eq!(r.hub.describe(&mut same).await.unwrap(), None);
+    r.programs();
+    let again = r.hub.manage(same.clone(), None).await.unwrap();
+    assert_eq!((&again["app"], r.programs()), (&app, vec![]));
     folder(&project, &program, "v3");
+    let newer = r.rpc("install_local", json!({"path": path})).await;
+    let app = newer.unwrap()["app"].clone();
+    folder(&project, &program, "v2");
+    // Nobody was asked, because the app was this version then.
+    let unasked = r.hub.manage(same, None).await;
+    assert_eq!(unasked.unwrap_err().reason, "app_changed");
+    folder(&project, &program, "v4");
     let next = install().await;
     let replaces = r#"replace the GOAT app "Sheets" (sheets) by the code from"#;
     assert!(
