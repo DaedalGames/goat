@@ -64,6 +64,11 @@ public struct UsageChartColumn: Decodable, Identifiable, Sendable, Equatable {
     public var total: Double
     public var segments: [UsageChartSegment]
     public var id: String { key }
+    /// The part of providers without a segment.
+    var unnamed: Double {
+        let rest = total - segments.reduce(0) { $0 + $1.value }
+        return rest > total * 1e-6 ? rest : 0
+    }
 
     public var label: String {
         if let hour = Int(startKey) {

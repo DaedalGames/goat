@@ -87,8 +87,6 @@ data class RustPeerScopedUsageResult(
     val omittedMachines: Long,
 )
 
-data class RustUsageRangeDays(val sinceDay: String, val untilDay: String)
-
 data class RustFleetHubUsageInput(
     val hubEnvironmentId: String,
     val hubLabel: String,
@@ -343,14 +341,6 @@ interface Wave20UsageOmittedFfi {
         untilDay: String,
         nowEpochMs: Long,
     ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError>
-
-    fun usageRangeDays(range: String, today: String): RustFfiOutcome<RustUsageRangeDays, RustUsageOmittedError>
-    fun usageProjectSeriesJson(
-        environmentsJson: String,
-        range: String,
-        metric: String,
-        today: String,
-    ): RustFfiOutcome<String, RustUsageOmittedError>
 
     fun usageAggregateFleetWithCollapse(
         input: RustFleetUsageCollapseInput,

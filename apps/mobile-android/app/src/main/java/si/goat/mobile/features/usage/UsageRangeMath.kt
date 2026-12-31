@@ -11,8 +11,8 @@ private const val HEATMAP_SHORT_MAX_WEEKS = 10
 /** The days of [range], ending with today in [zoneId]. Only today without the shared core. */
 fun usageRangeWindow(range: UsageRange, nowEpochMs: Long, zoneId: ZoneId): UsageWindowRequest {
     val today = usageDayKey(nowEpochMs, zoneId)
-    val days = UsageRustPayloads.rangeDays(range, today)
-    return UsageWindowRequest(sinceDay = days?.sinceDay ?: today, untilDay = days?.untilDay ?: today, timeZone = zoneId.id)
+    val (since, until) = UsageRustPayloads.rangeDays(range, today) ?: (today to today)
+    return UsageWindowRequest(sinceDay = since, untilDay = until, timeZone = zoneId.id)
 }
 
 internal fun usageDayKey(epochMs: Long, zoneId: ZoneId): String = Instant.ofEpochMilli(epochMs).atZone(zoneId).toLocalDate().toString()

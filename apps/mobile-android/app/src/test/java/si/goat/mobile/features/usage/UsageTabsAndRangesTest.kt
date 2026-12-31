@@ -19,8 +19,11 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.attachLiveClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.devtools.CoreValueResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -47,7 +50,7 @@ class UsageTabsAndRangesTest {
         .put("eventCount", 1).put("inputTokens", tokens).put("cacheReadTokens", 0).put("cacheWriteTokens", 0)
         .put("outputTokens", 0).put("reasoningTokens", 0).put("totalTokens", tokens).put("effectiveCostUsd", cost)
 
-    private fun usageResponse(): String {
+    private fun usageResponse(nodeId: String = "node-mini"): String {
         val windows = linkedMapOf("today" to 10L, "week7d" to 70L, "month30d" to 300L, "all" to 9_000L)
         val ledger = JSONObject()
         val totals = JSONObject()
@@ -56,7 +59,7 @@ class UsageTabsAndRangesTest {
             totals.put(key, aggregate(tokens, tokens / 10.0))
         }
         val machine = JSONObject()
-            .put("machine", JSONObject().put("nodeId", "node-mini").put("name", "Mac mini"))
+            .put("machine", JSONObject().put("nodeId", nodeId).put("name", "Mac mini"))
             .put("status", "reporting").put("totals", totals)
         return JSONObject().put("usageLedger", ledger)
             .put("usageLedgerScope", JSONObject().put("machines", JSONArray().put(machine)).put("omittedMachines", 0))
@@ -105,5 +108,27 @@ class UsageTabsAndRangesTest {
         vm.selectRange(UsageRange.DAYS_30)
         runCurrent()
         assertEquals(300L, vm.uiState.value.scopedLedger?.summary?.totalTokens)
+    }
+
+    @Test
+    fun allMachinesAddsUpEveryHubWithOnlineComputers() = runTest(mainDispatcher) {
+        val bridge = FakeNativeClientBridge().apply { rpcResponder = { rpc -> true to usageResponse("behind-" + rpc.environmentId) } }
+        val live = attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-hub-2",
+                socketId = "pen-env-hub-2-1", attachmentEpoch = 1L, connected = true,
+            ),
+        )
+        for (hub in listOf("env-hub-1", "env-hub-2")) {
+            val peer = JSONObject().put("machine", JSONObject().put("nodeId", "behind-" + hub).put("name", hub)).put("state", "online").put("path", "relay")
+            val snapshot = JSONObject().put("machines", JSONArray().put(JSONObject().put("status", peer)))
+            bridge.emitInboundFrame(hub, "pen-" + hub + "-1", JSONObject().put("type", "fleet").put("snapshot", snapshot).toString())
+        }
+        runCurrent()
+        val answer = live.loadScopedUsageLedger(UsageScopedTarget.Fleet, refresh = false) as CoreValueResult.Success
+        assertEquals(setOf("env-hub-1", "env-hub-2"), bridge.sentRpcs.filter { it.method == "query_usage" }.map { it.environmentId }.toSet())
+        assertEquals(18_000L, answer.value.summary?.totalTokens)
+        assertEquals(2, answer.value.machines.size)
     }
 }

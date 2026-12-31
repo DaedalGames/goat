@@ -9,6 +9,8 @@ import expo.modules.goatpenrs.core.FfiKvWrite
 import expo.modules.goatpenrs.core.FleetProjectorHandle
 import expo.modules.goatpenrs.core.NativeClientHandle
 import expo.modules.goatpenrs.core.usageProjectLedgerJson as nativeUsageProjectLedgerJson
+import expo.modules.goatpenrs.core.usageProjectSeriesJson as nativeUsageProjectSeriesJson
+import expo.modules.goatpenrs.core.usageRangeDays as nativeUsageRangeDays
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 
 internal data class RustFleetApplyOutcome(
@@ -124,6 +126,19 @@ internal object DirectFleetBoardUsageUniFfi {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /** The first and the last day of a range. */
+    fun usageRangeDays(range: String, today: String): Pair<String, String>? = try {
+        nativeUsageRangeDays(range, today).let { it.sinceDay to it.untilDay }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun usageProjectSeriesJson(environmentsJson: String, range: String, metric: String, today: String): String? = try {
+        nativeUsageProjectSeriesJson(environmentsJson, range, metric, today)
+    } catch (_: Throwable) {
+        null
     }
 }
 

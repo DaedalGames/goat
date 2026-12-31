@@ -42,15 +42,6 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
         nowEpochMs: Long,
     ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError> = RustFfiOutcome.Unavailable
 
-    override fun usageRangeDays(range: String, today: String): RustFfiOutcome<RustUsageRangeDays, RustUsageOmittedError> = RustFfiOutcome.Unavailable
-
-    override fun usageProjectSeriesJson(
-        environmentsJson: String,
-        range: String,
-        metric: String,
-        today: String,
-    ): RustFfiOutcome<String, RustUsageOmittedError> = RustFfiOutcome.Unavailable
-
     override fun usageAggregateFleetWithCollapse(
         input: RustFleetUsageCollapseInput,
     ): RustFfiOutcome<RustFleetUsageCollapseResult, RustUsageOmittedError> = RustFfiOutcome.Unavailable

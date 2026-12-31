@@ -386,6 +386,7 @@ public final class UsageViewModel {
 
     /// Cancels any in-flight range or peer reload task (e.g. when the Usage screen disappears).
     public func cancelPendingLoad() {
+        seriesTask?.cancel()
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
         peerReloadTask?.cancel()
@@ -580,7 +581,8 @@ public final class UsageViewModel {
                 }
                 return
             }
-            series = (input, byMetric)
+            // Another choice made meanwhile asks for its own numbers when the snapshot changes.
+            if input == seriesInput(of: result) { series = (input, byMetric) }
             snapshot = result
             loadError = nil
             // P0-6: Re-fetch selected peer's full scoped ledger for the new window/refresh.

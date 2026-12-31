@@ -82,4 +82,7 @@ internal object DirectFleetBoardUsageUniFfi {
     ): RustUsageQueueEnvelope? = usageProjectLedgerOverride?.invoke(
         environmentId, label, rawLedgerJson, sinceDay, untilDay, nowEpochMs, fallbackLimitsJson,
     )
+
+    fun usageRangeDays(range: String, today: String): Pair<String, String>? = null
+    fun usageProjectSeriesJson(environmentsJson: String, range: String, metric: String, today: String): String? = null
 }

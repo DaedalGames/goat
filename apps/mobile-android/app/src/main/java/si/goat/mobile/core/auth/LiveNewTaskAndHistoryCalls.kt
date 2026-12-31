@@ -591,7 +591,8 @@ internal class LiveNewTaskAndHistoryCalls(
     /** Asks every connected host that knows other computers, and the active host when none does. */
     private suspend fun queryFleetUsage(window: UsageWindowRequest, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
         val hubs = runtime.frames.fleetState.allMachines()
-            .filterNot { runtime.isConnected(it.nodeId) }.map { it.hubEnvironmentId }.distinct().filter(runtime::isConnected)
+            .filterNot { it.isLocalHub || runtime.isDirectlyConnected(it.nodeId) }.map { it.hubEnvironmentId }.distinct()
+            .filter(runtime::isDirectlyConnected)
             .ifEmpty { listOfNotNull(runtime.activeEnvironmentId) }.take(MAX_USAGE_HUBS)
         val params = JSONObject().put("fleet", true).apply { if (refresh) put("refresh", true) }
         val answers = coroutineScope {

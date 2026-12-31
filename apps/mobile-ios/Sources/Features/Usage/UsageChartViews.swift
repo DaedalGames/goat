@@ -51,7 +51,7 @@ struct UsageChartCard: View {
                 UsageHeatmapGrid(heatmap: heatmap, metric: viewModel.metric, selectedDayKey: viewModel.selectedDayKey) { key in
                     viewModel.tapDay(key)
                 }
-            } else if series.columns.contains(where: { !$0.segments.isEmpty }) {
+            } else if series.scaleMax > 0 {
                 if let inspected = selection.inspected {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -179,6 +179,11 @@ struct UsageColumnChart: View {
                         y: .value(metric.label, segment.value)
                     )
                     .foregroundStyle(usageProviderInk(segment.provider, palette: palette).opacity(selection.opacity(for: column)))
+                }
+                // Usage of a provider this version does not know.
+                if column.unnamed > 0 {
+                    BarMark(x: .value(when, column.key), y: .value(metric.label, column.unnamed))
+                        .foregroundStyle(palette.border.color.opacity(selection.opacity(for: column)))
                 }
                 }
             }

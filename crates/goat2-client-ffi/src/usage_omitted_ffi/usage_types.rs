@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use goat2_client_core::domains::usage_queue::{UsageQueueError, UsageTotals};
+use goat2_client_core::domains::usage_queue::UsageTotals;
 use goat2_client_core::usage_omitted as core;
 
 /// Typed UniFFI error surface for Wave 20-R R-20E / R-20F.
@@ -30,25 +30,6 @@ impl From<core::UsageOmittedError> for FfiUsageOmittedError {
             }
         }
     }
-}
-
-impl From<UsageQueueError> for FfiUsageOmittedError {
-    fn from(err: UsageQueueError) -> Self {
-        match err {
-            UsageQueueError::InvalidJson { reason } => Self::InvalidJson { reason },
-            UsageQueueError::InvalidInput { field, reason } => Self::InvalidInput { field, reason },
-            other => Self::InvalidInput {
-                field: "usage".to_owned(),
-                reason: other.to_string(),
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiUsageRangeDays {
-    pub since_day: String,
-    pub until_day: String,
 }
 
 /// Scope controlling fleet peer-card collapse on the Limits screen.

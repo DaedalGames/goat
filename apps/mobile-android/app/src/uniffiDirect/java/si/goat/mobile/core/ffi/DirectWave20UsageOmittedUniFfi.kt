@@ -21,8 +21,6 @@ import expo.modules.goatpenrs.core.usageParseDirectMachinePayload as nativeUsage
 import expo.modules.goatpenrs.core.usageParseOmittedMachinesJson as nativeUsageParseOmittedMachinesJson
 import expo.modules.goatpenrs.core.usageParsePeerScopedPayload as nativeUsageParsePeerScopedPayload
 import expo.modules.goatpenrs.core.usageParseScopedFleetPayload as nativeUsageParseScopedFleetPayload
-import expo.modules.goatpenrs.core.usageProjectSeriesJson as nativeUsageProjectSeriesJson
-import expo.modules.goatpenrs.core.usageRangeDays as nativeUsageRangeDays
 
 /**
  * Direct UniFFI adapter (no reflection) for `usage_omitted_ffi`: R-20E usage collapse and R-20F omitted output.
@@ -95,17 +93,6 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
     ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError> = outcome {
         m.mapPeerScopedUsageResult(nativeUsageParseDirectMachinePayload(nodeId, machineName, rawJson, sinceDay, untilDay, nowEpochMs))
     }
-
-    override fun usageRangeDays(range: String, today: String): RustFfiOutcome<RustUsageRangeDays, RustUsageOmittedError> = outcome {
-        nativeUsageRangeDays(range, today).let { RustUsageRangeDays(it.sinceDay, it.untilDay) }
-    }
-
-    override fun usageProjectSeriesJson(
-        environmentsJson: String,
-        range: String,
-        metric: String,
-        today: String,
-    ): RustFfiOutcome<String, RustUsageOmittedError> = outcome { nativeUsageProjectSeriesJson(environmentsJson, range, metric, today) }
 
     override fun usageAggregateFleetWithCollapse(
         input: RustFleetUsageCollapseInput,

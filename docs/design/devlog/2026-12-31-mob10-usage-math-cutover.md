@@ -38,7 +38,9 @@ The reference for the chart rules is `usageChartData.ts`, `ledger/usageRange.ts`
 ## Decisions
 Made by the lane.
 
-- New `domains/usage_queue/usage_series.rs` with the exports `usage_range_days` and `usage_project_series_json` in `usage_omitted_ffi.rs`.
+- New `domains/usage_queue/usage_series.rs` with the exports `usage_range_days` and `usage_project_series_json` in `domains_parity_ffi/usage_queue.rs`,
+  beside the ledger export. In `usage_omitted_ffi.rs` each new export needs a line in the binding gate of `build.gradle.kts`, a part of the file that
+  open pull request #8036 owns.
   One call merges the computers and gives totals, rows, columns, bands and the calendar, so both apps draw the same numbers.
 - The core has no time zone database, so the app passes the date of today. The host writes hours without a zone (`2026-12-31T10`), so there is no
   instant to compare. Rust no longer adds `:00:00.000Z` to them. The instants of the 1D window go, because no request ever sent them.
@@ -57,7 +59,10 @@ Made by the lane.
 
 Visible on both: 1D shows 24 hours at the right place in every time zone, and a model without a price says so.
 Visible on Android: All opens a calendar of at least 53 weeks at the newest week, shades change, a machine that did not answer
-says so, and an old host no longer shows its own usage as the usage of all machines. On iOS a provider without usage has no row.
+says so, an old host no longer shows its own usage as the usage of all machines, All machines adds up every connected hub, and cache savings of a
+ledger are shown (they were always $0.00).
+Visible on iOS: a provider without usage has no row, shares are parts of the headline (also when a host names a provider this version does not
+know, whose part is drawn in the border color), and All machines leaves out computers that may not be read, as the other scopes do.
 
 ## Review
 Plan audit by gemini-4-hydrogen at high effort, round 1: NO-GO. It found the local hours, the price rule, and that the first plan did not say how
@@ -65,6 +70,10 @@ often a screen may call Rust. All three are in the tables above.
 Round 2: GO-WITH-FIXES. Fixed: nullable price in both decoders, one first day of All, the measurement above, hour labels, Android demo hours,
 direct, relayed and multi-hub answers on Android, the status sheet, the tie rule and the scale on iOS. Kept with a reason: widget rows and
 limits of the `providers` frame (above).
+
+Review before the pull request by gemini-4-hydrogen at high effort: NO-GO. Fixed: the fleet question skipped hubs whose computers are online
+(now with a test over two hubs), a test that named a gate which is not there, a series of an older choice on iOS, the bar of unknown providers, and the
+list of visible changes. Kept: on Android the old chart stays for the few milliseconds until the new one is there, instead of a loading text.
 
 ## Tests
 Cases of deleted Swift and Kotlin math went, because the inline tests of `usage_series.rs`, `usage_ledger.rs` and `usage_omitted/tests.rs` cover the same rules.

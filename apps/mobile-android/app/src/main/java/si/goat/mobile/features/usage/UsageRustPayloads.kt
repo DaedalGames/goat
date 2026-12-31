@@ -14,13 +14,13 @@ import si.goat.mobile.core.ffi.RustPairedNodeMapping
 import si.goat.mobile.core.ffi.RustPeerScopedUsageStatus
 import si.goat.mobile.core.ffi.RustUsageFleetTotals
 import si.goat.mobile.core.ffi.RustUsagePeerCollapseScope
-import si.goat.mobile.core.ffi.RustUsageRangeDays
 
 /** The usage calls of the shared core and their JSON. Without the core they answer nothing, and the screens show no usage. */
 internal object UsageRustPayloads {
     private val core = DirectWave20UsageOmittedUniFfi
 
-    fun rangeDays(range: UsageRange, today: String): RustUsageRangeDays? = core.usageRangeDays(range.id, today).orNull()
+    /** The first and the last day of [range]. */
+    fun rangeDays(range: UsageRange, today: String): Pair<String, String>? = DirectFleetBoardUsageUniFfi.usageRangeDays(range.id, today)
 
     /** The usage of one computer from its own ledger. */
     fun ledger(environmentId: String, label: String, rawJson: String, window: UsageWindowRequest, nowMs: Long): UsageEnvironmentSummary? =
@@ -80,7 +80,7 @@ internal object UsageRustPayloads {
 
     /** What the core makes of [environments] in one metric. */
     fun series(environments: List<UsageEnvironmentSummary>, range: UsageRange, metric: UsageMetric, today: String): JSONObject? =
-        core.usageProjectSeriesJson(array(environments) { it.toJson() }.toString(), range.id, metric.id, today).orNull()?.let(::parse)
+        DirectFleetBoardUsageUniFfi.usageProjectSeriesJson(array(environments) { it.toJson() }.toString(), range.id, metric.id, today)?.let(::parse)
 
     private fun parse(json: String): JSONObject? = runCatching { JSONObject(json) }.getOrNull()
 
