@@ -173,13 +173,18 @@ async function chooseUntilDialog(ctx: ActionContext, requestId: string, ref: Age
 async function replaceUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNodeId: number, step: ReplaceStep) {
   const checked = ctx.live(ref);
   const blocked = "kind" in checked ? checked : ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-  if (blocked) return blocked;
-  const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
-  const running = (ctx.tabs.replaceStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
-  const said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
-  opening?.cancel();
-  if (step.phase === "took" && said !== "ok" && said !== "differs") ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, "replaceStep", ctx.now());
-  return { said };
+  let said: string | null = null;
+  if (!blocked && ctx.tabs.hasOpenDialog?.(ref.tabId) !== true) {
+    const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+    const running = (ctx.tabs.replaceStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
+    said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
+    opening?.cancel();
+  }
+  // From the click on, a step without a clear answer leaves the field unknown until it is observed again.
+  if (step.phase !== "looks" && said !== "ok" && said !== "differs" && said !== "focus_mismatch") {
+    ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, "replaceStep", ctx.now());
+  }
+  return blocked ?? { said };
 }
 
 export function createDomFormActions(

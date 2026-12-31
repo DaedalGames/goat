@@ -7,7 +7,6 @@ import {
   attachVerification,
   captureActionSnapshot,
   classifyBrowserActionOutcome,
-  hasPendingDialogBefore,
   isRefusal,
   parseTarget,
   receiptToOutcome,
@@ -79,7 +78,6 @@ export async function serveReplaceOp(
   const edited = await refuseIfHumanEdited(port, tabRef, node, id);
   if (edited) return edited;
   const step = async (phase: "looks" | "marks" | "took"): Promise<string | null> => {
-    if (await hasPendingDialogBefore(port, tabRef)) return null;
     const answer = await port.replaceStep?.(tabRef, node.backendNodeId, { key: id, phase, text, ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) });
     return answer === undefined || isRefusal(answer) ? null : answer.said;
   };

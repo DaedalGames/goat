@@ -66,6 +66,10 @@
   function isUnreplaced(now, before, wanted) {
     if (now === before || now === "") return true;
     if (before === "" || wanted === "") return false;
+    // A field may change the case of what it takes.
+    now = now.toLowerCase();
+    before = before.toLowerCase();
+    wanted = wanted.toLowerCase();
     var at = now.indexOf(wanted);
     if (at !== -1 && now.slice(0, at) + now.slice(at + wanted.length) === before) return true;
     return now.length > before.length && now.startsWith(before) && wanted.startsWith(now.slice(before.length));
@@ -75,6 +79,7 @@
     if (globalThis[PIN_KEY] && globalThis[PIN_KEY].letGo) globalThis[PIN_KEY].letGo();
     delete globalThis[PIN_KEY];
     var target = node || lookupId(args.backendNodeId);
+    if (target && target.nodeType === 3) target = target.parentElement;
     if (!isLive(target)) return "field_mismatch";
     var field = fieldOf(target);
     var why = refusal(field, false);
@@ -97,22 +102,21 @@
       if (late) return late;
       pin.before = textOf(el);
       if (!isAllSelected(el)) return "not_selected";
-      // The page may move the focus or the selection before the insert arrives: the text would go beside what is there.
+      // The page or a person may move the focus or the selection before the insert arrives: the text would go beside what
+      // is there, or into another field. What a person types meanwhile is not the insert and passes.
+      var view = el.ownerDocument.defaultView;
+      var wanted = plain(args.text);
       var guard = function(event) {
+        var ours = wanted === "" ? /^delete/.test(event.inputType)
+          : event.inputType === "insertText" && (typeof event.data !== "string" || plain(event.data) === wanted);
+        if (!ours) return;
+        pin.letGo();
         if (check() === null && isAllSelected(el)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
-      // A person who takes over types freely. The host itself presses only Backspace.
-      var byPerson = function(event) { if (event.key !== "Backspace") pin.letGo(); };
-      pin.letGo = function() {
-        removeEventListener("beforeinput", guard, true);
-        removeEventListener("pointerdown", byPerson, true);
-        removeEventListener("keydown", byPerson, true);
-      };
-      addEventListener("beforeinput", guard, { capture: true, once: true });
-      addEventListener("pointerdown", byPerson, true);
-      addEventListener("keydown", byPerson, true);
+      pin.letGo = function() { view.removeEventListener("beforeinput", guard, true); };
+      view.addEventListener("beforeinput", guard, true);
       setTimeout(pin.letGo, 5000);
       return "ok";
     });

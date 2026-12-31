@@ -792,11 +792,14 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <select id="gone" style="display:none"><option>a</option><option>b</option></select><select id="veiled" style="visibility:hidden"><option>a</option><option>b</option></select>
 <select id="anew" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>a</option><option>b</option></select>
 <select id="reused" onchange="this.options[1].value = 'c'"><option>a</option><option>b</option></select><select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
-<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="requestAnimationFrame(() => requestAnimationFrame(() => this.value = 'a'))"><option>a</option><option>b</option></select>
+<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="soon(() => this.value = 'a')"><option>a</option><option>b</option></select>
 <iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe><select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
 <select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select><select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
 <select id="leaves" onchange="location = '/next'"><option>a</option><option>b</option></select>
-<script>document.addEventListener('change', (e) => out.textContent += ' ' + e.target.id + '=' + Array.from(e.target.selectedOptions, (o) => o.index), true);</script>"#;
+<script>
+// discipline-allow: test-fixed-sleep the page reverts within the 50 ms that the read-back waits
+const soon = (run) => setTimeout(run, 10);
+document.addEventListener('change', (e) => out.textContent += ' ' + e.target.id + '=' + Array.from(e.target.selectedOptions, (o) => o.index), true);</script>"#;
 
 /// select says what became of the choice: refused before the page saw anything, ok when the page kept it or left with
 /// it, unknown when the page put it back or a dialog came between.
@@ -866,13 +869,18 @@ const FIELDS: &str = r#"<!doctype html><p id="out">log:</p>
 two</textarea><input id="mail" type="email" value="a@b.c"><label id="tag">Name <input id="named" value="old"></label>
 <div id="rich" contenteditable><b>old</b> text</div><input id="late" readonly value="old" onfocus="this.readOnly = false"><input id="same" value="new">
 <input id="cut" maxlength="3" value="old"><input id="caps" value="old" oninput="this.value = this.value.toUpperCase()">
-<input id="keeps" value="old" onbeforeinput="event.preventDefault()"><input id="back" value="old" oninput="requestAnimationFrame(() => requestAnimationFrame(() => this.value = 'old'))">
+<input id="keeps" value="old" onbeforeinput="event.preventDefault()"><input id="back" value="old" oninput="soon(() => this.value = 'old')">
 <input id="adds" value="old" oninput="this.value = 'old' + this.value"><input id="wipes" value="old" oninput="this.value = ''">
 <input id="off" disabled value="old"><input id="box" type="checkbox"><input id="day" type="date"><select id="list"><option>a</option></select>
 <div id="form" contenteditable>old <input value="x"></div><div class="cm-editor"><div id="code" contenteditable>old</div></div>
 <input id="secret" type="password" value="old"><input id="turns" value="old" onfocus="this.type = 'password'">
 <input id="slips" value="old"><div id="nest" contenteditable>old <b contenteditable="false">x <i contenteditable>y</i></b></div><input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
-<script>addEventListener('beforeinput', (e) => { if (e.target === slips) slips.setSelectionRange(3, 3); }, true);
+<iframe srcdoc="<input id='inner' value='old' oninput='parent.out.textContent += ` inner=` + this.value'><script>addEventListener('beforeinput', () => inner.setSelectionRange(3, 3), true)</script>"></iframe>
+<input id="louds" value="old" oninput="this.value = 'OLD' + this.value.toUpperCase()">
+<script>
+// discipline-allow: test-fixed-sleep the page reverts within the 50 ms that the read-back waits
+const soon = (run) => setTimeout(run, 10);
+addEventListener('beforeinput', (e) => { if (e.target === slips) slips.setSelectionRange(3, 3); }, true);
 document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id + '=' + (e.target.value ?? e.target.innerText), true);</script>"#;
 
 /// replace says what became of the text: refused before the click, unknown when the page did not take it, and ok only
@@ -899,6 +907,8 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         ("#adds", "new", "lost_channel"),
         ("#wipes", "new", "lost_channel"),
         ("#slips", "new", "lost_channel"),
+        ("#inner", "new", "lost_channel"),
+        ("#louds", "new", "lost_channel"),
         ("#nest", "new", "field_mismatch"),
         ("#off", "new", "field_mismatch"),
         ("#box", "new", "field_mismatch"),
@@ -941,7 +951,7 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         assert!(text.contains(wrote), "{wrote}: {text}");
     }
     for untouched in [
-        "keeps=", "slips=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
+        "keeps=", "slips=", "inner=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
     ] {
         assert!(!text.contains(untouched), "{untouched}: {text}");
     }
