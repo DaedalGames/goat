@@ -29,7 +29,7 @@ pub struct StreamingText {
     pub written: u64,
     pub after_seq: u64,
     pub at: String,
-    pub secret_tail: zeroize::Zeroizing<String>,
+    pub secret_tail: (zeroize::Zeroizing<String>, bool),
     pub genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
     /// Kept for a cut answer but never sent: nobody knows yet whether it is for the person
     /// (`Runtime::run_has_person`).
@@ -64,13 +64,19 @@ impl StreamingText {
         use zeroize::Zeroize;
         let ready =
             goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text);
-        let mut out = if self.secret_tail.is_empty() {
+        let (tail, matched) = &mut self.secret_tail;
+        let mut out = if tail.is_empty() {
             ready?
         } else {
             let mut part = ready.unwrap_or_default();
-            let mut joined = String::with_capacity(self.secret_tail.len() + part.len());
-            joined.push_str(&self.secret_tail);
-            self.secret_tail.zeroize();
+            let mut joined = String::with_capacity(tail.len() + part.len());
+            // A full first line may have been held for a longer, multiline match.
+            if *matched && live::find_first_live_secret_offset(tail.as_bytes()).is_none() {
+                joined.push_str(replacement());
+            } else {
+                joined.push_str(tail);
+            }
+            tail.zeroize();
             joined.push_str(&part);
             part.zeroize();
             joined
@@ -79,7 +85,8 @@ impl StreamingText {
             let (redacted, end) =
                 live::redact_prefix(&out, replacement().as_bytes(), text.is_none());
             if end < out.len() {
-                self.secret_tail.push_str(&out[end..]);
+                tail.push_str(&out[end..]);
+                *matched = live::find_first_live_secret_offset(tail.as_bytes()).is_some();
             }
             if end < out.len() || redacted.is_some() {
                 let clean = redacted.unwrap_or_else(|| out[..end].to_owned());

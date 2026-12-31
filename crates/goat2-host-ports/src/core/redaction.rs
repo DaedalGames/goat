@@ -66,7 +66,9 @@ pub fn redact_approval<'a>(
     let mut exact = None;
     let mut buttons = &mut [][..];
     if let Some(item) = item {
-        if let TurnItemBody::ApprovalRequest {
+        if !matches!(item.body, TurnItemBody::ApprovalRequest { .. }) {
+            redact_approval_item(values, item);
+        } else if let TurnItemBody::ApprovalRequest {
             prompt,
             reason,
             options,
@@ -77,8 +79,6 @@ pub fn redact_approval<'a>(
             exact = Some(whole);
             shown.extend([&mut item.title, prompt, reason].into_iter().flatten());
             buttons = options.as_deref_mut().unwrap_or_default();
-        } else {
-            redact_approval_item(values, item);
         }
     }
     let vault = shown

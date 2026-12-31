@@ -742,31 +742,36 @@ static VAULT_TOOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
 });
 
 fn sensitive_action(text: &str) -> bool {
-    [
-        "create_secret",
-        "rotate_secret",
-        "mcpServers",
-        "cliProxyEndpoint",
-    ]
-    .iter()
-    .any(|action| text.contains(action))
+    text.contains("create_secret")
+        || text.contains("rotate_secret")
+        || text.contains("mcpServers")
+        || text.contains("cliProxyEndpoint")
 }
 
 pub(super) fn vault_text(text: &str) -> bool {
+    let mut read = false;
+    let tokens =
+        text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-' | '/'));
+    for token in tokens {
+        match token {
+            "acp-mcp-call" | "goat_call" | "surface.call" => read = false,
+            "workspace.read" | "goat_workspace_read" | "cat" | "Read" => read = true,
+            _ if VAULT_TOOL.is_match(token) && !(read && token.starts_with("vault.")) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
     sensitive_action(text)
-        || text
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-' | '/'))
-            .any(|token| VAULT_TOOL.is_match(token))
         || (text.contains("resource")
             && text.contains("verb")
             && (text.contains("vault") || text.contains("secret")))
 }
 
-/// Classify before reducing a provider's arguments to a dispatch target. Only
-/// dispatchers and MCP wrappers interpret a path or name as a tool identity.
+/// Classify before reducing a provider's arguments to a dispatch target. Below a
+/// concrete target a path or name is data, such as a file called vault.rs.
 pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
-
     fn sensitive(value: &Value, depth: usize) -> bool {
         if depth > 32 {
             return true;
@@ -776,13 +781,22 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
                 .iter()
                 .any(|(k, v)| sensitive_action(k) || sensitive(v, depth + 1)),
             Value::Array(list) => list.iter().any(|v| sensitive(v, depth + 1)),
-            Value::String(s) => sensitive_action(s) || s.trim_start().starts_with(['{', '[']),
+            Value::String(s) => {
+                sensitive_action(s)
+                    || (s.trim_start().starts_with('{')
+                        && s.contains(r"\u")
+                        && parse_string_arguments(s).is_none_or(|mut args| {
+                            let hit = sensitive(&args, depth + 1);
+                            super::sanitize::wipe(&mut args);
+                            hit
+                        }))
+            }
             _ => false,
         }
     }
 
     fn named(id: &str, input: &Value) -> bool {
-        const CONTROL: &[&str] = &[
+        let control = [
             "control.plan",
             "control_plan",
             "control.run",
@@ -790,25 +804,25 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
             "environment.settings_update",
             "environment_settings_update",
         ];
-        VAULT_TOOL.is_match(id) || CONTROL.iter().any(|n| id.ends_with(n)) && sensitive(input, 0)
+        VAULT_TOOL.is_match(id) || control.iter().any(|n| id.ends_with(n)) && sensitive(input, 0)
     }
 
     fn check(name: Option<&str>, input: &Value, depth: usize) -> bool {
-        const WRAPPERS: &[&str] = &[
+        if depth > MAX_DISPATCH_DEPTH + 2 {
+            return true;
+        }
+        let wrappers = [
             "goat_call",
             "surface.call",
             "goat_surface_call",
             "use_tool",
             "call_mcp_tool",
         ];
-        const TOOLS: &[&str] = &["path", "name", "tool", "ToolName", "toolName", "tool_name"];
-        if depth > MAX_DISPATCH_DEPTH + 2 {
-            return true;
-        }
-        let proxy = ["tool_name", "toolName", "ToolName", "ServerName"]
-            .iter()
-            .any(|k| input.get(k).is_some());
-        let wrapper = |id: &str| WRAPPERS.iter().any(|n| id.ends_with(n));
+        let wrapper = |id: &str| wrappers.iter().any(|n| id.ends_with(n));
+        let proxy_names = ["tool_name", "toolName", "ToolName"];
+        let proxy = proxy_names.iter().any(|k| input.get(k).is_some())
+            || input.get("ServerName").is_some()
+            || input.get("server").is_some();
         if let Some(id) = name.and_then(canonical_tool_token) {
             if named(id, input) {
                 return true;
@@ -818,40 +832,44 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
             }
         }
         if let Some(text) = input.as_str() {
-            return parse_string_arguments(text).map_or_else(
-                || vault_text(text),
-                |mut parsed| {
-                    let matched = check(None, &parsed, depth + 1);
-                    if matched {
-                        super::sanitize::wipe(&mut parsed);
-                    }
-                    matched
-                },
-            );
+            let Some(mut parsed) = parse_string_arguments(text) else {
+                return vault_text(text);
+            };
+            let matched = check(None, &parsed, depth + 1);
+            super::sanitize::wipe(&mut parsed);
+            return matched;
         }
         if !input.is_object() {
             return false;
         }
         let target = goat_call_target(input);
+        let path = target
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(canonical_tool_token);
         if !proxy
-            && let Some(id) = target
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(canonical_tool_token)
+            && let Some(id) = path
             && !wrapper(id)
         {
-            // Below a concrete target, paths and names are data (e.g. a file called vault.rs).
             return named(id, input);
         }
-        let ids = TOOLS
-            .iter()
-            .filter_map(|k| input.get(k).and_then(Value::as_str));
-        if ids
-            .chain(target.get("path").and_then(Value::as_str))
-            .filter_map(canonical_tool_token)
+        let ids = |k| {
+            input
+                .get(k)
+                .and_then(Value::as_str)
+                .and_then(canonical_tool_token)
+        };
+        let mut tools = proxy_names.into_iter().chain(["tool"]).filter_map(ids);
+        if tools
+            .clone()
+            .chain(["path", "name"].into_iter().filter_map(ids))
+            .chain(path)
             .any(|id| named(id, input))
         {
             return true;
+        }
+        if proxy && tools.clone().next().is_some() && !tools.any(wrapper) {
+            return false;
         }
         ["tool_input", "Arguments", "arguments", "args", "input"]
             .into_iter()

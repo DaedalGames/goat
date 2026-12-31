@@ -20,7 +20,7 @@ pub(super) struct ServiceGoatCallPort {
     pub(super) cell_id: String,
     pub(super) cell_title: Option<String>,
     pub(super) lineage_id: String,
-    pub(super) redacted_script: Arc<String>,
+    pub(super) redacted_script: std::sync::Mutex<Arc<String>>,
     pub(super) journal: Arc<CellJournalStore>,
     pub(super) recorded_calls: std::sync::Mutex<Vec<goat2_contracts::CodeRunInnerCall>>,
     pub(super) inner_calls: AtomicU32,
@@ -224,7 +224,11 @@ impl GoatCallPort for ServiceGoatCallPort {
 
         // Only dispatch sees these arguments. Live progress is built before dispatch.
         let sensitive = goat2_contracts::is_vault_call(Some(canonical_path), &args);
-        let private_args = sensitive.then(|| args.take());
+        let private_args = sensitive.then(|| {
+            *self.redacted_script.lock().unwrap() =
+                Arc::new(goat2_contracts::VAULT_STORE_REDACTED.into());
+            args.take()
+        });
         if sensitive || crate::mcp::saved_output::is_private_path(canonical_path) {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
@@ -346,16 +350,19 @@ impl GoatCallPort for ServiceGoatCallPort {
             let completed_steps = self
                 .journal
                 .completed_steps_meta(self.caller.thread_id.as_str(), &self.lineage_id);
+            let script = self.redacted_script.lock().unwrap().clone();
             let active_call = ActiveCodeCellCall {
                 cell_id: self.cell_id.clone(),
                 lineage_id: self.lineage_id.clone(),
                 step_index: meta.step_index.unwrap_or(0),
                 path: canonical_path.to_owned(),
                 fingerprint,
-                call_line: meta.call_line,
+                call_line: meta
+                    .call_line
+                    .filter(|_| script.as_str() != goat2_contracts::VAULT_STORE_REDACTED),
                 args_summary,
                 completed_steps,
-                redacted_script: self.redacted_script.clone(),
+                redacted_script: script,
             };
 
             // Route directly through the exact same `Service::call` path as external `goat_call`,

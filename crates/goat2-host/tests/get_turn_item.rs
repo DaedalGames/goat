@@ -15,7 +15,7 @@ use goat2_contracts::{
     ClientFrame, EngineItemLocator, InputMode, ItemCompleted, LogEvent, ThreadId, TurnItem,
     TurnItemBody, TurnItemStatus,
 };
-use goat2_host::api::WsHost;
+use goat2_host::api::{ThreadLive, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -395,11 +395,8 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
             item_id: "native-call".into(),
         }),
     );
-    f.fake.set_read_item(
-        "turn-1",
-        "native-call",
-        f.item("call", serde_json::from_value(engine_body).unwrap()),
-    );
+    let full = f.item("call", serde_json::from_value(engine_body).unwrap());
+    f.fake.set_read_item("turn-1", "native-call", full);
     read_when_running(&f, "call").await.body
 }
 
@@ -427,26 +424,26 @@ async fn vault_arguments_are_not_restored_by_engine_detail() {
 async fn registered_values_never_enter_stream_snapshots_or_deltas() {
     use goat2_contracts::{ContentStreamKind::CommandOutput, text::utf16_len};
     let f = Fixture::new().await;
-    let _guard = goat2_secret_redaction::register_live_secret_variants("echo/opaque+89").unwrap();
+    let guard = goat2_secret_redaction::register_live_secret_variants("abc/ok+8\nmore").unwrap();
     let (mut feed, _) = f.host.watch(&f.thread);
-    let mut sent = String::new();
-    let item = "msg".into();
-    for part in ["🐐 echo/opa", "que+89 echo%2", "Fopaque%2B89 done"] {
+    let (mut sent, item) = (String::new(), "msg".into());
+    let chunks = ["🐐 abc/o", "k+8 abc%2", "Fok%2B8 done abc/ok+8"];
+    for part in chunks {
         f.host.stream_text(&f.thread, &item, CommandOutput, part);
-        let goat2_host::api::ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap()
-        else {
+        let ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap() else {
             panic!("stream delta")
         };
         assert_eq!(offset, utf16_len(&sent));
         sent.push_str(&text);
         assert_eq!(f.host.watch(&f.thread).1[0].text, sent);
     }
+    drop(guard);
     f.host.stream_done(&f.thread, &item);
-    if let goat2_host::api::ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap() {
-        assert_eq!(offset, utf16_len(&sent));
-        sent.push_str(&text);
-    }
-    assert_eq!(sent, "🐐 [REDACTED] [REDACTED] done");
+    assert!(
+        matches!(feed.try_recv().unwrap(), ThreadLive::Text { offset, text, .. }
+        if offset == utf16_len(&sent) && text == "[REDACTED]")
+    );
+    assert_eq!(sent, "🐐 [REDACTED] [REDACTED] done ");
 }
 
 /// An engine read without arguments keeps the logged target.

@@ -124,15 +124,15 @@ function interactionMode(): "default" | "plan" {
 
 // GOAT keys "Always allow this session" on this text, so a cut summary ends with the
 // full input's hash: calls that differ only past the cut get separate grants.
-function toolInputSummary(input: unknown): string {
+function toolInputSummary(name: string, input: unknown): string {
   let text: string;
-  try {
-    text = JSON.stringify(input, null, 2) ?? String(input);
-  } catch {
-    text = String(input);
-  }
-  if (text.length <= 4_000) return text;
+  try { text = JSON.stringify(input, null, 2) ?? String(input); }
+  catch { text = String(input); }
+  const hide = name.startsWith("mcp__goat__") && (/(?:vault_|secret_(?:set|save|create|rotate|delete|revoke))/.test(name) ||
+    /create_secret|rotate_secret|mcpServers|cliProxyEndpoint/.test(text) || (name.endsWith("goat_call") && text.length > 4_000));
+  if (!hide && text.length <= 4_000) return text;
   const hash = NodeCrypto.createHash("sha256").update(text, "utf16le").digest("hex");
+  if (hide) return "[redacted:vault.store] (sha256 " + hash + ")";
   return text.slice(0, 4_000) + "\n... " + (text.length - 4_000) +
     " more characters not shown (sha256 " + hash + ")";
 }
@@ -1045,7 +1045,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
         )
       : await ctx.ui.confirm(
           `Allow ${event.toolName}?`,
-          toolInputSummary(event.input) + callLine,
+          toolInputSummary(event.toolName, event.input) + callLine,
           { signal: ctx.signal },
         );
     if (!approved) {
