@@ -147,6 +147,10 @@ async fn evaluate_failures_are_named_on_a_real_page() {
     evaluate("const y = ;").await;
     let asked = evaluate("asked").await;
     assert_eq!(asked["value"]["result"], json!(1), "{asked}");
+    evaluate("asked = 0; Object.defineProperty(Error, 'prepareStackTrace', { configurable: true, get() { asked += 1; } }); 1").await;
+    evaluate("const y = ;").await;
+    let asked = evaluate("asked; delete Error.prepareStackTrace; asked").await;
+    assert_eq!(asked["value"]["result"], json!(1), "{asked}");
     // A library that puts back what was there before leaves the name behind, and the frames are shown again.
     evaluate("Error.prepareStackTrace = undefined").await;
     assert_eq!(evaluate("const y = ;").await["kind"], "refused");

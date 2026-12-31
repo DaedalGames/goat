@@ -511,6 +511,49 @@ async fn a_frame_added_after_the_first_read_logs_too() {
     port.shutdown().await;
 }
 
+/// Another site would see the console too. It is off there until someone reads it, and then nothing is missing or doubled.
+#[tokio::test]
+async fn the_console_goes_off_on_another_site_and_stays_on_the_same_one() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(
+        r#"<body><p>page done</p><script>console.log("early " + location.pathname + location.hostname)</script>"#,
+    ))
+    .await;
+    let here = server.url("/");
+    let tab = open(&port, &here).await;
+    logs(&port, &tab).await;
+    let browser = port.running_browser().await.unwrap();
+    let id = tab["tabId"].as_str().unwrap();
+    let held = || browser.with_tab(id, |t| t.logs.entries.len()).unwrap();
+    for (url, is_on) in [
+        (server.url("/next"), true),
+        (
+            server.url("/other").replace("127.0.0.1", "localhost"),
+            false,
+        ),
+    ] {
+        ok_parts(send(&port, json!({"op": "navigate", "tabRef": tab, "url": url})).await);
+        assert!(read_until(&port, &tab, "page done").await);
+        let before = held();
+        let line = json!({"op": "evaluate", "tabRef": tab, "expression": "console.log('unasked')"});
+        ok_parts(send(&port, line).await);
+        assert_eq!(held() > before, is_on, "{url}");
+    }
+    let read = texts(&logs(&port, &tab).await);
+    assert_eq!(
+        read,
+        [
+            "early /127.0.0.1",
+            "early /next127.0.0.1",
+            "unasked",
+            "early /otherlocalhost",
+            "unasked"
+        ]
+    );
+    assert_eq!(texts(&logs(&port, &tab).await), read);
+    port.shutdown().await;
+}
+
 #[test]
 fn opening_a_page_asks_for_no_console() {
     let setup = crate::direct_cdp::browser::page_setup();

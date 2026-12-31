@@ -106,7 +106,19 @@ export function createLogCollectors(deps: {
       collector.consoleSeenAt = Math.max(collector.consoleSeenAt, loggedAt);
       add(kind, text, Math.min(Math.ceil(loggedAt), now()));
     };
-    const replayedUntil = collector.consoleSeenAt;
+    let replayedUntil = collector.consoleSeenAt;
+    let origin = "null";
+    // Another site would see the console too. A reader there turns it on again, and gets what that page logged until then.
+    const showsPage = (url: unknown) => {
+      const next = typeof url === "string" && URL.canParse(url) ? new URL(url).origin : "null";
+      if (collector.consoleWanted && (next === "null" || next !== origin)) {
+        collector.consoleWanted = false;
+        enabling = undefined;
+        replayedUntil = collector.consoleSeenAt;
+        void session.send("Runtime.disable", {}).catch(() => undefined);
+      }
+      origin = next;
+    };
     const recorder = tab.network ?? (tab.network = createNetworkRecorder());
     // Every start is a fresh tracker. Only a tab the agent opened is followed from its first request: a person's tab, a
     // popup and a collector that resumes after DevTools held the debugger may have requests open nobody saw.
@@ -137,8 +149,11 @@ export function createLogCollectors(deps: {
       } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
       else if (method === "Page.navigatedWithinDocument") deps.onDocument(runtimeTabId);
       else if (method === "Page.frameNavigated") {
-        const frame = p["frame"] as { parentId?: unknown } | undefined;
-        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") deps.onDocument(runtimeTabId);
+        const frame = p["frame"] as { parentId?: unknown; url?: unknown } | undefined;
+        if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
+          showsPage(frame?.url);
+          deps.onDocument(runtimeTabId);
+        }
       }
     });
     const offDetach = session.onDetach(() => {
@@ -157,7 +172,9 @@ export function createLogCollectors(deps: {
     void session.send("Page.enable", {}).catch(() => undefined);
     void session.send("Page.getFrameTree", {}).then((tree) => {
       const frame = (tree as { frameTree?: { frame?: { id?: unknown; url?: unknown } } } | null)?.frameTree?.frame;
-      if (typeof frame?.id === "string" && typeof frame.url === "string") idle.seed({ id: frame.id, url: frame.url });
+      if (typeof frame?.id !== "string" || typeof frame.url !== "string") return;
+      idle.seed({ id: frame.id, url: frame.url });
+      if (origin === "null" && URL.canParse(frame.url)) origin = new URL(frame.url).origin;
     }).catch(() => undefined);
     // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);

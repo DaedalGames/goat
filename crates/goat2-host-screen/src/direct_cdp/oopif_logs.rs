@@ -143,6 +143,11 @@ impl ChildContexts {
         self.0.contains_key(session)
     }
 
+    /// The session no longer tells when a context goes.
+    pub(crate) fn forget(&mut self, session: &str) {
+        self.0.remove(session);
+    }
+
     fn track(&mut self, session: &str, method: &str, params: &Value) {
         let text = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {

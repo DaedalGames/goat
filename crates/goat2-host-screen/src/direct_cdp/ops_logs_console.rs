@@ -17,7 +17,7 @@ use super::super::transport::CdpTarget;
 use super::LogEntry;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -173,6 +173,38 @@ pub(crate) async fn enable_if_wanted(
     if answered.is_err_and(|e| e != super::super::transport::CdpError::Timeout) {
         browser.with_tab(tab_id, |t| t.logs.console.on.remove(session));
     }
+}
+
+/// Turns the console off again when the tab shows another site, which would see it too (the state lock is held).
+/// A reader there turns it back on, and gets what that page logged until then.
+pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str) {
+    let Some(tab) = state.tabs.get_mut(tab_id) else {
+        return;
+    };
+    let console = &mut tab.logs.console;
+    console.wanted = false;
+    let sessions: Vec<String> = console.on.drain().map(|(session, _)| session).collect();
+    if sessions.is_empty() {
+        return;
+    }
+    for session in &sessions {
+        state.child_contexts.forget(session);
+    }
+    let (browser, tab_id) = (browser.clone(), tab_id.to_owned());
+    let deadline = Instant::now() + CONSOLE_ENABLE_BUDGET;
+    tokio::spawn(async move {
+        for session in sessions {
+            let target = CdpTarget::session(session.clone());
+            let _ = browser
+                .call_target(&target, "Runtime.disable", json!({}), deadline)
+                .await;
+            // A reader who asked meanwhile may have been overtaken by this.
+            let asked = browser.with_tab(&tab_id, |t| t.logs.console.on.remove(&session).is_some());
+            if asked == Some(true) {
+                enable_if_wanted(&browser, &tab_id, &session, deadline).await;
+            }
+        }
+    });
 }
 
 /// Whether the tab can have a console. A person's own Chrome tab cannot: its pages would see the client that turns it

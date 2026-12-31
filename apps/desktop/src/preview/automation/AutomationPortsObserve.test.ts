@@ -42,6 +42,18 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   h.cdpEvent("Network.loadingFailed", { requestId: "big", errorText: "x" });
   const logs = await port.logs(ref, 0);
   assert.ok(!("kind" in logs) && JSON.stringify(logs).length < 20_000);
+  // The console goes off when the tab shows another site, and on again for a reader there.
+  const switches = () => h.sent.map(([, method]) => method).filter((method) => /^Runtime\.(?:en|dis)able$/u.test(method));
+  const shows = (url: string) => h.cdpEvent("Page.frameNavigated", { frame: { id: "main", url } });
+  shows("https://a.test/");
+  await port.logs(ref, 0);
+  const before = switches();
+  shows("https://a.test/next");
+  assert.deepEqual(switches(), before);
+  shows("https://b.test/");
+  shows("https://c.test/");
+  await port.logs(ref, 0);
+  assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);
 
   h.detach();
   assert.equal(h.listenerCount(), 0);

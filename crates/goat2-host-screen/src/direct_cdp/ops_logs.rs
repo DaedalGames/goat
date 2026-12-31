@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 mod console;
 use console::Unjudged;
 pub(crate) use console::{
-    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, is_available,
+    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, is_available, leave_site,
     read_history, unjudged, withhold_orphan,
 };
 
