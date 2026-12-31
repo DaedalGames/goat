@@ -112,13 +112,7 @@ class RemoteBrowserViewModel(
         super.onCleared()
     }
 
-    /**
-     * Without a selected tab the new stream shows the newest one, which need not be the one that was on screen or controlled before.
-     * What the view knew of that one goes. It does not select a tab for that: control ends with the stream it was taken on.
-     */
-    fun onStreamStarts() = _uiState.update {
-        if (it.showsNewestTab) it.copy(frame = null, control = if (it.hasControlLease) it.control else it.control.copy(tabId = null)) else it
-    }
+    fun onStreamStarts() = _uiState.update { it.atStreamStart() }
 
     /** [isFor] says whether the frame belongs to the tab that is selected at the moment it is shown. */
     fun onFrame(frame: RemoteBrowserFrame, isFor: (selectedTabId: String?) -> Boolean = { true }) {
@@ -134,7 +128,7 @@ class RemoteBrowserViewModel(
                 disconnected = false
                 val state = _uiState.value
                 if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.selectedTabId in closedTabIds) return
-                if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
+                if (state.isStoppedFor(frame)) return
                 withLiveStoreSession {
                     liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
                     liveViewStore.ingestFrameTelemetry(
@@ -142,10 +136,7 @@ class RemoteBrowserViewModel(
                         RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
                     )
                 }
-                _uiState.update {
-                    val isStopped = it.desktopStopped && !isFrameAfterStop(frame, it.stopAckAtMs)
-                    if (isStopped || !isFor(it.selectedTabId)) it else it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false)
-                }
+                _uiState.update { if (isFor(it.selectedTabId)) it.showing(frame) else it }
             }
         }
     }
@@ -798,11 +789,6 @@ class RemoteBrowserViewModel(
 
     private fun mediaSize(frame: RemoteBrowserFrame.Image): Pair<Double?, Double?> =
         frame.width.toDouble().takeIf { frame.width > 0 } to frame.height.toDouble().takeIf { frame.height > 0 }
-
-    private fun isFrameAfterStop(frame: RemoteBrowserFrame.Image, stopAckAtMs: Long?): Boolean {
-        val captured = frame.capturedAtMs
-        return captured != null && stopAckAtMs != null && captured > stopAckAtMs
-    }
 
     private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
         if (error is LiveViewProblemException) return error.text

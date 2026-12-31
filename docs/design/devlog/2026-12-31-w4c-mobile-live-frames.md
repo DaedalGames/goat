@@ -93,6 +93,8 @@ in that case, and the reviewer showed that the one wrong tap is new. "Take contr
 knew when its stream starts again, and only then asks for the newest. One test covers both. It fails with the rule of `7fb95c8fcb` and with
 that of `goat2`.
 
+Round 13 at `75b093412d`: NO-GO for one finding, which the coordinator accepted as a known limit. See the last of the open gaps.
+
 ## Verification Proofs
 
 Linux x86_64.
@@ -117,3 +119,7 @@ NOT RUN: the rate on a phone. The host part that lets a viewer follow the screen
 - In a browser opened without a tab, a page that opens while the person has control becomes the picture, and taps still go to the page they
   took. It is so on `goat2`, on Android and on iOS. The phones cannot change the stream without losing control, so the host has to keep such
   a stream on the page that its viewer controls.
+- After its stream started again, a browser without a selected tab does not know the page of its first picture. When another page opens between
+  "Take control" and the answer of the host, a tap can go to that page before its picture is there. The first take has the same race on
+  `goat2`, but a take after a reconnect did not. Remembering the page is worse: a page that opened while the connection was away would be on
+  screen, and taps would go on to the old one. The host has to name the page in each picture. That also closes the gap above.

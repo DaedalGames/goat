@@ -187,3 +187,19 @@ data class RemoteBrowserUiState(
     val showsCursor: Boolean
         get() = shouldDrawRemoteBrowserCursor(frame?.cursor, canInteract, unavailableReason)
 }
+
+/**
+ * Without a selected tab the new stream shows the newest one, which need not be the one that was on screen or controlled before.
+ * What the view knew of that one goes. It does not select a tab for that: control ends with the stream it was taken on.
+ */
+internal fun RemoteBrowserUiState.atStreamStart(): RemoteBrowserUiState =
+    if (showsNewestTab) copy(frame = null, control = if (hasControlLease) control else control.copy(tabId = null)) else this
+
+/** An emergency stop holds until a picture that was taken after it. */
+internal fun RemoteBrowserUiState.isStoppedFor(frame: RemoteBrowserFrame.Image): Boolean {
+    val captured = frame.capturedAtMs
+    return desktopStopped && !(captured != null && stopAckAtMs != null && captured > stopAckAtMs)
+}
+
+internal fun RemoteBrowserUiState.showing(frame: RemoteBrowserFrame.Image): RemoteBrowserUiState =
+    if (isStoppedFor(frame)) this else copy(frame = frame, streamUnavailableReason = null, desktopStopped = false)
