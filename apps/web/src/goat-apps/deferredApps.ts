@@ -13,7 +13,10 @@ type AppsShell = typeof import("./appsShell.tsx").appsShell;
 export const appsOffered = () => !isHostedWeb();
 
 const PINNED_KEY = "goat2-apps-pinned";
-let view: { readonly shell: AppsShell; readonly state: GoatAppsStoreSnapshot } | null = null;
+type View = { readonly shell: AppsShell; readonly state: GoatAppsStoreSnapshot };
+let view: View | null = null;
+/** The view that the rail, and with it the whole workspace, draws again for: only what it shows of apps, and none at first. */
+let railView: View | null = null;
 let loading: Promise<AppsShell> | null = null;
 /** The draft of the composer on screen, for apps that attach a chip without naming one. */
 let activeDraftKey: string | null = null;
@@ -23,6 +26,8 @@ const notify = () => { for (const listener of listeners) listener(); };
 function show(shell: AppsShell): void {
   const state = shell.store.getSnapshot();
   view = { shell, state };
+  const shown = railView?.state;
+  if (shown ? shown.installed !== state.installed || shown.openTabIds !== state.openTabIds : state.installed.length > 0) railView = view;
   if (state.loaded && !state.error) rememberPins(state.installed.some((app) => app.railPinned || app.sidebarPinned));
   notify();
 }
@@ -85,9 +90,10 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 const readView = () => view;
+const readRailView = () => railView;
 
 export function useRailApps(ui: Pick<UiState, "railApps" | "threadId">, setUi: SetUi): RailAppsModel {
-  const apps = useSyncExternalStore(subscribe, readView, readView);
+  const apps = useSyncExternalStore(subscribe, readRailView, readRailView);
   if (apps && appsOffered()) return apps.shell.railAppsModel(apps.state, ui, setUi);
   if (!appsOffered()) return { pinnedIds: [], pinnedIconIds: [], popoverProps: {}, addRailIcons: () => undefined };
   const pinnedIds = ui.railApps ?? [];
