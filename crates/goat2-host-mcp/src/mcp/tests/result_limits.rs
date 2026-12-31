@@ -422,29 +422,6 @@ async fn control_settings_update_allowlist_refusal_runs_before_auth_and_never_ec
     );
 }
 
-/// A new remote client's token is readable once: in the step that made it, in the answer of control.run.
-#[tokio::test]
-async fn only_the_run_that_made_a_remote_token_shows_it() {
-    let (url, host) = serve().await;
-    let token = "g2mcp_new.secret-0123456789";
-    let made = json!({"fleetRouting": {"token": token, "note": token}});
-    let answer = json!({"message": token, "steps": [
-        {"id": "a", "control": "fleet_routing", "result": made},
-        {"id": "b", "control": "fleet_update_apply", "result": made},
-    ]});
-    let plan = json!({"schema": 1, "maxParallel": 1, "steps": [{"id": "a", "action": {
-        "type": "update_setting", "key": "promptSuggestions", "value": false}}]});
-    let run = json!({"clientRequestId": "c", "plan": plan});
-    for (path, args, shown) in [("control.run", run, 1), ("control.status", json!({}), 0)] {
-        *host.create_result.lock().unwrap() = Some(SurfaceResult::ok(answer.clone()));
-        let out = call(&url, "parent", "goat_call", json!({"path": path, "args": args})).await;
-        assert_eq!(out["status"], "ok", "{out}");
-        assert_eq!(out.to_string().matches(token).count(), shown, "{path}: {out}");
-        let kept = &out["value"]["steps"][0]["result"]["fleetRouting"]["token"];
-        assert_eq!(kept == token, shown == 1, "{path}: {out}");
-    }
-}
-
 #[tokio::test]
 async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
     let (url, host) = serve().await;

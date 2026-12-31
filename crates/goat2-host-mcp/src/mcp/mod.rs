@@ -514,32 +514,9 @@ impl Service {
                 .await;
         }
         redact_surface_result_client_tokens(&mut result);
-        let new_tokens = new_remote_tokens(path, &result);
-        remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
-        if let SurfaceResult::Ok { value, .. } = &mut result {
-            for (step, token) in new_tokens {
-                value["steps"][step]["result"]["fleetRouting"]["token"] = token;
-            }
-        }
+        remote_mcp_policy::redact_answer_remote_tokens(path, &mut result);
         result
     }
-}
-
-/// The token of each remote client a control.run made, by step. Nothing shows it again, so this answer keeps it. A code
-/// cell writes its answers to a journal, so there it stays hidden.
-fn new_remote_tokens(path: &str, result: &SurfaceResult) -> Vec<(usize, Value)> {
-    let SurfaceResult::Ok { value, .. } = result else {
-        return Vec::new();
-    };
-    if path != "control.run" || code_run::current_active_code_cell().is_some() {
-        return Vec::new();
-    }
-    let steps = value["steps"].as_array().into_iter().flatten().enumerate();
-    steps
-        .filter(|(_, step)| step["control"] == "fleet_routing")
-        .filter_map(|(at, step)| Some((at, step.pointer("/result/fleetRouting/token")?.clone())))
-        .filter(|(_, token)| token.is_string())
-        .collect()
 }
 #[cfg(test)]
 mod tests;

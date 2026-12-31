@@ -11,16 +11,11 @@ mod registry_tests {
     use super::*;
     use crate::mcp::control_extended::SETTINGS_SCHEMA;
 
-    /// The two text tables say the same about every setting as the control registry.
+    /// The settings schema says the same about every setting as the control registry.
     #[test]
     fn descriptions_agree_with_the_control_registry() {
         let keys: Vec<&str> = known_setting_keys().collect();
-        assert_eq!(keys.len(), ALL_SETTING_DESCRIPTORS.len());
         assert_eq!(keys.len(), SETTINGS_SCHEMA.len());
-        for descriptor in &ALL_SETTING_DESCRIPTORS {
-            assert!(keys.contains(&descriptor.key), "{}", descriptor.key);
-            assert_eq!(descriptor.agent_writable, is_agent_writable(descriptor.key));
-        }
         for spec in &SETTINGS_SCHEMA {
             assert!(keys.contains(&spec.key), "{}", spec.key);
             assert_eq!(spec.writable_by == "agent", is_agent_writable(spec.key));

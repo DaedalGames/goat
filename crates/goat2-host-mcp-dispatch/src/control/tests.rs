@@ -2099,7 +2099,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
 
     use super::settings;
 
-    let descriptors = settings::all_setting_descriptors();
+    let descriptors = &goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA;
     assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
@@ -2120,7 +2120,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     for key in &default_keys {
         assert!(
             descriptor_keys.contains(key),
-            "HostSettings default field '{key}' missing from all_setting_descriptors()"
+            "HostSettings default field '{key}' missing from SETTINGS_SCHEMA"
         );
     }
 
@@ -2173,7 +2173,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         .collect();
     assert_eq!(
         descriptor_keys, host_settings_keys,
-        "SettingDescriptor list drifted from HostSettings fields"
+        "SETTINGS_SCHEMA drifted from HostSettings fields"
     );
 
     let mut agent_count = 0usize;
@@ -2182,24 +2182,17 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert!(settings::is_known_key(desc.key), "{}", desc.key);
         assert_eq!(
             settings::is_agent_writable(desc.key),
-            desc.agent_writable,
+            desc.writable_by == "agent",
             "{}",
             desc.key
         );
         assert!(!desc.value_type.is_empty(), "{}", desc.key);
         assert!(!desc.description.is_empty(), "{}", desc.key);
-        if desc.agent_writable {
+        if desc.writable_by == "agent" {
             agent_count += 1;
         } else {
             person_count += 1;
         }
-
-        // Verify camelCase serialization of SettingDescriptor.
-        let serialized = serde_json::to_value(desc).unwrap();
-        assert_eq!(serialized["key"], desc.key);
-        assert_eq!(serialized["valueType"], desc.value_type);
-        assert_eq!(serialized["agentWritable"], desc.agent_writable);
-        assert_eq!(serialized["description"], desc.description);
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
