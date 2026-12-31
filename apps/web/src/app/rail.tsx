@@ -13,7 +13,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useV1InboxSummary } from "../surfaces.shell.ts";
-import { AppsMark } from "../goat-apps/AppsMark.tsx";
+import { appsMark } from "../goat-apps/appsGridMark.tsx";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
@@ -36,7 +36,6 @@ const terminalsMark = (size: number, active = false) => (
     <path d="M10.5 12.75h3.5" />
   </svg>
 );
-const appsMark = (size: number, active = false) => <AppsMark size={size} stroke={active ? "var(--fg-primary)" : "var(--fg-muted)"} />;
 const RAIL_MARK_STYLE = { flexShrink: 0 } as const;
 /** Drawn like the Paper rail items: 30x30 with a 15px mark. */
 const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
@@ -59,7 +58,7 @@ function workspaceDestinations(uiMode: UiState["mode"], setUi: UiStore["set"], l
       renderRailItem: (trigger: P.El) => <div key={mode} {...railTrigger(btn(label, onOpen, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} {...marker} style={active ? RAIL_ITEM_ACTIVE_STYLE : RAIL_ITEM_STYLE}>{mark(15, active)}</div>,
     };
   };
-  return { terminals: destination("terminals", terminalsMark, { "data-rail-terminals": "" }), apps: destination("apps", appsMark, { "data-rail-apps": "" }) };
+  return { terminals: destination("terminals", terminalsMark, { "data-rail-terminals": "" }), apps: destination("apps", (size, active) => appsMark(size, active ? "var(--fg-primary)" : "var(--fg-muted)"), { "data-rail-apps": "" }) };
 }
 
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
