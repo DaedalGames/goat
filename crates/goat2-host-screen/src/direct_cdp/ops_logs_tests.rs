@@ -349,11 +349,7 @@ async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     let headless = super::ops_logs::run(&fixture.handle, &request).await;
     assert_eq!(headless["value"].get("consoleUnavailable"), None);
     let analysis = super::ops_network::run(&fixture.handle, "analyze", &request).await;
-    assert_eq!(
-        analysis["value"].get("consoleUnavailable"),
-        None,
-        "{analysis}"
-    );
+    assert_eq!(analysis["value"].get("consoleUnavailable"), None);
     let asked = fixture.transport.sent("Runtime.enable");
     fixture.handle.external_tab_id = Some(7);
     fixture.handle.with_tab(|t| t.external_tab_id = Some(7));

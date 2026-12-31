@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
+import { OWN_BAR, buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import { buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../takeoverGuards.ts";
 import type { HumanResumeFrame, HumanYieldFrame } from "../protocol.ts";
@@ -101,7 +101,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     // Mounts on document.documentElement (<html>), NEVER document.body
     expect(installScript).toContain("document.documentElement");
     expect(installScript).not.toContain("document.body");
-    // Nothing on the element tells a page whose it is.
+    // Nothing on the element tells a page whose it is. An earlier bar goes, so its button never outlives its listener.
+    for (const script of [installScript, removeScript]) expect(script).toContain(OWN_BAR + "?.remove()");
     expect(installScript).not.toMatch(/host\.(?:id|className|setAttribute)|getElementById/u);
     expect(installScript).toContain("attachShadow");
     expect(installScript).toContain("CSSStyleSheet");
