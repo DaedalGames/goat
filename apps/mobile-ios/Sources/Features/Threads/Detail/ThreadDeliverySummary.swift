@@ -40,7 +40,9 @@ struct ThreadDeliverySummary: View {
                         Circle().fill(statusColor)
                             .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
                     } else {
-                        Image(systemName: "bubble.left.and.bubble.right").font(.footnote)
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.footnote)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     }
                 }
                 .frame(width: touch, height: touch)
@@ -56,7 +58,11 @@ struct ThreadDeliverySummary: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(isExpanded ? nil : (stacked ? 3 : 1))
-                        if canOpen { Image(systemName: "arrow.up.right").font(.caption) }
+                        if canOpen {
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -91,6 +97,7 @@ struct ThreadDeliverySummary: View {
             Button(action: onToggle) {
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                     .font(.caption.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: touch, height: touch)
                     .contentShape(Rectangle())
             }

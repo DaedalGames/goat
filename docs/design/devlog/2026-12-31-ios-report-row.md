@@ -37,4 +37,20 @@ The baseline DevCutover Debug simulator build succeeded. Both Debug client libra
 passed the prelink check with 3,006 exported UniFFI functions and local SQLite symbols.
 The simulator and macOS slices matched after syncing. No device or release build was needed.
 
-NOT RUN: Candidate build, Swift tests, paired evidence, independent review and Stage 1 gates pending.
+At `4e91cd202a5cf62f04057319f3438a81bcb055d5` the Debug simulator build passed.
+Ten existing filtered Swift tests and one temporary ImageRenderer probe passed with no failures.
+The macOS render measured both rows at 58pt at 290pt and 360pt width. Empty source data
+did not introduce an empty second line. The shared summary lives in
+`apps/mobile-ios/Sources/Features/Threads/Detail/ThreadDeliverySummary.swift`.
+Both Swift files passed `cxc lint --files`.
+
+Phone Use on the paired simulator showed three reports and a real local Replay delivery in
+Light and Dark. Report spacing between corresponding controls fell from 104pt to 64pt,
+including the unchanged 6pt gap. Both titles opened the source. Both previews expanded
+and the chevrons collapsed them. The expanded report retained its observation and source link.
+With VoiceOver enabled, the accessibility tree exposed eight distinct 44pt square buttons.
+The delivery symbol crowded the text at the 82% accessibility slider setting. Cap the three
+symbols at the largest standard size and leave all content free to grow. Verify the final
+render and checks against the PR head.
+
+NOT RUN: Physical device and release builds. The change targets the Debug simulator workflow.
