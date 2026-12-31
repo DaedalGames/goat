@@ -15,7 +15,6 @@ import {
   type EditableInputKind,
   type FileUploadStatus,
 } from "./FileChooserAndInputs.ts";
-import type { OpenFrame } from "./OopifRouting.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 import { isolatedWorld, readFrameTree, resolveInWorld, type FrameTree } from "./AutomationPortShared.ts";
 
@@ -30,10 +29,9 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
-  readonly chooserSessionId?: () => string | undefined;
+  /** withFrames opens frames no observation shows, a payment gateway's, while work runs. */
+  readonly chooserSessionId?: () => string | undefined; readonly withFrames?: import("./AutomationCardGateways.ts").WithFrames;
   readonly sendMain?: DebuggerSend;
-  /** Opens frames no observation shows, a payment gateway's, while work runs. */
-  readonly withFrames?: <T>(work: (open: OpenFrame) => Promise<T>) => Promise<T>;
   /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
   readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;

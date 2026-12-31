@@ -1,5 +1,6 @@
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { isSensitiveField } from "@goat2/secret-redaction";
+import { withOpenFrames } from "./AutomationCardGateways.ts";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "../AutoAttachCoordinator.ts";
 import {
   collectSafeOopifObservations,
@@ -33,9 +34,6 @@ export interface FlattenedDebugger {
   on(event: "message", listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void): unknown;
   off(event: "message", listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void): unknown;
 }
-
-/** Opens a session of its own to a frame in another process. */
-export type OpenFrame = (frameId: string) => Promise<(method: string, params?: Record<string, unknown>) => Promise<unknown>>;
 
 export interface OopifFrameRoute {
   readonly frameId: string;
@@ -604,37 +602,12 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     } finally {
       const left = (stitching.get(tabId) ?? 1) - 1;
       if (left > 0) stitching.set(tabId, left);
-      else {
-        stitching.delete(tabId);
-        // Also a frame that went to a sign-in or payment page after an observe listed it.
-        const lease = leaseByTab.get(tabId)?.lease;
-        for (const target of lease?.targets() ?? []) if (isPrivateFrame(target.url)) lease?.dropSession(target.sessionId);
-      }
+      else stitching.delete(tabId);
+      // Also a frame that went to a sign-in or payment page after an observe listed it.
+      const lease = left > 0 ? undefined : leaseByTab.get(tabId)?.lease;
+      for (const target of lease?.targets() ?? []) if (isPrivateFrame(target.url)) lease?.dropSession(target.sessionId);
     }
   };
-
-  /** Lets work talk to frames no command is routed to, for a card in a payment gateway's frame. Each session ends with it. */
-  const withFrames = <T>(
-    tabId: string,
-    debuggerOf: FlattenedDebugger,
-    allowed: <A>(send: () => Promise<A>) => Promise<A>,
-    work: (open: OpenFrame) => Promise<T>,
-  ): Promise<T> =>
-    keepingPrivateFrames(tabId, async () => {
-      const opened: string[] = [];
-      let listed: Promise<void> | undefined;
-      try {
-        return await work(async (frameId) => {
-          // Chromium has no target for a frame until auto-attach looked for it once.
-          await (listed ??= allowed(() => leaseFor(tabId, debuggerOf).enable()));
-          const { sessionId } = (await allowed(() => debuggerOf.sendCommand("Target.attachToTarget", { targetId: frameId, flatten: true }))) as { readonly sessionId: string };
-          opened.push(sessionId);
-          return (method, params) => allowed(() => debuggerOf.sendCommand(method, params, sessionId));
-        });
-      } finally {
-        for (const sessionId of opened) void debuggerOf.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
-      }
-    });
 
   const createOopifStitcher = (
     tabId: string,
@@ -962,7 +935,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     setInProcessFrames,
     setTabRoutes,
     frameOffset,
-    withFrames,
+    withFrames: <T>(tabId: string, debuggerOf: FlattenedDebugger, allowed: Parameters<typeof withOpenFrames>[1], work: Parameters<typeof withOpenFrames<T>>[3]) => keepingPrivateFrames(tabId, () => withOpenFrames(debuggerOf, allowed, () => leaseFor(tabId, debuggerOf).enable(), work)),
     sessionForFrame(tabId: string, frameId: string) {
       const route = routesByTab.get(tabId)?.get(frameId);
       const host = route?.isInProcessAlias ? route.parentFrameId : frameId;
