@@ -16,19 +16,45 @@ fn parse(value: &Value) -> Result<GoatAppManifest, GoatAppInvalid> {
     GoatAppManifest::parse(value.to_string().as_bytes())
 }
 
-/// A stranger's manifest cannot open an app to bots, outside clients or the network.
+/// An app without a page or a program: a server, a webhook and rows in the sidebar.
+fn bridge() -> Value {
+    json!({
+        "schemaVersion": 1, "id": "chat-bridge", "slug": "chat_bridge", "name": "Chat Bridge", "level": 2,
+        "runtime": {"remoteMcp": {
+            "url": "https://bridge.example.com/mcp", "auth": "bearer_secret", "secretSlot": "token"
+        }},
+        "network": {"allowlist": ["https://API.example.com/"]},
+        "secrets": [
+            {"slot": "token", "label": "Token", "target": "remote_mcp_bearer"},
+            {"slot": "hook_key", "label": "Webhook key", "target": "webhook_hmac"}
+        ],
+        "webhooks": [{"id": "incoming", "secretSlot": "hook_key"}],
+        "ui": {"slots": ["sidebar"], "defaultSlot": "sidebar", "sidebar": {
+            "items": [{"id": "room", "title": "Room", "badgeCount": 2, "dotColor": "accent"}],
+            "action": {"tool": "refresh", "label": "Refresh"}
+        }},
+        "mcp": {"namespace": "app.chat_bridge", "tools": [{"name": "refresh"}]}
+    })
+}
+
+/// A stranger's manifest cannot open an app to outside clients or the network, nor to one half of the owner's
+/// own agents and bots.
 #[test]
 fn a_manifest_cannot_grant_what_a_person_decides() {
-    let granted = parse(&canvas()).unwrap().permissions.granted_at_install();
-    assert!(granted.storage && granted.composer_chip && granted.local_agent);
-    assert!(!granted.network);
-    for (caller, allowed) in [
-        (GoatAppCaller::Person, true),
-        (GoatAppCaller::LocalAgent, true),
-        (GoatAppCaller::Bot, false),
-        (GoatAppCaller::ExternalAcp, false),
-    ] {
-        assert_eq!(granted.allows(caller), allowed, "{caller:?}");
+    for (agents, bots) in [(true, false), (false, true)] {
+        let mut manifest = canvas();
+        manifest["permissions"]["localAgent"] = json!(agents);
+        manifest["permissions"]["bots"] = json!(bots);
+        let granted = parse(&manifest).unwrap().permissions.granted_at_install();
+        assert!(granted.storage && granted.composer_chip && !granted.network);
+        for (caller, allowed) in [
+            (GoatAppCaller::Person, true),
+            (GoatAppCaller::LocalAgent, agents),
+            (GoatAppCaller::Bot, agents),
+            (GoatAppCaller::ExternalAcp, false),
+        ] {
+            assert_eq!(granted.allows(caller), allowed, "{caller:?}");
+        }
     }
 }
 
@@ -40,6 +66,8 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
     level2["level"] = json!(2);
     level2["runtime"] = json!({"sidecar": sidecar});
     assert!(parse(&level2).is_ok());
+    assert!(parse(&bridge()).is_ok());
+    let server = "/runtime/remoteMcp/url";
     for (base, pointer, bad) in [
         (canvas(), "/schemaVersion", json!(2)),
         (canvas(), "/id", json!("Goat_Canvas")),
@@ -55,10 +83,69 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
         (level2.clone(), "/runtime/sidecar/command", json!("/bin/sh")),
         (level2.clone(), "/runtime/sidecar/idleTimeoutSecs", json!(0)),
         (level2, "/level", json!(1)),
+        (canvas(), "/ui", Value::Null),
+        (canvas(), "/runtime/entry", Value::Null),
+        (bridge(), server, json!("http://bridge.example.com/mcp")),
+        (bridge(), server, json!("http://127.0.0.1:8080/mcp")),
+        (bridge(), server, json!("https://169.254.169.254/mcp")),
+        (bridge(), server, json!("https://[::1]/mcp")),
+        (
+            bridge(),
+            server,
+            json!("https://metadata.google.internal/mcp"),
+        ),
+        (bridge(), server, json!("https://localhost/mcp")),
+        (
+            bridge(),
+            server,
+            json!("https://a:b@bridge.example.com/mcp"),
+        ),
+        (
+            bridge(),
+            server,
+            json!("https://bridge.example.com/mcp?token=x"),
+        ),
+        (bridge(), "/runtime/remoteMcp/secretSlot", json!("hook_key")),
+        (
+            bridge(),
+            "/network/allowlist/0",
+            json!("https://*.example.com"),
+        ),
+        (
+            bridge(),
+            "/network/allowlist/0",
+            json!("http://api.example.com"),
+        ),
+        (
+            bridge(),
+            "/network/allowlist/0",
+            json!("https://api.example.com/v1"),
+        ),
+        (
+            bridge(),
+            "/network/allowlist/0",
+            json!("https://api.example.com;frame-src"),
+        ),
+        (bridge(), "/secrets/1/slot", json!("token")),
+        (bridge(), "/secrets/1/target", json!("sidecar_env")),
+        (bridge(), "/webhooks/0/secretSlot", json!("token")),
+        (bridge(), "/webhooks/0/id", json!("../incoming")),
+        (bridge(), "/ui/sidebar/action/tool", json!("wipe")),
+        (bridge(), "/ui/sidebar/items/0/title", json!(" ")),
+        (
+            bridge(),
+            "/ui/sidebar/items/0/badgeCount",
+            json!(1_u64 << 53),
+        ),
+        (
+            bridge(),
+            "/ui/sidebar",
+            json!({"mode": "micro_frame", "entry": "../up.html"}),
+        ),
     ] {
         let mut manifest = base;
         *manifest.pointer_mut(pointer).unwrap() = bad;
-        assert!(parse(&manifest).is_err(), "{pointer}");
+        assert!(parse(&manifest).is_err(), "{pointer}: {manifest}");
     }
     // A field of a later GOAT is ignored and grants nothing.
     let mut later = canvas();
@@ -77,13 +164,85 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
     }
 }
 
+/// A window reads the owner's connections out of the manifest, in the form a browser compares them.
+#[test]
+fn the_owner_decides_where_an_app_connects() {
+    let app = parse(&bridge()).unwrap();
+    let declared = app.bridge().unwrap();
+    let origins = ["https://api.example.com", "https://bridge.example.com"];
+    assert_eq!(declared.network.allowlist, origins);
+    let set = |url: &str, allowlist: &[&str]| {
+        let bridge = json!({
+            "remoteMcp": {"url": url, "auth": "oauth2"}, "network": {"allowlist": allowlist}
+        });
+        app.owner_bridge(serde_json::from_value(bridge).unwrap())
+    };
+    // A server on this machine, which no manifest may name. The pages of the app do not reach it.
+    let here = set("http://127.0.0.1:8080/mcp", &[]).unwrap();
+    assert!(here.network.allowlist.is_empty() && !here.is_empty());
+    let server = here.remote_mcp.as_ref().unwrap();
+    assert_eq!(server.origin().unwrap(), "http://127.0.0.1:8080");
+    assert_eq!(app.bearer_slot(server), Some("token"));
+    for private in ["http://192.168.0.4/mcp", "http://bridge.example.com/mcp"] {
+        assert!(set(private, &[]).is_err(), "{private}");
+    }
+    let fewer = set("https://bridge.example.com/mcp", &[]).unwrap();
+    assert!(!fewer.is_within(&declared), "another way to sign in");
+    let nowhere = GoatAppBridge::default();
+    assert!(nowhere.is_within(&fewer) && !fewer.is_within(&nowhere));
+
+    let shown = json!(app.with_bridge(&here).for_window());
+    assert_eq!(shown["runtime"]["remoteMcp"]["auth"], "oauth2");
+    assert_eq!(shown["network"], json!({"allowlist": []}));
+    let mut plain = canvas();
+    plain.as_object_mut().unwrap().remove("mcp");
+    let shown = json!(parse(&plain).unwrap().for_window());
+    assert_eq!(
+        shown["mcp"],
+        json!({"namespace": "app.goat_canvas", "tools": []})
+    );
+    assert_eq!(shown.get("network"), None);
+}
+
+#[test]
+fn a_sidebar_page_stays_small_and_only_programs_ship_program_files() {
+    let mut app = canvas();
+    for (asked, given) in [(json!(900), 240), (json!(-3.5), 56), (json!(120.5), 120)] {
+        app["ui"]["sidebar"] =
+            json!({"mode": "micro_frame", "entry": "dist/panel.html", "height": asked});
+        let panel = parse(&app).unwrap();
+        assert_eq!(panel.sidebar().unwrap().height, Some(given));
+        assert_eq!(
+            panel.pages().collect::<Vec<_>>(),
+            ["dist/index.html", "dist/panel.html"]
+        );
+    }
+    let web = parse(&app).unwrap();
+    app["level"] = json!(2);
+    app["runtime"]["sidecar"] = json!({"command": "python3", "args": ["server.py"]});
+    let program = parse(&app).unwrap();
+    for file in [
+        "server.py",
+        "a.mjs",
+        "a.cjs",
+        "data/a.json",
+        "a.toml",
+        "a.sh",
+    ] {
+        assert!(program.may_hold(file) && !web.may_hold(file), "{file}");
+    }
+    for never in ["goat-app.json", "../a.py", ".env", "a.pem", "Makefile"] {
+        assert!(!program.may_hold(never), "{never}");
+    }
+}
+
 /// An update cannot bring its own approval: what it adds or widens is off until a person turns it on.
 #[test]
 fn an_update_loses_what_it_widens() {
     let all_on = GoatAppPermissions {
         storage: true,
         composer_chip: true,
-        network: false,
+        network: true,
         local_agent: true,
         bots: true,
         external_acp: true,
@@ -98,7 +257,7 @@ fn an_update_loses_what_it_widens() {
             composer_chip: false,
             ..all_on
         };
-        granted.after_update(&parse(&old).unwrap(), &parse(&new).unwrap())
+        granted.after_update(&parse(&old).unwrap(), &parse(&new).unwrap(), true)
     };
     let kept = GoatAppPermissions {
         composer_chip: false,
@@ -110,6 +269,8 @@ fn an_update_loses_what_it_widens() {
         kept
     );
     assert!(!after(|m| m["permissions"]["storage"] = json!(false)).storage);
+    let closed_to_owner = after(|m| m["permissions"]["localAgent"] = json!(false));
+    assert!(!closed_to_owner.local_agent && !closed_to_owner.bots);
     let closed = GoatAppPermissions {
         local_agent: false,
         bots: false,
@@ -120,14 +281,15 @@ fn an_update_loses_what_it_widens() {
     let mut wider = old.clone();
     wider["mcp"]["tools"] = more;
     let (was, wider) = (parse(&old).unwrap(), parse(&wider).unwrap());
-    assert_eq!(kept.after_update(&was, &wider), closed);
+    assert_eq!(kept.after_update(&was, &wider, true), closed);
+    assert!(!kept.after_update(&was, &was, false).network);
     assert_eq!(
         after(|m| m["mcp"]["tools"][0]["readOnly"] = json!(false)),
         closed
     );
 }
 
-/// Only a full commit SHA pins code.
+/// Only a full commit SHA pins code. What an older GOAT stored still reads the same.
 #[test]
 fn only_a_full_commit_sha_is_a_source() {
     let source = |owner: &str, sha: &str| GoatAppSource {
@@ -141,6 +303,21 @@ fn only_a_full_commit_sha_is_a_source() {
         assert!(source("goat-si", bad).validate().is_err(), "{bad}");
     }
     assert!(source("goat-si/../evil", sha).validate().is_err());
+
+    let stored = json!({"owner": "goat-si", "repo": "goat-canvas", "commitSha": sha});
+    let github: GoatAppOrigin = serde_json::from_value(stored).unwrap();
+    assert_eq!(github, source("goat-si", sha).into());
+    assert!(github.is_same_place(&source("Goat-SI", &"f".repeat(40)).into()));
+    let folder: GoatAppOrigin = serde_json::from_value(json!({"path": "/home/jun/app"})).unwrap();
+    assert!(!folder.is_same_place(&github) && !folder.name().contains("jun"));
+    assert_eq!(
+        json!(folder.info()),
+        json!({"kind": "local_dir", "path": "/home/jun/app"})
+    );
+    let mut remix = canvas();
+    remix["remixOf"] = json!({"repo": "goat-si/goat-canvas", "sha": sha});
+    let shown = json!(parse(&remix).unwrap());
+    assert_eq!(shown["remixOf"]["commitSha"], sha);
     for path in [
         "../x.js",
         "/x.js",
