@@ -598,6 +598,8 @@ struct SlowPenClient {
     working: tokio::sync::Notify,
     finish: tokio::sync::Notify,
     deleted: AtomicBool,
+    /// Finishes only after the caller stopped waiting.
+    late: bool,
 }
 
 #[async_trait]
@@ -607,6 +609,9 @@ impl PenAccountClient for SlowPenClient {
             self.working.notify_one();
             self.finish.notified().await;
             self.deleted.store(true, Ordering::SeqCst);
+            if self.late {
+                return Err(PenAccountError::Unavailable("timed out".into()));
+            }
             let steps = json!([{ "step": "delete_remote_account", "status": "ok" }]);
             return Ok(json!({ "completed": true, "steps": steps }));
         }
@@ -621,6 +626,12 @@ impl PenAccountClient for SlowPenClient {
 /// As when a phone deletes the account: Pen closes that phone's connection before the deletion is done.
 #[tokio::test]
 async fn a_deletion_finishes_after_the_one_who_asked_is_gone() {
+    for late in [false, true] {
+        delete_and_leave(late).await;
+    }
+}
+
+async fn delete_and_leave(late: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let cached = tmp.path().join("account").join("state.json");
     std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
@@ -629,6 +640,7 @@ async fn a_deletion_finishes_after_the_one_who_asked_is_gone() {
         working: Default::default(),
         finish: Default::default(),
         deleted: Default::default(),
+        late,
     });
     let mut app = router_with_client_and_host(
         pen.clone(),

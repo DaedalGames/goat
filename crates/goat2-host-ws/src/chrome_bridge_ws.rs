@@ -50,6 +50,8 @@ const PATH: &str = "/chrome-bridge";
 /// Connections that have not proved a paired key yet.
 const MAX_WAITING: usize = 8;
 const MAX_BODY_BYTES: usize = 4 * 1024;
+/// How long sessions have to tell their browsers that they end.
+const LAST_WORDS: Duration = Duration::from_secs(5);
 /// Another GOAT may hold the port, or this one's last listener may still be closing.
 const BIND_RETRY: Duration = Duration::from_secs(2);
 
@@ -66,6 +68,8 @@ struct Carrier {
 
 #[derive(Default)]
 struct Listener {
+    /// What the tasks belong to: they end by themselves with it.
+    turn: Option<u64>,
     task: Option<JoinHandle<()>>,
     /// The same browsers over Pen.
     relay: Option<JoinHandle<()>>,
@@ -164,30 +168,46 @@ impl Carrier {
     /// Opens or closes the port to match the setting.
     fn follow_setting(&self) {
         let mut listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(bridge) = self.bridge.as_ref().ok().filter(|bridge| bridge.enabled()) else {
+        let turn = |bridge: &Arc<WsBridge>| Some((bridge.clone(), bridge.watch().borrow().turn()?));
+        let on = self.bridge.as_ref().ok().and_then(turn);
+        if listener.turn == on.as_ref().map(|(_, turn)| *turn) {
+            return;
+        }
+        // Not aborted, so that sessions can still tell their browsers.
+        (listener.task, listener.relay) = (None, None);
+        let Some((bridge, turn)) = on else {
             *listener = Listener::default();
             return;
         };
-        if listener.task.is_some() {
-            return;
-        }
-        let relay = tokio::spawn(relay::run(bridge.clone(), self.data_dir.clone()));
-        let (bridge, port) = (bridge.clone(), self.port);
+        let relay = tokio::spawn(relay::run(bridge.clone(), self.data_dir.clone(), turn));
+        let port = self.port;
         let mut bound = bind_exclusive(port);
         let error = Arc::new(Mutex::new(bound.as_ref().err().cloned()));
         let shown = error.clone();
         let task = tokio::spawn(async move {
-            let (socket, _port_guard) = loop {
-                match bound {
-                    Ok(bound) => break bound,
-                    Err(_) => tokio::time::sleep(BIND_RETRY).await,
-                }
-                bound = bind_exclusive(port);
+            let mut state = bridge.watch();
+            let mut connections = JoinSet::new();
+            let listen = async {
+                let (socket, _port_guard) = loop {
+                    match bound {
+                        Ok(bound) => break bound,
+                        Err(_) => tokio::time::sleep(BIND_RETRY).await,
+                    }
+                    bound = bind_exclusive(port);
+                };
+                *shown.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                accept(bridge, socket, &mut connections).await;
             };
-            *shown.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            accept(bridge, socket).await;
+            tokio::select! {
+                biased;
+                _ = state.wait_for(|state| state.turn() != Some(turn)) => {}
+                () = listen => {}
+            }
+            let told = async { while connections.join_next().await.is_some() {} };
+            let _ = tokio::time::timeout(LAST_WORDS, told).await;
         });
         *listener = Listener {
+            turn: Some(turn),
             task: Some(task),
             relay: Some(relay),
             error,
@@ -342,10 +362,8 @@ async fn change(
     ))
 }
 
-async fn accept(bridge: Arc<WsBridge>, listener: TcpListener) {
+async fn accept(bridge: Arc<WsBridge>, listener: TcpListener, connections: &mut JoinSet<()>) {
     let waiting = Arc::new(Semaphore::new(MAX_WAITING));
-    // Dropped with this task, which ends every connection.
-    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             Some(_) = connections.join_next() => {}

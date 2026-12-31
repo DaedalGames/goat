@@ -37,6 +37,12 @@ pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
 
 /// Generous timeout for Pen's 6-step `account.delete` cascade (remote HTTP + 15s push revoke + peer push).
 pub(super) const PEN_DELETE_TIMEOUT: Duration = Duration::from_secs(45);
+const LATE_DELETION_CHECKS: u32 = 60;
+const LATE_DELETION_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(10)
+};
 
 /// Pen's account.room.key may first exchange revocations with every other member (one or two
 /// parallel rounds of a few seconds each).
@@ -408,6 +414,26 @@ async fn remove_paired_browsers(state: &AccountHttpState) -> Option<DeleteAccoun
     })
 }
 
+/// Pen may still finish a deletion after this host stopped waiting, and a retry then finds no account to delete.
+fn clean_up_when_deleted(state: &AccountHttpState) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        for _ in 0..LATE_DELETION_CHECKS {
+            tokio::time::sleep(LATE_DELETION_EVERY).await;
+            let asked = json!({ "op": "account.status" });
+            let Ok(raw) = state.client.call(asked, PEN_STATUS_TIMEOUT).await else {
+                continue;
+            };
+            let status = build_status_payload(&state, Some(&raw), None);
+            if !status.authenticated && !status.mesh_bound && !status.deletion_pending {
+                clear_host_account_caches(&state);
+                remove_paired_browsers(&state).await;
+                return;
+            }
+        }
+    });
+}
+
 /// Shared account-deletion handler (`POST /api/account/delete`).
 pub(super) async fn handle_delete_core(
     state: &AccountHttpState,
@@ -501,6 +527,7 @@ async fn delete_account(state: &AccountHttpState, bytes: &[u8]) -> Response {
         Err(PenAccountError::Unavailable(msg))
             if msg.to_ascii_lowercase().contains("timed out") =>
         {
+            clean_up_when_deleted(state);
             return json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({
@@ -574,6 +601,7 @@ async fn delete_account(state: &AccountHttpState, bytes: &[u8]) -> Response {
     {
         Ok(v) => v,
         Err(_) => {
+            clean_up_when_deleted(state);
             return json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({

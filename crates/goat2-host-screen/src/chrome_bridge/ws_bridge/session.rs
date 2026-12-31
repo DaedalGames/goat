@@ -319,11 +319,9 @@ impl WsBridge {
                     biased;
                     Ok(()) = route.changed() => {
                         let route = route.borrow_and_update().clone();
-                        let route = route.unwrap_or_else(|_| {
-                            // Not now, or no more.
-                            let remote = self.state.borrow().remote;
-                            if remote { "null" } else { NO_ROUTE }.into()
-                        });
+                        let remote = self.state.borrow().remote;
+                        // Null is not now.
+                        let route = if remote { route.unwrap_or("null".into()) } else { NO_ROUTE.into() };
                         vec![[&[ROUTE], route.as_bytes()].concat()]
                     }
                     frame = frames.next() => {

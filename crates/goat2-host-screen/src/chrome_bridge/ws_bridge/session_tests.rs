@@ -230,6 +230,7 @@ async fn a_paired_browser_reaches_the_broker_again_without_a_code() {
     assert_eq!(read_frame_async(&mut broker, 64).await.unwrap(), b"one two");
 
     // Off and on again before the session could look at either.
+    host.bridge.set_remote(true).unwrap();
     host.bridge.set_route(Ok("{}".into()));
     let route = session.recv.decrypt_record(&browser.next().await).unwrap();
     assert_eq!(route, b"{}");

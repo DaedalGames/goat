@@ -110,6 +110,11 @@ impl State {
             .collect()
     }
 
+    /// Which time the carrier is on since the host started, or None while it is off.
+    pub fn turn(&self) -> Option<u64> {
+        self.enabled.then_some(self.run)
+    }
+
     fn run(&self, relayed: bool) -> u64 {
         if relayed { self.remote_run } else { self.run }
     }
