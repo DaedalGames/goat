@@ -106,3 +106,10 @@ the feed above it. The test in `3f9e7484e50` got an empty second rectangle while
 bounds remained unchanged. The scoped modifier in `db97d720fd4` uses the removed view's window
 bounds to distinguish a sibling from the captured region. All five tile scenarios passed in the
 targeted `:app:testPreviewDebugUnitTest` run with the region check.
+
+Review of `6b9827dd205` identified a sixth scenario. As the feed scrolls, an expanded command
+can enter the viewport and become the preferred candidate for a new search. The existing capture
+then returned an empty rectangle for a visible tile in `b6427abb1c5`. At `2322ac8bd2c`, a session
+keeps the mounted region selected at start. Command output registers its scroll region alongside
+the feed, approvals and questions. All six cases passed in the native graphics test
+`Beta29ScrollComposerStabilityTest.longScreenshotHandlesFoldingCommandsAndResolvedApprovals`.
