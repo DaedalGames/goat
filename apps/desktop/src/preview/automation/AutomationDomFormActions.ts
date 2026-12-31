@@ -10,6 +10,7 @@ import {
   type AutomationRefusal,
 } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
+import type { ReplaceStep } from "./AutomationPortsContract.ts";
 import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
 import { checkUploadDirectory } from "./UploadDirectoryGuard.ts";
 
@@ -64,6 +65,19 @@ async function chooseUntilDialog(ctx: ActionContext, requestId: string, ref: Age
   }
 }
 
+/** Runs one step of a replacement until it answers or the page opens a dialog. */
+async function replaceUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNodeId: number, step: ReplaceStep) {
+  const checked = ctx.live(ref);
+  const blocked = "kind" in checked ? checked : ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+  if (blocked) return blocked;
+  const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+  const running = (ctx.tabs.replaceStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
+  const said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
+  opening?.cancel();
+  if (step.phase === "took" && said !== "ok" && said !== "differs") ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, "replaceStep", ctx.now());
+  return { said };
+}
+
 export function createDomFormActions(
   ctx: ActionContext,
 ): Pick<
@@ -105,18 +119,7 @@ export function createDomFormActions(
       }
     },
 
-    async replaceStep(ref, backendNodeId, step) {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return blocked;
-      const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
-      const running = (ctx.tabs.replaceStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
-      const said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
-      opening?.cancel();
-      if (step.phase === "took" && said !== "ok" && said !== "differs") ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, "replaceStep", ctx.now());
-      return { said };
-    },
+    replaceStep: (ref, backendNodeId, step) => replaceUntilDialog(ctx, ref, backendNodeId, step),
 
     async selectText(requestId, ref, backendNodeId, options) {
       const checked = ctx.live(ref);

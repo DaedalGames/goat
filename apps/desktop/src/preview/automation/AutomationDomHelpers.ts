@@ -1,5 +1,5 @@
 // Use Manager.sessionFor so DevTools ownership and live-guest checks apply to DOM helpers too.
-import type { ReplaceStep } from "./AutomationPort.ts";
+import type { ReplaceStep } from "./AutomationPortsContract.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";

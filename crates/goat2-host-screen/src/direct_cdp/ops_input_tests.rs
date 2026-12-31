@@ -153,14 +153,6 @@ async fn open_page(
     (server, tab)
 }
 
-async fn assert_refusal(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
-    request: Value,
-    expected: &str,
-) {
-    assert_eq!(refusal(send(port, request).await), expected);
-}
-
 fn selector(s: &str) -> Value {
     json!({"kind": "selector", "selector": s})
 }

@@ -1,4 +1,3 @@
-import type { ReplaceStep } from "./AutomationPort.ts";
 import type { ClickTargetState } from "./ClickTargetProbe.ts";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewTabState } from "../previewContracts.ts";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
@@ -47,6 +46,7 @@ export interface ObserveSources {
   }>;
 }
 
+export interface ReplaceStep { readonly key: string; readonly phase: "looks" | "marks" | "took"; readonly text: string; readonly frameId?: string }
 export interface AutomationTabSource {
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   readCookies?(runtimeTabId: string): Promise<Cookies | null>;
