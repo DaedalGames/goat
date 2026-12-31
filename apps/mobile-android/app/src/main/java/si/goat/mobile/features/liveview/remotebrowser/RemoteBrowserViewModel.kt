@@ -75,6 +75,8 @@ class RemoteBrowserViewModel(
     private var controlEpoch = 0
     private var releaseGeneration = 0
     private var requestedTabId: String? = initialControl.tabId
+    /** The tab that a view opened without one took control of. */
+    @Volatile private var controlledTabId: String? = null
     private var activeLeaseToken: Long? = null
     private var pendingOpenedControl: RemoteBrowserControlState? = null
     /** Ownership token taken when the open request that produced [pendingOpenedControl] began. */
@@ -120,7 +122,12 @@ class RemoteBrowserViewModel(
                 disconnected = frame.reason == "disconnected"
                 if (_uiState.value.liveAccess == RemoteBrowserLiveAccess.OFF) return
                 withLiveStoreSession { liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.PAUSED) }
-                _uiState.update { if (isFor(it.selectedTabId)) it.copy(frame = null, streamUnavailableReason = frame.reason) else it }
+                _uiState.update {
+                    // Without a list there is no other tab to go to. The view follows the newest one again, as when it was opened.
+                    val isGone = frame.reason == "windowGone" && it.tabs.isEmpty() && it.selectedTabId == controlledTabId
+                    if (!isFor(it.selectedTabId)) it
+                    else it.copy(frame = null, streamUnavailableReason = frame.reason, selectedTabId = it.selectedTabId.takeUnless { isGone })
+                }
             }
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
@@ -134,7 +141,10 @@ class RemoteBrowserViewModel(
                         RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
                     )
                 }
-                _uiState.update { if (isFor(it.selectedTabId)) it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false) else it }
+                _uiState.update {
+                    val isStopped = it.desktopStopped && !isFrameAfterStop(frame, it.stopAckAtMs)
+                    if (isStopped || !isFor(it.selectedTabId)) it else it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false)
+                }
             }
         }
     }
@@ -181,12 +191,15 @@ class RemoteBrowserViewModel(
             }
         }
         _uiState.update { state ->
+            // The person can have picked another tab since [snap]. That one stays.
+            val selected = if (state.selectedTabId == snap.selectedTabId) selection.selectedTabId else state.selectedTabId
+            val isOther = selected != state.selectedTabId
             state.copy(
                 tabs = selection.tabs,
                 ownersReady = ownersReady,
-                selectedTabId = selection.selectedTabId,
-                frame = if (changed) null else state.frame,
-                streamUnavailableReason = if (changed) null else state.streamUnavailableReason,
+                selectedTabId = selected,
+                frame = if (isOther) null else state.frame,
+                streamUnavailableReason = if (isOther) null else state.streamUnavailableReason,
                 control = adoptedControl ?: state.control,
             )
         }
@@ -349,7 +362,7 @@ class RemoteBrowserViewModel(
         if (!snap.canTakeControl) return
         val control = snap.control
         val target = targetOf(control)
-        val tabId = snap.selectedTabId ?: control.tabId
+        val tabId = snap.selectedTabId // The page on screen. Without one that is the newest, and [control] can still name another.
         val epoch = controlEpoch
         _uiState.update { it.copy(takeInFlight = true, errorMessage = null) }
         controlQueue.enqueue(target, releaseScope) {
@@ -390,7 +403,13 @@ class RemoteBrowserViewModel(
                         activeLeaseToken = null
                         controlQueue.clearUnresolved(target, resolvedTabId)
                     }
-                    _uiState.update { it.copy(control = result, takeInFlight = false, browserStopped = false) }
+                    // From here on the view shows the page that its taps go to, also when another one becomes the newest.
+                    val pinned = resolvedTabId.takeIf { result.controller == RemoteBrowserController.YOU && control.surface == RemoteBrowserSurface.BROWSER }
+                    _uiState.update {
+                        val taken = it.copy(control = result, takeInFlight = false, browserStopped = false)
+                        if (it.selectedTabId != null || pinned == null) taken
+                        else taken.copy(selectedTabId = pinned, frame = null).also { controlledTabId = pinned }
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

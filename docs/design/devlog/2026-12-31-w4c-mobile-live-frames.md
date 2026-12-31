@@ -69,6 +69,13 @@ and fails on `2228c985e0`. Fixed with it, from the minor findings: a picture of 
 the next stream, a view whose machine is away always says so, and one that has closed no longer changes the state of the next. These three have
 no test of their own.
 
+Round 7 at `251e8e0d30`: NO-GO for one finding that is older than this change. A browser opened without a tab shows the newest page, and a
+relayed machine sends the phone no list of tabs. "Take control" asked for the page that the last control state named, which can be another one,
+so a tap could land on a page that is not on screen. Taking control now asks for the page on screen, and the view then stays with the page
+the host gave. When that page closes, the view follows the newest one again. The test takes control twice with a connection lost in between,
+and fails on `251e8e0d30`. Fixed with it, without a test of their own: a list of tabs that arrives while a tab is picked no longer brings
+the old selection back, a picture from before an emergency stop cannot undo it, and a quick pick of two tabs is always noticed.
+
 ## Verification Proofs
 
 Linux x86_64.

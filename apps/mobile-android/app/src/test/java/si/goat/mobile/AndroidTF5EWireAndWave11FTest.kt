@@ -242,19 +242,8 @@ class AndroidTF5EWireAndWave11FTest {
         val client = FakeLiveRpcClient(rpcHandler = { _, method, params, _ ->
             when (method) {
                 "subscribe_board" -> CoreValueResult.Success(
-                    JSONObject().put(
-                        "boardSubscription",
-                        JSONObject().put(
-                            "summary",
-                            JSONObject()
-                                .put("boardId", "brd_1")
-                                .put("epoch", "ep-1")
-                                .put("highWater", 2L)
-                                .put("activeMemberCount", 1)
-                                .put("readOnly", true)
-                                .put("tombstoned", false),
-                        ),
-                    ).toString(),
+                    JSONObject().put("boardSubscription", JSONObject().put("summary", JSONObject().put("boardId", "brd_1").put("epoch", "ep-1")
+                        .put("highWater", 2L).put("activeMemberCount", 1).put("readOnly", true).put("tombstoned", false))).toString(),
                 )
                 "board_action" -> {
                     val action = params.getJSONObject("action").getString("action")

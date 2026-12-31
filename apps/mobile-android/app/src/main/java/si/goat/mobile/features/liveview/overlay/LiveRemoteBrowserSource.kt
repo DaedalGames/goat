@@ -530,10 +530,9 @@ internal class LiveRemoteBrowserSource(
         }
         if (surface == RemoteBrowserSurface.BROWSER) {
             connScope.launch {
-                viewModel.uiState
-                    .map { it.selectedTabId }
-                    .distinctUntilChanged()
-                    .collect { wake.trySend(Unit) }
+                viewModel.uiState.collect { state ->
+                    if (streamTab(state.selectedTabId) != synchronized(subscriptionLock) { subscribedTab }) wake.trySend(Unit)
+                }
             }
         }
         return AutoCloseable {

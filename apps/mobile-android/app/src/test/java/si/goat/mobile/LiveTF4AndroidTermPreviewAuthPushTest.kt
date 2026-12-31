@@ -1025,19 +1025,11 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
         assertFalse(live.pushRegistrationState.value.registered)
         assertTrue(registeredCalls.isEmpty())
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""")
         assertEquals(1, manager.activeNotifications.size)
 
         // notification_dismissed updates badgeCount (needsYouCount) and clears unread/needsAttention
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"notification_dismissed","sequence":4,"threadId":"t-1","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"notification_dismissed","sequence":4,"threadId":"t-1","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""")
         assertEquals(0, live.workspace.value.needsYouCount)
         assertEquals(0, live.workspace.value.threads.single { it.id == "env-1::t-1" }.unreadCount)
     }
