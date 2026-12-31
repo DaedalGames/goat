@@ -223,7 +223,8 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
   assert.equal(wiped(), false, "a code changes nothing");
   assert.equal(h.submit({ password: bytes("corrected") }), before);
   assert.ok(wiped(), "two passwords, and no way to tell which one worked");
-  h.submit();
+  h.submit({ password: bytes("") });
+  h.submit({ username: bytes(""), usernameField: null });
   h.submit({ username: bytes("bob"), password: bytes("") });
   await h.page({});
   h.submit({ username: bytes(""), usernameField: null });
@@ -236,7 +237,7 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
 it("tells a login password from codes, PINs, card fields and search boxes", () => {
   const may = (hints: object) => mayHoldLogin(loginFieldOf(hints)!);
   const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }, { id: "login", label: "Code utilisateur" }, { name: "userPw" }, { name: "memberPass" }];
-  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
+  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호", "Access code", "Enter\n the  code"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", label: "Code *" }, { name: "authenticatorCode" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
     { autocomplete: "section-a cc-csc" }, { label: "주민등록번호" }, { type: "search" }, { label: "검색" }, { inputMode: "numeric", maxLength: 6 }];
   assert.deepEqual([login.filter((hints) => !may(hints)), other.filter(may)], [[], []]);
 });

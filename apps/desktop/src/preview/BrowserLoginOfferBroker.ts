@@ -82,8 +82,8 @@ interface HeldLogin {
   updateFor: string | null;
   /** The user name the person agreed to replace the password of. */
   consentFor: string | null;
-  /** Took its user name from an earlier step. */
-  readonly usedEarlier: boolean;
+  /** The earlier step it took its user name from. */
+  readonly earlier: Guest["earlier"];
   state: "verifying" | "checking" | DesktopPreviewLoginOffer["state"];
   expiry: unknown;
 }
@@ -319,7 +319,7 @@ export class BrowserLoginOfferBroker {
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password: copyOf(password), username: name, updateFor: null, consentFor: null, usedEarlier: typed === "", state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, updateFor: null, consentFor: null, earlier: typed === "" ? guest.earlier : null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
@@ -352,7 +352,7 @@ export class BrowserLoginOfferBroker {
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
     this.#stopProbes(guest);
-    if (held.usedEarlier) this.#forgetEarlier(guest);
+    if (guest.earlier === held.earlier) this.#forgetEarlier(guest);
     held.state = "checking";
     let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | undefined;
     try {

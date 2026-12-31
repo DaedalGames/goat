@@ -43,6 +43,13 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - A new password during the code step ends the attempt. Main cannot tell which of the two worked.
 - Copying the password of an offer comes with the bar. The repository policy reads the list of allowed clipboard writers from the
   base branch, so the entry has to land before the code.
+- The page capture installs its listeners only when main arms the page. Seven signals start a capture: a submitted form, Enter, a
+  click on a sign-in button, a changed address, a removed field, a hidden field, and leaving the page.
+- The address and field signals also need a request that was answered after the last typing. Leaving the page needs a button press in
+  the ten seconds before. Cancel, Escape and following a link end the attempt.
+- Leaving is read at beforeunload. At pagehide main may no longer know the document as the sender.
+- The page keeps a reference to the fields, never a value. An attempt that goes nowhere is dropped after ten seconds.
+- A field that was masked once counts as a password field for good, so "show password" does not look like a finished sign-in.
 
 ## Active Branches/SHAs
 
@@ -50,12 +57,17 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 |---|---|
 | `feat/browser-w4b2-1-electron-save-login` | broker, IPC, bridge, registration |
 | `feat/browser-w4b2-1b-login-rules-unlock` | field rules, one-time-code step, unlock |
+| \`feat/browser-w4b2-2-login-capture\` | capture in the page |
 
 ## Verification Proofs
 
 - Desktop typecheck and the touched suites pass. Fifty-two single guards were removed one at a time from the broker, its IPC and the
   field rules, and the suite failed each time.
-- NOT RUN: a real sign-in. It needs the capture and the host command.
+- Twenty-six fixture pages ran in Electron 45 with the real preload and broker, trusted input events and a stand-in for the Vault: the
+  seven signals one by one, wrong passwords, a code step, two-step and sign-up forms, shadow DOM, Back, Cancel, a link, an ignored
+  form and a form a script submitted. Eleven guards of the capture were removed one at a time, and the matching page failed each time.
+  The runner is a local script and is not part of the repository.
+- NOT RUN: a sign-in on a real site, and saving to the real Vault. The host command is missing.
 - NOT RUN: a real Touch ID prompt. The tests use a stand-in.
 
 ## Open Gaps
@@ -64,4 +76,5 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - A site that hides its form before it shows an error can lead to a wrong offer. The person decides about every save.
 - A page that keeps a short number field in view after the sign-in, such as a postal code, looks like a code step and gets no offer.
 - A sign-in that moves to another site right after the one-time code is not offered.
-- Page capture and the bar follow.
+- Popups, frames inside a page and closed shadow roots are not seen. A page restored by Back is not armed again.
+- The bar follows.
