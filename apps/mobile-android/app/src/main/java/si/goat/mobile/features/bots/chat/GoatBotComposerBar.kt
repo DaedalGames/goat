@@ -410,7 +410,7 @@ private fun GoatBotComposerBarContent(
                             it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         },
                         attachmentNotice = attachmentNotice,
-                        disabled = !canSend && !slice.canAttach,
+                        disabled = !canSend && !slice.canAttach && !slice.attachmentRelayUnavailable,
                         onAction = { action ->
                             when (action) {
                                 GoatBotComposerMenuAction.PHOTO_LIBRARY -> {

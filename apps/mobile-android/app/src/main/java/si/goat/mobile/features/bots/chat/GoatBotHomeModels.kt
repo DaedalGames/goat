@@ -624,15 +624,14 @@ internal fun renderGoatBotUiState(
     return state.copy(
         rows = nextRows,
         nowMillis = now,
-        canSubmit = (chatReady || snap?.keepsUnsent(state.composerText, state.attachments.size) == true) &&
-            GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
+        canSubmit = snap?.canSubmitDraft(state.composerText, state.attachments.size) == true,
         visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
         findMatchEntryIds = findMatchEntryIds,
         findMatches = findMatches,
         findSelectedIndex = selectedFind,
         focusedFindMatch = resolvedFocusedFind,
         showsStopAction = !hasDraft && hasActiveRun,
-        composerMenuActions = if (chatReady) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
+        composerMenuActions = if (chatReady || snap?.attachmentRelayUnavailable == true) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
     )
 }
 

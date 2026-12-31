@@ -380,13 +380,13 @@ internal class LiveGoatBotFullService(
         allowClearOverride: Boolean = true,
         expectedTabEpoch: Long = activeTabEpoch.get(),
     ): GoatBotFullSnapshot {
-        val transport = route.transportEnvId
+        val transport = route.deliveryHost(runtime)
         val ws = runtime.workspaceFlow.value
         val host = ws.hosts.firstOrNull { it.id == route.effectiveEnvId }
             ?: ws.hosts.firstOrNull { it.id == transport }
             ?: ws.hosts.firstOrNull()
         val connected = transport != null && runtime.isDirectlyConnected(transport)
-        val online = connected || host?.isOnline == true
+        val online = connected || (transport != null && host?.id == transport && host.isOnline)
         val rawTid = activeRawThreadId(route, profile)
         val scopedKey = rawTid?.let { HostScopedThreadId.format(route.effectiveEnvId, it) }
         if (scopedKey != null && activeTabEpoch.get() == expectedTabEpoch) activeScopedThreadFlow.value = scopedKey

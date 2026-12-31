@@ -94,12 +94,14 @@ internal object LiveGoatBotRouting {
                     hostStatus = status,
                 )
             }
+            // The outbox drains by paired environment, which can differ from the bot's node ID.
+            val paired = runtime.hostLookup(requested) ?: runtime.allHostsProvider().firstOrNull { it.nodeId == requested }
             return BotTargetRoute(
-                transportEnvId = requested,
+                transportEnvId = paired?.environmentId ?: requested,
                 targetNodeId = requested,
-                isRemoteHub = false,
+                isRemoteHub = paired == null,
                 expectedPoolOwner = null,
-                hostStatus = runtime.frames.fleetState.hostStatus(requested),
+                hostStatus = runtime.frames.fleetState.hostStatus(paired?.environmentId ?: requested),
             )
         }
         val fallbackEnv = runtime.resolveAttachedSocket(null)?.environmentId

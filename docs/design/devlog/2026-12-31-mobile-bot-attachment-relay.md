@@ -18,6 +18,9 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - Independent review found that cached rosters could disappear during a transition and a stale upload could
   survive an owner change. The corrections through `9c527ad41e8` use pairing state for unavailable relays,
   retain paired-home recovery, scope iOS upload retries to the chat and owner, and refresh Android after busy writes.
+- Review of `311983103d0` found an offline delivery problem. The new disconnect assertion failed on that
+  revision because `LiveGoatBotRouting.kt:97–103` treated an unpaired node as a direct outbox destination.
+  Offline delivery now requires a paired environment. An unavailable relay keeps the attachment in the draft.
 
 ## Verification
 
@@ -30,6 +33,9 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - The Rust test runner reported 10 passes for `cargo test --locked -p goat2-host --test remote_attachments_pen2`
   and two for `cargo test --locked -p goat2-host-ws --lib` filtered to the phone owner and scope checks
   on `fdf5020d2775`. Rust inputs are unchanged.
+- On the disconnect correction, the Android relay regression and paired offline control passed in separate
+  Gradle invocations. Together their test fixtures had conflicted over a process-wide vault. A SwiftPM probe
+  also verified that a staged photo survives an owner transition and can be sent after recovery.
 - Final head, native captures and Stage 1 checks are recorded on the PR.
 
 NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.

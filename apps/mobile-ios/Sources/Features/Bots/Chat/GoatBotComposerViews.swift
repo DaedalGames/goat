@@ -322,13 +322,15 @@ struct GoatBotComposerBar: View {
         }
     }
 
+    private var canOpenMenu: Bool { viewModel.chatCanSend || viewModel.parity.live.attachmentRelayUnavailable }
+
     /// The "+" as drawn at rest; ImageRenderer cannot draw a Menu, so headless renders use this.
     private var plusGlyph: some View {
         Image(systemName: "plus")
             .font(.system(size: 20, weight: .regular))
             .foregroundStyle(palette.icon.color)
             .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            .opacity(viewModel.chatCanSend ? 1 : 0.5)
+            .opacity(canOpenMenu ? 1 : 0.5)
     }
 
     private var plusMenu: some View {
@@ -353,10 +355,11 @@ struct GoatBotComposerBar: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .disabled(!viewModel.chatCanSend)
-        .opacity(viewModel.chatCanSend ? 1 : 0.5)
+        .disabled(!canOpenMenu)
+        .opacity(canOpenMenu ? 1 : 0.5)
         .accessibilityLabel(GoatBotChatCopy.addToMessage)
-        .accessibilityHint(viewModel.chatCanSend ? "" : GoatBotChatCopy.addDisabledHint)
+        .accessibilityHint(viewModel.parity.live.attachmentRelayUnavailable ? GoatBotChatCopy.attachmentRelayUnavailable :
+                            (canOpenMenu ? "" : GoatBotChatCopy.addDisabledHint))
     }
 
     private var availableItems: [GoatBotComposerMenuItem] {

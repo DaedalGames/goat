@@ -51,13 +51,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
-import si.goat.mobile.features.bots.chat.GoatBotFullService
-import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
-import si.goat.mobile.features.bots.chat.GoatBotFullUiState
-import si.goat.mobile.features.bots.chat.GoatBotLoadState
-import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
-import si.goat.mobile.features.bots.chat.renderGoatBotUiState
+import si.goat.mobile.features.bots.chat.*
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
@@ -165,6 +159,10 @@ class BotThreadRoutingLiveTest {
                 else -> JSONObject().put("status", 404)
             }
         }
+        fun request(method: String) = bridge.sentRpcs.single { it.method == method }.let {
+            assertEquals(ENV, it.environmentId)
+            JSONObject(it.paramsJson)
+        }
         val chat = remoteChat()
         val state = GoatBotFullUiState(GoatBotLoadState.Loaded(chat.loadSnapshot().shown()))
         val composer = buildGoatBotComposerRenderSlice(renderGoatBotUiState(state, 0, java.time.ZoneOffset.UTC, java.util.Locale.US), "GOAT")
@@ -178,24 +176,17 @@ class BotThreadRoutingLiveTest {
             val staged = listOf(photo)
             assertTrue(chat.uploadAttachments(listOf(photo.copy(uriString = null))) is M4CResult.Failure)
             assertTrue(chat.uploadAttachments(staged) is M4CResult.Success)
-            val sign = bridge.sentRpcs.single { it.method == "create_attachment_upload_url" }
-            assertEquals(ENV, sign.environmentId)
-            assertEquals(setOf("attachment"), JSONObject(sign.paramsJson).keys().asSequence().toSet())
+            assertEquals(setOf("attachment"), request("create_attachment_upload_url").keys().asSequence().toSet())
             chat.sendMessageWithAttachments("", staged).shown()
-            val send = bridge.sentRpcs.single { it.method == "send_input" }
-            assertEquals(ENV, send.environmentId)
-            val params = JSONObject(send.paramsJson)
+            val params = request("send_input")
             assertEquals("thr-hub", params.getString("threadId"))
             assertEquals("hub-far", params.getJSONObject("machine").getString("nodeId"))
             assertEquals("2", params.getJSONObject("expectedPoolOwner").getString("generation"))
             assertEquals("draft-a", params.getJSONArray("attachments").getJSONObject(0).getString("id"))
             answers["create_asset_url"] = { """{"assetUrl":{"relativeUrl":"/api/assets/owner/photo.png"}}""" }
             val read = client.loadThreadAttachment("hub-far", "thr-hub", "owner-b")
-            val asset = bridge.sentRpcs.single { it.method == "create_asset_url" }
-            assertEquals(ENV, asset.environmentId)
-            assertEquals("hub-far", JSONObject(asset.paramsJson).getJSONObject("machine").getString("nodeId"))
+            assertEquals("hub-far", request("create_asset_url").getJSONObject("machine").getString("nodeId"))
             assertArrayEquals(bytes, (read as HostCallResult.Success).value.bytes)
-
             assertTrue(chat.uploadAttachments(staged) is M4CResult.Success)
             remoteChat(generation = "3")
             assertTrue(chat.sendMessageWithAttachments("changed", staged) is M4CResult.Failure)
@@ -205,6 +196,13 @@ class BotThreadRoutingLiveTest {
             assertEquals(2, bridge.sentRpcs.count { it.method == "create_attachment_upload_url" })
             assertEquals(1, bridge.sentRpcs.count { it.method == "send_input" })
             assertTrue(remoteChat().refreshFromLocalState().shown().attachmentsSupported)
+            client.disconnectHost(ENV)
+            val offline = chat.refreshFromLocalState().shown()
+            val unsent = listOf(photo.copy(id = "unsent"))
+            assertTrue("Never queue a file on an unpaired computer", chat.sendMessageWithAttachments("", unsent) is M4CResult.Failure)
+            assertTrue(bridge.outbox.isEmpty())
+            assertTrue(chat.uploadAttachments(unsent) is M4CResult.Failure)
+            assertTrue(offline.attachmentRelayUnavailable && !offline.attachmentsSupported)
         } finally {
             file.delete()
         }

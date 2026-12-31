@@ -227,16 +227,20 @@ internal class GoatBotDrafts(
     }
 }
 
+internal fun GoatBotFullSnapshot.canSubmitDraft(text: String, files: Int): Boolean {
+    if (files > 0 && attachmentRelayUnavailable) return false
+    val ready = isOnline && refusedBy == null && availability == GoatBotAvailability.READY
+    return GoatBotComposerRules.canSubmit(text, files, ready || keepsUnsent(text, files))
+}
+
 /** The state after the person typed [text]. Nothing else on screen depends on it, so the rows are not built again. */
 internal fun GoatBotFullUiState.typed(text: String): GoatBotFullUiState {
     if (composerText == text) return this
-    val snap = snapshot
-    val ready = snap?.isOnline == true && snap.refusedBy == null && snap.availability == GoatBotAvailability.READY
     val hasDraft = text.isNotBlank() || attachments.isNotEmpty()
     return copy(
         composerText = text,
-        canSubmit = (ready || snap?.keepsUnsent(text, attachments.size) == true) && GoatBotComposerRules.canSubmit(text, attachments.size, true),
-        showsStopAction = !hasDraft && !snap?.activeRunId.isNullOrBlank(),
+        canSubmit = snapshot?.canSubmitDraft(text, attachments.size) == true,
+        showsStopAction = !hasDraft && !snapshot?.activeRunId.isNullOrBlank(),
     )
 }
 

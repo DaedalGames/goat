@@ -228,7 +228,7 @@ internal fun buildGoatBotComposerRenderSlice(
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
         canResetSession = snapshot?.canResetSession == true,
-        canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true,
+        canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true || snapshot?.attachmentRelayUnavailable == true,
         followUpMode = state.offeredFollowUpMode(),
         editsQueued = state.editingQueuedId != null,
         addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,

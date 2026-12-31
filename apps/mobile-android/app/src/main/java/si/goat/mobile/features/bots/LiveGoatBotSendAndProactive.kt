@@ -71,11 +71,11 @@ internal object LiveGoatBotSendAndProactive {
     ): M4CResult<List<GoatBotDraftAttachment>> {
         if (attachments.isEmpty()) return M4CResult.Success(emptyList())
         chatMoved(rawTid, context)?.let { return it }
-        // The outbox uploads them when the computer is back.
-        if (rawTid != null && uploader != null && !route.isRemoteHub && route.transportEnvId?.let { runtime.resolveAttachedSocket(it) == null } == true) {
+        val targetEnv = route.deliveryHost(runtime)
+            ?: return M4CResult.Failure(M4CServiceError.Offline(LiveGoatBotHostRefusals.text(LiveGoatBotHostRefusals.Kind.UNREACHABLE)))
+        if (rawTid != null && uploader != null && !route.isRemoteHub && !runtime.isDirectlyConnected(targetEnv)) {
             return M4CResult.Success(attachments)
         }
-        val targetEnv = route.transportEnvId ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
         if (rawTid.isNullOrBlank()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
         val socket = runtime.resolveAttachedSocket(targetEnv)
             ?: return M4CResult.Failure(M4CServiceError.Offline("Connect this computer before uploading attachments."))
@@ -133,7 +133,7 @@ internal object LiveGoatBotSendAndProactive {
         context: GoatBotSendContext? = null,
     ): M4CResult<GoatBotFullSnapshot> {
         chatMoved(rawTid, context)?.let { return it }
-        val transport = route.transportEnvId
+        val transport = route.deliveryHost(runtime)
             ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
         val mode = GoatBotFollowUpBridge.take(route.effectiveEnvId, rawTid)
         val trimmed = (context?.text ?: text).trim()

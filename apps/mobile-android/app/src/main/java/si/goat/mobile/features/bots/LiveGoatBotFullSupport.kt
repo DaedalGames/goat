@@ -101,6 +101,9 @@ internal data class BotTargetRoute(
 ) {
     val effectiveEnvId: String? get() = targetNodeId ?: transportEnvId
     val attachmentOwner: PoolOwnerRecord? get() = expectedPoolOwner?.takeIf { isRemoteHub && it.isReady && it.nodeId == targetNodeId }
+    fun deliveryHost(runtime: LiveGoatCoreClientRuntime): String? = transportEnvId?.takeIf {
+        runtime.isDirectlyConnected(it) || (!isRemoteHub && runtime.hostLookup(it) != null)
+    }
 }
 
 internal data class OptimisticBotMessage(
