@@ -871,8 +871,9 @@ two</textarea><input id="mail" type="email" value="a@b.c"><label id="tag">Name <
 <input id="off" disabled value="old"><input id="box" type="checkbox"><input id="day" type="date"><select id="list"><option>a</option></select>
 <div id="form" contenteditable>old <input value="x"></div><div class="cm-editor"><div id="code" contenteditable>old</div></div>
 <input id="secret" type="password" value="old"><input id="turns" value="old" onfocus="this.type = 'password'">
-<input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
-<script>document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id + '=' + (e.target.value ?? e.target.innerText), true);</script>"#;
+<input id="slips" value="old"><div id="nest" contenteditable>old <b contenteditable="false">x <i contenteditable>y</i></b></div><input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
+<script>addEventListener('beforeinput', (e) => { if (e.target === slips) slips.setSelectionRange(3, 3); }, true);
+document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id + '=' + (e.target.value ?? e.target.innerText), true);</script>"#;
 
 /// replace says what became of the text: refused before the click, unknown when the page did not take it, and ok only
 /// when the field holds something new.
@@ -897,6 +898,8 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         ("#back", "new", "lost_channel"),
         ("#adds", "new", "lost_channel"),
         ("#wipes", "new", "lost_channel"),
+        ("#slips", "new", "lost_channel"),
+        ("#nest", "new", "field_mismatch"),
         ("#off", "new", "field_mismatch"),
         ("#box", "new", "field_mismatch"),
         ("#day", "new", "field_mismatch"),
@@ -938,7 +941,7 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         assert!(text.contains(wrote), "{wrote}: {text}");
     }
     for untouched in [
-        "keeps=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
+        "keeps=", "slips=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
     ] {
         assert!(!text.contains(untouched), "{untouched}: {text}");
     }

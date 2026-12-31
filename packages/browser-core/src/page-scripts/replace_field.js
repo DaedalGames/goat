@@ -6,7 +6,9 @@
   var PIN_KEY = "__goat2_replace_pin__";
   var TEXT_TYPES = ["text", "search", "email", "url", "tel", "number"];
   var CODE_EDITORS = ".monaco-editor,.cm-editor,.ace_editor,.CodeMirror";
-  var FIELDS = "input,textarea,select,iframe";
+  // An editor with one of these inside would lose it without a word.
+  var FIELDS = "input,textarea,select,iframe,object,embed,[contenteditable='']," +
+    "[contenteditable=true],[contenteditable=plaintext-only]";
   var pin = globalThis[PIN_KEY];
   if (pin && pin.key !== args.key) pin = null;
 
@@ -70,6 +72,7 @@
   }
 
   if (args.phase === "looks") {
+    if (globalThis[PIN_KEY] && globalThis[PIN_KEY].letGo) globalThis[PIN_KEY].letGo();
     delete globalThis[PIN_KEY];
     var target = node || lookupId(args.backendNodeId);
     if (!isLive(target)) return "field_mismatch";
@@ -93,7 +96,25 @@
       var late = check();
       if (late) return late;
       pin.before = textOf(el);
-      return isAllSelected(el) ? "ok" : "not_selected";
+      if (!isAllSelected(el)) return "not_selected";
+      // The page may move the focus or the selection before the insert arrives: the text would go beside what is there.
+      var guard = function(event) {
+        if (check() === null && isAllSelected(el)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      // A person who takes over types freely. The host itself presses only Backspace.
+      var byPerson = function(event) { if (event.key !== "Backspace") pin.letGo(); };
+      pin.letGo = function() {
+        removeEventListener("beforeinput", guard, true);
+        removeEventListener("pointerdown", byPerson, true);
+        removeEventListener("keydown", byPerson, true);
+      };
+      addEventListener("beforeinput", guard, { capture: true, once: true });
+      addEventListener("pointerdown", byPerson, true);
+      addEventListener("keydown", byPerson, true);
+      setTimeout(pin.letGo, 5000);
+      return "ok";
     });
   }
 
@@ -104,6 +125,7 @@
     while (isLive(el) && textOf(el) === pin.before && pin.before !== wanted && performance.now() < until) await wait(10);
     // A framework may put the old text back a moment later.
     await wait(50);
+    if (pin.letGo) pin.letGo();
     if (globalThis[PIN_KEY] === pin) delete globalThis[PIN_KEY];
     if (!isLive(el)) return "gone";
     var now = textOf(el);
