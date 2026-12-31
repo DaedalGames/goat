@@ -236,6 +236,27 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
     }
 }
 
+/// The look for a CAPTCHA waits for the page, and another document that takes over meanwhile gets no input.
+#[tokio::test]
+async fn a_document_that_takes_over_during_the_captcha_look_gets_no_input() {
+    let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+    let page = browser.clone();
+    let fixture = Fixture::new(&[], move |_, params| {
+        if params.to_string().contains("px-captcha") {
+            page.get()?.with_tab("tab-1", |t| {
+                t.invalidate_document();
+                t.paint_state.mark_painted();
+            });
+        }
+        None
+    })
+    .await;
+    assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
+    assert_eq!(pressed["reason"], super::paint_guard::UNPAINTED_TAB_CODE);
+    assert_eq!(fixture.transport.inputs(), 0);
+}
+
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.
 #[tokio::test]
 async fn screenshot_points_without_a_screenshot_are_stale() {

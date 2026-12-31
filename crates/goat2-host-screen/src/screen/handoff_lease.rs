@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant};
 
+/// Starts the id of every CAPTCHA card.
+pub const CARD_ID: &str = "captcha";
 pub const WAKE: &str = "The person is done with the CAPTCHA. Observe the tab again before acting.";
 pub const TITLE: &str = "Complete the CAPTCHA in this browser tab";
 const GONE: &str =
@@ -102,7 +104,7 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
                 thread: thread.clone(),
                 tab: tab.clone(),
                 route,
-                id: RequestId::new(new_id("captcha")),
+                id: RequestId::new(new_id(CARD_ID)),
                 expires: chrono::Utc::now() + chrono::Duration::minutes(30),
             },
             owner,

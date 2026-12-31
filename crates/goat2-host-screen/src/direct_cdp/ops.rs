@@ -149,16 +149,17 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if let Some(document) = document {
-        if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
-            return refusal;
-        }
-        if handle.with_tab(|t| t.doc_generation) != Some(document) {
-            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
-        }
+    if document.is_some()
+        && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
+    {
+        return refusal;
     }
     if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
+    }
+    // Last, as another document may take over during each wait above.
+    if document.is_some() && handle.with_tab(|t| t.doc_generation) != document {
+        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
         Ok(script) => script,
