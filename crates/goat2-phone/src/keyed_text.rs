@@ -1,6 +1,6 @@
 //! Printable ASCII on the iOS Simulator. At 32 bytes the native HID bridge switches from keys
 //! to a paste that can leave a cleared field empty. Keep one replacement and checked appends,
-//! including for browser fields and older bundled drivers.
+//! stopping if the driver cannot confirm which field still has focus.
 
 use serde_json::Value;
 
@@ -54,7 +54,7 @@ impl TypedField {
 
 /// The one plain text field in an observe receipt's `detail` that holds `typed`, and nothing else.
 /// `None` when no field does, when several do, when it is not the `before` one, or when the driver
-/// says that another element has the focus.
+/// does not positively identify this field as the only focused element.
 pub fn find_typed_text(
     detail: &Value,
     typed: &str,
@@ -91,7 +91,9 @@ pub fn find_typed_text(
             .filter_map(|key| element.get(key))
             .all(|flag| flag.as_bool() == Some(index == target))
     });
-    (same && consistent).then_some(field)
+    // alpha.30 omits the key for both negative and unknown focus.
+    let focused = focus_keys.iter().any(|key| elements[target][*key] == true);
+    (same && focused && consistent).then_some(field)
 }
 
 #[cfg(test)]
@@ -140,6 +142,7 @@ mod tests {
     fn field(role: &str, value: &str, x: f64) -> Value {
         json!({
             "role": role, "value": value, "isSecure": false,
+            "focused": role != "static_text",
             "bounds": { "x": x, "y": 10.0, "width": 300.0, "height": 40.0 }
         })
     }
@@ -191,12 +194,14 @@ mod tests {
         assert_eq!(next(field("search_field", "abcdef", 5.0)), None);
 
         let mut here = field("text_field", "abc", 5.0);
-        let mut other = field("text_field", "", 5.0);
-        other["focused"] = json!(true);
-        assert_eq!(find(&[here.clone(), other], "abc"), None);
-        here["focused"] = json!(true);
         assert!(find(std::slice::from_ref(&here), "abc").is_some());
+        assert_eq!(
+            find(&[here.clone(), field("text_field", "", 5.0)], "abc"),
+            None
+        );
         here["focused"] = json!(false);
+        assert_eq!(find(std::slice::from_ref(&here), "abc"), None);
+        here.as_object_mut().unwrap().remove("focused");
         assert_eq!(find(&[here], "abc"), None);
     }
 }

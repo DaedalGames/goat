@@ -32,6 +32,7 @@ enum Fault {
     /// The focus goes to a second field after this many pieces. It holds the same text already.
     TwinField,
     ConflictingFocus,
+    LostFocusAfter(usize),
     /// The text shows up in a field of another place after this many pieces.
     MovesAsideAfter(usize),
     /// Another app with the same field comes to the front as soon as the first piece is in.
@@ -79,11 +80,14 @@ impl Sim {
             })
         };
         let mut elements = vec![field("@e1", x, 200.0)];
+        // The daemon serializes only positive focus. A lost focus has no key at all.
+        if self.filled && !matches!(self.fault, Fault::LostFocusAfter(n) if after(n)) {
+            elements[0]["focused"] = json!(true);
+        }
         if self.fault == Fault::TwinField {
             elements.push(field("@e2", x, 300.0));
         }
         if self.fault == Fault::ConflictingFocus {
-            elements[0]["focused"] = json!(true);
             let mut other = field("@e2", x, 300.0);
             other["value"] = json!("");
             other["focused"] = json!(true);
@@ -386,6 +390,8 @@ async fn the_rest_goes_only_to_the_field_that_got_the_beginning() {
     for (fault, sent) in [
         (Fault::TwinField, 1),
         (Fault::ConflictingFocus, 1),
+        (Fault::LostFocusAfter(0), 1),
+        (Fault::LostFocusAfter(1), 2),
         (Fault::MovesAsideAfter(1), 2),
     ] {
         let phone = phone_on("ios_simulator", fault);

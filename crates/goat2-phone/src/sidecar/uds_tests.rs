@@ -16,7 +16,6 @@ fn fault(code: &str, message: impl Into<String>) -> Option<UdsError> {
         code: code.into(),
         message: message.into(),
         dispatched: None,
-        detail: None,
     })
 }
 
@@ -44,7 +43,6 @@ fn accessibility_busy_on_a_write_is_unsent_only_when_the_sidecar_says_it_never_d
             code: "accessibility_busy".to_owned(),
             message: "occupied".to_owned(),
             dispatched,
-            detail: None,
         }))
     };
     let unsent = write(Some(false));
@@ -75,7 +73,6 @@ fn dispatched_false_never_turns_an_unknown_error_into_an_unsent_one() {
         code: "unexpected_driver_fault".to_owned(),
         message: "socket reset".to_owned(),
         dispatched: Some(false),
-        detail: None,
     }));
     assert!(matches!(err, PhoneError::Transport(_)), "{err:?}");
 }
