@@ -50,3 +50,27 @@ The goal is one automatic title per new bot conversation, preserving a person's 
   Discipline, parity, ratchets, web localization and layer checks passed.
   The initial Kotlin size failure was resolved by keeping the card lookup
   with the roster models.
+
+## Review follow-up
+
+- At `4122209c59`, the moved-tab regression passed with 12 other selected
+  `goat2-host-bot` tests. Without the import guard a greeting replaced a
+  deliberately chosen name identical to the bot's name. The Android lane
+  reported the idle tab regression green and rendered both color schemes.
+- Independent review at `4122209c59` identified a routine arriving before a
+  person, a delayed iOS title after rename, and an Android label matching
+  the bot name. The routine-first regression failed with no pending or
+  completed request after the direct message. `511486ba69` leaves the bot
+  name eligible for a later task without sending the routine to a model,
+  and Android checks title attribution before using a numbered fallback.
+- The iOS lane reported all three selected Swift cases passing at
+  `4122209c59`, including relayed Hub titles. The follow-up keeps one
+  sequence and title per chat of the selected bot. Acknowledged local
+  renames survive delayed generation and profile refresh until a matching
+  echo or a newer manual title arrives. The regression covers both a
+  delayed generated card and the later rename from another client.
+
+NOT RUN: Full workspace builds and paired device E2E. The lane uses focused
+crate checks and native headless previews. Local heavy-build preflight found
+no kache or OpenSSL development headers. The scoped Rust build uses the
+installed GCC library directory for the C++ runtime.

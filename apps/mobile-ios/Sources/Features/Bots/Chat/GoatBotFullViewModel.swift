@@ -193,7 +193,18 @@ public final class GoatBotFullViewModel {
     var homeNestedThreads: [ThreadSummary] = []
     /// Chats closed on this phone since the roster was read, the last one first.
     var recentlyClosedChats: [GoatBotChat] = []
-    var chatCardTitles: [String: String] = [:]
+    struct ChatTitle {
+        let text: String
+        let sequence: UInt64
+        let awaitingRename: Bool
+    }
+    var chatCardTitles: [String: ChatTitle] = [:]
+
+    func keepingRename(_ chat: GoatBotChat) -> GoatBotChat {
+        guard let name = chatCardTitles[chat.id], name.awaitingRename else { return chat }
+        return GoatBotChat(id: chat.id, title: name.text)
+    }
+
     public internal(set) var isReopeningChat = false
     /// Paired machines summary shown in Bot Home Computers section.
     public internal(set) var homeMachines: [MachineSummary] = []
@@ -405,7 +416,7 @@ public final class GoatBotFullViewModel {
                matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
                first.chats.first?.id == seededChatID {
                 bot = first
-                chats = first.chats
+                chats = first.chats.map { keepingRename($0) }
                 if activeModelState == nil {
                     activeModelState = first.modelState
                 }

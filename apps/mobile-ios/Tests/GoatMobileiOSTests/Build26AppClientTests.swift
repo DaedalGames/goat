@@ -31,16 +31,23 @@ final class Build26AppClientTests: XCTestCase {
         await GoatBotFullTestHarness.settle(model)
         let chat = try XCTUnwrap(model.chatID)
         XCTAssertFalse(model.showsChatSwitcher)
-        await Fixtures().emit([Fixtures.card(chat, title: "Generated", status: "ready")], hub)
-        let snapshot = try await hub.client.loadWorkspaceSnapshot()
-        model.syncWorkspaceContext(from: snapshot, includesHomeWork: false)
+        func publish(_ title: String, _ sequence: Int, _ source: String) async throws {
+            let card = Fixtures.card(chat, title: title, status: "ready", extra: ["appliedSeq": sequence, "titleSource": source])
+            await Fixtures().emit([card], hub)
+            model.syncWorkspaceContext(from: try await hub.client.loadWorkspaceSnapshot(), includesHomeWork: false)
+        }
+        try await publish("Generated", 5, "auto")
         XCTAssertEqual(model.chats.first?.title, "Generated")
         XCTAssertTrue(model.showsChatSwitcher)
         let renamed = await model.renameChatTab(chat, title: " Release review ")
         XCTAssertTrue(renamed, model.banner ?? "")
         XCTAssertEqual(hub.calls("rename_thread").last as NSDictionary?, ["threadId": Fixtures.chat, "title": "Release review"])
-        model.syncWorkspaceContext(from: snapshot)
+        try await publish("Delayed generation", 6, "auto")
         XCTAssertEqual(model.chats.first { $0.id == chat }?.title, "Release review")
+        try await publish("Remote review", 8, "person")
+        XCTAssertEqual(model.chats.first?.title, "Remote review")
+        try await publish("Delayed generation", 6, "auto")
+        XCTAssertEqual(model.chats.first?.title, "Remote review")
         model.cancelAllTasks()
     }
 

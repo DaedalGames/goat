@@ -477,12 +477,14 @@ extension GoatBotFullViewModel {
             return false
         }
         let captured = generation
+        let baseline = chatCardTitles[chatID]?.sequence ?? 0
         do {
             try await renamer.renameChatTab(botID: bot.id, chatID: chatID, title: cleanTitle)
             guard captured == generation else { return false }
             guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return true }
-            // Until the rename reaches the card stream, an unchanged card still carries the old title.
-            chatCardTitles[chatID] = chats[index].title
+            let latest = chatCardTitles[chatID]
+            let echoed = (latest?.sequence ?? 0) > baseline && latest?.text == cleanTitle
+            chatCardTitles[chatID] = ChatTitle(text: cleanTitle, sequence: latest?.sequence ?? baseline, awaitingRename: !echoed)
             chats[index] = GoatBotChat(id: chatID, title: cleanTitle)
             return true
         } catch {
@@ -497,7 +499,7 @@ extension GoatBotFullViewModel {
         var seen = Set(chats.map(\.id))
         return recentlyClosedChats.filter { seen.insert($0.id).inserted } + (bot?.closedChats ?? []).compactMap { chat in
             guard seen.insert(chat.id).inserted else { return nil }
-            return GoatBotChat(id: chat.id, title: chatCardTitles[chat.id] ?? chat.title)
+            return GoatBotChat(id: chat.id, title: chatCardTitles[chat.id]?.text ?? chat.title)
         }
     }
 
@@ -512,7 +514,7 @@ extension GoatBotFullViewModel {
             guard captured == generation else { return }
             recentlyClosedChats.removeAll { $0.id == chat.id }
             if !chats.contains(where: { $0.id == chat.id }) {
-                chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
+                chats.append(keepingRename(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat))
             }
             pickChat(chat.id)
         } catch {

@@ -595,7 +595,8 @@ extension LiveGoatCoreClient {
 
     func botChatTitle(_ threadID: String, on machineID: String) -> String? {
         let scoped = HostScopedThreadID.format(environmentID: machineID, threadID: threadID)
-        return BotL10n.ownTitle(frames.liveThread(anyOf: [scoped], preferring: machineID)?.title)
+        let card = frames.liveThread(anyOf: [scoped], preferring: machineID)
+        return BotL10n.ownTitle(card?.title, source: card?.titleSource)
     }
 
     private func decodeOpenChats(

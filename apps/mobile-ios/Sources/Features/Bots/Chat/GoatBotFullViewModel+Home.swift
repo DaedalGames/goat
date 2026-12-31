@@ -415,11 +415,20 @@ extension GoatBotFullViewModel {
         var changed: [String: String] = [:]
         for thread in threads where thread.machineID == machine {
             let id = HostScopedThreadID.rawThreadID(from: thread.id)
-            guard rawChatIDs.contains(id), let title = BotL10n.ownTitle(thread.title), title != chatCardTitles[id] else { continue }
-            changed[id] = title
+            guard rawChatIDs.contains(id), let title = BotL10n.ownTitle(thread.title, source: thread.titleSource) else { continue }
+            let previous = chatCardTitles[id]
+            guard thread.cardSequence >= (previous?.sequence ?? 0) else { continue }
+            if let previous, previous.awaitingRename {
+                // Card updates can lag the RPC. A newer manual rename can also subsume its echo.
+                guard thread.cardSequence > previous.sequence || thread.cardSequence == 0,
+                      thread.titleSource == "person" || (thread.titleSource == nil && title == previous.text) else { continue }
+            } else if previous?.text == title && previous?.sequence == thread.cardSequence {
+                continue
+            }
+            chatCardTitles[id] = ChatTitle(text: title, sequence: thread.cardSequence, awaitingRename: false)
+            if previous?.text != title { changed[id] = title }
         }
         guard !changed.isEmpty else { return }
-        chatCardTitles.merge(changed) { _, new in new }
         for index in chats.indices {
             let chat = chats[index]
             if let title = changed[chat.id], title != chat.title { chats[index] = GoatBotChat(id: chat.id, title: title) }
