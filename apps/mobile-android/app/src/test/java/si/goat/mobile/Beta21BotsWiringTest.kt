@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Lost words and wrong-chat sends of the dock, whose production file is in navigation/.
 package si.goat.mobile
 
 import si.goat.mobile.navigation.DockMessageEffect

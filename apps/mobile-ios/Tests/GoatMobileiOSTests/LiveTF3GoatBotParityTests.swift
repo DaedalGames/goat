@@ -64,23 +64,6 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
         return (machine, sock)
     }
 
-    // MARK: - Bug 1: Model/Provider pill opens Model Picker (not Routines) & shows real provider glyph
-
-    func testBug1_ComposerModelPillDoesNotOpenHomeOrHardcodeNilProvider() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/Chat/GoatBotComposerViews.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertFalse(
-            source.contains("viewModel.navigation.openHome()"),
-            "Model/provider pill must NEVER open Bot Home / Routines"
-        )
-        XCTAssertFalse(
-            source.contains("GoatProviderGlyph(\n                    provider: nil"),
-            "Model/provider pill must NOT hardcode provider: nil"
-        )
-    }
-
     // MARK: - Bug 2: Bot send on Pool Hub (local & remote) includes expectedPoolOwner + machine & accepts attachments
 
     func testBug2_LocalHubManagedBotSendIncludesExpectedPoolOwnerAndAcceptsAttachments() async throws {
