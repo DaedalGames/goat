@@ -37,6 +37,9 @@ async function onceDropped<T>(op: () => Promise<T>): Promise<T> {
   }
 }
 
+const refused = (code: string, message: string): BridgeOperationError =>
+  new BridgeOperationError({ code, message, nothingSent: true });
+
 const hostGoneError = (nothingSent: boolean): BridgeOperationError =>
   new BridgeOperationError({ code: "disconnected", message: "The host went away while the tab was being opened.", nothingSent });
 
@@ -213,11 +216,7 @@ export class TabLifecycleManager {
     const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
     const check = this.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true });
     if (!check.allowed) {
-      throw new BridgeOperationError({
-        code: check.code,
-        message: check.message,
-        nothingSent: true,
-      });
+      throw refused(check.code, check.message);
     }
 
     this.assertStillWanted(withdrawals, true);
@@ -309,57 +308,33 @@ export class TabLifecycleManager {
   }): Promise<ExternalTabSummary> {
     const tab = await this.api.getTab(params.externalTabId);
     if (!tab || tab.id === undefined) {
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${params.externalTabId} no longer exists.`,
-        nothingSent: true,
-      });
+      throw refused("tab_closed", `Tab ${params.externalTabId} no longer exists.`);
     }
 
     const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
     const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: false });
     if (!decision.allowed) {
-      throw new BridgeOperationError({
-        code: decision.code,
-        message: decision.message,
-        nothingSent: true,
-      });
+      throw refused(decision.code, decision.message);
     }
 
     if (tab.discarded === true) {
-      throw new BridgeOperationError({
-        code: "tab_discarded",
-        message: `Tab ${params.externalTabId} is discarded and must be reloaded before claiming.`,
-        nothingSent: true,
-      });
+      throw refused("tab_discarded", `Tab ${params.externalTabId} is discarded and must be reloaded before claiming.`);
     }
 
     const currentUrl = tab.url ?? tab.pendingUrl ?? "";
     const currentTitle = tab.title ?? "";
 
     if (params.expectedUrl !== undefined && currentUrl !== params.expectedUrl) {
-      throw new BridgeOperationError({
-        code: "stale_tab_mention",
-        message: "Tab URL changed since listTabs(); re-list and confirm before claiming.",
-        nothingSent: true,
-      });
+      throw refused("stale_tab_mention", "Tab URL changed since listTabs(); re-list and confirm before claiming.");
     }
     if (
       params.expectedOrigin !== undefined &&
       decision.normalizedOrigin !== params.expectedOrigin
     ) {
-      throw new BridgeOperationError({
-        code: "stale_tab_mention",
-        message: "Tab origin changed since listTabs(); re-list and confirm before claiming.",
-        nothingSent: true,
-      });
+      throw refused("stale_tab_mention", "Tab origin changed since listTabs(); re-list and confirm before claiming.");
     }
     if (params.expectedTitle !== undefined && currentTitle !== params.expectedTitle) {
-      throw new BridgeOperationError({
-        code: "stale_tab_mention",
-        message: "Tab title changed since listTabs(); re-list and confirm before claiming.",
-        nothingSent: true,
-      });
+      throw refused("stale_tab_mention", "Tab title changed since listTabs(); re-list and confirm before claiming.");
     }
 
     // Bind in-place: do NOT move user tab into agent tab group!
@@ -392,17 +367,9 @@ export class TabLifecycleManager {
       if (options.allowUserOwned === true) {
         return;
       }
-      throw new BridgeOperationError({
-        code: "user_owned_tab",
-        message: "Refused to close a user-owned claimed tab without explicit authorization.",
-        nothingSent: true,
-      });
+      throw refused("user_owned_tab", "Refused to close a user-owned claimed tab without explicit authorization.");
     }
-    throw new BridgeOperationError({
-      code: "user_owned_tab",
-      message: "Refused to close an untracked user tab that was not opened or claimed by GOAT.",
-      nothingSent: true,
-    });
+    throw refused("user_owned_tab", "Refused to close an untracked user tab that was not opened or claimed by GOAT.");
   }
 
   /**
