@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.DockMessageEffect
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.quotes.ComposerQuote
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
@@ -390,6 +393,16 @@ private fun GoatBotComposerBarContent(
             }
         }
         val hasExtras = slice.hasExtras || triggers.targetBot != null
+        DockMessageEffect(
+            LocalGoatNavigator.current.state.dockDraft, WorkspaceTab.BOTS,
+            ready = slice.draftKey != null,
+            text = slice.composerText,
+            isFree = !slice.hasExtras && !slice.editsQueued,
+            // With an open approval the words could read as its answer.
+            canSend = slice.canSubmit && !typedApproval.isAsked,
+            onText = viewModel::updateComposer,
+            onSend = { guardSecretSend(triggers.onDispatchSend) },
+        )
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras), typedApproval.refusal(slice.composerText))
         slice.followUpMode?.takeIf { triggers.targetBot == null }?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
         if (slice.editsQueued) GoatBotQueuedEditRow(viewModel::cancelQueuedEdit)

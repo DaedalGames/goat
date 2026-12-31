@@ -1,5 +1,11 @@
 package si.goat.mobile
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import org.junit.Assert.assertNull
+import si.goat.mobile.navigation.DockMessageEffect
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceDockDraft
 import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.testsupport.EnabledControlScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
@@ -1271,6 +1277,56 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals(false, scope.onGenUiComposerPrefill?.invoke("git status"))
         assertTrue("The person is told", viewModel.uiState.value.draftOccupiedAlertVisible)
         assertEquals("half a thought", viewModel.uiState.value.composerText)
+    }
+
+    @Test
+    fun theDockKeepsItsWordsUntilTheChatTakesAndSendsThem() = runTest {
+        val dock = WorkspaceDockDraft()
+        dock[WorkspaceTab.BOTS] = "ship it"
+        dock.hand(WorkspaceTab.BOTS, sends = true)
+        dock.keep()
+        assertEquals("Coming back loses nothing", "ship it", dock[WorkspaceTab.BOTS])
+        assertNull(dock.take(WorkspaceTab.BOTS))
+
+        dock.hand(WorkspaceTab.BOTS, sends = true)
+        var ready by mutableStateOf(false)
+        var canSend by mutableStateOf(false)
+        var text by mutableStateOf("")
+        val sent = mutableListOf<String>()
+        val ui = render { DockMessageEffect(dock, WorkspaceTab.BOTS, ready, text, true, canSend, { text = it }) { sent += text } }
+        assertEquals("A chat that still loads takes nothing", "ship it", dock[WorkspaceTab.BOTS])
+        ready = true
+        ui.settle()
+        assertEquals("ship it", text)
+        assertEquals("", dock[WorkspaceTab.BOTS])
+        assertTrue("Not before it may be sent", sent.isEmpty())
+        canSend = true
+        ui.await("the message") { sent == listOf("ship it") }
+    }
+
+    @Test
+    fun wordsLeftInTheChatAreNotSentWithTheDocks() = runTest {
+        val dock = WorkspaceDockDraft()
+        dock[WorkspaceTab.BOTS] = "ship it"
+        dock.hand(WorkspaceTab.BOTS, sends = true)
+        var text by mutableStateOf("half a thought")
+        var sent = 0
+        val ui = render { DockMessageEffect(dock, WorkspaceTab.BOTS, true, text, true, true, { text = it }) { sent += 1 } }
+        ui.settle()
+        assertEquals("half a thought\nship it", text)
+        assertEquals(0, sent)
+    }
+
+    @Test
+    fun theDockTakesWordsInPlace() = runTest {
+        val live = attachLive()
+        val ui = renderShell(live)
+        ui.await("the roster") { ui.has("Scout") }
+        ui.type("Message GOAT", "ship it")
+        assertTrue("No page opened: ${ui.texts()}", ui.has("Scout"))
+        assertTrue("${ui.texts()}", ui.isEnabled("Send message"))
+        ui.type("Message GOAT", "")
+        ui.await("no send without words") { !ui.has("Send message") }
     }
 
     @Test

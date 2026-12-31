@@ -1,5 +1,7 @@
 package si.goat.mobile.navigation
 
+import android.content.Context
+import si.goat.mobile.designsystem.components.GoatDockField
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -366,6 +368,7 @@ internal fun rememberLazyWorkspaceComposerHooks(
                     ?.name
                 scope.launch {
                     startWorkspaceThread(navigator, coreClient, machineName) { message ->
+                        navigator.state.dockDraft.keep()
                         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -645,18 +648,31 @@ private fun WorkspacePhoneHome(
             null -> Unit
         }
     }
+    val dockDraft = navigator.state.dockDraft
+    val context = LocalContext.current
+    remember(context, dockDraft) { dockDraft.also { it.restore(context.getSharedPreferences("workspace_dock_draft", Context.MODE_PRIVATE)) } }
+    LaunchedEffect(navigator.stack.isEmpty()) { if (navigator.stack.isEmpty()) dockDraft.keep() }
+    val openDockMessage: (Boolean) -> Unit = { sends ->
+        dockDraft.hand(selectedTab, sends)
+        onComposer()
+    }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
     val keyboardUp = isKeyboardOverWindow()
     // Lane A4's floating dock layout lists scroll under; it removes the dock while the keyboard is up
     // (WorkspaceMuseDock.tsx:143) and reports what the dock covers.
     GoatFloatingDockLayout(
         modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen),
+        overKeyboard = dockDraft.isFocused,
         dock = {
             WorkspaceScopedPhoneDock(
+                keyboardUp = keyboardUp,
+                field = if (composer == DockComposer.NEW_TERMINAL) null else {
+                    GoatDockField(dockDraft[selectedTab], { dockDraft[selectedTab] = it }, { dockDraft.isFocused = it }) { openDockMessage(true) }
+                },
                 coreClient = coreClient,
                 selectedTab = selectedTab.takeUnless { navigator.isSettingsOpen },
                 composer = composer,
-                onComposer = onComposer,
+                onComposer = { openDockMessage(false) },
                 onSelectTab = { navigator.selectTab(it) },
             )
         },
@@ -693,6 +709,8 @@ internal fun WorkspaceDockedContent(dockPadding: PaddingValues, keyboardUp: Bool
 
 @Composable
 private fun WorkspaceScopedPhoneDock(
+    keyboardUp: Boolean,
+    field: GoatDockField?,
     coreClient: GoatCoreClient,
     selectedTab: WorkspaceTab?,
     composer: DockComposer?,
@@ -718,6 +736,8 @@ private fun WorkspaceScopedPhoneDock(
         composer = composer,
         onComposer = onComposer,
         onSelectTab = onSelectTab,
+        keyboardUp = keyboardUp,
+        field = field,
     )
 }
 

@@ -1,0 +1,94 @@
+package si.goat.mobile.navigation
+
+import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** [sends] false only fills the composer of the screen, where files and the model are chosen. */
+internal data class DockMessage(val tab: WorkspaceTab, val text: String, val sends: Boolean)
+
+/**
+ * What is typed in the field of the dock. The words stay in the dock until the screen it opens takes them, so nothing is lost when the
+ * person comes back from the list of projects or the chat does not load.
+ */
+internal class WorkspaceDockDraft {
+    private val texts = mutableStateMapOf<WorkspaceTab, String>()
+    private var prefs: SharedPreferences? = null
+
+    var pending: DockMessage? by mutableStateOf(null)
+        private set
+
+    /** The keyboard is up for the field of the dock and not for a field of the tab. */
+    var isFocused by mutableStateOf(false)
+
+    fun restore(from: SharedPreferences) {
+        if (prefs != null) return
+        prefs = from
+        WorkspaceTab.entries.forEach { tab -> from.getString(tab.name, null)?.let { texts.putIfAbsent(tab, it) } }
+    }
+
+    operator fun get(tab: WorkspaceTab): String = texts[tab].orEmpty()
+
+    operator fun set(tab: WorkspaceTab, text: String) {
+        if (text.isEmpty()) texts.remove(tab) else texts[tab] = text
+        prefs?.edit()?.putString(tab.name, text.ifEmpty { null })?.apply()
+    }
+
+    fun hand(tab: WorkspaceTab, sends: Boolean) {
+        pending = this[tab].trim().takeIf { it.isNotEmpty() }?.let { DockMessage(tab, it, sends) }
+    }
+
+    fun take(tab: WorkspaceTab): DockMessage? {
+        val message = pending?.takeIf { it.tab == tab } ?: return null
+        pending = null
+        this[tab] = ""
+        return message
+    }
+
+    /** The person is back at the tabs and no screen took the message. */
+    fun keep() { pending = null }
+}
+
+/** How long a screen that is still loading may take before the message waits there for the person. */
+private const val DOCK_SEND_LIMIT_MS = 10_000L
+
+/**
+ * Puts the message of the dock into the composer of the screen it opened, once that is [ready], and sends it when it may be sent. It is only
+ * sent by itself into an empty composer ([isFree]): words left there before would go with it.
+ */
+@Composable
+internal fun DockMessageEffect(
+    dock: WorkspaceDockDraft,
+    tab: WorkspaceTab,
+    ready: Boolean,
+    text: String,
+    isFree: Boolean,
+    canSend: Boolean,
+    onText: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    val shown by rememberUpdatedState(text)
+    val free by rememberUpdatedState(isFree)
+    val sendable by rememberUpdatedState(canSend)
+    val send by rememberUpdatedState(onSend)
+    LaunchedEffect(dock, ready) {
+        if (!ready) return@LaunchedEffect
+        val message = dock.take(tab) ?: return@LaunchedEffect
+        if (!free || shown.isNotBlank()) return@LaunchedEffect onText(listOf(shown, message.text).filter(String::isNotBlank).joinToString("\n"))
+        onText(message.text)
+        if (!message.sends) return@LaunchedEffect
+        val last = withTimeoutOrNull(DOCK_SEND_LIMIT_MS) {
+            snapshotFlow { shown to sendable }.dropWhile { it.first != message.text }.first { (now, ok) -> ok || now != message.text }
+        }
+        if (last?.first == message.text) send()
+    }
+}

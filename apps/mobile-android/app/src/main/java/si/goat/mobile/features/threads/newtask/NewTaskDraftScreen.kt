@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.DockMessageEffect
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
@@ -299,6 +301,15 @@ fun NewTaskDraftScreen(
             Spacer(Modifier.weight(1f))
             return@Column
         }
+        DockMessageEffect(
+            navigator.state.dockDraft, WorkspaceTab.THREADS,
+            ready = true,
+            text = state.text,
+            isFree = state.attachments.isEmpty(),
+            canSend = !state.submitting && newTaskSendGate(state, project, catalog).let { it.allowed && it.reason == null },
+            onText = { controller.setText(requestId, it) },
+            onSend = { controller.send(requestId, project) },
+        )
         val environment = catalog.environment(project.environmentId)
         val environmentLabel = environment?.label ?: stringResource(R.string.palette_hint_environment)
         // A fleet machine uses its relaying host's connection, and reads as offline while it cannot be picked.

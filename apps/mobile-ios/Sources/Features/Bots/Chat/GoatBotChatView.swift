@@ -54,6 +54,7 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             await viewModel.start()
         }
+        .task { if !staticLayout { await viewModel.takeDockMessage() } }
         .task(id: viewModel.parityTaskID) {
             guard !staticLayout else { return }
             await viewModel.followParity()

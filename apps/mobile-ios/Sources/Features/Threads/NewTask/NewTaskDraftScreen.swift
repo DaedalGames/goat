@@ -121,6 +121,7 @@ public struct NewTaskDraftScreen: View {
         .task {
             await viewModel.flow.reloadIfNeeded()
         }
+        .task { await viewModel.takeDockMessage() }
         .task(id: branchLoadKey) {
             await loadBranchesIfNeeded()
         }
