@@ -38,6 +38,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
 import { useBotOfThread, type BotIdentity } from "../host/botIdentity.ts";
 import { escapeReadableLinkLabel, formatTabChipMarkdown } from "./composerChipLinks.ts";
+import { ComposerSecretExtension } from "./composerSecretAtom.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -48,6 +49,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-bot",
   "composer-app",
   "composer-capability",
+  "composer-secret",
 ] as const;
 
 export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
@@ -898,5 +900,6 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerBotExtension,
   ComposerAppExtension,
   ComposerCapabilityExtension,
+  ComposerSecretExtension,
   ComposerChipKeymapExtension,
 ];

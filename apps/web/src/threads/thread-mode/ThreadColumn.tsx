@@ -27,7 +27,6 @@ import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
-import { moveNewThreadSecrets } from "../../composer/composerSecretStore.ts";
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
@@ -574,7 +573,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
       if (text) composer.recordSent(text, createdKey);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
-      moveNewThreadSecrets(createdKey);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();

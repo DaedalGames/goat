@@ -1,7 +1,7 @@
-// Adds a key without putting it in the message: the message gets `[secret:NAME]` and the value stays in memory.
+// Takes a key that the person wants to give the agent. The bar above the editor then asks where it goes.
 import { useId, useState } from "react";
 import { readSingleSecretPaste } from "@goat2/client/secret-paste";
-import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
+import { isValidPendingKeyName } from "@goat2/client/secret-names";
 import { useWebT } from "../i18n/index.ts";
 import { useProtectedSecret } from "../lib/useProtectedSecret.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -21,7 +21,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
-import { isolateSecretsInScope, SECRET_REFERENCE_RULE_ID } from "./composerSecretStore.ts";
+import { raiseSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { closeAddSecretDialog } from "./composerSecretUi.ts";
 
 const MASKED = "••••••••";
@@ -31,7 +31,7 @@ export function ComposerAddSecretDialog({
   onInsertText,
 }: {
   readonly scopeKey: string;
-  readonly onInsertText: (text: string) => void;
+  readonly onInsertText: ShieldRelease;
 }) {
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : closeAddSecretDialog())}>
@@ -45,7 +45,7 @@ function AddSecretForm({
   onInsertText,
 }: {
   readonly scopeKey: string;
-  readonly onInsertText: (text: string) => void;
+  readonly onInsertText: ShieldRelease;
 }) {
   const t = useWebT();
   const nameId = useId();
@@ -75,20 +75,12 @@ function AddSecretForm({
   const add = () => {
     if (!canAdd) return;
     const secretName = name.trim();
-    const [chip] = isolateSecretsInScope(scopeKey, [
-      {
-        ruleId: isReference ? SECRET_REFERENCE_RULE_ID : "added-by-person",
-        categoryKey: isReference ? "composer.secretCategory.reference" : "composer.secretCategory.token",
-        suggestedName: secretName,
-        wantedName: secretName,
-        maskedPreview: isReference ? "op://" + MASKED : MASKED,
-        placeholder: "[secret:" + secretName + "]",
-        rawValue: trimmedValue,
-      },
-    ]);
     setValue("");
     closeAddSecretDialog();
-    if (chip) onInsertText(chip.placeholder + " ");
+    // A 1Password reference names an item and holds no value, so it can stand in the message as it is.
+    if (isReference) return onInsertText(trimmedValue + " ", []);
+    const match = { start: 0, end: trimmedValue.length, ruleId: "added-by-person", categoryKey: "composer.secretCategory.token", suggestedName: secretName, maskedPreview: MASKED, rawValue: trimmedValue } as const;
+    raiseSecretShield(scopeKey, "paste", { text: trimmedValue + " ", matches: [match], release: onInsertText });
   };
 
   return (
