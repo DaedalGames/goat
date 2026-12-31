@@ -1,6 +1,7 @@
 //! Guided Pen pairing and VM attach/detach (`pen.*`): who may call, what a person approves, and where an
 //! invite may appear.
 
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 

@@ -37,9 +37,7 @@ use goat2_host::projects::{
     ProjectsOptions,
 };
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
-#[cfg(unix)]
-use goat2_host::store::ThreadStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
