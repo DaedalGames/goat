@@ -9,12 +9,11 @@ use super::*;
 use crate::mcp::outbound::mcp_result_max_bytes;
 
 impl McpSurface {
-    /// The longest text of a screen answer shown whole: half of what the thread's agent may get in
-    /// one answer leaves room for JSON escapes and the rest of the cell.
-    pub(super) fn inline_text_bytes(&self, thread: &ThreadId) -> usize {
+    /// What the thread's agent may get in one answer.
+    pub(super) fn answer_bytes(&self, thread: &ThreadId) -> usize {
         let engine = self.store().card(thread).map(|card| card.engine);
         let (_, driver, _) = self.provider_registry().grant_facts(engine.as_ref());
-        INLINE_TEXT_BYTES.min(mcp_result_max_bytes(driver.as_deref()) / 2)
+        mcp_result_max_bytes(driver.as_deref())
     }
 
     /// Whether the thread's agent may read this machine's files: a local thread in full access. Any
@@ -56,12 +55,13 @@ impl McpSurface {
 type Note<'a> = dyn FnMut(&str, &str, Option<(usize, usize)>) + 'a;
 
 /// Shortens a finished screen cell's long texts in place and returns what was left out of each:
-/// every string of its value over `inline` bytes, its console, and the page reads the host
-/// had already shortened for the cell (`reads`, by observation id).
+/// every string of its value over [INLINE_TEXT_BYTES] or half of the `answer` it goes in, its
+/// console, and the page reads the host had already shortened for the cell (`reads`, by observation
+/// id). The other half is for JSON escapes and the rest of the cell.
 pub(super) fn fit_screen_frame(
     frame: &mut Value,
     reads: Vec<(String, String)>,
-    inline: usize,
+    answer: usize,
     redact: &dyn Fn(&str) -> String,
     save: &dyn Fn(&str) -> Option<SavedOutput>,
 ) -> Vec<Value> {
@@ -97,6 +97,7 @@ pub(super) fn fit_screen_frame(
                 note(&format!("observation {id}"), &redact(&whole), None);
             }
         }
+        let inline = INLINE_TEXT_BYTES.min(answer / 2);
         shorten(value, "value", inline, redact, &mut note);
     }
     cut

@@ -97,14 +97,7 @@ fn extract_output_cell_id(output: Option<&Value>) -> Option<String> {
                 {
                     return Some(id.to_owned());
                 }
-                for key in [
-                    "value",
-                    "cell",
-                    "result",
-                    "structuredContent",
-                    "screenRun",
-                    "error",
-                ] {
+                for key in ["value", "result", "structuredContent", "screenRun", "error"] {
                     if let Some(child) = obj.get(key)
                         && let Some(id) = walk(child, depth + 1)
                     {
@@ -787,7 +780,7 @@ mod tests {
 
         let mut row_a = code_row(Some("Code mode"), TurnItemStatus::Completed);
         if let TurnItemBody::DynamicTool { output, .. } = &mut row_a.body {
-            *output = Some(json!({"truncated": true, "cell": {"cellId": "cell_a"}}));
+            *output = Some(json!({"truncated": true, "value": {"cellId": "cell_a"}}));
         }
         recovery.recover_code_run(&thread, &run, &mut row_a);
         assert_eq!(row_a.title.as_deref(), Some("Cell A"));

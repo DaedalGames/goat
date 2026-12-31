@@ -20,8 +20,9 @@ Base `a7112752fe9189a2df6cad463341b9074388491a`, observed on 2026-12-31.
 ## Decisions
 - `screen.run` follows `code.run` for all providers: 8 KiB for Antigravity and 32 KiB for the others (coordinator,
   2026-12-31). The whole answer is saved to a file for a local thread with full access.
-- A cut answer keeps `cell`: the id, status, safety, calls that may have landed and the error. Without them an agent could
-  repeat an action that already happened.
+- A cut answer keeps in `value` the cell's id, status, safety, calls that may have landed, error and title. Without them an
+  agent could repeat an action that already happened, and the timeline could give the row another cell's title.
+- An answer over the limit is not the base of the next desktop diff, because the agent did not read all of it.
 - One text of a screen answer shows at most half of the caller's limit. That leaves 16 KiB as before, and 4 KiB for
   Antigravity.
 - The Pi prompts moved to `pi-goat-mcp-prompts.ts`. GOAT writes it beside the extension, before the extension itself.

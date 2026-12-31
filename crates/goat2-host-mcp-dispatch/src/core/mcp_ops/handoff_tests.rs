@@ -2137,8 +2137,11 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
 
     // Antigravity takes 8 KiB per answer: the same text is cut to fit it, both ends included.
     let (_, host, thread, _) = &full;
+    let mut selection = host.store().card(thread).unwrap().engine.model_selection;
+    selection.instance_id = "antigravity".into();
     let changed = goat2_contracts::ThreadChanged {
-        provider_instance_id: Some("antigravity".into()),
+        provider_instance_id: Some(selection.instance_id.clone()),
+        model_selection: Some(selection),
         ..Default::default()
     };
     host.append(thread, vec![LogEvent::ThreadChanged(Box::new(changed))])
@@ -2148,7 +2151,9 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     let log = value["value"]["log"].as_str().unwrap();
     assert!(log.starts_with("first\n") && log.ends_with("\nlast"));
 
-    // The engine heard the shortened values of the finished cells, not of the cut-off one.
+    run(&full, "return ['a', 'b', 'c'].map((c) => c.repeat(4000))").await;
+
+    // The engine heard the shortened values of the finished cells, but not of an answer over the limit.
     let heard = app.shown.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(heard.len(), 3);
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
