@@ -185,13 +185,16 @@ impl HeldFolder {
         Self::hold(&top)
     }
 
-    /// The folder at an absolute path. Links on the way are followed once, before anything is held.
+    /// The folder at an absolute path that is resolved already. A link on the way is refused, and so is `..`.
     pub fn at(path: &Path) -> io::Result<Self> {
-        let real = std::fs::canonicalize(path)?;
-        let mut folder = Self::top_of(&real)?;
-        for component in real.components() {
-            if let Component::Normal(name) = component {
-                folder = folder.child(name)?;
+        let mut folder = Self::top_of(path)?;
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {}
+                Component::Normal(name) => folder = folder.child(name)?,
+                Component::CurDir | Component::ParentDir => {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
             }
         }
         Ok(folder)
