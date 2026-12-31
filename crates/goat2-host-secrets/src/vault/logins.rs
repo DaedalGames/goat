@@ -1,24 +1,17 @@
 //! Saving the login a person just used on a page. Nothing here says which entry it is or gives a value back.
 
-use goat2_contracts::{SecretPlaintext, SecretScope, VaultLoginSaved, VaultLoginState};
+use goat2_contracts::{SecretScope, VaultLoginSaved, VaultLoginState, VaultPageLogin};
 
 use super::items::{LoginPayload, VaultItem, VaultPayload};
 use super::records::Held;
 use super::*;
 
-/// A user name and password on one site.
-pub struct PageLogin {
-    pub origin: String,
-    pub username: SecretPlaintext,
-    pub password: SecretPlaintext,
-}
-
 impl ManagedSecretsVault {
-    /// Saves a login, or gives the one with this site and user name a new password. Without \`replace\` another password
+    /// Saves a login, or gives the one with this site and user name a new password. Without `replace` another password
     /// stays, whatever [Self::check_login] said before: another window may have saved it since.
     pub fn save_login(
         &self,
-        login: PageLogin,
+        login: VaultPageLogin,
         replace: bool,
     ) -> Result<VaultLoginSaved, VaultError> {
         validate_plaintext(&login.password)?;
@@ -68,7 +61,7 @@ impl ManagedSecretsVault {
     }
 
     /// What [Self::save_login] would find.
-    pub fn check_login(&self, login: &PageLogin) -> Result<VaultLoginState, VaultError> {
+    pub fn check_login(&self, login: &VaultPageLogin) -> Result<VaultLoginState, VaultError> {
         let site = saved_site(Some(&login.origin)).ok_or(VaultError::InvalidDomain)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
@@ -89,7 +82,7 @@ impl ManagedSecretsVault {
         &self,
         held: &Held<'_>,
         site: &str,
-        login: &PageLogin,
+        login: &VaultPageLogin,
     ) -> Result<Option<(String, bool)>, VaultError> {
         for entry in self.read_index()?.entries {
             let record = managed_record(&entry);

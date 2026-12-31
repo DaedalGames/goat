@@ -951,10 +951,9 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
 
 #[test]
 fn a_page_login_is_saved_once_and_replaced_only_when_the_person_agreed() {
-    use super::logins::PageLogin;
-    use goat2_contracts::{VaultLoginSaved as Saved, VaultLoginState as State};
+    use goat2_contracts::{VaultLoginSaved as Saved, VaultLoginState as State, VaultPageLogin};
     let place = Place::new();
-    let page = |origin: &str, username: &str, password: &str| PageLogin {
+    let page = |origin: &str, username: &str, password: &str| VaultPageLogin {
         origin: origin.into(),
         username: username.into(),
         password: password.into(),
