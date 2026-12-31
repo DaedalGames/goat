@@ -47,7 +47,7 @@ const HOME: &str = "<p>Home</p>";
 
 /// The pages, and the address of the outer page with its frame on another origin: another host, or
 /// (None) another port of the same host, which shares the page's process.
-async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
+pub(super) async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
     let route: Route = Arc::new(|path| {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let cross = query.strip_prefix("cross=").unwrap_or_default();
@@ -98,7 +98,7 @@ fn typed(server: &Server) -> Vec<String> {
         .collect()
 }
 
-async fn typed_until(server: &Server, count: usize) -> Vec<String> {
+pub(super) async fn typed_until(server: &Server, count: usize) -> Vec<String> {
     eventually(|| async { typed(server).len() >= count }).await;
     typed(server)
 }
@@ -115,13 +115,13 @@ async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Res
     }
 }
 
-async fn assert_refused(port: &DirectCdpTabPort, request: Value, reason: &str) {
+pub(super) async fn assert_refused(port: &DirectCdpTabPort, request: Value, reason: &str) {
     let answer = refusal(send(port, request.clone()).await);
     assert_eq!(answer, reason, "{request}");
 }
 
 /// The agent can run no script on the tab, so it cannot read what was typed.
-async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
+pub(super) async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
     let answer = evaluate(port, tab, "1").await;
     assert_eq!(answer, Err("redaction_refused".to_owned()));
 }
@@ -373,7 +373,11 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
 
 /// Opens hosts of one https site: each entry is a host and the page it answers with. The first is the tab's own.
 /// What the pages notice being typed goes to log.
-async fn secure_site(port: &DirectCdpTabPort, log: &Server, pages: &[(&str, &str)]) -> Value {
+pub(super) async fn secure_site(
+    port: &DirectCdpTabPort,
+    log: &Server,
+    pages: &[(&str, &str)],
+) -> Value {
     let tab = open(port, "about:blank").await;
     let track = TRACK.replace("/got?", &log.url("/got?"));
     for (host, body) in pages {

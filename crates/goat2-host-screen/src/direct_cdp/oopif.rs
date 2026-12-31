@@ -44,6 +44,9 @@ const COLLECT_BUDGET: Duration = Duration::from_secs(4);
 /// How long one child session may take to answer its frame tree.
 const TREE_BUDGET: Duration = Duration::from_secs(1);
 
+#[path = "oopif_gateways.rs"]
+mod gateways;
+pub(crate) use gateways::{CardGateway, card_gateways};
 #[path = "oopif_logs.rs"]
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
@@ -252,6 +255,7 @@ impl FrameMap {
                     frame_id: frame.to_owned(),
                     session_id,
                     loader_id: own.loader.clone(),
+                    card_gateway: false,
                 });
             }
             let node = self.nodes.get(current)?;
@@ -896,6 +900,9 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
         return Err(OpError::Failed);
     }
     match state.frames.url.get(&scope.frame_id) {
+        Some(url) if scope.card_gateway => gateways::is_card_gateway(url, &blocked_hosts)
+            .then_some(())
+            .ok_or(OpError::Failed),
         Some(url) if is_fenced_frame_url(url, &blocked_hosts) => Err(OpError::Failed),
         _ => Ok(()),
     }

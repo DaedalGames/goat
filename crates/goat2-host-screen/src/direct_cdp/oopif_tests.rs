@@ -109,6 +109,7 @@ fn an_element_id_never_outlives_its_frame_document() {
         frame_id: "F".into(),
         session_id: "S".into(),
         loader_id: loader.into(),
+        card_gateway: false,
     };
     let mut frames = OopifFrames::default();
     let first = frames.slot_for(&scope("one"));
@@ -510,4 +511,22 @@ async fn frames_share_one_element_budget() {
     assert_eq!(seen["elements"].as_array().unwrap().len(), 6);
     assert_eq!(seen["truncated"], true);
     port.shutdown().await;
+}
+
+#[test]
+fn only_listed_gateways_over_https_take_a_card_and_never_one_the_person_blocked() {
+    let blocked = ["squareup.com".to_owned()];
+    for (url, open) in [
+        ("https://js.stripe.com/v3/elements", true),
+        ("https://assets.braintreegateway.com/x", true),
+        ("http://js.stripe.com/v3", false),
+        ("https://js.stripe.com:8443/v3", false),
+        ("https://evil-js.stripe.com/", false),
+        ("https://js.stripe.com.evil.example/", false),
+        ("https://stripe.com/", false),
+        ("https://squareup.com/", false),
+    ] {
+        assert_eq!(gateways::is_card_gateway(url, &blocked), open, "{url}");
+    }
+    assert!(gateways::is_card_gateway("https://squareup.com/", &[]));
 }
