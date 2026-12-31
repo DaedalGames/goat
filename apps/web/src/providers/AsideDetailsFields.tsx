@@ -2,13 +2,20 @@
 import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { AsideDiagnosticsPanel } from "./AsideDiagnosticsPanel.tsx";
-import { invalidateAsideDiagnostics } from "./asideDiagnosticsStore.ts";
-import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
+import { AsideDiagnosticsPanel, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
+import { invalidateAsideDiagnostics, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
+import { Button, ErrorLine, FAINT, INK, Row, Toggle, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
 
 type OverrideKey = "asideAccount" | "asideProfile" | "asideHost";
+
+const GOAT_TOOLS_TEXT = {
+  connected: "providers.aside.goatTools.connected",
+  missing: "providers.aside.goatTools.missing",
+  off: "providers.aside.goatTools.off",
+  no_tools: "providers.aside.goatTools.noTools",
+} as const satisfies Record<string, WebTranslationKey>;
 
 const TEXT_OVERRIDES: ReadonlyArray<readonly [OverrideKey, WebTranslationKey, string]> = [
   ["asideAccount", "providers.aside.account", "ASIDE_ACCOUNT"],
@@ -54,6 +61,9 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
     setOverrides({ asideAccount: "", asideProfile: "", asideHost: "" });
   }
 
+  const goatTools = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
+  // Another machine may run a newer GOAT and answer with a state this one does not know.
+  const goatToolsText = goatTools.state ? GOAT_TOOLS_TEXT[goatTools.state] : undefined;
   const tokenErrorId = useId();
   const urlErrorId = useId();
   const hasToken = config.includes("apiToken");
@@ -178,6 +188,14 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
           </Row>
         );
       })}
+
+      {goatToolsText ? (
+        <Row label={tr("providers.aside.goatTools")}>
+          <span role="status" style={text(12, goatTools.state === "connected" ? FAINT : INK)}>
+            {tr(goatToolsText, { address: goatTools.address ?? "" })}
+          </span>
+        </Row>
+      ) : null}
 
       <Row
         label={tr("providers.aside.shareThread")}

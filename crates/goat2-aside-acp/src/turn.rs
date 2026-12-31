@@ -632,6 +632,7 @@ async fn run_cli_turn(
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let (ready_tx, ready) = mpsc::channel(1);
     let (over_tx, over) = watch::channel(false);
+    let mut told = over.clone();
     let feed = SteerFeed {
         ctx,
         session_id: &snap.acp_session_id,
@@ -662,7 +663,14 @@ async fn run_cli_turn(
         let _ = over_tx.send(true);
         result
     };
-    let (result, ()) = tokio::join!(turn, feed.run());
+    // A look that takes longer than the turn is dropped with it.
+    let tell = async {
+        tokio::select! {
+            () = raised(&mut told) => {}
+            () = crate::goat_tools::tell(ctx, &snap.acp_session_id) => {}
+        }
+    };
+    let (result, (), ()) = tokio::join!(turn, feed.run(), tell);
 
     let observed_sid = forward_task.await.ok().flatten();
     let final_sid = result

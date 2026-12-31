@@ -65,7 +65,7 @@ pub(crate) async fn cli(cfg: &AsideAcpConfig) -> Result<Cli, AsideError> {
     Ok(cli)
 }
 
-async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
+pub(crate) async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
     let Cli { version, current } = cli(cfg).await?;
     if current {
         return Ok(());

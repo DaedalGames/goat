@@ -35,14 +35,18 @@ const MONO_VALUE = {
   wordBreak: "normal" as const,
 };
 
-export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: AsideDiagnosticsPanelProps) {
-  const tr = useWebT();
+/** The other machine whose Aside these settings are for, or null for this one. */
+export function useAsideMachineId(): string | null {
   const scopeCtx = useSettingsMachineScope();
   const providerMachine = useProvidersMachine();
-  const remoteMachineId =
-    scopeCtx?.scope.kind === "environment" && !scopeCtx.scope.isLocal
-      ? (scopeCtx.scope.remoteMachine?.nodeId ?? null)
-      : (providerMachine?.nodeId ?? null);
+  return scopeCtx?.scope.kind === "environment" && !scopeCtx.scope.isLocal
+    ? (scopeCtx.scope.remoteMachine?.nodeId ?? null)
+    : (providerMachine?.nodeId ?? null);
+}
+
+export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: AsideDiagnosticsPanelProps) {
+  const tr = useWebT();
+  const remoteMachineId = useAsideMachineId();
 
   const [open, setOpen] = useState(false);
   const [scopeInstance, setScopeInstance] = useState(instanceId);

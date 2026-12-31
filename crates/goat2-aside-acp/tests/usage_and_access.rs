@@ -17,7 +17,7 @@ use serde_json::Value;
 use serde_json::json;
 use support::cli_config;
 #[cfg(unix)]
-use support::fake_cli;
+use support::{TestClient, fake_cli};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -412,4 +412,43 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     let meta = model_meta(&session.await.expect("session"));
     assert_eq!(meta["transport"], "cli_fallback", "{meta}");
     server.abort();
+}
+
+/// The address counts, not the name. A thread hears once that its agent has no GOAT tools.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_aside_without_goat_tools_is_noticed_once_in_a_thread() {
+    let entry = |port: u16, on: bool, goat: bool| json!({"url": format!("http://localhost:{port}/mcp/"), "on": on, "goat": goat});
+    for (servers, state, told) in [
+        (json!([entry(1, true, true)]), json!("missing"), 1),
+        (json!([entry(2, false, true)]), json!("off"), 1),
+        (json!([entry(2, true, false)]), json!("no_tools"), 1),
+        (
+            json!([entry(2, false, true), entry(2, true, true)]),
+            json!("connected"),
+            0,
+        ),
+        (json!("Error: no such setting"), Value::Null, 0),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = format!(
+            "case $1 in repl) echo '{servers}' ;; exec|session) sleep 0.5; echo 'created new session: ses_1' >&2 ;; esac"
+        );
+        let cfg = AsideAcpConfig {
+            goat_mcp_url: Some("http://127.0.0.1:2/mcp".to_owned()),
+            ..cli_config(dir.path(), fake_cli(dir.path(), &script))
+        };
+        let found = goat2_aside_acp::goat_tools::check(&cfg).await;
+        assert_eq!(json!(found), state);
+        let mut client = TestClient::start(cfg);
+        let (opened, _) = client.call("session/new", json!({"cwd": ""})).await;
+        let session = &opened["result"]["sessionId"];
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
+        let mut updates = client.call("session/prompt", prompt.clone()).await.1;
+        updates.extend(client.call("session/prompt", prompt).await.1);
+        // The engine drops a notice without a severity.
+        let notice = |update: &&Value| update["params"]["update"]["severity"] == "warning";
+        assert_eq!(updates.iter().filter(notice).count(), told, "{state}");
+        client.shutdown().await;
+    }
 }
