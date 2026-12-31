@@ -522,10 +522,14 @@ impl StderrLineParser {
             call.name.clone(),
             fields.clone().unwrap_or_default(),
         );
+        let printed = match call.name.as_str() {
+            "bash" => call.args.trim().to_owned(),
+            _ => cli_args::without_data(call.args.trim()),
+        };
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(call.args.trim()),
+            args_preview: BoundedText::arguments(&printed),
             fields,
         }
     }
@@ -856,6 +860,7 @@ mod tests {
             ("repl(title: 'Show it', code: '')", "Show it"),
             ("bash(title: 'List', command: 'ls')", "bash"),
             ("search_tools(query: 'files')", "Searched tools: files"),
+            ("edit_file(path: '/w/a.txt', edits: [])", "Edit a.txt"),
         ] {
             let events = feed(&format!("\n{call} [t_3]\n"));
             let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
@@ -865,8 +870,14 @@ mod tests {
                 (Some(title), name)
             );
         }
-        // A command is never lost.
+        let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
+        let short = "'data:image/png;base64,... (49 bytes)'";
+        assert_eq!(cli_args::without_data(&url), short);
+        let other = url.replace("data:", "see ");
+        assert_eq!(cli_args::without_data(&other), other);
+        // A command is never shortened or lost.
         for (args, command) in [
+            (format!("command: {url}").as_str(), url.trim_matches('\'')),
             ("command: 'ls', n: NaN", "command: 'ls', n: NaN"),
             ("cmd: 'ls'", "cmd: 'ls'"),
         ] {
@@ -894,6 +905,8 @@ mod tests {
             let changed = update["content"][0]["newText"].as_str();
             assert_eq!(changed.unwrap_or_default(), new, "{result}");
             assert_eq!(update["kind"] == "edit", !new.is_empty(), "{result}");
+            let is_error = result.starts_with('E');
+            assert_eq!(update["status"] == "failed", is_error, "{result}");
         }
         assert_eq!(events.len(), 2);
 

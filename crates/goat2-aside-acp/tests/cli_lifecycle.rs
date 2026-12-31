@@ -44,6 +44,7 @@ case "$1" in
     sub="$2"
     case "$sub" in
       resume)
+        case "$*" in *GONE*) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         echo "continuing existing session: $3" >&2
         printf "Resumed reply!"
         exit 0
@@ -191,6 +192,13 @@ speeds = ["standard", "fast", "ultrafast"]
         .await;
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
 
+    // The person deleted the session in Aside: that is said once, and the next message starts a new one.
+    let (gone, _) = client.call("session/prompt", say(&sid, "GONE")).await;
+    let message = gone["error"]["message"].as_str().expect("error");
+    assert!(message.contains("no longer exists"), "{message}");
+    let (again, _) = client.call("session/prompt", say(&sid, "Again")).await;
+    assert_eq!(again["result"]["stopReason"], "end_turn");
+
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
     let (new_cancel_resp, _) = client
         .call("session/new", json!({ "cwd": work_dir.to_string_lossy() }))
@@ -242,9 +250,10 @@ speeds = ["standard", "fast", "ultrafast"]
         "session stop --account u0 --json ses_orphan_999",
         "--permission full-access",
         "session resume --account u0 ses_cli_001",
-        "Continuing conversation after model/option change",
         "session delete --account u0 --yes --json ses_cli_001",
     ] {
         assert!(log_text.contains(expected), "{expected} in:\n{log_text}");
     }
+    let told = log_text.matches("[Continuing conversation in a new session]\nUser: Check status");
+    assert_eq!(told.count(), 2, "expected handoff summaries:\n{log_text}");
 }

@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
@@ -66,8 +67,22 @@ pub enum CliStreamEvent {
         output: String,
         /// The change of a file that the CLI says this call made, as an ACP diff.
         change: Option<Value>,
+        images: ResultImages,
+        /// The CLI said that a file could not be changed.
+        failed: bool,
     },
     ErrorLine(String),
+}
+
+/// The images a result speaks of. Only a result whose call is certain has any.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ResultImages {
+    #[default]
+    None,
+    /// The files the CLI says it saved what the REPL displayed to.
+    Displayed(Vec<String>),
+    /// The file a call read as an image, and when it started.
+    Read(String, SystemTime),
 }
 
 /// Completed outcome of one `aside` CLI turn.
@@ -768,10 +783,12 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             "kind": "edit",
             "content": [diff]
         })),
-        CliStreamEvent::ToolResult { id, output, .. } => Some(json!({
+        CliStreamEvent::ToolResult {
+            id, output, failed, ..
+        } => Some(json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,
-            "status": "completed",
+            "status": if *failed { "failed" } else { "completed" },
             "content": if output.is_empty() {
                 json!([])
             } else {

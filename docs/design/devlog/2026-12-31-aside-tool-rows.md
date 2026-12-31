@@ -75,7 +75,9 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
   Of the 12 neutral calls, 6 stand beside a call that printed nothing and 6 beside an output with a complete call.
 - Ordinary turns, seven reads and commands at once: 105 of 105 calls right in five real turns. An earlier build, whose
   reader woke up more slowly, had 77 right and 28 neutral, and one that shared a task with the parser 10 and 9 of 19.
-- Replay with random read borders, 76,931 calls, half of them difficult: none wrong, none lost, none invented.
+- Replay of 76,931 calls, half of them difficult, with writes joined at random and cut only where the pipe is full: none wrong,
+  none lost, none invented. A cut at any other place was tried later. In ordinary turns it did no harm. In difficult ones, where
+  an output itself holds an empty line and " > ", 11 to 30 of about 38,000 calls were wrong. No recorded real read was cut so.
 - A fake CLI with known owners and a bridge stopped for up to 400 ms, 1,076 calls: up to 20 at once, empty results, results
   up to 260 KiB, outputs that imitate results also where a pipe is full. None wrong, none invented. An earlier build
   without the check for the start of a write had 76 wrong, one without the rule for full pipes 8.
@@ -111,13 +113,45 @@ Seen with the real CLI: "EACCES: permission denied, open '<path>'", "Error: edit
 Error: test error". All of them stay in the row. `webfetch` and `websearch` errors were not provoked.
 
 Limits: a GOAT call reads as a call to the other server until it finishes, and stays one when its result was in doubt, its
-answer was short or GOAT refused its `goatTurn`. A failed call has no mark of its own, only its text.
+answer was short or GOAT refused its `goatTurn`. A failed call other than an edit has no
+mark of its own, only its text.
 
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
 host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
 
 NOT RUN for the second change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
 tests of `goat2-host-mcp` fail with and without these changes.
+
+## Images (third change)
+1. A `display()` in the REPL: the result names a file `repl-display-<random>.<ext>` in the `.internal` folder of the
+   session. GOAT opens just that file, and only when the result surely belongs to a `repl` call, the file lies directly in
+   the folder of this turn's session, is new or changed in this turn, a regular file with one link, reached without
+   following a link, and an image by its bytes. The folder is never listed, as it also holds saved command output.
+2. A file read as an image: the row is named as a read, and GOAT shows the file under its existing rules for files of the
+   workspace. Not when the file changed since the call started. No new folder became readable.
+3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
+
+Both only when Aside runs on this machine. Reading a file does not need Aside's data folder. Beside a shown image the text
+that only says there is one is left out, and of a displayed one the file name stays. Without the image the text stays.
+
+Not shown: images of MCP tools, since the CLI prints only `[image image/png 0 bytes]` for them. Such a line reads
+`[image image/png]` now, so that it does not look like a broken image. HEIC files. Images of a result in doubt. On Windows
+no displayed image, as there is no open relative to a folder.
+
+Verification: one real turn on a throwaway host, with a file read as an image and one image from `display()`. Both were
+shown. The shorter texts beside them came after that turn and were checked with a replay.
+
+## A session that is gone (fourth change)
+A resumed turn that ends with exactly "Session not found" makes the bridge forget the session. The person reads that it no
+longer exists, and the message is not sent again by itself. The next message starts a new session, which is told what was
+said before, as after a change of the model. No other error does this.
+
+## Data texts and failed edits (fifth change)
+The data of a data URL in the arguments is replaced by its size, but never in a command. The row of an edit names the file. It
+has the status "failed" when the result starts with "Error: " or "EACCES: ", the errors seen for these two tools. Any other text
+that is not a success stays a plain finished row.
+
+NOT RUN for the third to fifth change: Windows, Linux, a real turn after the review.
 
 An approval question that the client never answers keeps the bridge from ending when its input closes. This is older than
 these changes and was seen in a Remote Control test, whose client now answers it.
