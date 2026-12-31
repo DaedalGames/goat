@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use goat2_contracts::codegen::schema_value;
 use goat2_contracts::{
     ActionPlan, CONTROL_REGISTRY, ClientFrame, ControlAccess, ControlDirectionSensitivity,
-    ControlRiskClass, ControlWrite, HostSettings, PlanError, carries_secret, control,
-    setting_controls,
+    ControlRiskClass, ControlWrite, HostSettings, PlanError, control, setting_controls,
 };
 use serde_json::{Value, json};
 
@@ -344,9 +343,8 @@ fn a_plan_never_shows_the_secrets_it_carries() {
     let create = |value: &str| {
         act(json!({"type": "create_secret", "name": "key", "scope": "global", "value": value}))
     };
-    let env = json!({"KEY": {"kind": "value", "value": "hunter2"}});
     let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
-    let server = json!({"transport": "stdio", "command": "c", "env": env});
+    let server = json!({"transport": "stdio", "command": "c", "env": {"KEY": {"kind": "value", "value": "hunter2"}}});
     let address = "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x";
     let args = [
         "--api-key",
@@ -375,13 +373,13 @@ fn a_plan_never_shows_the_secrets_it_carries() {
             !shown.contains("hunter2") && shown.contains("[hidden:"),
             "{shown}"
         );
-        assert!(!action.is_masked() && carries_secret(&action.sent().unwrap()));
+        assert!(!action.is_masked() && goat2_contracts::carries_secret(&action.sent().unwrap()));
         let read_back: ActionPlan = serde_json::from_value(json!(plan)).unwrap();
         assert!(read_back.steps()[0].action.is_masked(), "{shown}");
         assert_eq!(read_back.plan_hash(), plan.plan_hash());
     }
     let plain = json!({"url": "https://h.example/mcp?a=1", "args": ["--port", "1", "a:b", "x=y"]});
-    assert!(!carries_secret(&plain));
+    assert!(!goat2_contracts::carries_secret(&plain));
     let hash = |value: &str| plan(create(value)).unwrap().plan_hash();
     assert_ne!(hash("hunter2"), hash("hunter3"));
     for steps in [
