@@ -932,8 +932,7 @@ fn evidence_problems(
 /// Whether a file sets Cache-Control: no-store, outside comments.
 fn says_no_store(src: &str) -> bool {
     let src = without_comments(src);
-    src.contains("no-store")
-        || src.contains("no_store")
+    ["no-store", "no_store"].iter().any(|set| src.contains(set))
         || (src.contains("account_http::") && src.contains("json_response"))
 }
 
