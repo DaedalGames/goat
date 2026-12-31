@@ -222,14 +222,17 @@ mod tests {
             false,
             Some(host_log.clone()),
         );
+        let _guard =
+            goat2_secret_redaction::register_live_secret_variants("fog/01234\nwind+56789").unwrap();
         let fake_sk = "sk-proj-ABCDEFGHIJKLMNOP1234567890";
         tracing::subscriber::with_default(subscriber, || {
             tracing::trace!(target: "tungstenite::protocol", "Received message SECRET-WS");
             tracing::warn!(
                 target: "goat2_host::test",
                 token = fake_sk,
+                note = "fog%2F01234",
                 code = 503u64,
-                "upstream warning with key={fake_sk}"
+                "upstream warning with key={fake_sk} wind+56789"
             );
             tracing::error!(target: "goat2_host::test", "fatal diagnostic line");
         });
@@ -246,6 +249,10 @@ mod tests {
         assert_eq!(entries[1].message, "fatal diagnostic line");
 
         let on_disk = std::fs::read_to_string(host_log.path()).unwrap();
+        let stderr = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        for log in [&on_disk, &stderr] {
+            assert!(!log.contains("wind+56789") && !log.contains("fog%2F01234"));
+        }
         assert!(!on_disk.contains("SECRET-WS"), "{on_disk}");
         assert!(!on_disk.contains(fake_sk), "{on_disk}");
     }

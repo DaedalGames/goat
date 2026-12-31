@@ -369,6 +369,9 @@ mod tests {
         assert!(!emitted.contains(special));
         assert!(!emitted.contains(&url_form));
         assert!(emitted.contains("[REDACTED]"));
+        let multiline = register_live_secret_variants("left/012345\nright+56789").unwrap();
+        assert_eq!(redact_live_values("left%2F012345 right+56789", "*"), "* *");
+        drop(multiline);
         drop(group);
         assert_eq!(live_secret_count(), before);
         assert_eq!(

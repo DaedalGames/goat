@@ -378,43 +378,12 @@ async fn omitted_output_is_read_from_the_live_session() {
 /// arguments (lane B 13b; v1's detail view returned the whole input).
 #[tokio::test]
 async fn the_engines_full_input_replaces_the_logged_target() {
-    let f = Fixture::new().await;
-    f.start_turn().await;
-    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
-        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
-    }))
-    .unwrap();
-    f.append(
-        f.item("call", logged),
-        Some(EngineItemLocator {
-            turn_id: "turn-1".into(),
-            item_id: "native-call".into(),
-        }),
-    );
     let full_input =
-        serde_json::json!({"path": "html.render", "args": {"title": "Report", "height": 240}});
-    f.fake.set_read_item(
-        "turn-1",
-        "native-call",
-        f.item(
-            "call",
-            serde_json::from_value(serde_json::json!({
-                "type": "dynamic_tool", "toolName": "goat.goat_call", "input": full_input, "output": {"status": "ok"}
-            }))
-            .unwrap(),
-        ),
-    );
-    let mut got = None;
-    for n in 0..100 {
-        match f.get_keyed("call", &format!("k{n}")).await {
-            Ok(v) => {
-                got = v.turn_item;
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-        }
-    }
-    let Some(TurnItemBody::DynamicTool { input, output, .. }) = got.map(|i| i.body) else {
+        serde_json::json!({"path":"html.render","args":{"title":"Report","height":240}});
+    let body = goat_call_read(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": full_input, "output": {"status": "ok"}
+    })).await;
+    let TurnItemBody::DynamicTool { input, output, .. } = body else {
         panic!("dynamic tool read through the live session")
     };
     assert_eq!(input, full_input);
@@ -448,6 +417,16 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("no live session read")
+}
+
+#[tokio::test]
+async fn vault_arguments_are_not_restored_by_engine_detail() {
+    let body = goat_call_read(serde_json::json!({
+        "type":"dynamic_tool", "toolName":"goat.goat_call",
+        "input":{"path":"control.run","args":{"plan":{"actions":[{"type":"create_secret","value":"ink"}]}}},
+        "output":{"echo":"ink"}
+    })).await;
+    assert!(!serde_json::to_string(&body).unwrap().contains("ink"));
 }
 
 /// An engine read without arguments keeps the logged target.

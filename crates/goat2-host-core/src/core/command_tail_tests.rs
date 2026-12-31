@@ -18,6 +18,26 @@ fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
     }
 }
 
+#[test]
+fn registered_values_never_enter_stream_snapshots_or_deltas() {
+    let _guard = goat2_secret_redaction::register_live_secret_variants("echo/opaque+89").unwrap();
+    let mut s = stream("msg", ContentStreamKind::AssistantText);
+    let mut sent = String::new();
+    for chunk in [
+        Some("🐐 echo/opa"),
+        Some("que+89 echo%2"),
+        Some("Fopaque%2B89 done"),
+        None,
+    ] {
+        if let Some((offset, text)) = s.gate_emit(chunk) {
+            assert_eq!(offset, utf16_len(&sent));
+            sent.push_str(&text);
+        }
+    }
+    assert_eq!(sent, "🐐 [REDACTED] [REDACTED] done");
+    assert_eq!(s.sendable(), (0, sent.as_str()));
+}
+
 /// A command's output keeps its last 64 Ki units with offsets into the whole stream; other
 /// kinds keep everything.
 #[test]

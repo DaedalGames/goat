@@ -481,6 +481,46 @@ fn sent_item(tool_name: &str, output: Value) -> ItemCompleted {
     }
 }
 
+#[test]
+fn vault_arguments_never_reach_a_line_or_blob() {
+    let action = json!({"plan":{"steps":[{"type":"rotate_secret","value":"ink"}]}});
+    for (name, args) in [
+        ("goat_secret_save", json!({"wrong":"ink"})),
+        ("mcp__goat-thr_1__goat_vault_store", json!({"value":"ink"})),
+        (
+            "goat-direct.goat_call",
+            json!({"path":"surface.call","input":{"resource":"secret","verb":"set","args":{"name":"ink"}}}),
+        ),
+        (
+            "call_mcp_tool",
+            json!({"ToolName":"goat_call","Arguments":json!({"path":"control.plan","args":action}).to_string()}),
+        ),
+        ("goat_control_run", json!({"args": action.to_string()})),
+    ] {
+        let mut row = sent_item(name, json!({"error":"ink"}));
+        row.item.title = Some("ink".into());
+        let TurnItemBody::DynamicTool {
+            input,
+            tool_summary,
+            ..
+        } = &mut row.item.body
+        else {
+            unreachable!()
+        };
+        *input = args;
+        *tool_summary = Some("ink".into());
+        for _ in 0..2 {
+            let blobs = prepare_item(&mut row).unwrap();
+            assert!(blobs.blob.is_none() && blobs.full_item.is_none(), "{name}");
+            let line = serde_json::to_string(&row).unwrap();
+            assert!(
+                !line.contains("ink") && line.contains("[redacted:vault.store]"),
+                "{name}"
+            );
+        }
+    }
+}
+
 fn sent_rows(item: &ItemCompleted) -> Option<Vec<goat2_contracts::CompactThreadEntry>> {
     let TurnItemBody::DynamicTool { output_meta, .. } = &item.item.body else {
         panic!("a tool item");
