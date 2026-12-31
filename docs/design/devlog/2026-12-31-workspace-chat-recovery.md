@@ -42,3 +42,18 @@ identity cannot offer Allow. A blocked provider stays blocked.
   including a 768-pixel window. The PR handoff carries the final checks and captures.
 - NOT RUN: packaged Electron on macOS or a live Google account. The browser scenario uses the
   existing demo host. No permission, transfer policy or stored chat changed.
+
+## Independent review and follow-up
+Review of `793bf903cb95d59d2f55d2652bb71637ca33b825` found that the access mode shown in a
+composer could be newer than its card. It also found a bot refusal without structured details
+and an older switch refusal that could hide the current held message. The affected cases failed
+four times across the regular and compiler-enabled suites before the fix.
+
+At `f05f03efb00e03d601d14e040c0b177d18ac0a5c`, both composers wait for the selected account,
+model and access mode to settle before enabling the empty start. A text-only bot refusal uses the
+account named by the attempted switch. The current hold takes priority and its consent never
+retries an unrelated switch. The command below passed 26 tests with zero failures or skips.
+
+```sh
+pnpm --filter @goat2/web test src/bot-home/BotChat.test.tsx src/workspace-transfer/WorkspaceTransfer.test.tsx src/providers/ModelChip.resets.test.tsx --maxWorkers=1
+```
