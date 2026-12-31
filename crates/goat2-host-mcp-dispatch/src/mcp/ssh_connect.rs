@@ -545,6 +545,11 @@ mod tests {
             let thread = new(ThreadKind::User, None, Some(lineage));
             create_thread(&host, None, thread).unwrap().id
         };
+        let side_chat = |of: &ThreadId| {
+            let mut thread = new(ThreadKind::User, None, None);
+            thread.side_chat_of = Some(of.clone());
+            create_thread(&host, None, thread).unwrap().id
+        };
         assert!(may(&launch(&owner, None), ThreadKind::User));
         assert!(may(&launch(session, None), ThreadKind::User));
         assert!(!may(
@@ -566,6 +571,18 @@ mod tests {
             .await;
             let kind = host.store().card(&child).unwrap().kind;
             assert!(!may(&child, kind), "a child of {parent}");
+            assert!(
+                !may(&launch(&child, None), ThreadKind::User),
+                "launched by a child"
+            );
+            assert!(
+                !may(&side_chat(&child), ThreadKind::User),
+                "a child's side chat"
+            );
+            assert!(
+                may(&side_chat(parent), ThreadKind::User),
+                "a side chat of {parent}"
+            );
         }
 
         let launched = launch(session, None);

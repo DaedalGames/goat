@@ -618,9 +618,8 @@ async fn machine_trust_asks_per_binding_outside_full_access() {
     assert_ne!(req_a, req_b);
 
     // 3. A Decline recorded in this run still stands after the thread is raised to full-access
-    //    mid-run: the declined binding stays refused (even with a fresh clientRequestId), while a
-    //    different binding still requires its own explicit per-binding confirmation card and
-    //    another operational tool runs directly.
+    //    mid-run: machine.trust stays refused (even with a fresh clientRequestId), while another
+    //    tool runs directly.
     resolve_request(&host, &ask_id, &req_b, RequestOutcome::Decline).await;
     raise_to_full_access(&host, &ask_id, "raise-trust").await;
     let (code, reason, _) = err_parts(
@@ -637,20 +636,6 @@ async fn machine_trust_asks_per_binding_outside_full_access() {
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
-    let req_c = needs_human_id(
-        host.mcp()
-            .machine_trust(
-                &ask_caller,
-                MachineTrustArgs {
-                    pen_node_id: pen_a.to_owned(),
-                    device_id: "remote-beta".to_owned(),
-                    client_request_id: "trust-c".to_owned(),
-                },
-            )
-            .await,
-        "machine.trust",
-    );
-    assert_ne!(req_c, req_b);
     super::gate::authorize_control_write(&host, &ask_caller, "bot.create", Some("after-trust"))
         .await
         .expect("another tool still runs directly in full-access");

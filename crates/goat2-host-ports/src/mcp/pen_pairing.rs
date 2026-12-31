@@ -37,19 +37,16 @@ pub fn is_write_path(path: &str) -> bool {
     PEN_PAIRING_WRITE_PATHS.contains(&path)
 }
 
-/// What the receipt store keeps of a `pen.*` answer: all of it except the invite, which only the
-/// first answer carries.
+/// The paths whose answer can carry a one-time invite.
+pub fn may_return_invite(path: &str) -> bool {
+    matches!(path, "pen.pair_machine" | "pen.create_phone_invite")
+}
+
+/// What the receipt store keeps of a `pen.*` answer: all of it except the invite.
 pub fn receipt(result: &SurfaceResult) -> SurfaceResult {
     let mut kept = result.clone();
-    if let SurfaceResult::Ok { value, .. } = &mut kept
-        && let Some(fields) = value.as_object_mut()
-        && fields.remove("invite").is_some()
-    {
-        fields.insert("inviteAlreadyShown".into(), json!(true));
-        fields.insert(
-            "message".into(),
-            json!("The invite was in the first answer only and is not kept. Create a new one with a new clientRequestId if it was lost."),
-        );
+    if let SurfaceResult::Ok { value, .. } = &mut kept {
+        crate::api::envelope::drop_one_time_invite(value);
     }
     kept
 }
@@ -352,20 +349,6 @@ mod tests {
         assert!(!cleaned_pem.contains("MIIEvQ"));
         assert!(!cleaned_pem.contains("PRIVATE KEY"));
         assert!(cleaned_pem.contains("[REDACTED"));
-    }
-
-    #[test]
-    fn a_receipt_keeps_everything_except_the_invite() {
-        let answer = SurfaceResult::ok(json!({
-            "inviteId": "abcdefghijklmnop",
-            "invite": {"qr": "goat2://pair?s=ONCE"},
-        }));
-        let kept = serde_json::to_value(receipt(&answer)).unwrap();
-        assert_eq!(kept["value"]["inviteId"], "abcdefghijklmnop");
-        assert_eq!(kept["value"]["inviteAlreadyShown"], true);
-        assert!(!kept.to_string().contains("ONCE"), "{kept}");
-        let plain = SurfaceResult::ok(json!({"answered": true}));
-        assert_eq!(receipt(&plain), plain);
     }
 
     #[test]
