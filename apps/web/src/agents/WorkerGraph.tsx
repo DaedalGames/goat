@@ -91,7 +91,7 @@ export function AgentStopButton({ graph, onStop }: { graph: Graph | undefined; o
     className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2">
     <svg aria-hidden="true" viewBox="0 0 12 12" className="size-3 fill-current"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
   </button>;
-  return <Tooltip><TooltipTrigger render={button} /><TooltipPopup>{label}</TooltipPopup></Tooltip>;
+  return scoped ? <Tooltip><TooltipTrigger render={button} /><TooltipPopup>{label}</TooltipPopup></Tooltip> : button;
 }
 
 export function HistoryPages({ graph }: { graph: Graph }) {
