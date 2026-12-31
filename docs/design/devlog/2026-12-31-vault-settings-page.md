@@ -24,3 +24,16 @@ other sites of an entry. Its value is never part of that form.
 - A browser that is not on this computer sees Edit, and the host refuses the change with a clear message.
 - The list of other sites is replaced as a whole, so an older open form can bring back a site that was removed elsewhere.
 - A rule cannot be taken back to "no rule", because the command has no way to say so.
+
+## Proof
+
+On `caf5c6ab08`, with goat2 `0bcbb62fd1` merged in:
+
+- `vitest run --project unit --project unit-compiled` in `apps/web`: 12,262 passed, 3 skipped, 2 failed. `FinalScreenshotCard.test.tsx` and
+  `ProofTimelineCard.test.tsx` fail in the same way on plain goat2 `0bcbb62fd1` on that machine.
+- `check-discipline`, `check:ratchets`, `lint:oxlint`, `check:i18n` and the browser tests of `src/settings/secrets` pass.
+- An independent review compared the texts, the form and the Rotate button with the host code and passed.
+- `typecheck`, the web build, the entry bundle, `check:frontend` and `check:parity` passed on earlier commits of the branch. Only tests
+  changed after them.
+
+NOT RUN: the packaged app, a live host, a screen reader.
