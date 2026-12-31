@@ -151,8 +151,7 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
     };
     let challenge = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
     let wall = note(TabMethod::Observe, challenge);
-    assert_eq!(wall["kind"], "bot_challenge");
-    assert_eq!(wall["needsHuman"], true);
+    assert!(wall["kind"] == "bot_challenge" && wall["needsHuman"] == true);
     // A fetch reply names the resource, not the tab.
     assert!(note(TabMethod::Fetch, "https://accounts.google.com/").is_null());
     assert!(note(TabMethod::Observe, "https://example.com/").is_null());
@@ -175,11 +174,7 @@ fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address
     assert_eq!(error["effectStarted"], false);
     let warning = error["warning"].as_str().unwrap();
     let next_step = error["nextStep"].as_str().unwrap();
-    assert!(
-        ["LAN", "IP", "cascade"]
-            .iter()
-            .all(|part| warning.contains(part))
-    );
+    assert!(warning.contains("LAN") && warning.contains("IP") && warning.contains("cascade"));
     assert!(next_step.contains("Never try to solve or get around it") && next_step.contains("IP"));
 
     let shown = json!({"vendor": "hcaptcha", "kind": "widget"});

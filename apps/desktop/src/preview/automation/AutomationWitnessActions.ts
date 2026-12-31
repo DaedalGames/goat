@@ -63,12 +63,14 @@ export interface AutomationWitnessPort {
 }
 
 async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<ChallengeLook> {
+  // Manager.ts always gives it. Only a port made for a test runs no page scripts.
+  if (!ctx.tabs.runInPage) return null;
   // A dialog blocks the page's scripts.
   const dialogOpen = () => ctx.tabs.hasOpenDialog?.(ref.tabId) === true;
   const live = ctx.live(ref);
   if ("kind" in live) return live.reason;
   if (dialogOpen()) return "dialog_open";
-  const looked = await ctx.tabs.runInPage?.(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
+  const looked = await ctx.tabs.runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
   if (!looked || typeof looked === "string") return dialogOpen() ? "dialog_open" : (looked ?? "unavailable");
   return typeof looked.value === "object" ? looked.value : null;
 }

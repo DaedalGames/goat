@@ -819,21 +819,13 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     assert!(seen.unwrap().get("challenge").is_none());
     ok_parts(sent(&tab, &press).await);
     // A click that did not take is not tried again once it brought up a challenge.
-    let box_ = json!({"kind": "selector", "selector": "#c"});
-    let (_, tried) = ok_parts(
-        sent(
-            &tab,
-            &json!({"op": "click", "target": box_, "checked": true}),
-        )
-        .await,
-    );
+    let mut tick = press.clone();
+    tick["target"]["selector"] = json!("#c");
+    tick["checked"] = json!(true);
+    let (_, tried) = ok_parts(sent(&tab, &tick).await);
     assert_eq!(tried.unwrap()["checked"], false);
     assert_eq!(refusal(sent(&tab, &press).await), "bot_challenge");
-    let ticks = server
-        .hits()
-        .iter()
-        .filter(|(path, _)| path == "/ticked")
-        .count();
-    assert_eq!(ticks, 1);
+    let hits = server.hits();
+    assert_eq!(hits.iter().filter(|hit| hit.0 == "/ticked").count(), 1);
     port.shutdown().await;
 }
