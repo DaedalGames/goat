@@ -321,7 +321,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     complete: projection.complete,
     nativeAgent: nativeKey === null ? undefined : findAgentEntry(projection.entries, nativeKey),
   }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
-  const nativeAgent = panelAgents.nativeAgent;
+  const nativeAgent = panelAgents.nativeAgent?.origin === "provider_native" ? panelAgents.nativeAgent : undefined;
   const { error: nativeHistoryError } = useAgentHistory(client, nativePlace?.parentThreadId ?? null);
   useLayoutEffect(() => {
     if (nativePlace || parentScroll.current?.threadId !== ui.threadId || parentScroll.current.atEnd) return;
