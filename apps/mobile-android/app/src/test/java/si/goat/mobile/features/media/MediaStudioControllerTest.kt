@@ -319,6 +319,9 @@ class MediaStudioControllerTest {
         clock += 5_000
         controller.generate()
         assertEquals("the same prompt again, on purpose", 3, controller.state.value.pending.size)
+        clock -= 60_000
+        controller.generate()
+        assertEquals("the phone's clock was set back", 4, controller.state.value.pending.size)
     }
 
     @Test

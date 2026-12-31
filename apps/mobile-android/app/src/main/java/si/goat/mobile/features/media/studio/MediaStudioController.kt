@@ -387,7 +387,7 @@ class MediaStudioController(
             is MediaStudioBuildResult.Error -> MediaGenerateOutcome.Rejected(built.code)
             is MediaStudioBuildResult.Ok -> {
                 val running = _state.value.pending.filter {
-                    it.status == MediaPendingStatus.RUNNING && it.request == built.request && now() - it.startedAtMs < DOUBLE_TAP_MS
+                    it.status == MediaPendingStatus.RUNNING && it.request == built.request && now() - it.startedAtMs in 0 until DOUBLE_TAP_MS
                 }
                 if (running.isNotEmpty()) return MediaGenerateOutcome.Ok(running.map { it.id }.asReversed())
                 val n = if (built.request is MediaStudioGenerateRequest.GenerateVideo) 1 else built.count.coerceIn(1, MAX_PARALLEL_JOBS)

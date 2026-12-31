@@ -461,7 +461,7 @@ public final class MediaStudioViewModel {
         case .ok(let request, let count):
             // The second tap of a double tap. The same picture again on purpose comes later than this.
             let now = nowProvider()
-            if pendingJobs.contains(where: { $0.status == .running && $0.request == request && now - $0.startedAtMs < 1_000 }) { return result }
+            if pendingJobs.contains(where: { $0.status == .running && $0.request == request && (0..<1_000).contains(now - $0.startedAtMs) }) { return result }
             guard AIDataConsentGate.shared.allows(aiDataRecipient, in: aiDataScope, resume: { [weak self] in self?.submitGeneration() }) else {
                 return result
             }

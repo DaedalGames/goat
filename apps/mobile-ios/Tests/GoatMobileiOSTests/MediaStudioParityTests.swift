@@ -262,6 +262,9 @@ final class MediaStudioParityTests: XCTestCase {
         clock.advance(by: 5_000)
         vm.submitGeneration()
         XCTAssertEqual(vm.pendingJobs.count, 3, "the same prompt again, on purpose")
+        clock.advance(by: -60_000)
+        vm.submitGeneration()
+        XCTAssertEqual(vm.pendingJobs.count, 4, "the phone's clock was set back")
         await vm.awaitPendingGenerations()
     }
 
