@@ -636,6 +636,10 @@ async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
             assert_eq!(inside(&run).await, is_inside, "{run:?}");
         }
     }
+    // Another machine vouches for what its agent does on this screen, and not for apps.
+    let elsewhere = h.remote_task("elsewhere", "thr_hub", RuntimeMode::FullAccess).await;
+    let told = h.relays(&elsewhere, &asks("told")).await;
+    assert!(!inside(&told).await);
     // After the owner spoke: what does not say whose it is, and what an earlier run left behind (`bgproc:`,
     // `continuation:`). An outsider started that run, or somebody answered its question and nobody remembers who.
     let there = InputSource::Child { thread_id: ThreadId::new("thr_on_another_machine") };
