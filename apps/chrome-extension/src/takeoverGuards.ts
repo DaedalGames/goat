@@ -1,7 +1,7 @@
 // How GOAT notices that a person takes over: the scripts that watch a page, the frames inside it, what happened while the
 // tab was released, and what outlives an update of the extension.
 
-import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import { ISOLATED_WORLD_NAME, OWN_BAR } from "./controlBar.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { AttachedTabRuntime, DebuggerChromeApi } from "./debuggerPolicy.ts";
 import type { SessionHelperContext } from "./debuggerSessions.ts";
@@ -122,7 +122,7 @@ export function buildTrustedInputWatcherScript(isPopup = false): string {
       return (active && globalThis.__goat2AgentInputUnknown === true) || now < (globalThis.__goat2AgentInputUnknownUntil ?? 0);
     };
     // The press or key that clicks the control bar's button: its click answers, with the button's own reason.
-    const startsBarClick = (event) => event.target !== undefined && event.target === globalThis.__goat2OverlayHost
+    const startsBarClick = (event) => event.target !== undefined && event.target === ${OWN_BAR}
       && (event.type === "pointerdown" || event.key === "Enter" || event.key === " ");
     const onTrusted = (event) => {
       if (!event || event.isTrusted !== true) return;
@@ -379,7 +379,9 @@ export class KeptPauses {
   }
 
   async keep({ humanYield, debuggerManager }: PauseOwners): Promise<void> {
-    const pauses = { paused: humanYield.getPausedTabIds(), canceled: debuggerManager.getUserCanceledTabIds() };
+    // Without the ones only a pause of the whole browser took: that is saved by itself, and its end gives them back.
+    const paused = humanYield.getPausedTabIds().filter((tabId) => humanYield.isHeldByPerson(tabId));
+    const pauses = { paused, canceled: debuggerManager.getUserCanceledTabIds() };
     const text = JSON.stringify(pauses);
     if (this.last === text) return;
     this.last = text;
