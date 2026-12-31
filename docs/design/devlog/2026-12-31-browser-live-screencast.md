@@ -93,3 +93,10 @@ tests passed after reproducing the missing masks both before and after the host 
 The focused Web run passed 75 tests, including a pending toolbar action that survives a resize
 but is cancelled by tab changes, private mode, lost capture or unmount. An over-budget scan
 suppresses the picture until verification, which can repeat on a busy, large page.
+
+At `aa921b8bf7` the initial read and the recording decision use the same inline boundaries.
+Chromium reproduced a change between collection and first verification, a safe direct shadow
+label remaining hidden, and an unrelated following digit invalidating a split-value match.
+The fixture in `apps/desktop/src/preview/captureRedactionGenerated.test.ts` checks the same
+pixels after approval. Its 7 tests passed. The first read now saves the ordered text nodes,
+and the host evaluates light DOM and direct shadow text against separate snapshots.
