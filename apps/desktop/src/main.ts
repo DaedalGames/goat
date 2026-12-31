@@ -445,9 +445,11 @@ function notifyTrayStopComputerUseFailed(action: TrayAction, reason: string): vo
   dialog.showErrorBox(title, body);
 }
 
-function activateTrayWindow(): void {
+function activateTrayWindow(): BrowserWindow | undefined {
   const win = mainWindow() ?? createWindow();
-  if (!win.isDestroyed()) reveal(win);
+  if (win.isDestroyed()) return undefined;
+  reveal(win);
+  return win;
 }
 function pickTrayAction(action: TrayAction): void {
   if (action.kind === "stop-all-computer-use") {

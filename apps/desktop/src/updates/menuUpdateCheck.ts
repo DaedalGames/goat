@@ -17,6 +17,8 @@ export interface MenuUpdateCheckDeps {
     download(): Promise<UpdateActionResult>;
     install(): Promise<UpdateActionResult>;
   };
+  /** Opens the renderer-owned update window after the check has produced its state. False keeps the native fallback. */
+  readonly showInAppUpdateWindow?: () => Promise<boolean>;
   readonly showMessageBox: (options: MessageBoxOptions) => Promise<{ response: number }>;
 }
 
@@ -25,6 +27,14 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
   const t = deps.translate ?? desktopText;
   const result = await updates.check();
   const state = result.state;
+
+  if (deps.showInAppUpdateWindow !== undefined) {
+    try {
+      if (await deps.showInAppUpdateWindow()) return;
+    } catch {
+      // The native dialog below is the fail-safe when the renderer cannot accept the request.
+    }
+  }
 
   if (state.status === "disabled" || (!result.checked && !state.enabled)) {
     await showMessageBox({

@@ -109,6 +109,23 @@ function ProviderUpdatesTriggerInner({
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [dialogMounted, setDialogMounted] = useState<boolean>(defaultOpen);
   if (open && !dialogMounted) setDialogMounted(true);
+  useEffect(() => {
+    if (variant !== "sidebar" || !bridge) return;
+    const readyWindow = window as Window & { __goat2UpdateWindowReady?: boolean };
+    readyWindow.__goat2UpdateWindowReady = true;
+    const unsubscribe = window.goat2Desktop?.onMenuAction?.((command) => {
+      if (command !== "open-update-check") return;
+      // menuUpdateCheck already performed the app check. Open directly so this command never checks twice.
+      prefetchDialog();
+      setDialogMounted(true);
+      setOpen(true);
+      onOpenChange?.(true);
+    });
+    return () => {
+      readyWindow.__goat2UpdateWindowReady = false;
+      unsubscribe?.();
+    };
+  }, [variant, bridge, onOpenChange]);
   const snapshot = shared.latest ?? shared.settled;
   const appVersion = desktop.state?.currentVersion;
   const checkForAppUpdate = desktop.checkForUpdate;

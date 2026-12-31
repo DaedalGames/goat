@@ -96,6 +96,36 @@ test("Later in the menu never starts a download or restarts a downloaded app", a
   assert.ok(!feed.calls.includes("install"));
 });
 
+test("a healthy renderer owns the menu result without a second check or native dialog", async (t) => {
+  const { feed, updates } = setup();
+  t.after(() => updates.dispose());
+  let opened = 0;
+  await checkForUpdatesFromMenu({
+    displayName: "GOAT",
+    updates,
+    showInAppUpdateWindow: async () => { opened += 1; return true; },
+    showMessageBox: async () => assert.fail("healthy renderer should own the result"),
+  });
+  assert.equal(opened, 1);
+  assert.deepEqual(feed.calls.filter((call) => call === "check"), ["check"]);
+  assert.equal(feed.calls.some((call) => call === "download" || call === "install"), false);
+  assert.equal(updates.getState().status, "available");
+});
+
+test("a renderer handoff failure keeps the native menu fallback", async (t) => {
+  const { updates } = setup();
+  t.after(() => updates.dispose());
+  const boxes: Parameters<MenuUpdateCheckDeps["showMessageBox"]>[0][] = [];
+  await checkForUpdatesFromMenu({
+    displayName: "GOAT",
+    updates,
+    showInAppUpdateWindow: async () => false,
+    showMessageBox: async (options) => { boxes.push(options); return { response: 1 }; },
+  });
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0]?.title, "Update available");
+});
+
 test("a translocated app blocks menu downloads across locale changes and unsubscribes on dispose", async (t) => {
   const { feed, updates } = setup({ installationNotice: DESKTOP_TEXT_EN.updateInstallTranslocated });
   t.after(() => {

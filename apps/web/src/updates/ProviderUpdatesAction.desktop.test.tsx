@@ -315,6 +315,24 @@ describe("desktop update rail", () => {
       expect(app?.querySelector("button")).toBeNull();
     } finally { delete window.goat2Desktop; }
   });
+  it("opens the existing update dialog from the native menu without checking twice", async () => {
+    const state = { enabled: true, status: "up-to-date", currentVersion: "1.0.0", availableVersion: null, downloadedVersion: null, downloadPercent: null, message: null };
+    const checkForUpdate = vi.fn().mockResolvedValue({ checked: true, state });
+    let menuAction: ((action: string) => void) | undefined;
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: {
+      getUpdateState: vi.fn().mockResolvedValue(state), onUpdateState: vi.fn(() => () => {}), checkForUpdate,
+      onMenuAction: (listener: (action: string) => void) => { menuAction = listener; return () => { menuAction = undefined; }; },
+    } });
+    try {
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      await flushMicrotasks();
+      act(() => menuAction?.("open-update-check"));
+      await flushMicrotasks();
+      expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
+      expect(checkForUpdate).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-desktop-app-status="up-to-date"]')).not.toBeNull();
+    } finally { delete window.goat2Desktop; }
+  });
   it("keeps the desktop rail update control visible when the fleet count falls to zero", async () => {
     Object.defineProperty(window, "goat2Desktop", { configurable: true, value: {
       getUpdateState: vi.fn().mockResolvedValue(null), onUpdateState: vi.fn(() => () => {}), checkForUpdate: vi.fn(),
