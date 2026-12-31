@@ -26,6 +26,13 @@ mod decode;
 mod tests;
 mod validate;
 
+fn sensitive_arguments(path: &str) -> bool {
+    matches!(
+        path,
+        "control.run" | "control.plan" | "environment.settings_update"
+    ) || goat2_contracts::is_vault_call(Some(path), &Value::Null)
+}
+
 fn key_mismatch(path: &str) -> SurfaceResult {
     if path == "pull_request.create" {
         return SurfaceResult::err(
@@ -518,7 +525,7 @@ impl Service {
             );
             // The durable store salts and hashes keyed_args itself. Only a fingerprint
             // may stay in the replay map for calls carrying a value, even on write failure.
-            let replay_args = if goat2_contracts::is_vault_call(Some(path), &Value::Null) {
+            let replay_args = if sensitive_arguments(path) {
                 Value::String(crate::screen::journal::step_fingerprint(path, &keyed_args))
             } else {
                 keyed_args.clone()

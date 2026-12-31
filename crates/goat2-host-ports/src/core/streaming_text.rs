@@ -67,8 +67,12 @@ impl StreamingText {
         let mut out = if self.secret_tail.is_empty() {
             ready?
         } else {
-            let mut joined = std::mem::take(&mut *self.secret_tail);
-            joined.push_str(ready.as_deref().unwrap_or_default());
+            let mut part = ready.unwrap_or_default();
+            let mut joined = String::with_capacity(self.secret_tail.len() + part.len());
+            joined.push_str(&self.secret_tail);
+            self.secret_tail.zeroize();
+            joined.push_str(&part);
+            part.zeroize();
             joined
         };
         if live::live_secret_count() != 0 {
@@ -76,9 +80,9 @@ impl StreamingText {
                 live::redact_prefix(&out, replacement().as_bytes(), text.is_none());
             if end < out.len() {
                 self.secret_tail.push_str(&out[end..]);
-                out.truncate(end);
             }
-            if let Some(clean) = redacted {
+            if end < out.len() || redacted.is_some() {
+                let clean = redacted.unwrap_or_else(|| out[..end].to_owned());
                 out.zeroize();
                 out = clean;
             }

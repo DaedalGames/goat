@@ -262,10 +262,14 @@ mod tests {
                 "upstream warning with key={fake_sk} wind+56789"
             );
             tracing::error!(target: "goat2_host::test", "fatal diagnostic line");
+            tracing::warn!(
+                details = "bridge acp-mcp-call secret.set dry-ink",
+                "tool failed"
+            );
         });
 
         let entries = host_log.recent(10, None, None);
-        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries.len(), 3, "{entries:?}");
         assert_eq!(entries[0].level, crate::diagnostics::HostLogLevel::Warn);
         assert_eq!(entries[0].category, "goat2_host::test");
         assert!(!entries[0].message.contains(fake_sk), "{:?}", entries[0]);
@@ -278,6 +282,8 @@ mod tests {
         let on_disk = std::fs::read_to_string(host_log.path()).unwrap();
         let stderr = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
         for log in [&on_disk, &stderr] {
+            assert!(!log.contains("dry-ink"));
+            assert!(log.contains(goat2_contracts::VAULT_STORE_REDACTED));
             assert!(!log.contains("wind+56789") && !log.contains("fog%2F01234"));
         }
         assert!(!on_disk.contains("SECRET-WS"), "{on_disk}");

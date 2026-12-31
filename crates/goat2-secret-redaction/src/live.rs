@@ -189,6 +189,12 @@ pub struct StreamingRedactor {
     min_hold_back: usize,
 }
 
+impl Drop for StreamingRedactor {
+    fn drop(&mut self) {
+        zero(&mut std::mem::take(&mut self.buf).into_bytes());
+    }
+}
+
 impl StreamingRedactor {
     /// Creates a streaming redactor keeping at least `min_hold_back` bytes (and always at least
     /// `max_live_secret_len()`) buffered across chunk boundaries.

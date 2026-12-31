@@ -734,7 +734,11 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
 }
 
 static VAULT_TOOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:vault[._][a-z0-9_]+|secret[._](?:set|save|create|rotate|delete|revoke))\b").unwrap()
+    regex::Regex::new(concat!(
+        r"(?i)^(?:(?:mcp__?|@)?goat(?:-[a-z0-9_-]+|_direct)?(?:__|[./:_]))?(?:goat_)?",
+        r"(?:vault[._][a-z0-9_.-]+|secret[._](?:set|save|create|rotate|delete|revoke))$"
+    ))
+    .unwrap()
 });
 
 fn sensitive_action(text: &str) -> bool {
@@ -748,29 +752,18 @@ fn sensitive_action(text: &str) -> bool {
     .any(|action| text.contains(action))
 }
 
-fn control_name(raw: &str) -> bool {
-    [
-        "control.plan",
-        "control_plan",
-        "control.run",
-        "control_run",
-        "environment.settings_update",
-        "environment_settings_update",
-    ]
-    .iter()
-    .any(|n| raw.ends_with(n))
-}
-
 pub(super) fn vault_text(text: &str) -> bool {
-    VAULT_TOOL.is_match(text)
-        || sensitive_action(text)
+    sensitive_action(text)
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-' | '/'))
+            .any(|token| VAULT_TOOL.is_match(token))
         || (text.contains("resource")
             && text.contains("verb")
             && (text.contains("vault") || text.contains("secret")))
 }
 
-/// A proxy can report a JSON string, and an engine may already have reduced a
-/// control call to its path. Without the action we cannot rule out a write.
+/// Classify before reducing a provider's arguments to a dispatch target. Only
+/// dispatchers and MCP wrappers interpret a path or name as a tool identity.
 pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
 
@@ -788,37 +781,66 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
         }
     }
 
+    fn named(id: &str, input: &Value) -> bool {
+        const CONTROL: &[&str] = &[
+            "control.plan",
+            "control_plan",
+            "control.run",
+            "control_run",
+            "environment.settings_update",
+            "environment_settings_update",
+        ];
+        VAULT_TOOL.is_match(id) || CONTROL.iter().any(|n| id.ends_with(n)) && sensitive(input, 0)
+    }
+
     fn check(name: Option<&str>, input: &Value, depth: usize) -> bool {
+        const WRAPPERS: &[&str] = &[
+            "goat_call",
+            "surface.call",
+            "goat_surface_call",
+            "use_tool",
+            "call_mcp_tool",
+        ];
+        const TOOLS: &[&str] = &["path", "name", "tool", "ToolName", "toolName", "tool_name"];
         if depth > MAX_DISPATCH_DEPTH + 2 {
             return true;
         }
-        if let Some(text) = input.as_str() {
-            if let Some(parsed) = parse_string_arguments(text) {
-                return check(name, &parsed, depth + 1);
-            }
-            return name.is_some_and(|n| VAULT_TOOL.is_match(n) || control_name(n))
-                || vault_text(text);
-        }
-        let target = goat_call_target(input);
-        let names = name
-            .into_iter()
-            .chain(target.get("path").and_then(Value::as_str))
-            .chain(
-                ["path", "name", "tool", "ToolName", "tool_name"]
-                    .into_iter()
-                    .filter_map(|k| input.get(k).and_then(Value::as_str)),
-            );
-        for id in names.filter_map(canonical_tool_token) {
-            if VAULT_TOOL.is_match(id)
-                || (control_name(id)
-                    && (input.is_null()
-                        || input
-                            .as_object()
-                            .is_some_and(|m| m.len() == 1 && m.contains_key("path"))
-                        || sensitive(input, 0)))
-            {
+        if let Some(id) = name.and_then(canonical_tool_token) {
+            if named(id, input) {
                 return true;
             }
+            let proxy = ["tool_name", "toolName", "ToolName", "ServerName"]
+                .iter()
+                .any(|k| input.get(k).is_some());
+            if !proxy && !WRAPPERS.iter().any(|n| id.ends_with(n)) {
+                return false;
+            }
+        }
+        if let Some(text) = input.as_str() {
+            return parse_string_arguments(text).map_or_else(
+                || vault_text(text),
+                |mut parsed| {
+                    let matched = check(None, &parsed, depth + 1);
+                    if matched {
+                        super::sanitize::wipe(&mut parsed);
+                    }
+                    matched
+                },
+            );
+        }
+        if !input.is_object() {
+            return false;
+        }
+        let target = goat_call_target(input);
+        let ids = TOOLS
+            .iter()
+            .filter_map(|k| input.get(k).and_then(Value::as_str));
+        if ids
+            .chain(target.get("path").and_then(Value::as_str))
+            .filter_map(canonical_tool_token)
+            .any(|id| named(id, input))
+        {
+            return true;
         }
         ["tool_input", "Arguments", "arguments", "args", "input"]
             .into_iter()

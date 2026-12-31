@@ -284,7 +284,7 @@ impl HostLogWriter {
         let vault = goat2_contracts::redact_vault_call_text(&mut redacted_message)
             || fields
                 .as_ref()
-                .is_some_and(|v| goat2_contracts::is_vault_call(None, v));
+                .is_some_and(|v| goat2_contracts::redact_vault_call_text(&mut v.to_string()));
         let redacted_fields = fields.filter(|_| !vault).map(|mut value| {
             goat2_secret_redaction::redact_json_credentials(&mut value);
             crate::auth::client_tokens::redact_client_tokens_value(&mut value);

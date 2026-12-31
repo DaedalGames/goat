@@ -222,7 +222,9 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
+        // Only dispatch sees these arguments. Live progress is built before dispatch.
         let sensitive = goat2_contracts::is_vault_call(Some(canonical_path), &args);
+        let private_args = sensitive.then(|| args.take());
         if sensitive || crate::mcp::saved_output::is_private_path(canonical_path) {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
@@ -236,7 +238,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             let idx = calls.len();
             calls.push(goat2_contracts::CodeRunInnerCall {
                 path: canonical_path.to_owned(),
-                args_summary: inner_args_summary.filter(|_| !sensitive),
+                args_summary: inner_args_summary,
                 status: "running".to_owned(),
                 duration_ms: None,
                 summary: None,
@@ -258,6 +260,9 @@ impl GoatCallPort for ServiceGoatCallPort {
             )
             .await;
 
+        if let Some(private) = private_args {
+            args = private;
+        }
         let call_started = Instant::now();
         let outcome = if is_describe {
             match self.service.host.caller(&self.grant).await {
@@ -387,14 +392,22 @@ impl GoatCallPort for ServiceGoatCallPort {
 
         let elapsed_ms = call_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let (status, error_code, summary) = match &outcome {
-            GoatCallOutcome::Ok { value } => ("completed", None, self.format_ok_summary(value)),
+            GoatCallOutcome::Ok { value } => (
+                "completed",
+                None,
+                (!sensitive)
+                    .then(|| self.format_ok_summary(value))
+                    .flatten(),
+            ),
             GoatCallOutcome::NeedsHuman { .. } => {
                 ("needs_human", None, Some("Approval required".to_owned()))
             }
             GoatCallOutcome::Error { code, message, .. } => (
                 "failed",
                 Some(code.clone()),
-                self.sanitize_single_line(message, 160),
+                (!sensitive)
+                    .then(|| self.sanitize_single_line(message, 160))
+                    .flatten(),
             ),
         };
         let (done_snapshot, done_total) = {
@@ -406,7 +419,7 @@ impl GoatCallPort for ServiceGoatCallPort {
                 record.status = status.to_owned();
                 record.duration_ms = Some(serde_json::Number::from(elapsed_ms));
                 record.error_code = error_code;
-                record.summary = summary.filter(|_| !sensitive);
+                record.summary = summary;
             }
             let total = calls.len().min(u32::MAX as usize) as u32;
             (calls.clone(), total)

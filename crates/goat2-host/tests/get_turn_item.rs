@@ -355,17 +355,7 @@ async fn omitted_output_is_read_from_the_live_session() {
     engine_item.title = Some("engine title".into());
     engine_item.status = TurnItemStatus::Failed;
     f.fake.set_read_item("turn-1", "native-live", engine_item);
-    let mut got = None;
-    for _ in 0..100 {
-        match f.get_keyed("live", &format!("k{}", got.is_none())).await {
-            Ok(v) => {
-                got = v.turn_item;
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-        }
-    }
-    let got = got.expect("read through the live session");
+    let got = read_when_running(&f, "live").await;
     assert_eq!(got.id.as_str(), "live");
     assert_eq!(got.title.as_deref(), Some("kept title"));
     assert_eq!(got.status, TurnItemStatus::Completed);
@@ -410,9 +400,13 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
         "native-call",
         f.item("call", serde_json::from_value(engine_body).unwrap()),
     );
+    read_when_running(&f, "call").await.body
+}
+
+async fn read_when_running(f: &Fixture, id: &str) -> TurnItem {
     for n in 0..100 {
-        if let Ok(v) = f.get_keyed("call", &format!("k{n}")).await {
-            return v.turn_item.unwrap().body;
+        if let Ok(v) = f.get_keyed(id, &format!("k{n}")).await {
+            return *v.turn_item.unwrap();
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -427,6 +421,32 @@ async fn vault_arguments_are_not_restored_by_engine_detail() {
         "output":{"echo":"ink"}
     })).await;
     assert!(!serde_json::to_string(&body).unwrap().contains("ink"));
+}
+
+#[tokio::test]
+async fn registered_values_never_enter_stream_snapshots_or_deltas() {
+    use goat2_contracts::{ContentStreamKind::CommandOutput, text::utf16_len};
+    let f = Fixture::new().await;
+    let _guard = goat2_secret_redaction::register_live_secret_variants("echo/opaque+89").unwrap();
+    let (mut feed, _) = f.host.watch(&f.thread);
+    let mut sent = String::new();
+    let item = "msg".into();
+    for part in ["🐐 echo/opa", "que+89 echo%2", "Fopaque%2B89 done"] {
+        f.host.stream_text(&f.thread, &item, CommandOutput, part);
+        let goat2_host::api::ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap()
+        else {
+            panic!("stream delta")
+        };
+        assert_eq!(offset, utf16_len(&sent));
+        sent.push_str(&text);
+        assert_eq!(f.host.watch(&f.thread).1[0].text, sent);
+    }
+    f.host.stream_done(&f.thread, &item);
+    if let goat2_host::api::ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap() {
+        assert_eq!(offset, utf16_len(&sent));
+        sent.push_str(&text);
+    }
+    assert_eq!(sent, "🐐 [REDACTED] [REDACTED] done");
 }
 
 /// An engine read without arguments keeps the logged target.

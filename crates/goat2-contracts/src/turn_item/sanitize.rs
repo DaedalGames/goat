@@ -509,7 +509,7 @@ pub fn redact_vault_call_text(text: &mut String) -> bool {
     true
 }
 
-fn wipe(value: &mut serde_json::Value) {
+pub(super) fn wipe(value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
         Value::String(text) => text.zeroize(),
