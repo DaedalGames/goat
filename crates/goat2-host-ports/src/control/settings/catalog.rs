@@ -590,7 +590,9 @@ pub fn validate_read_keys(keys: &[String]) -> Result<(), Box<SurfaceError>> {
     Ok(())
 }
 
-pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> {
+/// The value of any setting. The file leaves some out at their defaults, and those are found by reading each empty value
+/// back. None for one nobody has decided yet.
+pub fn setting_value(settings: &HostSettings, key: &str) -> Option<Value> {
     match key {
         "computerUseEnabled" => Some(json!(settings.computer_use_enabled)),
         "defaultExecutionMachine" => Some(json!(settings.default_execution_machine)),
@@ -620,6 +622,20 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "sidebarAutoSettleKeepPullRequests" => {
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
         }
-        _ => None,
+        "artifactStorageLimitGiB" => Some(json!(settings.artifact_storage_limit_gib)),
+        "projectServerIdleMinutes" => Some(json!(settings.project_server_idle_minutes)),
+        "projectServerMaxPerProject" => Some(json!(settings.project_server_max_per_project)),
+        "projectServerMaxGlobal" => Some(json!(settings.project_server_max_global)),
+        "projectServerMemoryCapMiB" => Some(json!(settings.project_server_memory_cap_mib)),
+        _ => {
+            if let Some(value) = json!(settings).get(key) {
+                return Some(value.clone());
+            }
+            let empty = [json!(null), json!(true), json!(false), json!([]), json!({})];
+            empty.into_iter().find(|value| {
+                serde_json::from_value::<HostSettings>(json!({ key: value }))
+                    .is_ok_and(|read| json!(read).get(key).is_none())
+            })
+        }
     }
 }

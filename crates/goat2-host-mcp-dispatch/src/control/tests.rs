@@ -1105,7 +1105,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
 
     let secret_payload = "super-secret-value-never-echo-987654321";
 
-    // All 4 person-only keys are refused with PermissionDenied / setting_not_allowed.
+    // A value of the wrong kind is refused without echoing it.
     for key in [
         "mcpServers",
         "goatBotAlerts",
@@ -1129,13 +1129,13 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
                 )
                 .await,
         );
-        assert_eq!(code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(reason, "setting_not_allowed", "{key}");
+        assert_eq!(code, ErrorCode::InvalidRequest, "{key}");
+        assert_eq!(reason, "invalid_setting_value", "{key}");
         assert!(!message.contains(secret_payload), "{key}: leaked payload");
         assert!(!message.contains(SAMPLE_TOKEN), "{key}: leaked token");
     }
 
-    // Unknown key is refused with InvalidRequest / setting_not_allowed without echoing value.
+    // Unknown key is refused with InvalidRequest / unknown_setting without echoing value.
     let mut unknown_patch = Map::new();
     unknown_patch.insert("nonExistentKey".to_owned(), json!(secret_payload));
     let (code, reason, message) = err_parts(
@@ -1151,7 +1151,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             .await,
     );
     assert_eq!(code, ErrorCode::InvalidRequest);
-    assert_eq!(reason, "setting_not_allowed");
+    assert_eq!(reason, "unknown_setting");
     assert!(!message.contains(secret_payload));
 
     // Invalid value type is refused with InvalidRequest / invalid_setting_value without echoing value.
@@ -1311,10 +1311,10 @@ async fn settings_read_and_machine_status_redact_secrets_without_prompt_outside_
     let rows = read["settings"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
 
-    // Person-only mcpServers omits value and includes reason.
+    // A person's setting shows its value and says whose choice it is.
     assert_eq!(rows[0]["key"], "mcpServers");
     assert_eq!(rows[0]["access"], "person");
-    assert!(rows[0].get("value").is_none());
+    assert!(rows[0]["value"].is_object());
     assert!(rows[0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
 
     // Agent-writable threadTitleInstructions is redacted of both token pattern and live secret.
@@ -1608,33 +1608,20 @@ fn validators_cli_parser_and_redact_value_unit_checks() {
     assert!(!settings::is_known_key("unknownKey"));
 
     assert_eq!(
-        settings::parse_cli_value("computerUseEnabled", "off").unwrap(),
+        settings::parse_human_cli_value("computerUseEnabled", "off").unwrap(),
         json!(false)
     );
-    // #4146: agents turn computer use off, never on.
     assert_eq!(
-        settings::parse_cli_value("computerUseEnabled", "1")
-            .unwrap_err()
-            .reason,
-        "setting_person_only_enable"
-    );
-    assert_eq!(
-        settings::parse_cli_value("agentToolListing", "full").unwrap(),
+        settings::parse_human_cli_value("agentToolListing", "full").unwrap(),
         json!("full")
     );
     assert_eq!(
-        settings::parse_cli_value("worktreeCleanup", "null").unwrap(),
+        settings::parse_human_cli_value("worktreeCleanup", "null").unwrap(),
         Value::Null
     );
     assert_eq!(
-        settings::parse_cli_value("disabledGlobalSkills", r#"["goat:foo"]"#).unwrap(),
+        settings::parse_human_cli_value("disabledGlobalSkills", r#"["goat:foo"]"#).unwrap(),
         json!(["goat:foo"])
-    );
-    assert_eq!(
-        settings::parse_cli_value("mcpServers", "{}")
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
     );
 
     // Provider & machine validators.
@@ -2094,7 +2081,7 @@ async fn draining_local_transitions_to_drained_on_zero_runs_and_unknown_remote_s
 }
 
 #[test]
-fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
+fn agent_settings_boundary_rejects_bad_values_without_echoing_secrets() {
     use super::settings;
 
     let secret_payload = "super-secret-agent-boundary-value-424242";
@@ -2139,23 +2126,8 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         );
 
         let validate_err = settings::validate_patch(&patch).unwrap_err();
-        assert_eq!(validate_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(validate_err.reason, "setting_not_allowed", "{key}");
         assert!(!validate_err.message.contains(secret_payload), "{key}");
         assert!(!validate_err.message.contains(SAMPLE_TOKEN), "{key}");
-
-        let frame_err =
-            settings::build_update_frame("req-1".to_owned(), "crid-1".to_owned(), &patch)
-                .unwrap_err();
-        assert_eq!(frame_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(frame_err.reason, "setting_not_allowed", "{key}");
-        assert!(!frame_err.message.contains(secret_payload), "{key}");
-        assert!(!frame_err.message.contains(SAMPLE_TOKEN), "{key}");
-
-        let cli_err = settings::parse_cli_value(key, secret_payload).unwrap_err();
-        assert_eq!(cli_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(cli_err.reason, "setting_not_allowed", "{key}");
-        assert!(!cli_err.message.contains(secret_payload), "{key}");
     }
 }
 

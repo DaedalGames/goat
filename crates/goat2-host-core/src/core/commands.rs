@@ -36,6 +36,7 @@ mod computer_use;
 mod create;
 mod dedupe;
 mod device_settings;
+pub mod fleet_routing;
 pub use device_settings::live_access_error;
 mod execute_0_1;
 mod execute_10_16;
