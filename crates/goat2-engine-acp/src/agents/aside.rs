@@ -200,15 +200,11 @@ impl AcpFlavor for Aside {
         Ok(changed.then(|| Arc::new(next) as Arc<dyn AcpFlavor>))
     }
 
-    fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
+    fn launch(&self, _spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mut cmd = LaunchCommand::new(
             locate_aside_acp_binary(self.binary_path.as_deref()),
             Vec::<String>::new(),
         );
-        // Aside knows this server only from its own settings. The bridge looks whether it is there.
-        if !spec.mcp.url.is_empty() {
-            cmd = cmd.env("GOAT2_ASIDE_GOAT_MCP_URL", &spec.mcp.url);
-        }
         if let Some(token) = self
             .api_token
             .as_deref()

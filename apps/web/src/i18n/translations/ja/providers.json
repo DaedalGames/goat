@@ -61,6 +61,8 @@
   "providers.aside.goatTools.missing": "Aside に GOAT の MCP サーバーがないため、エージェントは GOAT ツールを使えません。Aside の MCP 設定で、アドレス {address} と GOAT クライアントトークンを使って追加してください。次のメッセージからツールを使えます。",
   "providers.aside.goatTools.noTools": "Aside に GOAT の MCP サーバーはありますが、ツールが表示されていません。キーが間違っているか、期限切れの可能性があります。",
   "providers.aside.goatTools.off": "Aside で GOAT の MCP サーバーがオフになっています。Aside の MCP 設定でオンにしてください。",
+  "providers.aside.goatTools.otherGoat": "Aside の GOAT ツールは、このコンピューターの別の GOAT（Nightly と並ぶ Stable など）に接続されています。この GOAT を使うには、Aside の MCP 設定で、アドレス {address} と GOAT クライアントトークンを使って追加してください。",
+  "providers.aside.goatTools.wrongAddress": "Aside にある GOAT の項目のアドレスでは接続できません。Aside の MCP 設定で {address} に変更してください。",
   "providers.aside.host": "ホスト",
   "providers.aside.profile": "プロファイル",
   "providers.aside.shareThread": "実行中の GOAT スレッドを共有",

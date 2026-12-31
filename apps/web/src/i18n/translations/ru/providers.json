@@ -61,6 +61,8 @@
   "providers.aside.goatTools.missing": "В Aside нет MCP-сервера GOAT, поэтому у агента нет инструментов GOAT. Добавьте его в настройках MCP в Aside: адрес {address} и клиентский токен GOAT. Инструменты появятся со следующего сообщения.",
   "providers.aside.goatTools.noTools": "В Aside есть MCP-сервер GOAT, но список инструментов пуст. Возможно, ключ неверный или истёк.",
   "providers.aside.goatTools.off": "MCP-сервер GOAT в Aside выключен. Включите его в настройках MCP в Aside.",
+  "providers.aside.goatTools.otherGoat": "Инструменты GOAT в Aside относятся к другому GOAT на этом компьютере, например Stable рядом с Nightly. Чтобы использовать этот GOAT, добавьте его в настройках MCP в Aside: адрес {address} и клиентский токен GOAT.",
+  "providers.aside.goatTools.wrongAddress": "В записи GOAT в Aside указан адрес, который не может работать. Замените его на {address} в настройках MCP в Aside.",
   "providers.aside.host": "Хост",
   "providers.aside.profile": "Профиль",
   "providers.aside.shareThread": "Делиться активным тредом GOAT",

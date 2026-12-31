@@ -10,6 +10,8 @@ const PROBLEMS: Partial<Record<string, WebTranslationKey>> = {
   missing: "providers.aside.goatTools.missing",
   off: "providers.aside.goatTools.off",
   no_tools: "providers.aside.goatTools.noTools",
+  other_goat: "providers.aside.goatTools.otherGoat",
+  wrong_address: "providers.aside.goatTools.wrongAddress",
 };
 
 export function AsideGoatToolsSection({ instanceId, config }: { readonly instanceId: string; readonly config: readonly string[] }) {

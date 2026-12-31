@@ -167,7 +167,7 @@ impl AsideAcpConfig {
             models_config_path,
             aside_home,
             local_app: cfg!(any(windows, target_os = "macos")).then(|| LOCAL_ASIDE_APP.to_owned()),
-            goat_mcp_url: env_non_empty("GOAT2_ASIDE_GOAT_MCP_URL"),
+            goat_mcp_url: env_non_empty(goat2_engine_api::HOST_MCP_URL_ENV),
         }
     }
 

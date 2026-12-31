@@ -61,6 +61,8 @@
   "providers.aside.goatTools.missing": "O Aside não tem o servidor MCP do GOAT, então o agente não tem as ferramentas do GOAT. Adicione-o nas configurações de MCP do Aside com o endereço {address} e um token de cliente do GOAT. As ferramentas ficam disponíveis a partir da sua próxima mensagem.",
   "providers.aside.goatTools.noTools": "O Aside tem o servidor MCP do GOAT, mas não lista nenhuma ferramenta. A chave pode estar errada ou ter expirado.",
   "providers.aside.goatTools.off": "O servidor MCP do GOAT está desligado no Aside. Ligue-o nas configurações de MCP do Aside.",
+  "providers.aside.goatTools.otherGoat": "As ferramentas do GOAT no Aside pertencem a outro GOAT neste computador, como o Stable ao lado do Nightly. Para usar este GOAT, adicione-o nas configurações de MCP do Aside com o endereço {address} e um token de cliente do GOAT.",
+  "providers.aside.goatTools.wrongAddress": "A entrada do GOAT no Aside tem um endereço que não pode funcionar. Troque-o por {address} nas configurações de MCP do Aside.",
   "providers.aside.host": "Host",
   "providers.aside.profile": "Perfil",
   "providers.aside.shareThread": "Compartilhar a thread ativa do GOAT",

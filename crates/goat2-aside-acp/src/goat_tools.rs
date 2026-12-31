@@ -32,6 +32,10 @@ pub enum GoatTools {
     Off,
     /// The entry is on, but Aside lists no GOAT tool for it.
     NoTools,
+    /// There is no entry for this GOAT, but a working one for another GOAT on this computer.
+    OtherGoat,
+    /// The entry says [::1], where the host does not listen.
+    WrongAddress,
 }
 
 #[derive(Deserialize)]
@@ -51,10 +55,27 @@ pub async fn check(cfg: &AsideAcpConfig) -> Option<GoatTools> {
         crate::status::current_cli(cfg).await.ok()?;
         crate::status::app_open(cfg).await.ok()?;
         let printed = cli::run_repl(cfg, LIST_SERVERS).await.ok()?;
-        let mut servers: Vec<Server> = serde_json::from_str(printed.trim()).ok()?;
-        servers.retain(|server| address(&server.url).as_ref() == Some(&goat));
+        let servers: Vec<Server> = serde_json::from_str(printed.trim()).ok()?;
+        let at = |server: &Server| address(&server.url);
+        let (other, servers): (Vec<_>, Vec<_>) =
+            (servers.into_iter()).partition(|server| at(server).as_ref() != Some(&goat));
+        let same = |found: &Address, ip: &str| {
+            found.0 == goat.0.replace("127.0.0.1", ip) && found.2 == goat.2
+        };
+        let any_other = |is_it: &dyn Fn(&Server, &Address) -> bool| {
+            other
+                .iter()
+                .filter(|server| server.on)
+                .any(|server| at(server).is_some_and(|found| is_it(server, &found)))
+        };
         Some(if servers.is_empty() {
-            GoatTools::Missing
+            if any_other(&|_, found| same(found, "[::1]") && found.1 == goat.1) {
+                GoatTools::WrongAddress
+            } else if any_other(&|server, found| same(found, "127.0.0.1") && server.goat) {
+                GoatTools::OtherGoat
+            } else {
+                GoatTools::Missing
+            }
         } else if !servers.iter().any(|server| server.on) {
             GoatTools::Off
         } else if servers.iter().any(|server| server.on && server.goat) {
@@ -66,8 +87,11 @@ pub async fn check(cfg: &AsideAcpConfig) -> Option<GoatTools> {
     tokio::time::timeout(TIMEOUT, ask).await.ok().flatten()
 }
 
+/// Scheme with host, port, and path.
+type Address = (String, Option<u16>, String);
+
 /// What two addresses of one server have in common, whatever they call this machine.
-fn address(url: &str) -> Option<(String, Option<u16>, String)> {
+fn address(url: &str) -> Option<Address> {
     let url = Url::parse(url).ok()?;
     let host = url.host_str()?.replace("localhost", "127.0.0.1");
     let path = url.path().trim_end_matches('/').to_owned();
@@ -99,6 +123,14 @@ pub(crate) async fn tell(ctx: &ServerContext, session_id: &str) {
         Some(GoatTools::Off) => (
             "GOAT tools are switched off in Aside. Switch them on in the MCP settings of Aside.",
             "The tools are there from the first message after that.",
+        ),
+        Some(GoatTools::OtherGoat) => (
+            "The GOAT tools of this Aside agent belong to another GOAT on this computer. Settings > Providers > Aside says how to add this one.",
+            "Aside has an entry for a GOAT with another address, such as Stable beside Nightly. Those tools do not act in this thread.",
+        ),
+        Some(GoatTools::WrongAddress) => (
+            "GOAT's entry in Aside has an address that cannot work. Settings > Providers > Aside says the right one.",
+            "GOAT answers at 127.0.0.1 only, and the entry says [::1].",
         ),
         Some(GoatTools::NoTools) => (
             "This Aside agent has no GOAT tools. Check GOAT's entry in the MCP settings of Aside.",

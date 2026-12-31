@@ -406,7 +406,7 @@ export function useAsideDiagnostics(
 
 /** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
 export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | null;
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | null;
   readonly address: string | null;
 }
 

@@ -420,7 +420,13 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
 async fn an_aside_without_goat_tools_is_noticed_once_in_a_thread() {
     let entry = |port: u16, on: bool, goat: bool| json!({"url": format!("http://localhost:{port}/mcp/"), "on": on, "goat": goat});
     for (servers, state, told) in [
-        (json!([entry(1, true, true)]), json!("missing"), 1),
+        (json!([entry(1, true, false)]), json!("missing"), 1),
+        (json!([entry(1, true, true)]), json!("other_goat"), 1),
+        (
+            json!([{"url": "http://[::1]:2/mcp", "on": true, "goat": true}]),
+            json!("wrong_address"),
+            1,
+        ),
         (json!([entry(2, false, true)]), json!("off"), 1),
         (json!([entry(2, true, false)]), json!("no_tools"), 1),
         (
