@@ -616,7 +616,7 @@ async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
     };
     let first_run = async |thread: &ThreadId, is_inside: bool| {
         if is_inside {
-            h.person_says(thread, "first", "go", "followup").await;
+            h.person_says(thread, thread.as_str(), "go", "followup").await;
         } else {
             h.remote_agent_send(thread, "mcp:client:send:first", None).await;
         }

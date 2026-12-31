@@ -381,7 +381,7 @@ fn say(line: &mut Value, said: GoatAppTool) {
 }
 
 /// What an agent of the owner tells them when its run does not count as theirs.
-pub const ONE_MORE_MESSAGE: &str = "A message from outside GOAT, a schedule, a report from another machine and an answer from an agent do not count as the owner's, nor does an answer from before GOAT last started. If this is the owner's own conversation, ask them to write one more message here. That allows it.";
+pub const ONE_MORE_MESSAGE: &str = "A message from outside GOAT, a schedule, a report from another machine and an answer from an agent do not count as the owner's, nor does an answer from before GOAT last started. If this is the owner's own conversation, ask the owner to send a message in this thread, then try again.";
 
 /// The same words for an app that is missing and one the caller may not use.
 pub(super) fn not_available(caller: GoatAppCaller) -> Box<SurfaceError> {

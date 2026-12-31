@@ -98,11 +98,8 @@ fn an_app_gets_no_value_that_does_not_fit() {
     let dir = tempfile::tempdir().unwrap();
     let vault = open(&dir);
     let entry = plain(&vault, "KEY", None);
-    let named = vault.resolve_for_app("key", AppUse::Program).ok();
-    assert_eq!(
-        named.map(|v| (v.entry, v.value.as_str().to_owned())),
-        Some((entry.clone(), VALUE.into()))
-    );
+    let named = vault.resolve_for_app("key", AppUse::Program).ok().unwrap();
+    assert_eq!((&named.entry, named.value.as_str()), (&entry, VALUE));
     for (value, usage, fits) in [
         (" spaced-out ", AppUse::Signature, true),
         ("spaced out", AppUse::Bearer(None), false),
@@ -119,8 +116,6 @@ fn an_app_gets_no_value_that_does_not_fit() {
         }
     }
     vault.revoke(&entry).unwrap();
-    assert_eq!(
-        vault.resolve_for_app(&entry, AppUse::Signature).err(),
-        Some(NotFound)
-    );
+    let gone = vault.resolve_for_app(&entry, AppUse::Signature).err();
+    assert_eq!(gone, Some(NotFound));
 }
