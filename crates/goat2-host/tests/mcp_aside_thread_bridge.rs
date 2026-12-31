@@ -186,13 +186,11 @@ async fn weaker_tokens_proxied_requests_and_other_engines_are_never_upgraded() {
     }
     assert_eq!(rig.reported(&worker), None);
     // A request that names another host never gets as far as a tool.
-    let elsewhere = rig
-        .http
-        .post(&rig.url)
-        .bearer_auth(&full)
-        .header("accept", "application/json, text/event-stream")
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let sent = rig.http.post(&rig.url).bearer_auth(&full).json(&list);
+    let sent = sent.header("accept", "application/json, text/event-stream");
+    let elsewhere = sent
         .header("host", "goat.example.com")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .send()
         .await
         .unwrap();
@@ -363,23 +361,14 @@ async fn a_thread_changes_it_and_an_outside_client_does_not() {
         "{refused}"
     );
 
-    let saved = || {
-        rig.host
-            .provider_registry()
-            .instance("aside")
-            .unwrap()
-            .config
-            .get("shareActiveThreadMcp")
-            .cloned()
-    };
-    assert_eq!(saved(), None);
+    assert_eq!(rig.shares(), None);
 
     // An agent in full access can turn it off; that persists "false" and stays off (does not revert to default-on).
     let thread = rig.start("codex", "agent").await;
     let agent = agent_token(&rig.codex, &thread);
     let off = rig.call(&agent, "provider.update", set(false, "c")).await;
     assert_eq!(off["value"]["shareActiveThreadMcp"], false, "{off}");
-    assert_eq!(saved().as_deref(), Some("false"));
+    assert_eq!(rig.shares().as_deref(), Some("false"));
 
     // Confirm sharing actually stopped and stays off during an active Aside turn (no goatTurn issued).
     let aside_off = rig.start("aside", "after-off").await;
@@ -392,7 +381,7 @@ async fn a_thread_changes_it_and_an_outside_client_does_not() {
     // Turning it back on in full access persists "true" and re-enables goatTurn sharing for new turns.
     let on = rig.call(&agent, "provider.update", set(true, "b")).await;
     assert_eq!(on["value"]["shareActiveThreadMcp"], true, "{on}");
-    assert_eq!(saved().as_deref(), Some("true"));
+    assert_eq!(rig.shares().as_deref(), Some("true"));
     let aside_on = rig.start("aside", "after-on").await;
     let id = rig.goat_turn(&aside_on);
     rig.ok_in(
@@ -449,52 +438,42 @@ async fn outside_client_provider_list_succeeds_while_preserving_thread_and_scope
     );
 
     // Outside clients with orchestration.read succeed without an active thread (full + read-only + compact + search + allHosts).
-    for (label, token, expected_mode) in [
+    for (label, token, mode) in [
         ("full-access", &full, json!("full-access")),
         ("read-only", &readonly, Value::Null),
     ] {
         let listed = rig.call(token, "provider.list", json!({})).await;
-        assert_eq!(listed["status"], "ok", "{label}: {listed}");
+        let value = &listed["value"];
+        let inherited = [
+            &value["parentThreadId"],
+            &value["inheritedProviderInstanceId"],
+            &value["inheritedModel"],
+        ];
+        assert_eq!(inherited, [&Value::Null; 3], "{label}: {listed}");
+        let shown = [
+            &listed["status"],
+            &value["runtimeMode"],
+            &value["interactionMode"],
+        ];
         assert_eq!(
-            listed["value"]["parentThreadId"],
-            Value::Null,
+            shown,
+            [&json!("ok"), &mode, &json!("default")],
             "{label}: {listed}"
         );
-        assert_eq!(
-            listed["value"]["inheritedProviderInstanceId"],
-            Value::Null,
-            "{label}: {listed}"
-        );
-        assert_eq!(
-            listed["value"]["inheritedModel"],
-            Value::Null,
-            "{label}: {listed}"
-        );
-        assert_eq!(
-            listed["value"]["runtimeMode"], expected_mode,
-            "{label}: {listed}"
-        );
-        assert_eq!(
-            listed["value"]["interactionMode"], "default",
-            "{label}: {listed}"
-        );
-        let providers = listed["value"]["providers"]
-            .as_array()
-            .expect("providers array");
+        let mut providers = value["providers"].as_array().expect("providers").iter();
         assert!(
-            providers.iter().any(|p| p["providerInstanceId"] == "codex"),
-            "{label}: expected codex in {listed}"
+            providers.any(|p| p["providerInstanceId"] == "codex"),
+            "{label}: {listed}"
         );
 
         let compact = rig
             .call(token, "provider.list", json!({ "compact": true }))
             .await;
+        let value = &compact["value"];
         assert_eq!(compact["status"], "ok", "{label} compact: {compact}");
-        assert_eq!(compact["value"]["compact"], true, "{label}: {compact}");
+        assert_eq!(value["compact"], true, "{label}: {compact}");
         assert!(
-            compact["value"]
-                .get("inheritedProviderInstanceId")
-                .is_none(),
+            value.get("inheritedProviderInstanceId").is_none(),
             "{label}: {compact}"
         );
     }
@@ -508,12 +487,8 @@ async fn outside_client_provider_list_succeeds_while_preserving_thread_and_scope
         .call(&full, "provider.list", json!({ "allHosts": true }))
         .await;
     assert_eq!(all_hosts["status"], "ok", "{all_hosts}");
-    assert!(
-        all_hosts["value"]["machines"]
-            .as_array()
-            .is_some_and(|m| !m.is_empty()),
-        "{all_hosts}"
-    );
+    let machines = all_hosts["value"]["machines"].as_array();
+    assert!(machines.is_some_and(|m| !m.is_empty()), "{all_hosts}");
 
     // Scope boundary preserved: a token lacking orchestration.read is still denied.
     let denied = rig.call(&no_read_scope, "provider.list", json!({})).await;
@@ -524,35 +499,19 @@ async fn outside_client_provider_list_succeeds_while_preserving_thread_and_scope
     let worker = rig.worker("aside-provider-list").await;
     let id = rig.goat_turn(&worker);
     let in_thread = rig.ok_in(&full, &id, "provider.list", json!({})).await;
-    assert_eq!(
-        in_thread["value"]["parentThreadId"],
-        worker.as_str(),
-        "{in_thread}"
-    );
-    assert_eq!(
-        in_thread["value"]["inheritedProviderInstanceId"], "aside",
-        "{in_thread}"
-    );
-    let codex_row = in_thread["value"]["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
+    let value = &in_thread["value"];
+    assert_eq!(value["parentThreadId"], worker.as_str(), "{in_thread}");
+    assert_eq!(value["inheritedProviderInstanceId"], "aside", "{in_thread}");
+    let mut providers = value["providers"].as_array().unwrap().iter();
+    let codex_row = providers
         .find(|p| p["providerInstanceId"] == "codex")
         .expect("codex row");
     assert_eq!(
         codex_row["canRunChildTask"], false,
-        "worker thread must keep worker constraint: {codex_row}"
+        "a worker stays one: {codex_row}"
     );
 
-    let bad = rig
-        .call_in(
-            &full,
-            "goat-turn-00000000000000000000000000000000",
-            "provider.list",
-            json!({}),
-        )
-        .await;
-    assert_eq!(bad["error"]["reason"], "goat_turn_invalid", "{bad}");
-
+    let bad = "goat-turn-00000000000000000000000000000000";
+    rig.is_no_turn(&full, json!(bad), "made up").await;
     rig.finish(&worker).await;
 }

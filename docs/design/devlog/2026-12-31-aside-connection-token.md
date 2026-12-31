@@ -19,8 +19,19 @@ can do nothing but that.
 6. Other machines and child threads go the normal way of the thread. The token is not passed on.
 7. The command line lists and revokes the kind and cannot make one. Nothing makes one yet. The button in Settings will.
 8. Full-access tokens work as before.
+9. One function answers which turn a call belongs to (aside_turn_grant), so another proof can replace the ID there.
 
 ## Limits
 - A plain TCP or SSH forward to the port looks like this computer.
 - After an older GOAT has written the token file, the kind is lost. The token then acts for no turn, and Aside needs a new one.
 - A screen or code cell that is running when the token is revoked goes on to its end or its time limit. Its next GOAT call is refused.
+
+## Verification
+- The published GOAT 2 0.1.5 for macOS, on a data folder of its own, with a token saved as this kind saves it. It lists goat_describe and
+  goat_call. thread.list, thread.read, thread.status, thread.search, project.list, host.status, environment.settings_read,
+  provider.list, docs.search, pull_request.list, schedule.list and two goat:// resources are refused. A plain read-only token got an
+  answer from all of them there.
+- `asides_own_connection_does_nothing_without_a_running_turn` and `restart_persistence_across_new_store_instances`.
+- macOS: `mcp_aside_thread_bridge`, the token tests, `goat2-host-mcp`. Ten `stdio_pool::teardown_tests` fail on this Mac with and
+  without this change.
+- NOT RUN: a real Aside turn, Linux, Windows.
