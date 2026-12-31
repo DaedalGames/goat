@@ -388,6 +388,24 @@ async fn an_outside_client_sees_no_app_until_a_person_opens_one() {
         r.mcp(&full, TOOL, json!({})).await,
         Err("app_not_open".into())
     );
+    // A Remote MCP client that names the tool itself, with arguments that name another one.
+    let remote = goat2_host_kit::auth::RemoteExternalMcp {
+        grant_id: "remote".into(),
+        scope: goat2_host_kit::auth::RemoteMcpScope::Full,
+    };
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": TOOL, "arguments": {"path": "app.nowhere.wipe"}}
+    });
+    let surface = Arc::new(goat2_host_mcp_dispatch::McpSurface(r.host.clone()));
+    let on = json!({"enabled": true, "gatewayUrl": "http://127.0.0.1:9"});
+    let connect = r.host.mcp_state().remote_mcp();
+    connect.update_settings(surface.clone(), on).await.unwrap();
+    let remotely = goat2_host::mcp::RemoteMcpDispatcher::new(surface);
+    let (_, said) = remotely
+        .dispatch_jsonrpc(remote, call.to_string().as_bytes())
+        .await;
+    assert!(said.to_string().contains("app_not_open"), "{said}");
     let reader = client("read-only");
     assert_eq!(
         r.mcp(&reader, TOOL, json!({})).await,

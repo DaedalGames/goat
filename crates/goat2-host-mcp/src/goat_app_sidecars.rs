@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_host_ports::apps::sidecar::{Sidecar, SidecarError, SidecarRunner, SidecarSpec, Unpack};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::stdio_pool::{
     PooledStdioLease, SharedMcpStdioPool, StdioPoolConfig, StdioPoolError, StdioServerSpec,
@@ -25,7 +25,7 @@ struct Program {
     spec: SidecarSpec,
     pool: SharedMcpStdioPool,
     unpack: Unpack,
-    start: Mutex<Start>,
+    start: Arc<Mutex<Start>>,
     stopped: AtomicBool,
 }
 
@@ -68,32 +68,43 @@ async fn request(
 }
 
 impl Program {
-    async fn launch(&self) -> Result<StdioServerSpec, SidecarError> {
+    /// Writes the files and answers how to start the program. The write holds `start` itself: a caller that
+    /// goes away does not end it, and nobody else may touch the folder before it is done.
+    async fn launch(
+        &self,
+        start: OwnedMutexGuard<Start>,
+    ) -> Result<(OwnedMutexGuard<Start>, StdioServerSpec), SidecarError> {
         let unpack = self.unpack.clone();
-        let unpacked = tokio::task::spawn_blocking(move || unpack()).await;
+        let unpacked = tokio::task::spawn_blocking(move || {
+            let cwd = unpack();
+            (start, cwd)
+        });
         let stopped = |_| SidecarError::Unavailable("its files were not written".into());
-        Ok(StdioServerSpec {
+        let (mut start, cwd) = unpacked.await.map_err(stopped)?;
+        let launch = StdioServerSpec {
             server_name: self.spec.app_id.clone(),
             command: self.spec.command.clone(),
             args: self.spec.args.clone(),
-            cwd: unpacked.map_err(stopped)??,
+            cwd: cwd?,
             env: Default::default(),
             env_secret_refs: Default::default(),
             secret_spawn_context: None,
             trust_partition: TrustPartition::new("goat-app", &self.spec.app_id, "none"),
             inherit_minimal_env: true,
-        })
+        };
+        start.launch = Some(launch.clone());
+        Ok((start, launch))
     }
 
     /// The running program after its handshake, and which run of it that is. One that ended starts again.
     async fn lease(&self) -> Result<(PooledStdioLease, u64), SidecarError> {
-        let mut start = self.start.lock().await;
+        let start = self.start.clone().lock_owned().await;
         if self.stopped.load(Ordering::Acquire) {
             return Err(SidecarError::Unavailable("it was stopped".into()));
         }
-        let launch = match &start.launch {
-            Some(launch) => launch.clone(),
-            None => start.launch.insert(self.launch().await?).clone(),
+        let (mut start, launch) = match start.launch.clone() {
+            Some(launch) => (start, launch),
+            None => self.launch(start).await?,
         };
         let lease = self.pool.acquire(launch).await.map_err(failed)?;
         let run = lease.generation();
@@ -163,7 +174,7 @@ impl SidecarRunner for GoatAppSidecars {
         let program = Arc::new(Program {
             pool: SharedMcpStdioPool::new(config).map_err(failed)?,
             unpack,
-            start: Mutex::default(),
+            start: Arc::default(),
             stopped: AtomicBool::new(false),
             spec: spec.clone(),
         });
