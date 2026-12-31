@@ -282,9 +282,9 @@ class SecretAnswerFlowTest {
         for (claim in claims) for (sender in listOf(null, Sender())) {
             for (throughHub in listOf(false, true)) {
                 val flow = flow(connections(Calls(claim), throughHub, sender)).also { it.check() }
-                assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
                 flow.trustHub()
                 flow.submitDraft()
+                assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
             }
         }
         assertTrue(sent.isEmpty())
@@ -483,10 +483,8 @@ class SecretAnswerFlowTest {
         again.draft.fill(SecretRequestDraft.FIELD_SECRET, "typed-value")
         again.trustHub()
         again.submitDraft()
-        assertTrue(again.isOver)
-        assertTrue(store.draft(key, InboxSecretKind.LOGIN).submission == SecretSubmission.UNCLEAR)
-        assertEquals(1, sender.sealed.size)
-        assertTrue(sent.isEmpty())
+        assertTrue(again.isOver && store.draft(key, InboxSecretKind.LOGIN).submission == SecretSubmission.UNCLEAR)
+        assertTrue(sender.sealed.size == 1 && sent.isEmpty())
     }
 
     /** A hub can write the refusal itself and hold back the offer afterwards. The value must not go to it in plain then. */
@@ -573,8 +571,7 @@ class SecretAnswerFlowTest {
         // The answer is refused; the retry must not save again.
         flow.draft.onResponding(true)
         flow.draft.onResponding(false)
-        assertEquals(SecretSubmission.NOT_SENT, flow.draft.submission)
-        assertTrue(flow.draft.hasValue)
+        assertTrue(flow.draft.submission == SecretSubmission.NOT_SENT && flow.draft.hasValue)
         flow.submitDraft()
         assertEquals(1, calls.saves.size)
         assertEquals(2, sent.size)
@@ -711,6 +708,10 @@ class SecretAnswerFlowTest {
             calls.intake = offered
         }
         assertEquals(1, sent.size)
+        // A closed card leaves the entry of the next one alone, and without a connection a card can be typed.
+        val open = chosen().also { it.retire(); calls.intake = offered.copy(choices = emptyList()); it.check() }
+        assertTrue(open.draft.hasValue && open.draft.savedCard == visa)
+        assertNull(SecretAnswerFlow(open.draft, "Card", SecretCardConnections(), send = { _, _ -> }).also { it.check() }.draft.savedCard)
     }
 
     @Test

@@ -84,7 +84,8 @@ internal class SecretAnswerFlow(
     val vaultName: String get() = vaultSecretName(label, draft.values()[SecretRequestDraft.FIELD_SECRET].orEmpty())
 
     suspend fun check() {
-        if (calls == null || working) return
+        if (calls == null) return dropCard()
+        if (working) return
         context = base.at(SecretRouteTrustTier.CHECKING)
         askHost(calls)
     }
@@ -106,6 +107,8 @@ internal class SecretAnswerFlow(
     private suspend fun askHost(calls: SecretVaultCalls) {
         val path = connections.path()
         val answer = calls.openIntake(path, draft.key.requestId)
+        // The next card uses the same draft.
+        if (retired) return
         val answerOffer = (answer as? SecretIntakeResult.Reported)?.offer
         val sealingNow = connections.envelopeSender?.let { sender ->
             withContext(connections.sealingContext) { sender.state(path, connections.binding, answerOffer) }

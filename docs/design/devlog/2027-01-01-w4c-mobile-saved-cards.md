@@ -9,7 +9,7 @@ them.
 
 Base `24641117d7`, read from the code.
 
-- The host offers the cards saved for the site in its reply to `open_secret_intake`, with id and name only (`saved_items.rs` in
+- The host offers the cards saved for the site in its reply to `open_secret_intake`, with id, name, site and source, and no number (`saved_items.rs` in
   `crates/goat2-host-secrets`). It takes `use_saved_card` with the id and the security code. The Vault keeps no code.
 - Both phone apps read that list and dropped it for a card.
 - The host refuses a saved item that comes through another computer (`secret_intake/command.rs` in `crates/goat2-host-mesh`), so this works on a direct
@@ -23,10 +23,10 @@ Base `24641117d7`, read from the code.
 - Before the answer leaves, Android asks for the fingerprint, face or screen lock. It names the card, the site and the computer. When the phone has no
   such lock, a saved card cannot be used there, and the person can type a card.
 - The way of the answer and the offer are checked before the question and again after it. When the card is no longer offered or has another name, or
-  the connection changed, nothing is sent.
+  the answer would go to another computer or through a hub, nothing is sent. A new connection to the same computer does not count as a change.
 - The list has only cards that the computer that asks sent itself, over a direct connection, for the address on screen. A hub that the person trusts
-  could otherwise make up a list and get the security code before the computer behind it refuses the answer. A picked card is dropped as soon as a hub
-  is in between. The first version left this to the host, and the review found it.
+  could otherwise make up a list and get the security code before the computer behind it refuses the answer. A picked card is dropped when a check
+  finds a hub in between. The first version left this to the host, and the review found it.
 - The confirmation is a rule of this phone. The host does not learn of it and does not ask for one.
 - The texts are in Korean and English, like all texts of this sheet.
 
