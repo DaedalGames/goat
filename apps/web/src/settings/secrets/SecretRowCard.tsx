@@ -18,6 +18,7 @@ import {
 } from "../projects/styles.tsx";
 import type { SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
+import { isSingleValue } from "./metadataDraft.ts";
 import { SecretDetails, SecretTitle } from "./SecretDetails.tsx";
 import { SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
@@ -198,8 +199,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
     });
   };
 
-  // The host replaces one value. A card has several, and a code generator is set up again.
-  const canRotate = entry.itemKind !== "payment_card" && entry.itemKind !== "totp_only";
+  const canRotate = isSingleValue(entry);
   return (
     <article
       aria-label={entry.name}

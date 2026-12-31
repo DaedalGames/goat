@@ -8,15 +8,15 @@ import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import type { SecretsCopy } from "./copy.ts";
-import { canChangeKind, draftOf, hostsIn, isHostName, MAX_ALLOWED_HOSTS, metadataPatch, rulesFor } from "./metadataDraft.ts";
+import { canChangeKind, draftOf, hostsIn, isHostName, isSingleValue, MAX_ALLOWED_HOSTS, metadataPatch, rulesFor } from "./metadataDraft.ts";
 import { validateSecretName, type SecretEntry, type SecretsMutationResult } from "./types.ts";
 import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
-import { holdDialogFocus } from "./vaultDialogFocus.ts";
+import { holdDialogFocus, isEscapeForAnother } from "./vaultDialogFocus.ts";
 
 export const RULE_LABEL: Readonly<Record<VaultAgentAccessPolicyKnown, WebTranslationKey>> = {
   auto_use: "settings.secrets.rule.autoUse",
   ask_every_time: "settings.secrets.rule.askEveryTime",
-  always_ask_once: "settings.secrets.rule.askOnce",
+  always_ask_once: "settings.secrets.rule.askFirst",
   never_share: "settings.secrets.rule.never",
 };
 
@@ -63,7 +63,7 @@ export function SecretEditDialog({ entry, copy, onSave, onClose }: {
     if (!frame) return;
     const release = holdDialogFocus(frame);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || isEscapeForAnother(event, frame)) return;
       consumeEscape(event);
       if (!savingRef.current) closeRef.current();
     };
@@ -99,6 +99,7 @@ export function SecretEditDialog({ entry, copy, onSave, onClose }: {
   };
 
   const rules = rulesFor(entry);
+  const isUnruled = draft.agentAccess === "" && isSingleValue(entry);
   const isListedRule = rules.some((rule) => rule === draft.agentAccess);
   return (
     <VaultDialogFrame frameRef={attach} title={webT("settings.secrets.editTitle", { name: entry.name })} description={webT("settings.secrets.editBody")} closeLabel={copy.closeFormButton} busy={saving} onClose={onClose}>
@@ -129,9 +130,9 @@ export function SecretEditDialog({ entry, copy, onSave, onClose }: {
                 onChange={(event) => setDraft({ ...draft, hosts: event.target.value })} />
             </Field>
           ) : null}
-          <Field id={id + "-rule"} label={webT("settings.secrets.ruleLabel")} hint={draft.agentAccess === "" ? webT("settings.secrets.ruleHint") : null}>
+          <Field id={id + "-rule"} label={webT("settings.secrets.ruleLabel")} hint={isUnruled ? webT("settings.secrets.ruleHint") : null}>
             <select id={id + "-rule"} name="editRule" className="goat2-modal-select" value={draft.agentAccess} disabled={saving}
-              aria-describedby={draft.agentAccess === "" ? id + "-rule-note" : undefined}
+              aria-describedby={isUnruled ? id + "-rule-note" : undefined}
               onChange={(event) => setDraft({ ...draft, agentAccess: event.target.value })}>
               {isListedRule ? null : (
                 <option value={draft.agentAccess}>{webT(draft.agentAccess === "" ? "settings.secrets.rule.none" : ruleLabel(draft.agentAccess))}</option>

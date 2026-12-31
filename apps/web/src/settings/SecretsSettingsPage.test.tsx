@@ -193,7 +193,7 @@ describe("SecretsSettingsPage", () => {
       makeSecret({ id: "s3", name: "codes", itemKind: "totp_only" }),
       makeSecret({ id: "s4", name: "visa", itemKind: "payment_card" }),
       makeSecret({ id: "s5", name: "key", itemKind: "api_key", allowedHosts: ["eu.example.net"] }),
-      makeSecret({ id: "s6", name: "from-a-newer-host", itemKind: "passkey" }),
+      makeSecret({ id: "s6", name: "from-a-newer-host", itemKind: "passkey", scope: "webhook" }),
     ]);
     const { container } = await renderSecretsPage(store);
     const shown = () => [...container.querySelectorAll("[data-secret-row]")].map((row) => row.getAttribute("data-secret-row"));
@@ -207,10 +207,10 @@ describe("SecretsSettingsPage", () => {
       expect(button.textContent).toContain(String(ids.length));
       expect(shown(), category).toEqual(ids);
       const rotate = [...container.querySelectorAll<HTMLElement>("[data-secret-row]")].filter((row) => findButton(row, "Rotate"));
-      expect(rotate.map((row) => row.dataset.secretRow), category).toEqual(ids.filter((id) => id !== "s3" && id !== "s4"));
+      expect(rotate.map((row) => row.dataset.secretRow), category).toEqual(ids.filter((id) => ["s1", "s5", "s6"].includes(id)));
     }
     const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
-    for (const [query, ids] of [["hooks.example.org", ["s1"]], ["eu.example.net", ["s5"]], ["no-such-domain", []]] as const) {
+    for (const [query, ids] of [["hooks.example.org", ["s1"]], ["eu.example.net", ["s5"]], ["webhook", ["s6"]], ["no-such-domain", []]] as const) {
       await act(async () => { setNativeValue(search, query); });
       expect(shown(), query).toEqual(ids);
     }
@@ -221,8 +221,9 @@ describe("SecretsSettingsPage", () => {
   it("sends only what the edit form changed, and never offers it for another machine", async () => {
     const plain = makeSecret({ id: "s1", name: "deploy" });
     const key = makeSecret({ id: "s2", name: "maps", itemKind: "api_key", agentAccess: "rule-from-a-newer-host", allowedHosts: ["eu.example.net"] });
+    const newer = makeSecret({ id: "s3", name: "token", itemKind: "kind-from-a-newer-host", allowedHosts: ["eu.example.net"] });
     const command = vi.fn(async (body: { type: string; id?: string }) =>
-      ({ ok: true, value: body.type === "list_secrets" ? { secrets: [plain, { ...key, vault: key }] } : { secret: body.id === "s1" ? plain : key } }));
+      ({ ok: true, value: body.type === "list_secrets" ? { secrets: [plain, key, newer].map((entry) => ({ ...entry, vault: entry })) } : { secret: body.id === "s1" ? plain : key } }));
     const store = createHostSecretsStore(makeHostClient({ command }));
     const { container } = await renderSecretsPage(store);
     const edit = async (id: string, fields: Readonly<Record<string, string>>) => {
@@ -251,11 +252,12 @@ describe("SecretsSettingsPage", () => {
     await edit("s2", { editKind: "secret" });
     expect(command).toHaveBeenLastCalledWith({ type: "update_secret_metadata", id: "s2", patch: { itemKind: "secret", allowedHosts: [] } });
     await edit("s1", {});
+    await edit("s3", {});
     expect(command).toHaveBeenCalledTimes(3);
 
     await act(async () => { showAsRemote(container, store); });
     await flush();
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(3);
     expect(findButton(container, "Edit")).toBeUndefined();
     expect(container.textContent).not.toContain("GOAT encrypts each value");
   });
@@ -430,7 +432,7 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
     );
     const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
     expect(status?.textContent).toContain("Agents ask GOAT to use a secret");
-    expect(status?.textContent).toContain("GOAT doesn't show the value to the agent. In full access GOAT asks you only when the secret's rule says so.");
+    expect(status?.textContent).toContain("GOAT doesn't show the value to the agent. In full access GOAT asks you only when the secret's rule says so, or when no person started the run");
 
     const text = container.textContent ?? "";
     expect(text).toContain("GOAT encrypts each value before it saves it on this host. GOAT doesn't show or copy a value again after you save it.");

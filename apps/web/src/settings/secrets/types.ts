@@ -124,12 +124,13 @@ export function filterSecrets(
   secrets: readonly SecretEntry[],
   category: VaultCategory,
   query: string,
+  scopeNames: Readonly<Record<SecretScope, string>>,
 ): readonly SecretEntry[] {
   const wanted = query.trim().toLowerCase();
   return secrets.filter((entry) => {
     if (!isInCategory(entry, category)) return false;
     const { name, domain, projectTitle, description, providerHint, scope, allowedHosts = [] } = entry;
-    return [name, domain, projectTitle, description, providerHint, scope, ...allowedHosts].join(" ").toLowerCase().includes(wanted);
+    return [name, domain, projectTitle, description, providerHint, scopeNames[scope], ...allowedHosts].join(" ").toLowerCase().includes(wanted);
   });
 }
 

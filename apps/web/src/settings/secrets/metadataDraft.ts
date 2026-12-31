@@ -18,13 +18,19 @@ export interface MetadataDraft {
   readonly hosts: string;
 }
 
+/** Logins, cards and sign-in codes are never used by their name, and the host does not replace their value in one piece. */
+export function isSingleValue({ itemKind }: SecretEntry): boolean {
+  return itemKind !== "login" && itemKind !== "payment_card" && itemKind !== "totp_only";
+}
+
 export function canChangeKind({ itemKind }: SecretEntry): boolean {
   return itemKind === undefined || itemKind === "secret" || itemKind === "api_key";
 }
 
-/** Nobody lets an agent pay without being asked: the host refuses that rule for a card. */
-export function rulesFor({ itemKind }: SecretEntry): readonly VaultAgentAccessPolicyKnown[] {
-  return itemKind === "payment_card" ? AGENT_RULES.filter((rule) => rule !== "auto_use") : AGENT_RULES;
+/** The host refuses to let an agent pay without asking. It also asks for every request under "always_ask_once", so that rule is
+ * offered only where it is set already. */
+export function rulesFor({ itemKind, agentAccess }: SecretEntry): readonly VaultAgentAccessPolicyKnown[] {
+  return AGENT_RULES.filter((rule) => rule === agentAccess || (rule !== "always_ask_once" && !(rule === "auto_use" && itemKind === "payment_card")));
 }
 
 export function draftOf(entry: SecretEntry): MetadataDraft {
@@ -54,11 +60,12 @@ export function metadataPatch(entry: SecretEntry, draft: MetadataDraft): SecretM
   const rule = AGENT_RULES.find((known) => known === draft.agentAccess);
   // A plain value has no other sites, and the host refuses the change of kind while there are some.
   const hosts = draft.isApiKey ? hostsIn(draft.hosts) : [];
+  const hasHosts = draft.isApiKey || before.isApiKey;
   return {
     ...(name !== before.name ? { name } : {}),
     ...(description !== before.description ? { description } : {}),
     ...(draft.isApiKey !== before.isApiKey ? { itemKind: draft.isApiKey ? "api_key" as const : "secret" as const } : {}),
     ...(rule && rule !== before.agentAccess ? { agentAccess: rule } : {}),
-    ...(hosts.join() !== hostsIn(before.hosts).join() ? { allowedHosts: [...hosts] } : {}),
+    ...(hasHosts && hosts.join() !== hostsIn(before.hosts).join() ? { allowedHosts: [...hosts] } : {}),
   };
 }
