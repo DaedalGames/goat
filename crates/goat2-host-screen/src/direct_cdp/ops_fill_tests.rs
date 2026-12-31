@@ -115,6 +115,12 @@ async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Res
     }
 }
 
+/// The agent can run no script on the tab, so it cannot read what was typed.
+async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
+    let answer = evaluate(port, tab, "1").await;
+    assert_eq!(answer, Err("redaction_refused".to_owned()));
+}
+
 async fn go(port: &DirectCdpTabPort, tab: &Value, address: &str) {
     ok_parts(
         send(
@@ -213,10 +219,7 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
         )
         .await,
     );
-    assert_eq!(
-        evaluate(&port, &tab, "1").await,
-        Err("redaction_refused".to_owned())
-    );
+    assert_fenced(&port, &tab).await;
     port.shutdown().await;
 }
 
@@ -243,10 +246,7 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
     assert_eq!(value["delivery"], "complete");
     assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
-    assert_eq!(
-        evaluate(&port, &tab, "1").await,
-        Err("redaction_refused".to_owned())
-    );
+    assert_fenced(&port, &tab).await;
     port.shutdown().await;
 }
 
@@ -453,10 +453,7 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
     // Another tab on the frame's origin could read what the frame stored.
     let sibling = secure_site(&port, &log, &[(&MEMBERS[8..], MEMBER)]).await;
     for tab in [&tab, &sibling] {
-        assert_eq!(
-            evaluate(&port, tab, "1").await.unwrap_err(),
-            "redaction_refused"
-        );
+        assert_fenced(&port, tab).await;
     }
     port.shutdown().await;
 }
@@ -488,10 +485,7 @@ async fn a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced() {
     );
     // Nothing runs before the agent has looked at the page again, and then the fence holds.
     ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-    assert_eq!(
-        evaluate(&port, &tab, "1").await.unwrap_err(),
-        "redaction_refused"
-    );
+    assert_fenced(&port, &tab).await;
     port.shutdown().await;
 }
 
