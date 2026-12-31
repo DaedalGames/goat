@@ -133,17 +133,12 @@ function initPopup(): void {
   const api = getBrowserApi();
   const extensionId = api?.runtime.id ?? "";
   setText(getEl("browser-name"), browserName);
-  setText(getEl("extension-id"), extensionId);
+  const idField = getEl<HTMLInputElement>("extension-id");
+  idField.value = extensionId;
+  idField.addEventListener("focus", () => idField.select());
 
   getEl("primary-btn").addEventListener("click", runPrimaryAction);
   getEl("open-options-btn").addEventListener("click", () => void api?.runtime.openOptionsPage());
-  getEl("copy-id-btn").addEventListener("click", (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
-    void navigator.clipboard.writeText(extensionId).then(
-      () => setText(button, "Copied"),
-      () => setText(button, "Select and copy"),
-    );
-  });
   getEl("file-access-btn").addEventListener("click", () => {
     void api?.tabs.create({ url: `chrome://extensions/?id=${extensionId}` });
   });

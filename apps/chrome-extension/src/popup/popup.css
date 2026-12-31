@@ -60,7 +60,8 @@ button {
   cursor: pointer;
 }
 
-button:focus-visible {
+button:focus-visible,
+input:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
@@ -175,7 +176,10 @@ footer {
 
 #extension-id {
   display: block;
-  user-select: all;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
 }
 
 .text-btn {
