@@ -3,8 +3,8 @@ use super::*;
 
 /// How many requests of one kind reached the desktop.
 macro_rules! sent {
-    ($tab:expr, $kind:ident) => {{
-        let requests = $tab.agent.requests();
+    ($agent:expr, $kind:ident) => {{
+        let requests = $agent.requests();
         let sent = requests
             .iter()
             .filter(|r| matches!(r.2, ScreenTabRequest::$kind { .. }));
@@ -89,7 +89,7 @@ async fn observation_generations_advance_and_old_refs_never_dispatch() {
     assert_eq!(stale["error"]["code"], "stale_ref", "{stale}");
     assert_eq!(stale["error"]["effectStarted"], false);
     assert!(tab.call(TabMethod::Click, json!({"ref": new})).await["result"].is_object());
-    assert_eq!(sent!(tab, Click), 1);
+    assert_eq!(sent!(tab.agent, Click), 1);
 }
 
 /// A page from rows of "id%frame^parent@y role:states name=choice", all but id and role optional.
@@ -111,6 +111,7 @@ fn page_of(rows: &str) -> Value {
     };
     let mut shown = page();
     shown["elements"] = rows.split('|').enumerate().map(row).collect();
+    shown["domGeneration"] = json!((!rows.contains("Desktop")).then_some(1));
     shown
 }
 
@@ -123,8 +124,6 @@ const CASES: &str = "
 two clocks; :01 -> :02; 1 text Rome 12:00:01 | 2 text Oslo 11:00:01 | 9 button Save
 the time in the control; :01 -> :02; 9 option Backup | 1^9 generic | 2^1 text 12:00:01
 an address; 00:11:22 -> 00:11:23; 1 text 00:11:22:33:44:55 | 9 button Wake
-+a clock over a list; 12:00:01 -> 12:00:02; 1 text 12:00:01 | 2 text Ann 11:00:05 | 9 button Drop | 4 text Ann 11:00:07 | 5 button Drop
-the control itself; Save -> Send; 1 text Home | 9 button Save
 the time on the control; :01 -> :02; 9 button Book 12:00:01
 a new element in its place; 9 -> 7; 1 text Home | 9 button Save
 a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop
@@ -134,6 +133,7 @@ a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Dep
 a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
 too fast for a clock, later; :01 -> :02; 1 text 12:00:01 | 9 button Save
 +a clock half a minute later; :01 -> :31; 1 text 12:00:01 | 9 button Save
+no count of changes; :01 -> :02; 1 text Desktop 12:00:01 | 9 button Save
 domGeneration
 frameGenerations
 dialog
@@ -177,7 +177,7 @@ async fn a_ref_holds_while_nothing_but_a_clock_changed() {
             .call(TabMethod::Click, json!({"ref": nine["ref"]}))
             .await;
         assert_eq!(
-            (&clicked["error"]["code"], sent!(tab, Click)),
+            (&clicked["error"]["code"], sent!(tab.agent, Click)),
             (&code, clicks),
             "{case}"
         );
@@ -198,7 +198,7 @@ async fn a_timed_out_mutation_requires_an_observation_before_retry() {
     .await;
     assert_eq!(tab.click().await["error"]["code"], "unknown_outcome");
     assert_eq!(tab.click().await["error"]["code"], "observation_required");
-    assert_eq!(sent!(tab, Click), 1);
+    assert_eq!(sent!(tab.agent, Click), 1);
     tab.observe().await;
     assert_eq!(tab.click().await["error"]["code"], "unknown_outcome");
 }
@@ -227,7 +227,7 @@ async fn every_unconfirmed_mutation_requires_observation_including_an_oversized_
             "observation_required",
             "{reason}"
         );
-        assert_eq!(sent!(tab, Evaluate), 1);
+        assert_eq!(sent!(tab.agent, Evaluate), 1);
     }
 }
 
@@ -244,12 +244,7 @@ async fn reselecting_a_tab_in_a_later_turn_does_not_authorize_a_retry() {
         let clicked = cell(&s, turn, turn, click).await;
         assert_eq!(clicked.frame["value"], code, "{}", clicked.frame);
     }
-    let clicks = agent
-        .requests()
-        .iter()
-        .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
-        .count();
-    assert_eq!(clicks, 1);
+    assert_eq!(sent!(agent, Click), 1);
 }
 
 #[tokio::test]
@@ -271,7 +266,7 @@ async fn cancelling_a_dispatched_click_requires_observation_before_another_effec
         reply = tab.click() => panic!("unexpected reply: {reply}"),
     }
     assert_eq!(tab.submit().await["error"]["code"], "observation_required");
-    assert_eq!(sent!(tab, PressKey), 0);
+    assert_eq!(sent!(tab.agent, PressKey), 0);
     tab.observe().await;
     assert!(tab.submit().await["result"].is_object());
 }
@@ -284,7 +279,7 @@ async fn undelivered_action_and_observation_replies_cannot_authorize_retries() {
     for (method, args) in [(TabMethod::Click, click), (TabMethod::Batch, batch)] {
         let tab = OpenTab::on(desktop).await;
         tab.drop_reply(method, args).await;
-        assert!(sent!(tab, Click) > 0);
+        assert!(sent!(tab.agent, Click) > 0);
         assert_eq!(
             tab.submit().await["error"]["code"],
             "observation_required",

@@ -111,6 +111,8 @@ static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
 struct SeenPage {
     /// All but the times and the places.
     said: u64,
+    /// Whether the read has a count of the changes of the document. Desktop sends none.
+    is_counted: bool,
     rows: Vec<Row>,
 }
 
@@ -151,6 +153,7 @@ impl SeenPage {
                     ("name" | "text", Some(words)) => {
                         times.extend(times_in(words));
                         calm.push_str(&CLOCK.replace_all(words, "${1}0:00:00${5}"));
+                        calm.push('\n');
                         name.hash(&mut said);
                     }
                     ("bounds" | "states", _) => {}
@@ -187,12 +190,15 @@ impl SeenPage {
         Self {
             rows: rows.collect(),
             said: said.finish(),
+            is_counted: !page["domGeneration"].is_null(),
         }
     }
 
     /// Whether nothing but one clock changed some seconds later, and that clock is no part of a target.
     fn holds(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
-        let is_near = |was: f64, is: f64| (was - is).abs() <= MAX_DRIFT;
+        // Without a count nothing tells a clock from another item, so the rows must be the same.
+        let max_drift = if self.is_counted { MAX_DRIFT } else { 0.0 };
+        let is_near = |was: f64, is: f64| (was - is).abs() <= max_drift;
         let mut in_targets: std::collections::HashSet<&Node> = targets.iter().collect();
         let mut tick = None;
         self.said == live.said
@@ -217,7 +223,9 @@ impl SeenPage {
                     .is_some_and(|node| in_targets.contains(node));
                 let mut times = was.times.iter().zip(&is.times);
                 // The digits of a clock differ in width, so its box may change sideways.
-                top && height
+                self.is_counted
+                    && top
+                    && height
                     && was.is_clock
                     && is.is_clock
                     && !is_target

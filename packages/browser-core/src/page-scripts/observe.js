@@ -52,8 +52,14 @@
   }
   // Whether a text belongs to something to click or to one of many rows.
   var ITEMS = "a,button,label,summary,select,textarea,li,tr,article,[tabindex]:not([tabindex^='-']),[onclick],[contenteditable]," +
-    ["article", "button", "gridcell", "link", "listitem", "menuitem", "option", "row", "tab", "treeitem"]
+    ["article", "button", "checkbox", "combobox", "gridcell", "link", "listitem", "menuitem", "menuitemcheckbox",
+      "menuitemradio", "option", "radio", "row", "switch", "tab", "treeitem"]
       .map(function (role) { return '[role="' + role + '"]'; }).join();
+  function isInItem(el) {
+    if (getComputedStyle(el).cursor === "pointer") return true;
+    for (; el; el = el.assignedSlot || el.parentElement || el.getRootNode().host) if (el.matches(ITEMS)) return true;
+    return false;
+  }
   // Whether a change is a tick of the one clock of the document, which goes with the time that passes.
   function isClock(change) {
     var gone = change.removedNodes;
@@ -62,19 +68,28 @@
     if (!isText && !(gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3)) return false;
     var tick = isText ? tickOf(change.oldValue, change.target.data) : tickOf(gone[0].data, come[0].data);
     var el = isText ? change.target.parentElement : change.target;
+    if (!tick || !el) return false;
+    var way = Math.sign(tick[1] - tick[0]);
+    reg.hasTicked = true;
+    // The same second drawn again.
+    if (way === 0) return true;
     // The times in a shadow root or a frame are not in the text of the document.
-    if (!tick || !el || !document.contains(el) || !showsOneTime()) return false;
-    if (el.closest(ITEMS) || getComputedStyle(el).cursor === "pointer") return false;
+    if (!document.contains(el) || !showsOneTime() || isInItem(el)) return false;
     var now = performance.now() / 1000;
-    var clock = reg.clock || (reg.clock = { start: tick[0], at: now });
-    if (Math.abs(Math.abs(tick[1] - clock.start) - (now - clock.at)) <= 2) return true;
-    reg.clock = { start: tick[1], at: now };
-    return false;
+    var clock = reg.clock;
+    if (!clock.way) Object.assign(clock, { way: way, start: tick[0], at: now });
+    // It never pauses, unlike the time of the latest event, and goes one way, unlike a timer that starts again.
+    var goesOn = now - clock.last <= 2.5 && way === clock.way &&
+      Math.abs((tick[1] - clock.start) * way - (now - clock.at)) <= 2;
+    if (goesOn) clock.last = now;
+    else reg.clock = { last: now };
+    return goesOn;
   }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
+    reg.clock = { last: performance.now() / 1000 };
     reg.mutations = new MutationObserver(function (changes) {
       isOnlyTime = null;
       // Counted first, so that a change still counts when the check fails.
@@ -229,6 +244,7 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
+  var fieldsHash = 0;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -382,6 +398,11 @@
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
+      if (fInfo) {
+        var typed = String(current.value);
+        for (var ti = 0; ti < typed.length; ti += 1) fieldsHash = (fieldsHash * 31 + typed.charCodeAt(ti)) | 0;
+        fieldsHash = (fieldsHash * 31 + 1) | 0;
+      }
       var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
@@ -466,6 +487,10 @@
     walk(root, null, false, 0, false);
   }
 
+  // A script that sets the value of a field changes no node. A page with a clock had a new count then anyway.
+  if (reg.hasTicked && reg.fieldsHash !== undefined && reg.fieldsHash !== fieldsHash) reg.generation += 1;
+  reg.fieldsHash = fieldsHash;
+  reg.hasTicked = false;
   return {
     domGeneration: reg.generation,
     url: location.href.slice(0, MAX_ADDRESS),
