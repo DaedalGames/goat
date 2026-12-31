@@ -46,7 +46,7 @@ const TREE_BUDGET: Duration = Duration::from_secs(1);
 
 #[path = "oopif_gateways.rs"]
 mod gateways;
-pub(crate) use gateways::{CardGateway, card_gateways};
+pub(crate) use gateways::{CardGateway, CardGateways, card_gateways};
 #[path = "oopif_logs.rs"]
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};

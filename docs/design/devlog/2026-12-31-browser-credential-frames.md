@@ -29,7 +29,11 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   person can see on the page, without any value, which parts it shows a field for, and sends it only those parts.
 - Every document around the frame must have the card's own https origin. A gateway the person blocked stays closed. If
   nothing was filled and a gateway frame was left out for its surroundings, the answer is top_origin_mismatch.
-- All parts go to one gateway. If two gateways both show a number field, nothing is typed and the person decides.
+- The page itself must have put the gateway into the frame. A frame that went there by itself is left out, and so is one
+  that the page or the frame's address marks as a gift, loyalty or voucher card.
+- All parts go to one gateway. If two visible frames show a number field, the answer is card_form_unclear and the person
+  decides. If a visible gateway frame does not answer within three seconds, nothing is typed, the answer is expired and the
+  ref stays usable.
 - Five of the listed hosts were visible to agents. They are now on the shared list of hidden frames, so observations leave
   them out on both engines.
 
@@ -41,6 +45,9 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - Desktop reads the public suffix list through a yes or no check, so it puts city.kobe.jp and kobe.jp into one site. Rust
   keeps such exception names apart. No two exceptions in the list share a parent, so no two customers are merged.
 - Desktop has no site for https subdomains of localhost and refuses their frames. Rust fills them.
+- A gift card field in a gateway frame is recognized by the page's names around it and the frame's address. One that
+  neither of them names looks like a payment card field.
+- A panel collapsed inside a closed shadow root counts as open, because the browser does not tell scripts about it.
 - Desktop does not fill gateway frames yet. That is the next change.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 
@@ -49,8 +56,8 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced fails with the old "Cannot find context" rule and passes
   now. It runs in real Chrome over https pages.
 - Independent reviews of the sign-in rule found no P0 or P1. The first review of the gateway frames found five hosts that
-  were not hidden. Those are fixed, with a test over the whole list.
+  were not hidden, and the second a gift card field inside a gateway frame. Both are fixed and tested.
 - a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_page runs in real Chrome over https pages. It fails
-  when the check for hidden fields, for hidden frames or for a second gateway is taken out.
+  when one of these checks is taken out: hidden fields, hidden frames, gift cards, a second number field, self-moved frames.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
 - The pull request lists every command and result.

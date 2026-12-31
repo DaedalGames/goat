@@ -103,17 +103,13 @@ describe("fill_fields.js: payment card number and security code", () => {
       "giftVoucherOrCardNumber", "giftOrStoreCardNumber", "loyaltyPointsCardNumber"),
     ...each("id", "order-gift-card-number", "gift-pan", "cardNumberGiftInput", "credit-or-gift-cards-gift-card-number"),
     { placeholder: "Loyalty PAN" },
-  ])("never puts the card number into %j", (attributes) => {
-    expect(fillForm([attributes])).toEqual({ values: [""], filledFields: [] });
-  });
-
-  it.each<Attributes>([
+    // The same for the security code.
     ...each("name", "giftCardCvv", "cvv_gift", "cvv_gift_1", "rewardsCardSecurityCode", "voucherSecurityCode", "couponCvc"),
     ...each("id", "gift-card-security-code", "giftcardcvc", "eGiftCardSecurityCode", "loyalty-card-csc", "promo-security-code", "discountCardCvv"),
     ...each("aria-label", "Gift/store card security code", "Rewards points card security code", "Security code on the back of your gift card"),
     { autocomplete: "cc-csc", name: "giftCardPin" },
     { autocomplete: "cc-csc", placeholder: "Voucher PIN" },
-  ])("never puts the security code into %j", (attributes) => {
+  ])("never puts the card number or the security code into %j", (attributes) => {
     expect(fillForm([attributes])).toEqual({ values: [""], filledFields: [] });
   });
 
@@ -127,27 +123,19 @@ describe("fill_fields.js: payment card number and security code", () => {
     ...each("id", "creditOrGiftCardNumber", "gift-card-or-credit-card-number"),
     { name: "giftCardNumber", "aria-label": "Credit or gift card number" },
     { autocomplete: "cc-number", "aria-label": "Credit or gift card" },
-  ])("fills the card number where a payment card is named as the alternative: %j", (attributes) => {
-    expect(number(attributes)).toBe(true);
-  });
-
-  it.each<Attributes>([
+    // Fields that ask for a payment card alone.
     { autocomplete: "cc-number" },
     ...each("name", "cardnumber", "cardNumber"),
-    { id: "cc-num" },
-    ...each("aria-label", "Card number", "Rewards credit card number"),
+    ...each("aria-label", "Card number", "Rewards credit card number", "Earn rewards. Enter your card number"),
     { id: "order-gift-2231", "aria-label": "Card number" },
     { id: "gift-order-1842-card-number", name: "cardnumber" },
     { id: "gift-card-order-card-number", autocomplete: "cc-number" },
-    ...each("id", "giftCardCheckout.cardNumber", "promo-banner-card-number"),
+    ...each("id", "cc-num", "giftCardCheckout.cardNumber", "promo-banner-card-number", "coupon-page-card-number", "voucher-form-wrapper-card-number"),
     { id: "voucher-order-77", autocomplete: "cc-number" },
-    { id: "coupon-page-card-number" },
     { name: "gift", id: "card-number" },
     { autocomplete: "section-gift billing cc-number" },
     { "aria-label": "Card number", placeholder: "Earn rewards with every order" },
-    { "aria-label": "Earn rewards. Enter your card number" },
-    { id: "voucher-form-wrapper-card-number" },
-  ])("still fills the card number into %j", (attributes) => {
+  ])("fills the card number where a payment card is asked for, alone or as the alternative: %j", (attributes) => {
     expect(number(attributes)).toBe(true);
   });
 

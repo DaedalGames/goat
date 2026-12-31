@@ -338,10 +338,8 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     ok_parts(send(&port, fill("#code", "one_time_code")).await);
     ok_parts(send(&port, json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#pass"}})).await);
     ok_parts(send(&port, focused).await);
-    assert_eq!(
-        typed_until(&server, 6).await[4..],
-        ["code=551903", "pass=551903"]
-    );
+    let got = typed_until(&server, 6).await;
+    assert_eq!(got[4..], ["code=551903", "pass=551903"]);
     port.shutdown().await;
 }
 
@@ -482,10 +480,8 @@ async fn no_fill_goes_to_an_origin_a_script_ran_on_until_every_such_page_is_gone
     // An expression that is refused before it runs leaves no mark.
     let third = open(&port, &server.url("/steps")).await;
     go(&port, &first, "about:blank").await;
-    assert_eq!(
-        evaluate(&port, &third, "document.cookie").await,
-        Err("redaction_refused".to_owned())
-    );
+    let read = json!({"op": "evaluate", "tabRef": third, "expression": "document.cookie"});
+    assert_refused(&port, read, "redaction_refused").await;
     ok_parts(send(&port, login(&third, &at)).await);
     port.shutdown().await;
 }
