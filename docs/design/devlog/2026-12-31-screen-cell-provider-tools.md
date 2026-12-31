@@ -113,6 +113,8 @@ Key for a field (seventh pull request):
 - A canvas or the page itself cannot hold the focus, so a key for it is refused after the click. It needs a click and a key without
   a target.
 - The low-level `press_key` and the steps of `tab.batch` used to ignore a target. They now click it.
+- Copy, cut and paste keys with a target are refused before anything is sent, as on Desktop. The clipboard is checked right before
+  the call. With the click inside the call, the person could copy something in between, and the key would paste it.
 - Only the secret fills are still two calls.
 
 ## Verification Proofs
