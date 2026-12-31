@@ -10,15 +10,20 @@ const EDITING_KEYS: ReadonlySet<string> = new Set([
   "enter", "tab", "escape", "backspace", "delete", "home", "end", "pageup", "pagedown",
   "arrowup", "arrowdown", "arrowleft", "arrowright",
 ]);
-/** Text editing, the application menu (apps/desktop/src/window/DesktopApplicationMenu.ts) and the pane keys (mux/muxShortcuts.ts). */
+/**
+ * Keys that are not in the keybinding list: text editing, the application menu (DesktopApplicationMenu.ts), the panes
+ * (mux/muxShortcuts.ts), side chats, Persistent mode, pinned skills, SnapShot and the computer use emergency stop.
+ */
 const FIXED = [
   "mod+a", "mod+c", "mod+v", "mod+x", "mod+y", "mod+z", "mod+shift+v", "mod+shift+z", "mod+i", "mod+e",
-  "mod+q", "mod+w", "mod+r", "mod+m", "mod+0", "mod+=", "mod+-", "mod+shift+=", "mod+shift+r", "mod+alt+shift+r",
-  "mod+shift+d", "mod+shift+l", "mod+alt+t", "mod+alt+w", "mod+alt+shift+w", "mod+alt+\\", "ctrl+space",
+  "mod+q", "mod+w", "mod+r", "mod+m", "mod+0", "mod+=", "mod++", "mod+-", "mod+shift+=", "mod+shift++", "mod+shift+r",
+  "mod+alt+shift+r", "mod+d", "mod+shift+d", "mod+shift+l", "mod+alt+t", "mod+alt+w", "mod+alt+shift+w", "mod+\\",
+  "mod+alt+\\", "mod+alt+s", "mod+alt+p", "alt+p", "mod+shift+2", "ctrl+alt+.", "ctrl+space",
 ];
 const FIXED_MAC = [
-  "mod+space", "mod+alt+space", "ctrl+alt+space", "mod+h", "mod+alt+h", "mod+alt+i", "mod+alt+d", "mod+`", "ctrl+mod+q", "ctrl+mod+f",
-  "ctrl+mod+space", "mod+shift+q", "mod+shift+3", "mod+shift+4", "mod+shift+5",
+  "mod+space", "mod+alt+space", "ctrl+alt+space", "ctrl+mod+space", "mod+h", "mod+alt+h", "mod+alt+i", "mod+alt+d",
+  "mod+`", "ctrl+mod+q", "ctrl+mod+f", "mod+shift+q", "mod+shift+3", "mod+shift+4", "mod+shift+5",
+  "ctrl+a", "ctrl+b", "ctrl+d", "ctrl+e", "ctrl+f", "ctrl+h", "ctrl+k", "ctrl+n", "ctrl+o", "ctrl+p", "ctrl+t", "ctrl+v", "ctrl+y",
 ];
 const FIXED_OTHER = ["alt+space", "mod+shift+i"];
 
@@ -65,6 +70,8 @@ export function dictationShortcutProblem(
 ): DictationShortcutProblem | null {
   if (isReserved(shortcut, platform)) return "reserved";
   const { modKey, ctrlKey, metaKey, altKey, key } = shortcut;
-  if (!modKey && !ctrlKey && !metaKey && !altKey && !/^f\d+$/.test(key)) return "modifier";
+  // Option writes characters such as π and é on macOS. Option+Space only writes another kind of space.
+  const altWrites = isMacPlatform(platform) && key !== " ";
+  if (!modKey && !ctrlKey && !metaKey && (!altKey || altWrites) && !/^f\d+$/.test(key)) return "modifier";
   return isTaken(shortcut, keybindings, platform) ? "taken" : null;
 }

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { afterEach, expect, it } from "vitest";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";\nimport { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";\nimport { afterEach, expect, it } from "vitest";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { readVoicePreferences, useVoicePreferences, writeVoicePreferences } from "../voice/voicePreferences.ts";
-import { DictationShortcutRows } from "./DictationShortcutRows.tsx";
+import { DictationShortcutRows } from "./DictationShortcutRows.tsx";\nimport { dictationShortcutProblem } from "./dictationShortcutRules.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const { cleanup, render } = createTestDom();
@@ -41,6 +41,9 @@ it("records, refuses and resets the dictation shortcut", () => {
     [{ key: "Enter", code: "Enter", ctrlKey: true }, "can't be used"],
     [{ key: " ", code: "Space", altKey: true }, "can't be used"],
     [{ key: "F8", code: "F8" }, "can't be used"],
+    [{ key: "s", code: "KeyS", ctrlKey: true, altKey: true }, "can't be used"],
+    [{ key: "\\", code: "Backslash", ctrlKey: true }, "can't be used"],
+    [{ key: "@", code: "KeyQ", ctrlKey: true, altKey: true, modifierAltGraph: true }, "can't be used"],
     [{ key: "k", code: "KeyK", ctrlKey: true }, "already used"],
   ];
   for (const [init, message] of refused) {
@@ -58,4 +61,13 @@ it("records, refuses and resets the dictation shortcut", () => {
   const mode = host.querySelector<HTMLSelectElement>("[data-voice-shortcut-mode]")!;
   act(() => { mode.value = "toggle"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(readVoicePreferences().shortcutMode).toBe("toggle");
+});
+
+it.each([
+  ["Win32", "mod+shift+y", null], ["MacIntel", "alt+space", null], ["MacIntel", "mod+shift+y", null], ["Win32", "alt+j", null],
+  ["MacIntel", "alt+e", "modifier"], ["Win32", "alt+p", "reserved"], ["Win32", "ctrl+alt+.", "reserved"],
+  ["MacIntel", "ctrl+h", "reserved"], ["Win32", "mod++", "reserved"], ["MacIntel", "mod+shift+l", "reserved"],
+  ["Win32", "ctrl+tab", "reserved"], ["Win32", "alt+r", "taken"], ["Win32", "mod+1", "taken"],
+])("on %s %s is %s", (platform, keys, problem) => {
+  expect(dictationShortcutProblem(parseKeybindingShortcut(keys)!, DEFAULT_RESOLVED_KEYBINDINGS, platform)).toBe(problem);
 });

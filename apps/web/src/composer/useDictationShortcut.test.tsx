@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import { act, createElement, useRef, useState } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { createTestDom } from "../test/virtualListLayout.ts";
+import { DEFAULT_VOICE_PREFERENCES, writeVoicePreferences } from "../voice/voicePreferences.ts";
+import { useDictationShortcut } from "./useDictationShortcut.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+const { cleanup, render } = createTestDom();
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+function Composer({ name, log }: { readonly name: string; readonly log: (entry: string) => void }) {
+  const root = useRef<HTMLSpanElement>(null);
+  const [phase, setPhase] = useState("idle");
+  const start = () => { log("start " + name); setPhase("listening"); };
+  const stop = () => { log("stop " + name); setPhase("idle"); };
+  useDictationShortcut({ rootRef: root, disabled: false, phase, start, stop });
+  return createElement("form", { "data-chat-composer-form": "" },
+    createElement("textarea", { name }),
+    createElement("span", { ref: root }, phase === "idle"
+      ? createElement("button", { type: "button", "data-composer-voice-button": "", "data-voice-state": "ready" }) : null));
+}
+const two = (log: (entry: string) => void) => render(createElement("div", null,
+  createElement(Composer, { name: "first", log }), createElement(Composer, { name: "second", log })));
+const press = (target: Element, type = "keydown", init: KeyboardEventInit = {}) => act(() => {
+  target.dispatchEvent(new KeyboardEvent(type, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...init }));
+});
+
+it.each(["first", "second"])("toggle mode stops the %s composer from anywhere and never records in two", (name) => {
+  writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcutMode: "toggle" });
+  const log = vi.fn();
+  const host = two(log);
+  const own = host.querySelector("textarea[name=" + name + "]")!;
+  const other = host.querySelector("textarea:not([name=" + name + "])")!;
+  press(own);
+  press(other);
+  press(own);
+  // Starting from the microphone button removes it, which leaves the focus on the page.
+  press(document.body);
+  expect(log.mock.calls.flat()).toEqual(["start " + name, "stop " + name, "start " + name, "stop " + name]);
+  press(document.body);
+  expect(log).toHaveBeenCalledTimes(4);
+});
+
+it("hold mode ends when any key of the shortcut goes up and starts no second recording meanwhile", () => {
+  writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+  const log = vi.fn();
+  const [first, second] = [...two(log).querySelectorAll("textarea")];
+  press(first!);
+  press(second!);
+  press(first!, "keyup", { key: "a", code: "KeyA" });
+  expect(log.mock.calls.flat()).toEqual(["start first"]);
+  // macOS sends no key-up for a letter while Command is held, so a modifier alone has to end it.
+  press(first!, "keyup", { key: "Control", code: "ControlLeft", ctrlKey: false });
+  expect(log.mock.calls.flat()).toEqual(["start first", "stop first"]);
+});

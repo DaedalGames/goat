@@ -6,6 +6,9 @@ import { useVoicePreferences } from "../voice/voicePreferences.ts";
 const COMPOSER_SCOPE = "[data-chat-composer-form]";
 const MODIFIERS = ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const;
 
+/** The voice control that is recording. One at a time, so that a toggle press anywhere can only stop it. */
+let recording: RefObject<HTMLElement | null> | null = null;
+
 interface DictationShortcutTarget {
   readonly rootRef: RefObject<HTMLElement | null>;
   readonly disabled: boolean;
@@ -21,6 +24,8 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
   const held = useRef<KeyboardEvent | null>(null);
   // ratchet-allow react-effect-hooks -- Subscribe to the dictation shortcut while Settings › Voice turns it on.
   useEffect(() => {
+    const active = phase === "starting" || phase === "listening";
+    if (active) recording = rootRef;
     // A held shortcut is always released by its key-up or by leaving the window, even when the shortcut was turned
     // off (in another window) or the composer was disabled while it was held.
     const release = () => {
@@ -36,6 +41,7 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
     document.addEventListener("keyup", handleUp, true);
     window.addEventListener("blur", release);
     const stopRelease = () => {
+      if (recording === rootRef) recording = null;
       document.removeEventListener("keyup", handleUp, true);
       window.removeEventListener("blur", release);
     };
@@ -46,12 +52,18 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
     const handleDown = (event: KeyboardEvent) => {
       const { target } = event;
       if (!(target instanceof HTMLElement) || !matchesDictationShortcut(event, shortcut, navigator.platform)) return;
-      if (rootRef.current?.closest(COMPOSER_SCOPE)?.contains(target) !== true) return;
+      const stops = active && shortcutMode === "toggle";
+      if (!stops && rootRef.current?.closest(COMPOSER_SCOPE)?.contains(target) !== true) return;
       // The shortcut belongs to dictation here, so it never types into the prompt.
       event.preventDefault();
       if (event.repeat) return;
-      if (shortcutMode === "toggle" && (phase === "starting" || phase === "listening")) return stop();
-      if (phase !== "idle" || !microphoneReady()) return;
+      if (stops) {
+        // The composer that has the focus must not take the same press as its start.
+        event.stopImmediatePropagation();
+        stop();
+        return;
+      }
+      if (recording !== null || phase !== "idle" || !microphoneReady()) return;
       if (event.isComposing) {
         // Leaving the field commits the text being composed, so the transcript cannot land inside it.
         target.blur();

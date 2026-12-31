@@ -6,7 +6,7 @@ import { useWebT } from "../i18n/index.ts";
 import { formatShortcutLabel } from "../keybindings";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { INK, MUTED, text } from "../providers/ui.tsx";
-import { defaultDictationShortcut, dictationKeyEvent, dictationShortcut } from "../voice/dictationShortcut.ts";
+import { defaultDictationShortcut, dictationKeyEvent, dictationShortcut, typesWithAltGr } from "../voice/dictationShortcut.ts";
 import type { VoicePreferences } from "../voice/voicePreferences.ts";
 import { dictationShortcutProblem, type DictationShortcutProblem } from "./dictationShortcutRules.ts";
 import { DANGER_TEXT, MONO_TEXT, SECONDARY_BUTTON, SELECT_STYLE, SettingRow, disabledStyle } from "./projects/styles.tsx";
@@ -75,7 +75,7 @@ export function DictationShortcutRows({ shortcut, mode, onChange }: DictationSho
     }
     const recorded = keybindingFromKeyboardEvent(pressed, platform, { layoutCharacter: true });
     const next = recorded === null ? null : parseKeybindingShortcut(recorded);
-    const nextProblem = next === null ? "reserved" : dictationShortcutProblem(next, keybindings, platform);
+    const nextProblem = next === null || typesWithAltGr(event.nativeEvent, platform) ? "reserved" : dictationShortcutProblem(next, keybindings, platform);
     setHeld("");
     if (nextProblem !== null) {
       setRefused({ problem: nextProblem, label: next === null ? pressed.key : formatShortcutLabel(next, platform) });
@@ -135,7 +135,7 @@ export function DictationShortcutRows({ shortcut, mode, onChange }: DictationSho
         </SettingRow>
         {problem === null ? null : (
           <div role="alert" data-voice-shortcut-problem="" style={{ ...text(12, DANGER_TEXT), overflowWrap: "anywhere" }}>
-            {t(PROBLEM_KEYS[problem.problem], { shortcut: problem.label, keys: isMacPlatform(platform) ? "⌃ / ⌥ / ⌘" : "Ctrl / Alt" })}
+            {t(PROBLEM_KEYS[problem.problem], { shortcut: problem.label, keys: isMacPlatform(platform) ? "⌃ / ⌘" : "Ctrl / Alt" })}
           </div>
         )}
       </div>

@@ -39,6 +39,7 @@ describe("voice preference storage", () => {
     expect(readVoicePreferences()).toEqual(DEFAULT_VOICE_PREFERENCES);
     const chosen: VoicePreferences = { language: "zh", pushToTalkEnabled: true, shortcut: "mod+alt+j", shortcutMode: "toggle", transcribeAfterStop: false };
     writeVoicePreferences(chosen);
+    expect(JSON.parse(localStorage.getItem(VOICE_PREFERENCES_STORAGE_KEY)!)).toEqual(chosen);
     expect(readVoicePreferences()).toEqual(chosen);
   });
 
