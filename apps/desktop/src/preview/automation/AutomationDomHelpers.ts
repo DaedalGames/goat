@@ -1,4 +1,5 @@
 // Use Manager.sessionFor so DevTools ownership and live-guest checks apply to DOM helpers too.
+import type { ReplaceStep } from "./AutomationPort.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
@@ -20,6 +21,10 @@ import { isolatedWorld, readFrameTree, resolveInWorld, type FrameTree } from "./
 
 const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
 const FIELD_WORLD_NAME = "goat2-field-writes";
+const REPLACE_FIELD_SCRIPT = `function(args, node) {${SENSITIVE_FIELD_PAGE_SOURCE}
+  function isSecretField(el) { return goatSensitiveField(el) || goatMaskedByCss(el); }
+  return (${readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")})(args, node);
+}`;
 /** The document a call ran in is gone: the page went elsewhere. */
 const DOCUMENT_GONE = /context was destroyed|cannot find context|context with .*id not found|target navigated/i;
 
@@ -171,6 +176,15 @@ const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Prom
 interface OptionChoice { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }
 type OptionStatus = "ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
+/** One step of a script that writes to a field: what it answered, or undefined when it threw. */
+async function fieldStep(found: LiveSession, { world, objectId }: { readonly world: number; readonly objectId: string }, script: string, args: Record<string, unknown>): Promise<unknown> {
+  const reply = (await found.send("Runtime.callFunctionOn", {
+    executionContextId: world, functionDeclaration: script, arguments: [{ value: args }, { objectId }],
+    returnByValue: true, awaitPromise: true, userGesture: true,
+  })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+  return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
+}
+
 /** Focuses the list, chooses, and reads the choice back. */
 async function chooseOption(found: LiveSession, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
   const args = { key: randomBytes(8).toString("hex"), value: opts.value ?? null, label: opts.label ?? null, values: opts.values ?? null, index: opts.index ?? null };
@@ -179,14 +193,8 @@ async function chooseOption(found: LiveSession, backendNodeId: number, opts: Opt
   try {
     node = await resolveInOwnWorld(found, backendNodeId, opts.frameId);
     if (node === null) return mapSessionError(found);
-    const { world, objectId } = node;
-    const step = async (phase: "focus" | "choose" | "kept"): Promise<unknown> => {
-      const reply = (await found.send("Runtime.callFunctionOn", {
-        executionContextId: world, functionDeclaration: SELECT_OPTION_SCRIPT, arguments: [{ value: { ...args, phase } }, { objectId }],
-        returnByValue: true, awaitPromise: true, userGesture: true,
-      })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
-      return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
-    };
+    const at = node;
+    const step = (phase: "focus" | "choose" | "kept") => fieldStep(found, at, SELECT_OPTION_SCRIPT, { ...args, phase });
     reached = "focus";
     const focused = await step("focus");
     if (focused === "field_mismatch" || focused === "ambiguous_option") return focused;
@@ -293,6 +301,19 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     async selectOption(tabId: string, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
       const found = await sessionFor(tabId, opts.frameId);
       return found === null || typeof found === "string" ? found : chooseOption(found, backendNodeId, opts);
+    },
+
+    async replaceStep(tabId: string, backendNodeId: number, { frameId, ...args }: ReplaceStep): Promise<string | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      const node = await resolveInOwnWorld(found, backendNodeId, frameId);
+      if (node === null) return null;
+      try {
+        const said = await fieldStep(found, node, REPLACE_FIELD_SCRIPT, args);
+        return typeof said === "string" ? said : null;
+      } finally {
+        await RELEASE_OBJECT(found, node.objectId);
+      }
     },
 
     async selectTextInNode(

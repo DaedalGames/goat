@@ -68,7 +68,7 @@ export function createDomFormActions(
   ctx: ActionContext,
 ): Pick<
   AutomationPort,
-  "selectOption" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue"
+  "selectOption" | "replaceStep" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue"
 > {
   return {
     async selectOption(requestId, ref, backendNodeId, options) {
@@ -103,6 +103,19 @@ export function createDomFormActions(
         ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
+    },
+
+    async replaceStep(ref, backendNodeId, step) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+      if (blocked) return blocked;
+      const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+      const running = (ctx.tabs.replaceStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
+      const said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
+      opening?.cancel();
+      if (step.phase === "took" && said !== "ok" && said !== "differs") ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, "replaceStep", ctx.now());
+      return { said };
     },
 
     async selectText(requestId, ref, backendNodeId, options) {
