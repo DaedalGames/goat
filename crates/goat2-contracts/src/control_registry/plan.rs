@@ -210,7 +210,6 @@ pub enum ControlFrame {
     DeleteThread {
         thread_id: String,
     },
-    /// Every other action.
     #[serde(skip)]
     Listed(ListedFrame),
 }
@@ -358,7 +357,6 @@ impl ControlAction {
         self.sent().is_some_and(|value| listed::is_masked(&value))
     }
 
-    /// Whether it holds a secret in plain text.
     pub fn carries_secret(&self) -> bool {
         self.sent().is_some_and(|value| carries_secret(&value))
     }

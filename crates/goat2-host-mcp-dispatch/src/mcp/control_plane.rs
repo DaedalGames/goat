@@ -282,7 +282,6 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     }
     let resolved = Resolved::new(host, Some(caller), &args.plan)?;
     resolved.check_hash(args.plan_hash.as_deref())?;
-    // Two calls with the same id never both send the plan.
     let running = (approval::service(host).claim(&run_id)).ok_or_else(still_running)?;
     if approval::already_ran(host, &resolved, &run_id).await? {
         let receipt = receipts::find(host, &run_id).await?;

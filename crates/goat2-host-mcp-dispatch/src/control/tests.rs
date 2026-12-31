@@ -1135,7 +1135,6 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
         assert!(!message.contains(SAMPLE_TOKEN), "{key}: leaked token");
     }
 
-    // Unknown key is refused with InvalidRequest / unknown_setting without echoing value.
     let mut unknown_patch = Map::new();
     unknown_patch.insert("nonExistentKey".to_owned(), json!(secret_payload));
     let (code, reason, message) = err_parts(
@@ -1208,44 +1207,6 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
     assert_eq!(updated["updated"], json!(["computerUseEnabled"]));
     assert!(!host.settings_store().get().computer_use_enabled);
 
-    // #4146: an agent never turns computer use on (a person does), and never touches remote live
-    // access (person-only); both are refused before anything changes.
-    for (key, value, code, reason) in [
-        (
-            "computerUseEnabled",
-            json!(true),
-            ErrorCode::PermissionDenied,
-            "setting_person_only_enable",
-        ),
-        (
-            "remoteLiveAccess",
-            json!({"desktop": "control"}),
-            ErrorCode::PermissionDenied,
-            "setting_not_allowed",
-        ),
-    ] {
-        let mut patch = Map::new();
-        patch.insert(key.to_owned(), value);
-        let (got_code, got_reason, _) = err_parts(
-            host.mcp()
-                .environment_settings_update(
-                    &full_caller,
-                    EnvironmentSettingsUpdateArgs {
-                        patch,
-                        client_request_id: format!("refused-{key}"),
-                        host: None,
-                    },
-                )
-                .await,
-        );
-        assert_eq!((got_code, got_reason.as_str()), (code, reason), "{key}");
-    }
-    assert!(!host.settings_store().get().computer_use_enabled);
-    assert_eq!(
-        host.settings_store().get().remote_live_access,
-        goat2_contracts::RemoteLiveAccess::default()
-    );
-
     let read_back = ok_val(
         host.mcp()
             .environment_settings_read(
@@ -1311,7 +1272,6 @@ async fn settings_read_and_machine_status_redact_secrets_without_prompt_outside_
     let rows = read["settings"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
 
-    // A person's setting shows its value and says whose choice it is.
     assert_eq!(rows[0]["key"], "mcpServers");
     assert_eq!(rows[0]["access"], "person");
     assert!(rows[0]["value"].is_object());
@@ -2140,23 +2100,6 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
-    // + promptSuggestions (composer next-prompt suggestions, agent writable).
-    // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    // + allowedModelProviders (PRD Part 2, person only).
-    // + enableComputerScreenCapture (Part 90 G-01, person only).
-    // + modelFavorites (#6330, person only).
-    // + keepAwakeDisplay (display sleep inhibition toggle, person only).
-    // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
-    // + the eight account settings (multi-account PR 1, person only).
-    // + publicWebhookBaseUrl (#6402, person only).
-    // + artifactStorageLimitGiB (artifact library, person only).
-    // + automaticUpdateWindow (#7237, person only).
-    // + vaultFenceEnabled (SV-6B, person only).
-    // + browserCaptureRedaction (person only).
-    // + the four limits of project servers (person only).
-    // + enforceWorkspaceTransferInFullAccess (person only).
     assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();

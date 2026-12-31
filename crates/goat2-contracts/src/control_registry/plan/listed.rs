@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use super::{ControlWrite, PlanError, control};
 use crate::ClientFrame;
 
-/// The host sets these itself.
 const HOST_FIELDS: [&str; 3] = ["reqId", "clientRequestId", "machine"];
 /// What names the thing an action changes, most telling first.
 const SUBJECTS: [&str; 11] = [
@@ -74,7 +73,6 @@ impl ListedFrame {
         &self.subject
     }
 
-    /// The frame with its secrets, to send.
     pub fn to_frame(&self, client_request_id: &str) -> Result<ClientFrame, PlanError> {
         let refused = |_| PlanError::Arguments(self.id);
         let mut frame = serde_json::to_value(&self.frame).map_err(refused)?;
@@ -144,7 +142,6 @@ pub(super) fn is_masked(value: &Value) -> bool {
     value.to_string().contains(MASK)
 }
 
-/// Whether a value holds a secret in plain text. Such a value never goes to another machine.
 pub fn carries_secret(value: &Value) -> bool {
     masked(value.clone()) != *value
 }

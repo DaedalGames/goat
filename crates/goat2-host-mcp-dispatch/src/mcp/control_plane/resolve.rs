@@ -26,7 +26,6 @@ pub(super) struct Resolved {
     pub risks: Vec<ActionRisk>,
     /// What each step acts on by its own name, where it has one: a bot, a thread, a machine, an account.
     pub names: Vec<Option<String>>,
-    /// The asking thread is in full access now.
     full_access: bool,
 }
 
@@ -164,7 +163,6 @@ pub(super) fn approval_class(risk: ControlRiskClass) -> ApprovalRiskClass {
     }
 }
 
-/// The same value rules as environment.settings_update.
 fn check_value(action: &ControlAction) -> Result<(), Refused> {
     if action.is_masked() {
         return Err(invalid(

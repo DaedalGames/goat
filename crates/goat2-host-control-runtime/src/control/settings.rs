@@ -31,7 +31,6 @@ fn setting_entry_json(host: &Host, settings: &HostSettings, key: &str) -> Value 
     entry
 }
 
-/// The settings of machine, None for this one.
 pub async fn settings_of(
     host: &Host,
     machine: Option<&MachineRef>,

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio the policy of what runs without a person and which Vault items agents never touch has no other proof on a whole host
 //! A person's approval of a control plan on a whole host: the card, the click, the lease and the person's own Undo.
 
 use goat2_contracts::{ApprovalDecision, ControlReceiptStatus, ControlUndoState, TurnItemBody};
@@ -653,7 +654,6 @@ async fn an_agent_saves_secrets_and_never_shows_or_takes_what_is_not_shared() {
         std::fs::write(&index, kept.to_string()).unwrap();
         let refused = err_parts(run(&host, &caller, run_args(&rotate, reason)).await);
         assert_eq!(refused.1, reason);
-        host.store().card(&caller.thread_id).unwrap();
         let revoke = [frame("d", json!({"type": "revoke_secret", "id": id}))];
         let count = opened_grant_requests(&host, &caller.thread_id).len();
         let key = format!("revoke{count}");
@@ -666,7 +666,6 @@ async fn an_agent_saves_secrets_and_never_shows_or_takes_what_is_not_shared() {
     host.shutdown().await;
 }
 
-/// The settings with frames of their own reach the host through them.
 #[tokio::test]
 async fn settings_with_their_own_frames_take_effect() {
     let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;

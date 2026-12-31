@@ -17,7 +17,6 @@ pub async fn apply_fleet_routing(
     use goat2_host_kit::fleet_routing::{
         OpenCodexInputs, UpdateRoutingSettingsBody, apply_routing_update, build_runtime_status,
     };
-    // This machine's routing: the same checks as its own routes, with its own Tailscale read.
     if matches!(request, R::RuntimeStatus | R::RoutingSettings { .. }) {
         let tailscale = tokio::task::spawn_blocking(goat2_fleet::naming::read_tailscale)
             .await

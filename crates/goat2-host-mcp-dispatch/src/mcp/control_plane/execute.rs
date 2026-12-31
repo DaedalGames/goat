@@ -405,7 +405,6 @@ fn shown_answer(host: &Host, mut answer: Value) -> Value {
     answer
 }
 
-/// Changes one setting. The value before and the value read back go to the receipt.
 async fn set(
     host: &Host,
     machine: Option<&MachineRef>,
