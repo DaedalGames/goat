@@ -278,3 +278,49 @@ pub(super) async fn resolve_clicked(
     let id = resolve_node(handle, target).await?;
     super::super::oopif::localize_field(handle, id).await
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::direct_cdp::test_support::*;
+    use serde_json::json;
+
+    const ROWS: &str = r#"<body><ul><li><button class="row" onclick="log.append(' one')">Row one</button></li>
+<li><button class="row" onclick="log.append(' two')">Row two</button></li></ul><p id="log">log:</p><script>
+for (const name of ['a', 'b']) {
+  const root = document.body.appendChild(document.createElement('div')).attachShadow({mode: 'open'});
+  root.innerHTML = '<button class="inside">Inside</button>';
+  root.firstChild.onclick = () => log.append(' ' + name);
+}</script></body>"#;
+
+    #[tokio::test]
+    async fn a_selector_that_fits_several_elements_is_refused_until_one_is_named() {
+        let Some(port) = port_or_skip() else { return };
+        let server = Server::start(html(ROWS)).await;
+        let tab = open(&port, &server.url("/")).await;
+        for (selector, refused) in [
+            (".row", Some("target_ambiguous")),
+            (".inside", Some("target_ambiguous")),
+            (r#"role=button[name="Row"]"#, Some("target_ambiguous")),
+            (".row >> nth=2", Some("field_mismatch")),
+            ("role=button >> nth=1", Some("params_not_allowed")),
+            (".row >> nth=0", None),
+            (".row >> nth=-1", None),
+            (".inside >> nth=1", None),
+            (r#"role=button[name="Row"] >> nth=0"#, None),
+            (r#"role=button[name="Row two"]"#, None),
+        ] {
+            let target = json!({"kind": "selector", "selector": selector});
+            let outcome = send(
+                &port,
+                json!({"op": "click", "tabRef": tab, "target": target}),
+            )
+            .await;
+            match refused {
+                Some(reason) => assert_eq!(refusal(outcome), reason, "{selector}"),
+                None => assert!(ok_parts(outcome).0.is_none(), "{selector}"),
+            }
+        }
+        assert!(read_until(&port, &tab, "log: one two b one two").await);
+        port.shutdown().await;
+    }
+}
