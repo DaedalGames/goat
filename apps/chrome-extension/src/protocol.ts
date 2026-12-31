@@ -189,9 +189,16 @@ export interface LifecycleResFrame {
 export type CommandEffect = "act" | "read" | "observe" | "hit_test";
 
 /** Only the host's own scripts are ever declared; anything unknown is an act. */
-export function parseCommandEffect(method: string, effect: unknown): CommandEffect {
+export function parseScriptCall(
+  method: string,
+  { effect, scriptId, scriptSha256 }: Record<string, unknown>,
+): Pick<CdpCallFrame, "effect" | "scriptId" | "scriptSha256"> {
   const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
-  return declared ? effect : "act";
+  return {
+    effect: declared ? effect : "act",
+    ...(typeof scriptId === "string" ? { scriptId } : {}),
+    ...(typeof scriptSha256 === "string" ? { scriptSha256 } : {}),
+  };
 }
 
 export interface CdpCallFrame {
