@@ -38,7 +38,7 @@
   var at = selector.lastIndexOf(">>");
   if (at > 0 && /^\s*nth=-?\d{1,6}\s*$/.test(selector.slice(at + 2))) {
     nth = Number(selector.slice(selector.lastIndexOf("=") + 1));
-    selector = selector.slice(0, at);
+    selector = selector.slice(0, at).trim();
   }
   var matches = [];
   function enough() { return nth >= 0 && matches.length > nth; }

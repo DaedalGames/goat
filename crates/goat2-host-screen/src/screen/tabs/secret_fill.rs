@@ -100,6 +100,7 @@ const REFUSED_BEFORE_TYPING: &[&str] = &[
     "version_unsupported",
     "not_authorized",
     "stale_reference",
+    "target_ambiguous",
     "origin_grant_revoked",
 ];
 

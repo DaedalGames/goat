@@ -77,7 +77,8 @@ const __parseSelectorSteps = (selector, scoped = false) => {
   if (typeof selector !== 'string' || selector.trim().length === 0)
     throw __locatorProblem('locator requires a nonempty CSS selector string');
   const parts = __splitSelector(selector);
-  const steps = parts.map((part) => __parseSelectorPart(part, scoped || parts.length > 1));
+  const alone = parts.length === 1 || (parts.length === 2 && parts[1].startsWith('nth='));
+  const steps = parts.map((part) => __parseSelectorPart(part, scoped || !alone));
   if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
   return steps;
 };

@@ -3128,6 +3128,7 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
     for (reason, code) in [
         (R::UserInControl, "user_in_control"),
         (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
+        (R::Unknown("target_ambiguous".into()), "target_ambiguous"),
     ] {
         let out = fill_secret_thrice_first_refused(reason).await;
         assert_eq!(out[0], json!([code, true]), "{code}: {out}");

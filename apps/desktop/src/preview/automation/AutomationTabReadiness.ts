@@ -54,7 +54,7 @@ async function querySelectorInNestedRoots(session: LiveSession, selector: string
   const frameId = await readTopFrameId(send);
   // In a world of its own, so the page cannot answer for its elements.
   const contextId = frameId === null ? null : await isolatedWorld(send, frameId, DEEP_SELECTOR_WORLD_NAME);
-  if (contextId === null) return null;
+  if (contextId === null) throw new Error("The page has no document to look in.");
   const found = (await session.send("Runtime.evaluate", {
     contextId,
     expression: querySelectorExpression(selector),
@@ -62,7 +62,8 @@ async function querySelectorInNestedRoots(session: LiveSession, selector: string
     silent: true,
     timeout: DEEP_SELECTOR_TIMEOUT_MS,
   })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly objectId?: string } } | null;
-  const objectId = found?.exceptionDetails === undefined ? found?.result?.objectId : undefined;
+  if (!found || found.exceptionDetails !== undefined) throw new Error("The lookup failed.");
+  const objectId = found.result?.objectId;
   if (!objectId) return null;
   const described = (await session.send("DOM.describeNode", { objectId }).finally(() => session.send("Runtime.releaseObject", { objectId }).catch(() => undefined))) as {
     readonly node?: { readonly backendNodeId?: unknown };
@@ -83,7 +84,8 @@ export async function querySelectorWithRetry(
   const nth = />>\s*nth=-?\d{1,6}\s*$/.test(css);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      if (nth) return { backendNodeId: await querySelectorInNestedRoots(found, css).catch(() => null) };
+      // A lookup that failed is no answer: an action asks for a second match this way.
+      if (nth) return { backendNodeId: await querySelectorInNestedRoots(found, css) };
       const doc = (await found.send("DOM.getDocument", { depth: 0 })) as { root?: { nodeId?: number } };
       const rootNodeId = doc.root?.nodeId;
       if (typeof rootNodeId !== "number" || rootNodeId <= 0) {

@@ -698,9 +698,12 @@ export async function serveExtendedTabOp(input: {
           if (scaled.length !== explicitPath.length) return refused("stale_reference");
           waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
         } else {
+          // The end is looked up before the start is scrolled into view.
+          const endNode = to?.kind === "selector" ? await resolveTargetNode(port, tabRef, to) : undefined;
+          if (endNode && "kind" in endNode) return endNode;
           const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);
           if ("kind" in start) return start;
-          const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);
+          const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps, endNode);
           if ("kind" in end) return end;
           // Scrolling the end into view can move the start (a horizontal list scrolls both): press where the start is
           // now, and refuse before any mouse event when either end is out of view (a drag from or to nothing).

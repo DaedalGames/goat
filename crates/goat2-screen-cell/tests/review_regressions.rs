@@ -1914,6 +1914,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           const several = await refusal(() => tab.getByText('Row').click());
           await tab.locator('.row').first().click();
           await tab.click('ul >> li >> nth=-1');
+          await tab.click('role=button >> nth=0');
           const many = await refusal(() => tab.locator('.row').click());
           const gone = await refusal(() => tab.getByText('Gone').click({ timeoutMs: 0 }));
           // A plain CSS locator never runs a script in the page: a secret fill would be refused after it.
@@ -1922,7 +1923,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           await tab.click('li >> text="Save"');
           await tab.click('css=[href*="/cart"]');
           const bad = [];
-          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button']) bad.push((await refusal(() => tab.click(target)))[0]);
+          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button', 'role=button >> nth=1']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
           return { late, several, many, gone: gone[0], none: none[0], bad };
         })()"##,
@@ -1939,6 +1940,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
           ["click", {"selector":".row >> nth=0"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":"ul li >> nth=-1"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"role=button >> nth=0"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":".row"}, {"code":"target_ambiguous","effectStarted":false}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
           ["set_value", {"selector":".late"}, {"code":"field_mismatch","effectStarted":false}],
@@ -1974,7 +1976,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             "Several elements match locator [{\"kind\":\"css\",\"selector\":\".row\"}]; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.",
             "target_missing",
             "field_mismatch",
-            vec!["invalid_argument"; 8]
+            vec!["invalid_argument"; 9]
         ]),
     );
 }

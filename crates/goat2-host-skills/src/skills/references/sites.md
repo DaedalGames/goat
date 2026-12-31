@@ -147,7 +147,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - An action whose selector or locator fits several elements is refused as `target_ambiguous` and nothing is sent. Add
   `.first()`, `.nth(i)` or `.last()`, or `>> nth=0` in a string, when that one is meant. The answer names up to five of the
   elements for a role, text, label, placeholder or test id locator. For plain CSS it does not, so `observe()` first.
-  `role=button[name="Save"]` takes only `.first()`. Waits, `scope` and `tab.verify` still take the first match.
+  `role=button[name="Save"]` takes only `.first()`. A match in the page itself hides those in shadow roots and frames, which
+  then do not count. Waits, `scope` and `tab.verify` still take the first match.
 - Before a login or secret fill, use `getByRole`, plain CSS with or without `.first()`, `.nth(i)` or `.last()`, or
   observed numbers. Any other locator, `count()` and `text()` of a CSS locator, and `getByRole` with `includeHidden` or on
   a page too large to observe whole run a read-only script in the page. GOAT refuses to fill a secret there until the page

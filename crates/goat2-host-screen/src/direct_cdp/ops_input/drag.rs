@@ -9,7 +9,9 @@ use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::tab::{OpError, TabHandle, call_while};
 use super::super::transport::CdpTarget;
 use super::landing::resolve_point;
-use super::{Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target};
+use super::{
+    Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target, resolve_node,
+};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -335,6 +337,13 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             {
                 return refused("stale_reference");
             }
+            let to = match to {
+                Target::Selector(_) => match resolve_node(handle, &to).await {
+                    Ok(id) => Target::Ref(id),
+                    Err(o) => return o,
+                },
+                to => to,
+            };
             let mut start = match resolve_point(handle, &from, None, &mut effect).await {
                 Ok(p) => p,
                 Err(o) => return o,

@@ -194,7 +194,8 @@ async fn query(handle: &TabHandle, selector: &str) -> Result<Option<u64>, Value>
             Some(id) if in_open_frames(handle, id).await => Ok(Some(id)),
             _ => Ok(None),
         },
-        Err(OpError::Failed) => Ok(None),
+        // The document is changing, for example. A failed look for a second match must not pass for none.
+        Err(OpError::Failed) => Err(refused("field_mismatch")),
         Err(OpError::Expired) => Err(refused("expired")),
         Err(OpError::Closed) => Err(refused("tab_closed")),
     }
@@ -321,6 +322,10 @@ for (const name of ['a', 'b']) {
             }
         }
         assert!(read_until(&port, &tab, "log: one two b one two").await);
+        // The end of a drag is looked up before its start is scrolled into view.
+        let end = |selector: &str| json!({"kind": "selector", "selector": selector});
+        let drag = json!({"op": "drag", "tabRef": tab, "from": end("#log"), "to": end(".row")});
+        assert_eq!(refusal(send(&port, drag).await), "target_ambiguous");
         port.shutdown().await;
     }
 }

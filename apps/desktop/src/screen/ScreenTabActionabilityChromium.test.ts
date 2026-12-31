@@ -193,10 +193,11 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
       root.append(Object.assign(button.cloneNode(), { className: "inside", onclick: () => clicked.push("in " + name) }));
       document.body.append(button);
     }`);
-    for (const selector of [".many", ".inside", ".many, #none"]) assert.deepEqual(await tab.run("click", { target: css(selector) }), { kind: "refused", reason: "target_ambiguous" }, selector);
+    for (const selector of [".many", ".inside", ".many, #none", '.many[class="many']) assert.deepEqual(await tab.run("click", { target: css(selector) }), { kind: "refused", reason: "target_ambiguous" }, selector);
     for (const selector of [".many >> nth=0", ".many >> nth=-1", ".inside >> nth=1"]) assert.equal((await tab.run("click", { target: css(selector) })).kind, "ok", selector);
     assert.deepEqual(await tab.evaluate("clicked.slice(2)"), ["a", "c", "in b"]);
     assert.deepEqual(await tab.run("click", { target: css(".many >> nth=3") }), { kind: "refused", reason: "field_mismatch" });
+    assert.deepEqual(await tab.run("drag", { from: css("#deep"), to: css(".many") }), { kind: "refused", reason: "target_ambiguous" });
     // A layer of the page over the frame covers what is in it.
     await tab.evaluate("document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')");
     assert.deepEqual(await tab.run("click", { target: css("#framed") }), { kind: "refused", reason: "occluded" });
