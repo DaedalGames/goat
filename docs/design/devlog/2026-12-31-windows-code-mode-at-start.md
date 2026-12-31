@@ -27,6 +27,8 @@ Windows, host with fake agents and a held test: four sessions waited, a Codex se
 `capability_changes_tests.rs` fails without the change.
 
 ## Known limits
+- A start that is stopped during the wait opens no agent on a real host, because the disk check after the wait refuses it. A test host
+  without that check still opens one without a message, as after any wait for a start slot.
 - Aside's own connection asks for the tools without a session start. It does not wait, because GOAT does not know how long Aside waits
   for the list.
 - A Codex whose settings switch its code mode off does not wait either.
