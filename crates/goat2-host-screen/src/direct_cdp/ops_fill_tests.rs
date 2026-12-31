@@ -438,16 +438,20 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
     ok_parts(send(&port, click).await);
     let typing = json!({"op": "type_text", "tabRef": tab, "target": field, "text": "x"});
     assert_refused(&port, typing, "field_mismatch").await;
+    // Without a target the page's own field is meant, and the page is not of the login's origin.
+    assert_refused(&port, login(&tab, MEMBERS), "origin_mismatch").await;
+    let secret = json!({"op": "fill_secret", "tabRef": tab, "origin": MEMBERS, "kind": "secret", "value": "551903", "target": field});
+    ok_parts(send(&port, secret).await);
     let (_, value) = ok_parts(send(&port, request).await);
     assert_eq!(
         value.unwrap()["filledFields"],
         json!(["username", "password"])
     );
-    let wanted = [
-        "user=jun%40example.test".to_owned(),
-        format!("pass={PASSWORD}"),
-    ];
-    assert_eq!(typed_until(&log, 2).await, wanted);
+    // The page tells the server about each field on its own, so they arrive in any order.
+    let mut got = typed_until(&log, 3).await;
+    got.sort();
+    let pass = format!("pass={PASSWORD}");
+    assert_eq!(got, ["pass=551903", &pass, "user=jun%40example.test"]);
     // Another tab on the frame's origin could read what the frame stored.
     let sibling = secure_site(&port, &log, &[(&MEMBERS[8..], MEMBER)]).await;
     for tab in [&tab, &sibling] {

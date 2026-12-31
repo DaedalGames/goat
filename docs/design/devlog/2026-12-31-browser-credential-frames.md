@@ -34,6 +34,9 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - direct_cdp/witness.rs keeps only hashes, counters and flags, so nothing there needed clearing.
 - Desktop reads the public suffix list through a yes or no check, so it puts city.kobe.jp and kobe.jp into one site. Rust
   keeps such exception names apart. No two exceptions in the list share a parent, so no two customers are merged.
+- Desktop has no site for https subdomains of localhost and refuses their frames. Rust fills them.
+- Lists of known secret values that the wait and frame log checks build for one call are not cleared yet, nor are values
+  under four characters that the print check leaves out.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 
 ## Checks
