@@ -1170,7 +1170,6 @@ class AndroidTF5EWireAndWave11FTest {
                 "query_usage" -> JSONObject()
                     .put(
                         "usageLedger",
-                        // A host always sends these four windows.
                         JSONObject().put("today", JSONObject()).put("week7d", JSONObject()).put("month30d", JSONObject())
                             .put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L).put("effectiveCostUsd", 1.25))),
                     )
@@ -1187,9 +1186,7 @@ class AndroidTF5EWireAndWave11FTest {
                                             "totals",
                                             JSONObject().put(
                                                 "all",
-                                                JSONObject()
-                                                    .put("totalTokens", 42_000L)
-                                                    .put("effectiveCostUsd", 1.25),
+                                                JSONObject().put("totalTokens", 42_000L).put("effectiveCostUsd", 1.25),
                                             ),
                                         ),
                                 ),

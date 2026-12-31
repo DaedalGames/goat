@@ -1,10 +1,6 @@
 package si.goat.mobile.core.ffi
 
-/**
- * Pure-Kotlin Wave 20-R contracts for `usage_omitted_ffi` (22 exports):
- * R-20E (usage peer collapse & omitted machines) and R-20F (deferred work pages, omitted output
- * hydration, turn diff stats & bounded inline diffs).
- */
+/** Kotlin side of usage_omitted_ffi: usage of several computers, deferred work pages, omitted output and inline diffs. */
 
 sealed interface RustUsageOmittedError {
     data class PayloadTooLarge(val maxBytes: Long) : RustUsageOmittedError
