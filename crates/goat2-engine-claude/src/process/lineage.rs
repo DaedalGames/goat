@@ -30,6 +30,15 @@ impl Tree {
         Self(HashSet::from([(pid, identity)]))
     }
 
+    /// Whether `pid` is a member or descends from one. It is remembered then: it stays a member when its parent ends first.
+    pub(super) fn owns(&mut self, pid: i32, procs: &HashMap<i32, Info>) -> bool {
+        let owned = line(pid, procs).any(|(pid, info)| self.0.contains(&(pid, info.id)));
+        if owned && let Some(info) = procs.get(&pid) {
+            self.0.insert((pid, info.id));
+        }
+        owned
+    }
+
     /// The boot the identities belong to, then one `<pid> <identity>` line per process.
     pub(crate) fn to_text(&self, boot: &str) -> String {
         let members = self.0.iter();
@@ -61,16 +70,12 @@ fn line(pid: i32, procs: &HashMap<i32, Info>) -> impl Iterator<Item = (i32, &Inf
 }
 
 impl Scope {
-    /// Whether `pid` belongs to a reclaimed tree. It is remembered then: it stays a member when its parent ends first.
+    /// Whether `pid` is a member of a reclaimed tree ([Tree::owns]).
     pub(super) fn owns(&mut self, pid: i32, procs: &HashMap<i32, Info>) -> bool {
-        let Self::Reclaim(tree) = self else {
-            return false;
-        };
-        let owned = line(pid, procs).any(|(pid, info)| tree.0.contains(&(pid, info.id)));
-        if owned && let Some(info) = procs.get(&pid) {
-            tree.0.insert((pid, info.id));
+        match self {
+            Self::Launch => false,
+            Self::Reclaim(tree) => tree.owns(pid, procs),
         }
-        owned
     }
 
     /// Whether a sweep ends the process `pid` because it carries the launch's marker.

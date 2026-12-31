@@ -349,6 +349,35 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
     );
 }
 
+/// A job of its own group that carries `marker` in its script.
+fn marked_job(marker: &str) -> Quiet {
+    use std::os::unix::process::CommandExt;
+    let script = format!("# GOAT2_CLAUDE_CLI_MARKER={marker}\n{}; :", long_command());
+    let mut job = Command::new("/bin/sh");
+    job.arg("-c").arg(script).process_group(0);
+    Quiet::start(job)
+}
+
+/// A tree the system does not show is an empty one, never a reason to end the whole launch.
+#[test]
+fn a_reclaim_whose_cli_cannot_be_read_ends_nothing() {
+    let scratch = Scratch::new("unread");
+    let registry = ProcessRegistry::install(scratch.dir.join("claude-processes")).unwrap();
+    let marker = crate::util::uuid();
+    registry.register(&marker).unwrap();
+    let marked = marked_job(&marker);
+    let _group = GroupGuard(marked.pid());
+    let mut record = LaunchRecord {
+        marker: marker.clone(),
+        registry: Some(registry.clone()),
+        scope: Scope::Launch,
+    };
+    record.begin_reclaim(i32::MAX as u32);
+    assert_eq!(record.scope, Scope::Reclaim(Tree::default()));
+    assert_eq!(registry.sweep_owned(owner_id(), 0), 0);
+    assert!(alive(marked.pid()));
+}
+
 /// A second sweep waits for the first, which removes the record, or a removal stopped halfway: what such a record
 /// said about its launch is gone, so nothing may be ended by it.
 #[test]
@@ -357,13 +386,7 @@ fn a_record_that_is_being_removed_ends_nothing() {
     let registry = ProcessRegistry::install(scratch.dir.join("claude-processes")).unwrap();
     let marker = crate::util::uuid();
     let prefix = registry.register(&marker).unwrap();
-    let mut marked = Command::new("/bin/sh");
-    marked.args([
-        "-c",
-        &format!("# GOAT2_CLAUDE_CLI_MARKER={marker}\n{}; :", long_command()),
-    ]);
-    std::os::unix::process::CommandExt::process_group(&mut marked, 0);
-    let marked = Quiet::start(marked);
+    let marked = marked_job(&marker);
     let _group = GroupGuard(marked.pid());
     std::fs::remove_file(prefix).unwrap();
     assert_eq!(registry.sweep_owned(owner_id(), 0), 0);
