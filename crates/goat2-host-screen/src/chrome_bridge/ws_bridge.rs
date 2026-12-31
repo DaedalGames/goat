@@ -214,10 +214,9 @@ impl WsBridge {
 
     /// Whether browsers may come over Pen, and why they cannot now.
     pub fn remote(&self) -> (bool, Option<String>) {
-        (
-            self.state.borrow().remote,
-            self.route.borrow().clone().err(),
-        )
+        // One lock at a time: [Self::set_remote] takes them the other way round.
+        let remote = self.state.borrow().remote;
+        (remote, self.route.borrow().clone().err())
     }
 
     /// False while the carrier is off.
@@ -270,8 +269,9 @@ impl WsBridge {
     }
 
     pub fn remove_all(&self) -> io::Result<()> {
+        *lock(&self.code) = None;
         let saved = self.restrict(|state| state.browsers.clear());
-        // After the list was cleared: a code made meanwhile saw the browsers of before.
+        // And one that was made while the list was still there.
         *lock(&self.code) = None;
         saved
     }
