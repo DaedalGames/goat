@@ -395,7 +395,8 @@ export interface DesktopPreviewLoginOffer {
 }
 
 export type DesktopPreviewLoginOfferResponse =
-  | { readonly action: "save"; readonly username?: string }
+  /** update is what the window showed: only a shown update is consent to replace a password. */
+  | { readonly action: "save"; readonly username: string; readonly update: boolean }
   | { readonly action: "dismiss" };
 export type DesktopPreviewLoginOfferOutcome = "created" | "updated" | "unchanged" | "dismissed" | "expired" | "discarded";
 /** confirm-update: the user name was edited to one the Vault has, so the person has to agree to the update first. */

@@ -55,7 +55,7 @@ it("offers a login that worked without its password, saves it once and wipes it"
   await h.page({}, 2_000);
   const [offer] = h.broker.list();
   assert.deepEqual({ ...offer, offerId: "" }, { offerId: "", webContentsId: 9, origin: "https://example.com", username: "ann", update: false, state: "offered" });
-  const saves = await Promise.all([h.broker.respond(offer!.offerId, { action: "save" }), h.broker.respond(offer!.offerId, { action: "save" })]);
+  const saves = await Promise.all([h.broker.respond(offer!.offerId, { action: "save", username: "ann", update: false }), h.broker.respond(offer!.offerId, { action: "save", username: "ann", update: false })]);
   assert.deepEqual([saves, h.asked, h.broker.list(), wiped()], [["created", "busy"], ["ann:hunter2!"], [], true]);
   assert.equal(JSON.stringify([h.events, h.logs]).includes("hunter2"), false);
 });
@@ -112,12 +112,12 @@ it("asks before it replaces a password, keeps a login for a locked Vault and nev
   h.submit();
   await h.page({});
   const { offerId, update } = h.broker.list()[0]!;
-  const save = (username?: string) => h.broker.respond(offerId, { action: "save", ...(username === undefined ? {} : { username }) });
+  const save = (username = "ann", shown = false) => h.broker.respond(offerId, { action: "save", username, update: shown });
   assert.deepEqual([update, await save()], [false, "locked"]);
   locked = false;
   assert.deepEqual([await save("bob"), h.broker.list()[0]!.update, passwords.get("bob")], ["confirm-update", true, "older"]);
   passwords.set("ann", "from another tab");
-  assert.deepEqual([await save("ann"), await save("bob"), await save()], ["confirm-update", "confirm-update", "updated"]);
+  assert.deepEqual([await save("ann"), await save("ann"), await save("bob", true), await save("bob", true)], ["confirm-update", "confirm-update", "confirm-update", "updated"]);
   assert.deepEqual([...passwords], [["bob", "hunter2!"], ["ann", "from another tab"]]);
   known = "changed";
   h.submit();
@@ -137,7 +137,7 @@ it("takes one late sign-in of the page before, ignores old answers and survives 
   h.clock.advance(2_000);
   await h.page({}, 0);
   const { offerId } = h.broker.list()[0]!;
-  assert.equal(await h.broker.respond(offerId, { action: "save" }), "failed");
+  assert.equal(await h.broker.respond(offerId, { action: "save", username: "ann", update: false }), "failed");
   assert.deepEqual(h.logs, ["login offer offerId=" + offerId + " canonicalOrigin=https://example.com errorCode=save_failed"]);
   const before = copies.length;
   assert.equal(h.submit({ token }), before, "a token of the page before works once");

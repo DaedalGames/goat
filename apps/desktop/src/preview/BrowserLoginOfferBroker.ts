@@ -176,10 +176,10 @@ export class BrowserLoginOfferBroker {
       this.#drop(guest, "dismissed");
       return "dismissed";
     }
-    if (response.username !== undefined) held.username = cleanUsername(response.username);
+    held.username = cleanUsername(response.username);
     this.#show(guest, held, "saving");
     try {
-      return await this.#commit(guest, held, this.#writer);
+      return await this.#commit(guest, held, this.#writer, response.update && held.updateFor === held.username);
     } catch {
       this.#fail(held, "save_failed");
       this.#show(guest, held, "failed");
@@ -311,8 +311,8 @@ export class BrowserLoginOfferBroker {
   }
 
   /** Replaces a password only when the person saw update for this very user name. The Vault answers exists otherwise. */
-  async #commit(guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<DesktopPreviewLoginOfferResult> {
-    const answer = await withLogin(held, (login) => vault.save(login, held.updateFor === held.username));
+  async #commit(guest: Guest, held: HeldLogin, vault: VaultLoginWriter, replace: boolean): Promise<DesktopPreviewLoginOfferResult> {
+    const answer = await withLogin(held, (login) => vault.save(login, replace));
     if (answer !== "locked" && answer !== "exists") {
       if (guest.held === held) this.#drop(guest, answer);
       return answer;
