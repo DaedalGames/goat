@@ -129,13 +129,13 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} needs no status first"
         );
     }
-    let captcha = Some("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b");
+    let captcha = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
     for method in [Hover, Scroll, SelectText, Emulate] {
         assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
-        assert!(refusal(method, captcha).is_some(), "{method:?}");
+        assert!(refusal(method, Some(captcha)).is_some(), "{method:?}");
         assert!(needs_current_page(method, None), "{method:?}");
     }
-    assert_eq!(refusal(Observe, captcha), None);
+    assert_eq!(refusal(Observe, Some(captcha)), None);
     let vault = "https://vault.bitwarden.com/";
     assert!(needs_current_page(TabMethod::Observe, Some(vault)));
     let click = |url| refusal(TabMethod::Click, url);
@@ -149,7 +149,7 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
         annotate(method, &mut reply);
         reply["authWall"].take()
     };
-    let wall = note(Observe, captcha.unwrap());
+    let wall = note(Observe, captcha);
     assert!(wall["kind"] == "bot_challenge" && wall["needsHuman"] == true);
     // A fetch reply names the resource, not the tab.
     assert!(note(TabMethod::Fetch, "https://accounts.google.com/").is_null());

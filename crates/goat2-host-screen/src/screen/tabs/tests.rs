@@ -516,10 +516,8 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
         .requests()
         .into_iter()
         .map(|(_, _, req)| {
-            serde_json::to_value(&req).unwrap()["op"]
-                .as_str()
-                .unwrap()
-                .to_owned()
+            let op = serde_json::to_value(&req).unwrap()["op"].take();
+            serde_json::from_value(op).unwrap()
         })
         .collect();
     assert_eq!(
