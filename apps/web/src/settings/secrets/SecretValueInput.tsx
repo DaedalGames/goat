@@ -93,7 +93,7 @@ export function SecretValueGenerator({ inputRef, guard, disabled, onGenerate }: 
       latest.current += 1;
       setStatus(null);
     }, { once: true });
-    setRound(latest.current);
+    setRound((count) => count + 1);
     setStatus("generated");
     onGenerate();
   };
@@ -102,7 +102,9 @@ export function SecretValueGenerator({ inputRef, guard, disabled, onGenerate }: 
     if (!value || !guard.armed || disabled) return;
     const own = latest.current;
     const isCopied = await guard.copyProtectedValue(value);
-    if (own === latest.current) setStatus(isCopied ? "copied" : "failed");
+    if (own !== latest.current) return;
+    setRound((count) => count + 1);
+    setStatus(isCopied ? "copied" : "failed");
   };
   const cannotCopy = disabled || !guard.armed;
   return (
@@ -124,7 +126,7 @@ export function SecretValueGenerator({ inputRef, guard, disabled, onGenerate }: 
           </button>
         ) : null}
       </div>
-      {/* The key makes a second value announced too. */}
+      {/* The key makes the same message announced again. */}
       <div role="status" style={text(12, MUTED)}>{status ? <span key={round}>{webT(STATUS_TEXT[status])}</span> : null}</div>
     </>
   );

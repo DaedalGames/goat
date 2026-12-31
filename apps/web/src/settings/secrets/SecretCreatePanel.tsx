@@ -7,9 +7,7 @@ import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
-  disabledStyle,
   INPUT_STYLE,
-  SECONDARY_BUTTON,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { SecretsCopy } from "./copy.ts";
