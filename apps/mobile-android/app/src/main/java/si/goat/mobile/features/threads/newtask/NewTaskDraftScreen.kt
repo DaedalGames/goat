@@ -280,6 +280,7 @@ fun NewTaskDraftScreen(
         }
         DockMessageEffect(
             navigator.state.dockDraft, WorkspaceTab.THREADS,
+            destination = requestId,
             ready = true,
             text = state.text,
             isFree = state.attachments.isEmpty(),

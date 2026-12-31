@@ -57,8 +57,10 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.BotStallNotice
@@ -210,18 +212,21 @@ class Beta21BotsWiringTest {
 
     private fun emit(frame: JSONObject) = bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
 
-    private fun openChat(authorizer: M4CBiometricAuthorizer? = null) {
+    /** [before] runs on the kept view model before its screen is back. */
+    private fun openChat(authorizer: M4CBiometricAuthorizer? = null, tabs: List<String> = emptyList(), before: () -> Unit = {}) {
         bridge.rpcResponder = ::answer
         client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
         emit(
             JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
                 "bot",
-                JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot"),
+                JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot")
+                    .put("chatTabs", JSONArray(tabs.map { JSONObject().put("threadId", it) })),
             ),
         )
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
-        viewModel = GoatBotFullViewModel(service = client.goatBotFull("goat", "env-1"))
+        viewModel = GoatBotFullViewModel(service = client.goatBotFull("goat", "env-1"), queueCalls = goatBotQueueCalls(client))
+        before()
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { controller = it }.get()
         activity.setContent {
             GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) {
@@ -467,6 +472,41 @@ class Beta21BotsWiringTest {
         assertFalse(bridge.sentRpcs.any { "ship it" in it.paramsJson })
     }
 
+    /** Back keeps the view model, so the chat can come back in the middle of an edit. */
+    private fun openChatDuringAnEdit() {
+        lines.put(JSONObject("""{"seq":2,"type":"run.started","runId":"run-1","at":"2026-12-23T08:00:00Z"}"""))
+            .put(JSONObject("""{"seq":3,"type":"input.accepted","inputId":"inp-1","text":"Later please","mode":"followup","at":"2026-12-23T08:00:01Z"}"""))
+        handOver("ship it")
+        openChat(tabs = listOf("thr-two")) {
+            viewModel.load()
+            idle(20)
+            viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+        }
+        assertEquals("Later please" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
+    }
+
+    private fun shipItWasSentTo() = bridge.sentRpcs.filter { "ship it" in it.paramsJson }.map { JSONObject(it.paramsJson).getString("threadId") }
+
+    @Test
+    fun theDocksWordsNeverFollowToATabPickedDuringAnEdit() {
+        openChatDuringAnEdit()
+        val other = viewModel.uiState.value.snapshot!!.chatTabs.single { it.threadId == "thr-two" }
+        viewModel.selectChatTab(other.tabId, other.threadId)
+        idle(20)
+        assertEquals("thr-two", viewModel.uiState.value.snapshot!!.activeThreadId)
+        assertEquals("" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
+        assertEquals(emptyList<String>(), shipItWasSentTo())
+    }
+
+    @Test
+    fun theDocksWordsGoToTheirChatOnceItsEditEnds() {
+        openChatDuringAnEdit()
+        viewModel.cancelQueuedEdit()
+        idle(20)
+        assertEquals("", dock[WorkspaceTab.BOTS])
+        assertEquals(listOf("thr-bot"), shipItWasSentTo())
+    }
+
     @Test
     fun theDocksWordsNeverAnswerAnApproval() {
         lines.put(approvalItem()).put(approvalLine())
@@ -483,7 +523,7 @@ class Beta21BotsWiringTest {
         var model by mutableStateOf("a")
         var canSend by mutableStateOf(false)
         var sent = 0
-        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, true, text, true, listOf(model), canSend, { text = it }) { sent += 1 } }
+        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, "chat", true, text, true, listOf(model), canSend, { text = it }) { sent += 1 } }
         model = "b"
         ui.settle()
         canSend = true

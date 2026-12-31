@@ -395,6 +395,7 @@ private fun GoatBotComposerBarContent(
         val hasExtras = slice.hasExtras || triggers.targetBot != null
         DockMessageEffect(
             LocalGoatNavigator.current.state.dockDraft, WorkspaceTab.BOTS,
+            destination = slice.draftKey,
             // A queued message that is being edited is not a draft, so nothing would keep the words.
             ready = slice.draftKey != null && !slice.editsQueued,
             text = slice.composerText,

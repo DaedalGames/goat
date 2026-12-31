@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -68,14 +69,16 @@ internal class WorkspaceDockDraft {
 private const val DOCK_SEND_LIMIT_MS = 10_000L
 
 /**
- * Puts the message of the dock into the composer of the screen it opened, once that is [ready], and sends it when it may be sent. It is only
- * sent by itself into an empty composer ([isFree]): words left there before would go with it. [choices] is what else goes with the words
+ * Puts the message of the dock into the composer of the screen it opened, once that is [ready], and sends it when it may be sent. It is for
+ * the first [destination] of this screen. When another one is shown before that is ready, the words stay in the dock. It is only sent by
+ * itself into an empty composer ([isFree]), because words left there before would go with it. [choices] is what else goes with the words
  * and the person can change, such as the model they pick. After a change they send it themselves.
  */
 @Composable
 internal fun DockMessageEffect(
     dock: WorkspaceDockDraft,
     tab: WorkspaceTab,
+    destination: Any?,
     ready: Boolean,
     text: String,
     isFree: Boolean,
@@ -84,13 +87,18 @@ internal fun DockMessageEffect(
     onText: (String) -> Unit,
     onSend: () -> Unit,
 ) {
+    val place by rememberUpdatedState(destination)
+    val isReady by rememberUpdatedState(ready)
     val shown by rememberUpdatedState(text)
     val free by rememberUpdatedState(isFree)
     val chosen by rememberUpdatedState(choices)
     val sendable by rememberUpdatedState(canSend)
     val send by rememberUpdatedState(onSend)
-    LaunchedEffect(dock, ready) {
-        if (!ready) return@LaunchedEffect
+    LaunchedEffect(dock) {
+        val first = snapshotFlow { place }.filterNotNull().first()
+        val (moved, _) = snapshotFlow { (place != null && place != first) to isReady }.first { (moved, ready) -> moved || ready }
+        if (dock.pending?.tab != tab) return@LaunchedEffect
+        if (moved) return@LaunchedEffect dock.keep()
         val message = dock.take(tab) ?: return@LaunchedEffect
         if (!free || shown.isNotBlank()) return@LaunchedEffect onText(listOf(shown, message.text).filter(String::isNotBlank).joinToString("\n"))
         val handed = message.text to chosen

@@ -150,6 +150,9 @@ waits for the owner.
 - PR 2, design audit P1 (iOS): the dock emptied when the list of bots was empty or did not load, and nothing kept the words. The dock now
   keeps them until a chat stores them as its draft, which it does not do while a queued message is edited. The new thread screen has the
   same guard. Five tests in `Build31BotDraftTests` cover this, and four of them failed before the fix.
+- PR 2, design audit P1 (Android): Back keeps the view model of a bot chat, so the chat can come back in the middle of an edit. A tab picked
+  then took the words of the dock and sent them. The dock now pins the chat the screen opens with, as on iOS. Two tests in
+  `Beta21BotsWiringTest` drive the real screen, and the one with the other tab failed before the fix.
 - PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
 - For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
