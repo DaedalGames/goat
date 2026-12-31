@@ -88,15 +88,18 @@ impl Actor {
 
     pub(super) fn cancel_captchas(&self, requests: &[RequestOpened], events: &mut Vec<LogEvent>) {
         use crate::screen::handoff_lease::is_captcha;
-        let leases = &self.host.inner.screen.engine_router().handoffs;
         for r in requests.iter().filter(|r| is_captcha(r)) {
-            let id = &r.request_id;
-            leases.resolved(&self.id, id);
-            events.push(resolved_request_event(
-                id.clone(),
-                RequestOutcome::Cancel,
-                None,
-            ));
+            let id = r.request_id.clone();
+            events.push(resolved_request_event(id, RequestOutcome::Cancel, None));
+        }
+    }
+
+    pub(super) fn release_cancelled(&self, appended: &crate::store::Appended) {
+        let leases = &self.host.inner.screen.engine_router().handoffs;
+        for line in &appended.lines {
+            if let LogEvent::RequestResolved(r) = &line.event {
+                leases.resolved(&self.id, &r.request_id);
+            }
         }
     }
 
@@ -562,6 +565,9 @@ impl Actor {
                 self.trip_fence();
             })
             .ok();
+        if let (RunOutcome::Interrupted, Some(written)) = (&outcome, &appended) {
+            self.release_cancelled(written);
+        }
         let memory = self.host.inner.secrets.memory();
         memory.end_turn_receipt(&self.id);
         if memory.receipts().has_receipts(&self.id) {

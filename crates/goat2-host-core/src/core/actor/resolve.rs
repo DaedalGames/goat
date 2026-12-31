@@ -113,8 +113,10 @@ impl Actor {
         let mut events =
             crate::cua::desk::close_person_cards(&self.id, &fold.open_requests, active);
         self.cancel_captchas(&fold.open_requests, &mut events);
-        if !events.is_empty() {
-            self.append(events);
+        if !events.is_empty()
+            && let Some(written) = self.append(events)
+        {
+            self.release_cancelled(&written);
         }
     }
 
