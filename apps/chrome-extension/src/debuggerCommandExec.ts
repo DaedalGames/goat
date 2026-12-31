@@ -5,8 +5,6 @@ import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
 import { isAllowedCdpMethod } from "./cdpAllowlist.ts";
 import {
   activateTabWithoutFocusSteal,
-  assertActivationTargetMatchesTab,
-  isNonFocusStealingActivationMethod,
   mapCdpCommandError,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
@@ -356,7 +354,7 @@ export async function executeSendCommandLocked(
 
   const allowFileScheme = await ctx.api.isAllowedFileSchemeAccess().catch(() => false);
 
-  if (method === "Page.navigate" || method === "Target.createTarget") {
+  if (method === "Page.navigate") {
     const navUrl = typeof params?.["url"] === "string" ? params["url"] : undefined;
     const navDecision = ctx.urlGuard.checkUrl(navUrl, {
       allowFileScheme,
@@ -458,8 +456,7 @@ export async function executeSendCommandLocked(
     });
   }
 
-  if (isNonFocusStealingActivationMethod(method)) {
-    await assertActivationTargetMatchesTab(ctx.api, tabId, method, params);
+  if (method === "Page.bringToFront") {
     try {
       await activateTabWithoutFocusSteal(tabId, ctx.api.updateTab);
       return {};
@@ -499,10 +496,6 @@ export async function executeSendCommandLocked(
   }
 
   try {
-    if (method === "Network.disable") {
-      runtime.hostEnabledNetwork = false;
-      return {};
-    }
     // Everything above may have waited for the page while the person took the tab.
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);

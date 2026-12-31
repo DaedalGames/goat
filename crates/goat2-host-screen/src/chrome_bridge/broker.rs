@@ -866,8 +866,11 @@ async fn handle_inbound_message(
             if let (Some(tab_id), Some(method)) = (
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
-            ) && allowlist::may_emit(inner, profile_key, tab_id, method)
-            {
+            ) {
+                allowlist::follow_navigation(inner, profile_key, tab_id, &msg);
+                if !allowlist::may_emit(inner, profile_key, tab_id, method) {
+                    return;
+                }
                 inner.events.emit(ChromeBridgeEvent::CdpEvent {
                     profile_key: profile_key.to_owned(),
                     tab_id,

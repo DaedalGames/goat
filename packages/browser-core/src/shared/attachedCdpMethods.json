@@ -55,6 +55,5 @@
   "Runtime.releaseObject",
   "Runtime.runIfWaitingForDebugger",
   "Storage.clearDataForOrigin",
-  "Target.activateTarget",
   "Target.getTargetInfo"
 ]

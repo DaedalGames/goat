@@ -1,7 +1,7 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
-import { mayForwardEvent } from "./cdpAllowlist.ts";
+import { mayForwardEvent, trackSensitivePage } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
@@ -501,11 +501,12 @@ export function handleDebuggerEventHelper(
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
     }
+    trackSensitivePage(runtime, source.sessionId, method, safeParams);
     const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
-  if (!mayForwardEvent(method, runtime ? ctx.getTabState(tabId) : "detached_idle")) return;
+  if (!mayForwardEvent(method, runtime, ctx.getTabState(tabId))) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,
     t: "cdp.event",

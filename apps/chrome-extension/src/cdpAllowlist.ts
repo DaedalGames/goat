@@ -2,7 +2,9 @@
 // The broker checks the same list of names (crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs).
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
-import type { TabDebuggerState } from "./debuggerPolicy.ts";
+import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
+import { isRecord } from "./protocol.ts";
+import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
 
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(attachedCdpMethods);
 
@@ -37,8 +39,17 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
   }
 }
 
+/** Keeps whether the page a tab shows is a payment or authorization page, by its address. */
+export function trackSensitivePage(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
+  if (sessionId !== undefined) return;
+  const frame = method === "Page.frameNavigated" && isRecord(params["frame"]) && params["frame"]["parentId"] === undefined ? params["frame"] : null;
+  const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
+  const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
+  if (typeof url === "string") runtime.onSensitivePage = classifySensitivePageUrl(url) !== null;
+}
+
 /** A live frame shows whatever the person does, so none leaves once they have the tab. Log entries hold unmasked text. */
-export function mayForwardEvent(method: string, state: TabDebuggerState): boolean {
+export function mayForwardEvent(method: string, runtime: AttachedTabRuntime | undefined, state: TabDebuggerState): boolean {
   if (method === "Log.entryAdded") return false;
-  return method !== "Page.screencastFrame" || state === "attached";
+  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && !runtime.onSensitivePage);
 }

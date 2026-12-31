@@ -54,6 +54,7 @@ export function isSensitiveSurfaceMutation(
 
 export function isUnscopedSensitiveMutation(method: string): boolean {
   return (
+    method === "Page.startScreencast" ||
     method === "Runtime.evaluate" ||
     method === "Runtime.callFunctionOn" ||
     method === "DOM.setAttributeValue" ||

@@ -108,6 +108,7 @@ export interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  onSensitivePage: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -121,13 +122,9 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     idleTimer: null,
     mainFrameId: null,
     hostEnabledNetwork: false,
+    onSensitivePage: false,
     wentThroughHistoryAt: null,
   };
-}
-
-/** CDP methods that steal OS window focus if forwarded to chrome.debugger.sendCommand. */
-export function isNonFocusStealingActivationMethod(method: string): boolean {
-  return method === "Page.bringToFront" || method === "Target.activateTarget";
 }
 
 function resolveRuntimeTabsUpdate(): TabUpdateFn | null {
@@ -165,26 +162,6 @@ export async function activateTabWithoutFocusSteal(
     });
   }
   await fn(tabId, { active: true });
-}
-
-export async function assertActivationTargetMatchesTab(
-  api: Pick<DebuggerChromeApi, "getTargets">,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-): Promise<void> {
-  if (method !== "Target.activateTarget") return;
-  const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
-  if (requestedTargetId.length === 0) return;
-  const targets = await api.getTargets().catch(() => []);
-  const matched = targets.find((t) => t.id === requestedTargetId);
-  if (matched !== undefined && matched.tabId !== undefined && matched.tabId !== tabId) {
-    throw new BridgeOperationError({
-      code: "restricted_cdp_method",
-      message: `Target.activateTarget targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
-      nothingSent: true,
-    });
-  }
 }
 
 /** Sanitize a CDP dialog frame URL (http/https only, stripping credentials, query, and fragment). */
