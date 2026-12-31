@@ -40,22 +40,28 @@ lines 3089–3096 uses React Native, with no Compose capture implementation to l
   on that build. At `89455760e02`, Android passes the files of a user row to the report card and
   leaves out those of the internal row. The Rust parser still recognizes both messages. The agent
   keeps the original files and no file types are blocked.
-- `d8813b31d23` selects Compose UI and Foundation 1.8.3 through the BOM. The callback draws from
-  the current root view at line 168. The two sheet anchor queries follow the Foundation API names.
-  The license generator read the production release runtime dependency graph. It also picked up
-  14 existing runtime packages missing from the previous catalog.
+- Review of `5d72b0187ed` found a separate loss of blank-caption uploads in the flat input path.
+  The photo assertion failed when the page only had an accepted input. In `1459487a68c`
+  `LiveGoatCoreClientItemParser.kt:517` reads the files before dropping empty messages.
+- The Compose 1.8.3 experiment in `d8813b31d23` passed the original tile test. The broader Compose
+  suite then failed `Beta21BotsWiringTest.a19_pasteCommandAddsACopiedImageToTheDraft` (1 of 547).
+  `d53a5223069` restores the original BOM, sheet API and license catalog.
+- `ThreadFeedStabilityHelper.kt:69` at `d53a5223069` retains the last displayed rows for that list
+  while Compose reports an active scroll capture. This keeps the nested scroll target attached
+  across a command fold. The latest rows take effect at capture end. Searching for a target
+  leaves the feed live. Navigation to a different thread gets its own list state.
 
 ## Checks
 
 - `cargo test --locked -p goat2-client-core` passed 1,119 tests and
   `cargo test --locked -p goat2-host-kit --lib reply_files::tests` passed 3.
-- Android `:app:testPreviewDebugUnitTest` with the host Rust library passed 45 focused tests,
-  including sheet navigation, tool images and a queued photo. The final three regression cases in
-  `Beta29ScrollComposerStabilityTest` passed again after shortening the fixtures. The screenshot
-  test requests two tiles inside the original viewport and checks their returned bounds.
+- Android `:app:testPreviewDebugUnitTest` with the host Rust library passed all three focused cases
+  on the restored BOM, including a tile above the viewport, pending fold, report visibility,
+  photo-only input and target searches during streaming. `Beta29ScrollComposerStabilityTest.kt:243`
+  at `d53a5223069` requests the original in-viewport redraw as well as the offscreen tile.
 - `node scripts/check-discipline.ts`, `pnpm check:parity`, `pnpm check:ratchets`,
   `node scripts/check-native-mobile-ratchets.ts --android` and
   `python3 scripts/check-layers.py --manifests` passed on the lane.
 - NOT RUN: iOS and web runtime tests. Neither client changed.
-- NOT RUN: physical Galaxy capture. Only an emulator was available. The reproduction establishes a
-  scroll capture failure. It cannot identify the owner's exception without a stack trace.
+- NOT RUN: physical Galaxy capture. Robolectric reproduces a scroll capture failure. The original
+  device exception and whether a regular screenshot triggers it remain unconfirmed.
