@@ -262,7 +262,7 @@ export function toWireWebhookSchedule(schedule: RoutineWebhookSchedule): Schedul
   const wireSecret = asString(schedule.secret);
   const wireScheme = toWireWebhookScheme(schedule);
   const filters =
-    schedule.filters && schedule.filters.length > 0
+    schedule.filters
       ? schedule.filters.map((filter) =>
           filter.op === "exists"
             ? { path: filter.path, op: filter.op }

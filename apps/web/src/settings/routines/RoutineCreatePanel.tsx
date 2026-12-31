@@ -1,6 +1,6 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
-import type { AppEventCatalogItem } from "@goat2/contracts-rs";
+import type { AppEventCatalogItem, MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { t, type WebLocale } from "../../i18n/index.ts";
@@ -14,42 +14,23 @@ import {
   SECONDARY_BUTTON,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
-import type { RoutinesCopy } from "./copy.ts";
-import { AppEventTriggerForm, buildAppEventSchedule, emptyAppEventTriggerValue, type AppEventTriggerValue } from "./AppEventTriggerForm.tsx";
+import { getRoutinesCopy, type RoutinesCopy } from "./copy.ts";
+import { AppEventTriggerForm } from "./AppEventTriggerForm.tsx";
+import { readRemoteRoutineBots } from "./computerRoutines.ts";
 import { listAppEventCatalog } from "./appEventHost.ts";
 import { GateScriptSection, parseGateTimeoutSecondsToMs } from "./GateScriptSection.tsx";
-import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
+import { CREATABLE_SCHEDULE_TYPES } from "./globalSettings.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
 import { WebhookFilterBuilder } from "./WebhookFilterBuilder.tsx";
 import { WebhookPresetPicker } from "./WebhookPresetPicker.tsx";
-import {
-  generateWebhookSigningSecret,
-  isSignedWebhookPreset,
-  isValidStandardWebhooksSecret,
-} from "./webhookHostCodec.ts";
-import {
-  getWebhookPreset,
-  MAX_WEBHOOK_FILTER_ROWS,
-  parseWebhookFilterDraftRows,
-  type WebhookFilterDraft,
-  type WebhookPresetId,
-  type WebhookSignatureEncoding,
-} from "./webhookPresets.ts";
-import {
-  allowedNotificationPolicies,
-  getWeekdayLabels,
-  MIN_ROUTINE_INTERVAL_MS,
-  normalizeWeekdays,
-  routineBotChoices,
-  validateTimeOfDay,
-  type CreateRoutineInput,
-  type RoutineBotOption,
-  type RoutineEntry,
-  type RoutineNotificationPolicy,
-  type RoutineSchedule,
-  type RoutineScheduleType,
-  type RoutinesMutationResult,
+import { generateWebhookSigningSecret } from "./webhookHostCodec.ts";
+import { allowedNotificationPolicies, formatRoutineSchedule, getWeekdayLabels, routineBotChoices,
+  type CreateRoutineInput, type RoutineBotOption, type RoutineEntry, type RoutineNotificationPolicy,
+  type RoutineScheduleType, type RoutinesMutationResult, type RoutinesStorePort,
 } from "./types.ts";
+import { draftComputer, initialRoutineForm, policyFor, routineChanges, routineTrigger, type RoutineFormComputer } from "./routineForm.ts";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
+import "./routines.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { useKeptForm } from "../../ui-state/keptText.ts";
 import { routineFormPlace } from "./routineFormPlace.ts";
@@ -75,19 +56,7 @@ const SCHEDULE_TYPES: readonly RoutineScheduleType[] = [...CREATABLE_SCHEDULE_TY
 /** What another computer can be given from here: a webhook's secret and an app connection stay on their own computer. */
 const REMOTE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time"];
 
-export interface RoutineFormComputer {
-  readonly nodeId: string;
-  readonly name: string;
-  readonly isLocal: boolean;
-  readonly bots: readonly RoutineBotOption[];
-}
-
-/** A policy the chosen owner can use: with no bot, Important updates (which posts into a chat) becomes every run. */
-function policyFor(policy: RoutineNotificationPolicy, boundThreadId: string | null): RoutineNotificationPolicy {
-  return allowedNotificationPolicies(boundThreadId).includes(policy) ? policy : "all_runs";
-}
-
-export interface RoutineCreatePanelProps {
+interface RoutinePanelProps {
   readonly locale: WebLocale;
   readonly copy: RoutinesCopy;
   readonly bots?: readonly RoutineBotOption[];
@@ -98,36 +67,53 @@ export interface RoutineCreatePanelProps {
   /** The computers to choose from; none when only this one can run it. */
   readonly computers?: readonly RoutineFormComputer[];
   readonly hostClient?: HostClient | null;
-  readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly remoteMachine?: MachineRef | null;
   readonly onCancel: () => void;
 }
 
-/** Everything typed or chosen in the form except the signing secret. */
-interface RoutineForm {
-  /** The computer the draft is for, kept with its name: a draft never moves to another computer by itself. */
-  readonly computer: { readonly nodeId: string; readonly name: string; readonly isLocal: boolean } | null;
-  readonly botThreadId: string | null;
-  readonly title: string;
-  readonly prompt: string;
-  readonly scheduleType: RoutineScheduleType;
-  readonly intervalMinutes: string;
-  readonly timeOfDay: string;
-  readonly weekdays: readonly number[];
-  readonly webhookPreset: WebhookPresetId;
-  readonly webhookHeader: string;
-  readonly webhookPrefix: string;
-  readonly webhookEncoding: WebhookSignatureEncoding;
-  readonly webhookFilters: readonly WebhookFilterDraft[];
-  readonly appEventValue: AppEventTriggerValue;
-  readonly gateScript: string;
-  readonly gateTimeoutSeconds: string;
-  readonly notificationPolicy: RoutineNotificationPolicy;
+interface EditProps {
+  readonly editing: RoutineEntry;
+  readonly onUpdate: RoutinesStorePort["updateRoutine"];
+  readonly onSubmit?: never;
+}
+export type RoutineCreatePanelProps = RoutinePanelProps & (EditProps | {
+  readonly editing?: never;
+  readonly onUpdate?: never;
+  readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+});
+
+export function RoutineEditButton({ routine, disabled, onUpdate, children, ...panel }: Pick<RoutinePanelProps, "locale" | "bots" | "remoteMachine"> & {
+  readonly routine: RoutineEntry;
+  readonly disabled: boolean;
+  readonly onUpdate: RoutinesStorePort["updateRoutine"];
+  readonly children?: React.ReactNode;
+}) {
+  const [editing, setEditing] = useState<RoutineEntry | null>(null);
+  const client = useOptionalHostClient();
+  const [remoteBots, setRemoteBots] = useState<readonly RoutineBotOption[]>([]);
+  const openEditor = () => {
+    setEditing(routine);
+    if (panel.remoteMachine && client) void readRemoteRoutineBots(client, panel.remoteMachine).then(setRemoteBots);
+  };
+  const label = t("settings.routines.editButton", undefined, panel.locale);
+  return (
+    <>
+      <button
+        type="button" aria-haspopup="dialog" data-routine-btn="secondary" disabled={disabled}
+        {...(children ? { className: "bh-section-icon-btn", "aria-label": label + " · " + routine.title }
+          : { style: { ...SECONDARY_BUTTON, ...disabledStyle(disabled) } })}
+        onClick={openEditor}
+      >
+        {children ?? label}
+      </button>
+      {editing && <RoutineCreatePanel {...panel} copy={getRoutinesCopy(panel.locale)} editing={editing}
+        {...(panel.remoteMachine ? { bots: remoteBots } : {})} onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
+    </>
+  );
 }
 
-const draftComputer = (computer: RoutineFormComputer | undefined): RoutineForm["computer"] =>
-  computer ? { nodeId: computer.nodeId, name: computer.name, isLocal: computer.isLocal } : null;
-
-export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBotThreadId = null, initialTemplate = null, computers = [], hostClient: hostClientProp, onSubmit, onCancel }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBotThreadId = null, initialTemplate = null,
+  computers = [], hostClient: hostClientProp, remoteMachine, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
@@ -140,27 +126,8 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   const botId = `${idPrefix}-bot`;
   const computerFieldId = `${idPrefix}-computer`;
 
-  const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
-  const [start] = useState<RoutineForm>(() => ({
-    computer: draftComputer(computers.find((item) => item.isLocal) ?? computers[0]),
-    botThreadId: initialBotThreadId,
-    title: initialTemplate?.title ?? "",
-    prompt: initialTemplate?.prompt ?? "",
-    scheduleType: initialTemplate?.scheduleType ?? initialDefaults.defaultScheduleType,
-    intervalMinutes: String(initialDefaults.defaultIntervalMinutes),
-    timeOfDay: initialTemplate?.timeOfDay ?? initialDefaults.defaultTimeOfDay,
-    weekdays: initialTemplate ? [...initialTemplate.weekdays] : [],
-    webhookPreset: "simple_url",
-    webhookHeader: "X-Signature-256",
-    webhookPrefix: "sha256=",
-    webhookEncoding: "hex",
-    webhookFilters: [],
-    appEventValue: emptyAppEventTriggerValue(),
-    gateScript: "",
-    gateTimeoutSeconds: "15",
-    notificationPolicy: policyFor(initialTemplate?.notificationPolicy ?? initialDefaults.defaultNotificationPolicy, initialBotThreadId),
-  }));
-  const form = useKeptForm<RoutineForm>(routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null), start);
+  const [start] = useState(() => initialRoutineForm(computers, initialBotThreadId, initialTemplate, editing));
+  const form = useKeptForm(editing ? null : routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null), start);
   const {
     botThreadId, title, prompt, scheduleType: keptScheduleType, intervalMinutes, timeOfDay, weekdays, webhookPreset, webhookHeader,
     webhookPrefix, webhookEncoding, webhookFilters, appEventValue, gateScript, gateTimeoutSeconds, notificationPolicy,
@@ -171,8 +138,10 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   // knows only this computer lists none, and this computer's own draft goes on there.
   const goneComputer = computer === null && chosen !== null && !(chosen.isLocal && computers.length === 0) ? chosen : null;
   const bots = computer?.bots ?? (goneComputer ? [] : ownBots);
-  const scheduleTypes = chosen && !chosen.isLocal ? REMOTE_SCHEDULE_TYPES : SCHEDULE_TYPES;
-  const scheduleType = scheduleTypes.includes(keptScheduleType) ? keptScheduleType : "interval";
+  const remote = !!remoteMachine || (editing?.computer ?? chosen)?.isLocal === false;
+  const scheduleTypes = remote ? REMOTE_SCHEDULE_TYPES : SCHEDULE_TYPES;
+  const fixedTrigger = remote && editing && !scheduleTypes.includes(editing.schedule.type);
+  const scheduleType = fixedTrigger || scheduleTypes.includes(keptScheduleType) ? keptScheduleType : "interval";
   const setComputer = form.set("computer");
   const setBotThreadId = form.set("botThreadId");
   const setTitle = form.set("title");
@@ -199,6 +168,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   const catalogRequestRef = useRef(0);
   const [gateError, setGateError] = useState<string | null>(null);
   const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
+  const policies = allowedNotificationPolicies(botThreadId, editing?.freshSession && !editing.boundThreadId);
   const chooseBot = (value: string) => {
     const next = value.length > 0 ? value : null;
     setBotThreadId(next);
@@ -220,6 +190,11 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
 
   const weekdayLabels = getWeekdayLabels(locale);
 
+  const previousEvent = editing?.schedule.type === "app_event" ? editing.schedule : null;
+  const selectedEvent = previousEvent && appEventValue === start.appEventValue
+    ? { ...appEventValue, connection: appEventCatalog.find((item) =>
+      item.provider === previousEvent.provider && item.connectionId === previousEvent.connectionId) ?? null }
+    : appEventValue;
   const loadAppEventCatalog = async () => {
     const request = ++catalogRequestRef.current;
     setCatalogState("loading");
@@ -238,7 +213,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   const readKeptCatalog = (form: HTMLFormElement | null) => {
     if (form === null || catalogAsked.current) return;
     catalogAsked.current = true;
-    if (scheduleType === "app_event") void loadAppEventCatalog();
+    if (!fixedTrigger && scheduleType === "app_event") void loadAppEventCatalog();
   };
 
   const chooseScheduleType = (next: RoutineScheduleType) => {
@@ -265,99 +240,9 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
     const nextTitleError = trimmedTitle.length === 0 ? copy.titleRequiredError : null;
     const nextPromptError = trimmedPrompt.length === 0 ? copy.promptRequiredError : null;
 
-    let schedule: RoutineSchedule | null = null;
-    let nextScheduleError: string | null = null;
-    let nextSecretError: string | null = null;
-    let nextFilterError: string | null = null;
-
-    if (scheduleType === "interval") {
-      const parsedMinutes = Number(intervalMinutes.trim());
-      if (!Number.isFinite(parsedMinutes) || !Number.isInteger(parsedMinutes) || parsedMinutes < 1) {
-        nextScheduleError = copy.intervalInvalidError;
-      } else {
-        schedule = {
-          type: "interval",
-          everyMs: Math.max(MIN_ROUTINE_INTERVAL_MS, parsedMinutes * 60_000),
-        };
-      }
-    } else if (scheduleType === "fixed_time") {
-      const normalizedTime = validateTimeOfDay(timeOfDay);
-      if (!normalizedTime) {
-        nextScheduleError = copy.timeInvalidError;
-      } else {
-        const normalizedDays = normalizeWeekdays(weekdays);
-        schedule = {
-          type: "fixed_time",
-          timeOfDay: normalizedTime,
-          ...(normalizedDays ? { weekdays: normalizedDays } : {}),
-        };
-      }
-    } else if (scheduleType === "app_event") {
-      // Only a connection the host lists now: the kept one can be gone.
-      const chosen = appEventValue.connection;
-      const connection = appEventCatalog.find((item) => item.connectionId === chosen?.connectionId && item.provider === chosen.provider) ?? null;
-      const result = buildAppEventSchedule({ ...appEventValue, connection });
-      if (result.ok) schedule = result.schedule;
-      else nextScheduleError = copy.appEvent.errors[result.errorKey];
-    } else {
-      const presetConfig = getWebhookPreset(webhookPreset);
-      const isSignedPreset = isSignedWebhookPreset(webhookPreset);
-      const trimmedSecret = webhookSecret.trim();
-      if (isSignedPreset) {
-        if (trimmedSecret.length === 0) {
-          nextSecretError = copy.webhook.signingSecretRequiredError;
-        } else if (
-          webhookPreset === "standard_webhooks" &&
-          !isValidStandardWebhooksSecret(trimmedSecret)
-        ) {
-          nextSecretError = copy.webhook.signingSecretBase64Error;
-        }
-      }
-      const parsedFilters = parseWebhookFilterDraftRows(webhookFilters);
-      if (!parsedFilters.ok) {
-        if (parsedFilters.reason === "limit") {
-          nextFilterError = copy.webhook.filterErrorLimit(MAX_WEBHOOK_FILTER_ROWS);
-        } else if (parsedFilters.reason === "path") {
-          nextFilterError = copy.webhook.filterErrorPath(parsedFilters.rowIndex + 1);
-        } else if (parsedFilters.reason === "in_values") {
-          nextFilterError = copy.webhook.filterErrorInValues(parsedFilters.rowIndex + 1);
-        } else {
-          nextFilterError = copy.webhook.filterErrorValue(parsedFilters.rowIndex + 1);
-        }
-      }
-      if (webhookPreset === "custom_hmac") {
-        const trimmedHeader = webhookHeader.trim();
-        if (trimmedHeader.length === 0) {
-          nextScheduleError = copy.webhook.customHeaderRequiredError;
-        } else if (parsedFilters.ok && !nextSecretError) {
-          const trimmedPrefix = webhookPrefix.trim();
-          schedule = {
-            type: "webhook",
-            preset: webhookPreset,
-            scheme: presetConfig.scheme,
-            signatureSet: true,
-            signatureHeader: trimmedHeader,
-            ...(trimmedPrefix.length > 0 ? { signaturePrefix: trimmedPrefix } : {}),
-            signatureEncoding: webhookEncoding,
-            secret: trimmedSecret,
-            ...(parsedFilters.filters.length > 0 ? { filters: parsedFilters.filters } : {}),
-          };
-        }
-      } else if (parsedFilters.ok && !nextSecretError) {
-        schedule = {
-          type: "webhook",
-          preset: webhookPreset,
-          scheme: presetConfig.scheme,
-          signatureSet: presetConfig.requiresSignature,
-          ...(presetConfig.defaultHeader ? { signatureHeader: presetConfig.defaultHeader } : {}),
-          ...(presetConfig.defaultPrefix ? { signaturePrefix: presetConfig.defaultPrefix } : {}),
-          ...(presetConfig.defaultEncoding ? { signatureEncoding: presetConfig.defaultEncoding } : {}),
-          ...(presetConfig.timestampHeader ? { timestampHeader: presetConfig.timestampHeader } : {}),
-          ...(isSignedPreset ? { secret: trimmedSecret } : {}),
-          ...(parsedFilters.filters.length > 0 ? { filters: parsedFilters.filters } : {}),
-        };
-      }
-    }
+    const { schedule, nextScheduleError, nextSecretError, nextFilterError } = routineTrigger(
+      { ...form.values, scheduleType }, start, editing?.schedule, webhookSecret, appEventCatalog, copy,
+    );
 
     const trimmedGateScript = gateScript.trim();
     let gateTimeoutMs: number | null = null;
@@ -386,38 +271,43 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
       nextSecretError ||
       nextFilterError ||
       nextGateError ||
-      !schedule
+      (!schedule && !editing)
     ) {
       return;
     }
 
     submittingRef.current = true;
     setSubmitting(true);
+    const failed = editing ? t("settings.routines.error.updateFailed", undefined, locale) : copy.genericCreateError;
     await (async () => {
       try {
-        const result = await onSubmit({
-          title: trimmedTitle,
-          prompt: trimmedPrompt,
-          enabled: true,
-          schedule,
-          notificationPolicy: policyFor(notificationPolicy, botThreadId),
-          boundThreadId: botThreadId,
-          ...(computer ? { computerId: computer.nodeId } : {}),
-          ...(trimmedGateScript.length > 0 ? { gateScript: trimmedGateScript } : {}),
-          ...(trimmedGateScript.length > 0 && gateTimeoutMs !== null ? { gateTimeoutMs } : {}),
-        });
-        if (result.ok) {
-          form.sent();
-          setWebhookSecret("");
-          setWebhookSecretError(null);
-          setWebhookFilterError(null);
-          setGateError(null);
-          setFormError(null);
-        } else {
-          setFormError(result.message || copy.genericCreateError);
+        const fields = {
+          title: trimmedTitle, prompt: trimmedPrompt, boundThreadId: botThreadId, notificationPolicy,
+          gateScript: trimmedGateScript || null, gateTimeoutMs,
+        };
+        let result: RoutinesMutationResult<RoutineEntry>;
+        if (editing) {
+          const patch = routineChanges(editing, fields, schedule);
+          result = Object.keys(patch).length ? await onUpdate(editing.id, patch) : { ok: true };
+        } else if (schedule) {
+          result = await onSubmit({
+            title: trimmedTitle, prompt: trimmedPrompt, enabled: true, schedule,
+            notificationPolicy: policyFor(notificationPolicy, botThreadId),
+            boundThreadId: botThreadId,
+            ...(computer ? { computerId: computer.nodeId } : {}),
+            ...(trimmedGateScript ? { gateScript: trimmedGateScript } : {}),
+            ...(trimmedGateScript && gateTimeoutMs !== null ? { gateTimeoutMs } : {}),
+          });
+        } else return;
+        if (!result.ok) {
+          setFormError(result.message || failed);
+          return;
         }
+        form.sent();
+        setWebhookSecret("");
+        if (editing) onCancel();
       } catch {
-        setFormError(copy.genericCreateError);
+        setFormError(failed);
       }
     })().finally(() => {
       submittingRef.current = false;
@@ -425,9 +315,12 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
     });
   };
 
-  return (
-    <section aria-label={copy.createTitle} style={CARD_STYLE}>
-      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
+  const cancel = () => {
+    if (submittingRef.current) return;
+    form.clear();
+    onCancel();
+  };
+  const content = (
       <form {...imeForm}
         ref={readKeptCatalog}
         onSubmit={(event) => void handleSubmit(event)}
@@ -435,7 +328,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
         style={{ display: "flex", flexDirection: "column", gap: 14 }}
       >
         <div style={FORM_GRID}>
-          <div style={FIELD_STYLE}>
+          <div style={{ ...FIELD_STYLE, ...(editing ? { gridColumn: "1 / -1" } : {}) }}>
             <label htmlFor={titleId} style={text(12, INK, 500)}>
               {copy.titleFieldLabel}
             </label>
@@ -531,7 +424,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
               }
               style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
             >
-              {allowedNotificationPolicies(botThreadId).map((policy) => (
+              {policies.map((policy) => (
                 <option key={policy} value={policy}>
                   {copy.notificationPolicies[policy]}
                 </option>
@@ -568,7 +461,8 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
 
         <div style={FIELD_STYLE}>
           <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
-          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} className="goat2-segmented">
+          {fixedTrigger ? <span style={text(13, MUTED)}>{formatRoutineSchedule(editing.schedule, locale)}</span> : (
+          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} className="goat2-segmented" data-fill="auto">
             {scheduleTypes.map((item, idx) => {
               const active = scheduleType === item;
               return (
@@ -603,9 +497,10 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
               );
             })}
           </div>
+          )}
         </div>
 
-        {scheduleType === "interval" ? (
+        {fixedTrigger ? null : scheduleType === "interval" ? (
           <div style={FIELD_STYLE}>
             <label htmlFor={intervalId} style={text(12, INK, 500)}>
               {copy.intervalMinutesLabel}
@@ -637,7 +532,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
             )}
           </div>
         ) : scheduleType === "fixed_time" ? (
-          <div style={FORM_GRID}>
+          <div className="rt-fixed-time-fields">
             <div style={FIELD_STYLE}>
               <label htmlFor={timeId} style={text(12, INK, 500)}>
                 {copy.timeOfDayLabel}
@@ -721,7 +616,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
               </div>
             ) : null}
             <AppEventTriggerForm
-              value={appEventValue}
+              value={selectedEvent}
               catalog={appEventCatalog}
               locale={locale}
               copy={copy}
@@ -738,6 +633,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
             <WebhookPresetPicker
               copy={copy}
               selectedPreset={webhookPreset}
+              keepSignature={editing?.schedule.type === "webhook" && start.webhookPreset === webhookPreset}
               customHeader={webhookHeader}
               customPrefix={webhookPrefix}
               customEncoding={webhookEncoding}
@@ -819,12 +715,12 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
           </div>
         ) : null}
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
             data-routine-btn="secondary"
             disabled={submitting}
-            onClick={() => { form.clear(); onCancel(); }}
+            onClick={cancel}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {copy.cancelButton}
@@ -834,10 +730,26 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
             disabled={submitting || goneComputer !== null}
             style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting || goneComputer !== null) }}
           >
-            {submitting ? copy.savingRoutineButton : copy.saveRoutineButton}
+            {editing ? t(submitting ? "settings.routines.editSaving" : "settings.routines.editSave", undefined, locale)
+              : submitting ? copy.savingRoutineButton : copy.saveRoutineButton}
           </button>
         </div>
       </form>
+  );
+  return editing ? (
+    <Dialog open disablePointerDismissal onOpenChange={(open) => { if (!open) cancel(); }}>
+      <DialogPopup className="max-w-2xl" showCloseButton={!submitting}>
+        <DialogHeader>
+          <DialogTitle>{t("settings.routines.editTitle", undefined, locale)}</DialogTitle>
+          {(editing.computer || remoteMachine) && <div style={text(12, MUTED)}>{editing.computer?.name ?? remoteMachine?.name}</div>}
+        </DialogHeader>
+        <div data-routine-editor="" className="min-h-0 overflow-y-auto px-5 pb-5 pt-1">{content}</div>
+      </DialogPopup>
+    </Dialog>
+  ) : (
+    <section aria-label={copy.createTitle} style={CARD_STYLE}>
+      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
+      {content}
     </section>
   );
 }

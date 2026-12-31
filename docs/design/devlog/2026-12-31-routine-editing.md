@@ -1,0 +1,44 @@
+# Editing an existing routine
+
+## Goal and audit
+
+Issue #8123 reported that an existing routine could only be run, paused or deleted.
+At `bb7743ebc17a5aca5dfbb3517fb565afcf903f06`, the grouped list and selected detail
+both use `apps/web/src/settings/RoutinesSettingsPage.tsx:240-276`.
+The update adapter at `apps/web/src/settings/routines/hostAdapter.ts:458-496`
+sent bot, notification and pre-check fields only.
+
+| Layer | Evidence at the base | Decision |
+|---|---|---|
+| Storage | `crates/goat2-host-ports/src/scheduled_tasks/edit.rs:215-238,426-484` | Updating one record preserves run history. Omit enabled, untouched triggers and run windows. |
+| Host | `crates/goat2-contracts/src/subscribe/client_frame_remote_access.rs:84-140`, `crates/goat2-host-core/src/core/commands/execute_11_13.rs:130-218` | Use the existing partial update. The remote guard in `crates/goat2-host-peer/src/remote_settings.rs:470-483` keeps event configuration local. |
+| Client | `packages/goat2-client/src/wire.ts:23-25`, `apps/web/src/settings/routines/computerRoutines.ts:75-79,117-120` | Keep the task’s machine and ID, encode changed fields and read the returned task. |
+| Web and desktop | `apps/web/src/settings/routines/RoutineRowCard.tsx:309-346`, `apps/web/src/slot-features/bot-inspector/BotOverviewRoutines.tsx:285-349` | Open the same form from either row. Keep the edit separate from unfinished creation. Cancel discards it, a failed save leaves it open. |
+
+GOAT 1 evidence and the adapted behavior are in [Provenance](../../PROVENANCE.md#routine-editing-2026-12-31).
+The Bot inspector defers its Routines section to stay within the existing feature budget.
+The editor uses the app dialog, monochrome actions, the row's original action order, the shared
+trigger controls and a single column at phone width. Its signing key field never receives stored values.
+
+## Observed checks on the working tree
+
+- Red on the base with the regression edits. `pnpm --filter @goat2/web test src/settings/routines/RoutinesComputers.test.tsx` failed on two missing Edit buttons (23 passed).
+  `pnpm --filter @goat2/web test src/slot-features/bot-inspector/BotOverviewRoutines.test.tsx` failed on the missing bot action (20 passed).
+- Green after wiring. The affected routine, bot inspector, draft and entry isolation suites passed 351 tests.
+  The two routine browser suites passed 5 tests. The desktop boot and preload suite passed 6 tests.
+- Built `goat2-host` and used a scratch data directory and the scripted engine. Through the web client,
+  changed a paused, previously run task from a two-hour interval to Friday at 16:30, with a new title and prompt.
+  Reopening the SQLite store after a host restart returned the same task ID, successful run ID, count of one and disabled state.
+  Changing a bot's weekday time to 08:30 from its inspector preserved the enabled state and notification policy.
+- The exact-head review, final gate results and Light and Dark captures belong to the Stage 1 PR.
+
+## Native follow-up
+
+At the same base, scheduled tasks already edit through
+`apps/mobile-ios/Sources/Features/Settings/LiveGoatCoreClient+ScheduledTasks.swift:176-217`
+and `apps/mobile-android/app/src/main/java/si/goat/mobile/features/settings/LiveSettingsSuiteTasksAndDetail.kt:346-361`.
+Native bot shortcuts still need a direct handoff to the selected task. The iOS shortcut opens the list,
+and Android's live bot rows can lack the edit context. App-event and webhook authoring also has native limits.
+Keep those changes with paired iOS and Android verification and screenshots in a separate native change.
+
+NOT RUN: Native builds and device tests, packaged Electron, cross-machine live testing and release CI.

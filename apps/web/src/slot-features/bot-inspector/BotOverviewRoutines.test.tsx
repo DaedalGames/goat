@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { V1I18n } from "../../i18n.tsx";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import type { RoutineEntry, RoutinesListResult, RoutinesMutationResult, RoutinesStorePort } from "../../settings/routines/types.ts";
 import { BotOverviewRoutines, BOT_ROUTINES_REFRESH_MS, BOT_ROUTINES_ROW_LIMIT, type BotOverviewRoutinesProps } from "./BotOverviewRoutines.tsx";
@@ -34,7 +35,7 @@ function render(store: RoutinesStorePort, { locale = "en", ...props }: RoutineOp
     const defaults: BotOverviewRoutinesProps = {
       store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
     };
-    act(() => root.render(createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })));
+    act(() => root.render(<V1I18n>{createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })}</V1I18n>));
   };
   rerender();
   cleanup = () => {
@@ -173,6 +174,28 @@ describe("BotOverviewRoutines", () => {
     const { host } = await show(fakeStore(async () => ({ ok: true, routines: [once] })));
     expect(host.querySelector("[data-routines-completed]")).toBeNull();
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
+  });
+
+  it("edits the bot’s existing routine without changing the owner", async () => {
+    let saved = routine("r1");
+    const updateRoutine = vi.fn(async () => {
+      saved = { ...saved, title: "Review" };
+      return { ok: true as const, routine: saved };
+    });
+    const { host } = await show({ ...fakeStore(async () => ({ ok: true, routines: [saved] })), updateRoutine });
+    const button = host.querySelector<HTMLButtonElement>('[data-routine-row] button[aria-haspopup="dialog"]');
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[name="routineTitle"]')!;
+    expect(input.value).toBe("Routine r1");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Review");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).toHaveBeenCalledWith("r1", { title: "Review" });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(switches(host)[0]?.getAttribute("aria-label")).toBe("Run Review on schedule");
   });
 
   it("sends the enable command from the switch and shows the host's answer", async () => {

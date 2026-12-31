@@ -33,7 +33,7 @@ import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
 const LazyHostPoolPrimaryCard = lazy(() => import("./PoolPrimaryCard.tsx"));
 const LazyProactiveInspectorSection = lazy(() => import("./ProactiveInspectorSection.tsx"));
 const LazyHostActiveWaitsPanel = lazy(() => import("./ActiveWaitsPanel.tsx"));
-import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
+const LazyHostBotOverviewRoutines = lazy(() => import("./BotOverviewRoutines.tsx"));
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { useBoardHandoffs } from "./boardHandoffs.ts";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
@@ -487,7 +487,7 @@ export function BotInspector({
                 </div>
               ) : null}
               {!remoteMachine || remoteRoutines ? (
-                <HostBotOverviewRoutines machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+                <Suspense fallback={null}><LazyHostBotOverviewRoutines machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} /></Suspense>
               ) : null}
               {!remoteMachine ? (
                 <Suspense fallback={null}>

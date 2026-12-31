@@ -210,7 +210,7 @@ function RoutinesSettingsView({
     retry,
     setStatusNotice,
     handleCreateRoutine,
-    handleChangeBot,
+    handleUpdateRoutine,
     handleToggleEnabled,
     handleRunNow,
     handleDelete,
@@ -249,7 +249,7 @@ function RoutinesSettingsView({
         onRunNow={handleRunNow}
         onDelete={handleDelete}
         bots={botsOf(routine)}
-        onChangeBot={handleChangeBot}
+        onUpdate={handleUpdateRoutine}
         // The webhook's address and secrets stay on their computer, so nothing here can show or replace them.
         {...(remote ? {} : {
           onRotateWebhookSecret: handleRotateWebhookSecret,
@@ -266,7 +266,7 @@ function RoutinesSettingsView({
             routineId={routine.id}
             gateScript={routine.gateScript}
             gateTimeoutMs={routine.gateTimeoutMs}
-            onSave={handleChangeBot}
+            onSave={handleUpdateRoutine}
             onTest={handleTestGateScript}
           />
         }

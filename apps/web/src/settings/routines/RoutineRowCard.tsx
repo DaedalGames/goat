@@ -28,6 +28,7 @@ import {
   type UpdateRoutineInput,
   type WebhookDeliveriesListResult,
 } from "./types.ts";
+import { RoutineEditButton } from "./RoutineCreatePanel.tsx";
 import { WebhookRoutinePanel } from "./WebhookRoutinePanel.tsx";
 import type {
   WebhookDeliveryRecord,
@@ -79,8 +80,7 @@ export interface RoutineRowCardProps {
   readonly onDelete: (id: string) => Promise<RoutinesMutationResult>;
   readonly onOpenThread?: (threadId: string) => void;
   readonly bots?: readonly RoutineBotOption[];
-  /** Moves the routine to another bot's chat, or to no bot (a new thread per run). */
-  readonly onChangeBot?: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onUpdate: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onRotateWebhookSecret?: (
     id: string,
   ) => Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
@@ -119,7 +119,7 @@ export function RoutineRowCard({
   onDelete,
   onOpenThread,
   bots = [],
-  onChangeBot,
+  onUpdate,
   onRotateWebhookSecret,
   onReplaceWebhookSigningSecret,
   onToggleCaptureMode,
@@ -158,7 +158,7 @@ export function RoutineRowCard({
   };
 
   const handleChangeBot = async (value: string) => {
-    if (!onChangeBot || busy || inFlightRef.current) return;
+    if (busy || inFlightRef.current) return;
     const next = value.length > 0 ? value : null;
     if (next === routine.boundThreadId) return;
     inFlightRef.current = true;
@@ -171,7 +171,7 @@ export function RoutineRowCard({
           next === null && routine.notificationPolicy === "important_updates"
             ? { boundThreadId: null, notificationPolicy: "all_runs" }
             : { boundThreadId: next };
-        const result = await onChangeBot(routine.id, input);
+        const result = await onUpdate(routine.id, input);
         if (!result.ok) {
           setActionError(result.message || copy.genericBotUpdateError);
         }
@@ -184,7 +184,6 @@ export function RoutineRowCard({
     });
   };
   const botChoices = routineBotChoices(bots, routine.boundThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
-  const ownerLabel = botChoices.find((choice) => choice.value === (routine.boundThreadId ?? ""))?.label ?? copy.botNone;
 
   const handleToggle = async (nextEnabled: boolean) => {
     if (busy || inFlightRef.current) return;
@@ -332,6 +331,7 @@ export function RoutineRowCard({
           >
             {runPending ? copy.runningNowButton : copy.runNowButton}
           </button>
+          <RoutineEditButton routine={routine} locale={locale} bots={bots} disabled={busy} onUpdate={onUpdate} />
           <button
             type="button"
             data-routine-btn="danger"
@@ -407,26 +407,22 @@ export function RoutineRowCard({
 
         <div data-routine-owner={routine.id} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <span style={text(12, FAINT, 500)}>{copy.botFieldLabel}</span>
-          {onChangeBot ? (
-            <select
-              className="goat2-select"
-              data-routine-bot-select=""
-              aria-label={copy.botSelectLabel(routine.title)}
-              aria-busy={botPending || undefined}
-              value={routine.boundThreadId ?? ""}
-              disabled={busy}
-              onChange={(event) => void handleChangeBot(event.target.value)}
-              style={{ ...SELECT_STYLE, height: 28, maxWidth: "100%", padding: "3px 28px 3px 8px", ...disabledStyle(busy) }}
-            >
-              {botChoices.map((choice) => (
-                <option key={choice.value} value={choice.value}>
-                  {choice.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span style={text(12, INK)}>{ownerLabel}</span>
-          )}
+          <select
+            className="goat2-select"
+            data-routine-bot-select=""
+            aria-label={copy.botSelectLabel(routine.title)}
+            aria-busy={botPending || undefined}
+            value={routine.boundThreadId ?? ""}
+            disabled={busy}
+            onChange={(event) => void handleChangeBot(event.target.value)}
+            style={{ ...SELECT_STYLE, height: 28, maxWidth: "100%", padding: "3px 28px 3px 8px", ...disabledStyle(busy) }}
+          >
+            {botChoices.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

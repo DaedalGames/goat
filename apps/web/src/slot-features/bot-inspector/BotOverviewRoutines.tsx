@@ -11,12 +11,14 @@ import { useWebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
+import { RoutineEditButton } from "../../settings/routines/RoutineCreatePanel.tsx";
+import { routineBotOptions } from "../../settings/routines/botOptions.ts";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
 import { remoteRoutinesClient } from "../../host/remoteBotsClient.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { isCompletedOneShot } from "./oneShotRoutine.ts";
-import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
-import { ClockChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
+import { formatRoutineSchedule, type RoutineEntry, type RoutineBotOption, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
+import { ClockChromeIcon, EditChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
 import { overviewConnection, type OverviewConnection } from "../../bot-home/taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
@@ -37,6 +39,12 @@ type LoadState =
   | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone: string | null }
   | { readonly kind: "unavailable" }
   | { readonly kind: "error"; readonly message: string | null };
+
+function replaceRoutine(state: LoadState, id: string, patch: Partial<RoutineEntry>): LoadState {
+  return state.kind === "ready"
+    ? { ...state, routines: state.routines.map((item) => item.id === id ? { ...item, ...patch } : item) }
+    : state;
+}
 
 function RoutinesSkeleton({ label }: { readonly label: string }) {
   return (
@@ -145,8 +153,57 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
   );
 }
 
+function RoutineSummary({ routine, runLine, cadence }: { routine: RoutineEntry; runLine: string; cadence: string }) {
+  return (
+    <>
+      <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
+      <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
+        <span
+          style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          {routine.title}
+        </span>
+        <span
+          data-routine-status=""
+          style={{
+            alignItems: "center",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 6,
+            minWidth: 0,
+          }}
+        >
+          <span
+            className="bh-tabular"
+            style={{
+              color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
+              fontFamily: FONT,
+              fontSize: 12,
+              lineHeight: "16px",
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {runLine}
+          </span>
+          {cadence ? (
+            <span className="bh-fact" data-routine-cadence="">
+              <ClockChromeIcon size={11} />
+              <span className="bh-fact-text">{cadence}</span>
+            </span>
+          ) : null}
+        </span>
+      </span>
+    </>
+  );
+}
+
 export interface BotOverviewRoutinesProps {
   readonly store: RoutinesStorePort;
+  readonly machine?: MachineRef | null;
+  readonly bots?: readonly RoutineBotOption[];
   /** The bot's own chat (its sessionThreadId): only routines bound to it show. Null while the bot has no chat. */
   readonly botThreadId: string | null;
   readonly connection: OverviewConnection;
@@ -162,7 +219,7 @@ export function botOwnedRoutines(routines: readonly RoutineEntry[], botThreadId:
   return botThreadId === null ? [] : routines.filter((routine) => routine.boundThreadId === botThreadId);
 }
 
-export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
+export function BotOverviewRoutines({ store, machine = null, bots = [], botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const titleId = useId();
@@ -249,11 +306,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         setToggleErrors((prev) => new Map(prev).set(routine.id, fillCopy(copy.routineToggleFailed, { title: routine.title, reason: error })));
         return;
       }
-      setLoad((prev) =>
-        prev.kind === "ready"
-          ? { ...prev, routines: prev.routines.map((item) => (item.id === routine.id ? (updated ?? { ...item, enabled }) : item)) }
-          : prev,
-      );
+      setLoad((prev) => replaceRoutine(prev, routine.id, updated ?? { enabled }));
     };
     store
       .setRoutineEnabled(routine.id, enabled)
@@ -282,7 +335,18 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     );
   }
 
+  const update: RoutinesStorePort["updateRoutine"] = async (id, input) => {
+    const result = await store.updateRoutine(id, input);
+    if (result.ok && storeRef.current === store) {
+      const saved = result.routine;
+      if (saved) setLoad((prev) => replaceRoutine(prev, id, saved));
+      setReloadNonce((n) => n + 1);
+    }
+    return result;
+  };
+
   const row = (routine: RoutineEntry) => {
+    const busy = pending.has(routine.id);
     const error = toggleErrors.get(routine.id) ?? null;
     // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
     const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
@@ -290,49 +354,16 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     return (
       <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
         <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
-          <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
-          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <span
-              style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-            >
-              {routine.title}
-            </span>
-            <span
-              data-routine-status=""
-              style={{
-                alignItems: "center",
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 6,
-                minWidth: 0,
-              }}
-            >
-              <span
-                className="bh-tabular"
-                style={{
-                  color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
-                  fontFamily: FONT,
-                  fontSize: 12,
-                  lineHeight: "16px",
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {runLine}
-              </span>
-              {cadence ? (
-                <span className="bh-fact" data-routine-cadence="">
-                  <ClockChromeIcon size={11} />
-                  <span className="bh-fact-text">{cadence}</span>
-                </span>
-              ) : null}
-            </span>
-          </span>
+          <RoutineSummary routine={routine} runLine={runLine} cadence={cadence} />
+          <RoutineEditButton
+            routine={routine} locale={locale} disabled={!open || busy} remoteMachine={machine} bots={bots}
+            onUpdate={update}
+          >
+            <EditChromeIcon />
+          </RoutineEditButton>
           <ScheduleSwitch
             on={routine.enabled}
-            busy={pending.has(routine.id)}
+            busy={busy}
             disabled={!open}
             label={fillCopy(copy.routineSwitchLabel, { title: routine.title })}
             onToggle={() => toggle(routine)}
@@ -425,9 +456,10 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
 
 /** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. With
  * `machine` the bot lives on another computer, whose routines are read and switched there (host_status remoteRoutines). */
-export function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRoutines, onRoutineCount }: { readonly machine?: MachineRef | null; readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
+export default function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRoutines, onRoutineCount }: { readonly machine?: MachineRef | null; readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
+  const profiles = useHostSelector((s) => s.state.bots, Object.is);
   const nodeId = machine?.nodeId ?? null;
   const storeOf = () => createHostRoutinesStore(client && machine ? remoteRoutinesClient(client, machine) : client);
   const [bound, setBound] = useState(() => ({ client, nodeId, store: storeOf(), generation: 0 }));
@@ -437,5 +469,5 @@ export function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRou
     Object.is,
   );
   // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} bots={machine ? [] : routineBotOptions(profiles)} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
 }
