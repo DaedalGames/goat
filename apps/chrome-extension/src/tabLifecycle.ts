@@ -210,14 +210,15 @@ export class TabLifecycleManager {
     }
 
     this.assertStillWanted(connection, true);
-    const created = await this.api.createTab({ url, active: false });
+    const failed = (message: string, nothingSent: boolean) =>
+      new BridgeOperationError({ code: "open_tab_failed", message, nothingSent });
+    // Rejects when no tab came to be, for example while the browser has no window.
+    const created = await this.api.createTab({ url, active: false }).catch((err: unknown) => {
+      throw failed(toErrorMessage(err), true);
+    });
     const tabId = created.id;
     if (tabId === undefined) {
-      throw new BridgeOperationError({
-        code: "open_tab_failed",
-        message: "Chrome did not return a tab id for the newly created tab.",
-        nothingSent: false,
-      });
+      throw failed("Chrome did not return a tab id for the newly created tab.", false);
     }
 
     this.agentTabIds.add(tabId);
