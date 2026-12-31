@@ -1,7 +1,9 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { sortActiveThreadsByOrderKey, sortByRankThenPrompt, sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
 import { cardSnoozed } from "../host/cardSnooze.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { LOCAL_HOST_ENVIRONMENT_ID as GOAT2_LOCAL_ENV_ID, threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
@@ -668,7 +670,6 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 
 const SIDEBAR_SCOPE_STORAGE_KEY = "goat2:sidebar:project-scope";
 const CLIENT_SETTINGS_STORAGE_KEY = "goat2:v1-client-settings";
-const GOAT2_LOCAL_ENV_ID = "goat2-local";
 
 function readPersistedScopeKeys(): ReadonlyArray<string> {
   try {
@@ -823,6 +824,15 @@ export interface DeriveSidebarThreadIdsInput {
   readonly nowMs?: number | undefined;
 }
 
+function sidebarSortFields(card: ThreadCard) {
+  return {
+    id: card.id, machine: card.machine, environmentId: card.machine?.nodeId ?? GOAT2_LOCAL_ENV_ID,
+    createdAt: card.createdAt ?? card.lastActivityAt ?? card.updatedAt,
+    latestUserMessageAt: card.latestUserMessageAt ?? (card.createdAt ? null : card.updatedAt),
+    pinOrderKey: card.pinOrderKey, unsettledAt: card.unsettledAt,
+  };
+}
+
 /** Reconstruct visible order for navigation and digit shortcuts when the collapsed sidebar is unmounted. */
 export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): string[] {
   const nowMs = input.nowMs ?? Date.now();
@@ -861,8 +871,9 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     roots.push(card);
   }
 
-  const priority: { card: ThreadCard; rank: number; prompt: number }[] = [];
+  const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];
+  const active: ThreadCard[] = [];
   const snoozed: ThreadCard[] = [];
   const settled: ThreadCard[] = [];
 
@@ -892,28 +903,17 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     } else if (card.pinnedAt != null) {
       pinned.push(card);
     } else if (ownRank !== null) {
-      const prompt = Math.max(parseTimestampMs(card.createdAt ?? card.updatedAt), parseTimestampMs(card.latestUserMessageAt));
-      priority.push({ card, rank: ownRank, prompt });
+      priority.push({ ...sidebarSortFields(card), rank: ownRank });
+    } else if (card.settledOverride === "active") {
+      active.push(card);
     } else if (foldOpen || threadKey(card.id, card.machine) === activeRootId) {
       settled.push(card);
     }
   }
 
-  priority.sort((a, b) => a.rank - b.rank || b.prompt - a.prompt || a.card.id.localeCompare(b.card.id));
-
-  const keyedPins = pinned
-    .filter((card) => card.pinOrderKey != null)
-    .sort((a, b) => {
-      const aKey = a.pinOrderKey ?? "";
-      const bKey = b.pinOrderKey ?? "";
-      return (aKey < bKey ? -1 : aKey > bKey ? 1 : 0) || a.id.localeCompare(b.id);
-    });
-  const keylessPins = pinned
-    .filter((card) => card.pinOrderKey == null)
-    .map(card => ({ card, created: parseTimestampMs(card.createdAt ?? card.updatedAt) }))
-    .sort((a, b) => b.created - a.created || a.card.id.localeCompare(b.card.id))
-    .map(entry => entry.card);
-  const sortedPins = [...keyedPins, ...keylessPins];
+  const sortedPins = sortPinnedThreadsByOrderKey(pinned.map(sidebarSortFields));
+  const sortedPriority = sortByRankThenPrompt(priority, row => row.rank, row => scopedThreadKey(scopeThreadRef(row.environmentId, row.id)));
+  const sortedActive = sortActiveThreadsByOrderKey(active.map(sidebarSortFields));
 
   const visibleSnoozed = snoozed
     .map(card => {
@@ -930,5 +930,5 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
       (a.card.id < b.card.id ? -1 : a.card.id > b.card.id ? 1 : 0))
     .map(entry => entry.card);
 
-  return [...sortedPins, ...priority.map(entry => entry.card), ...visibleSettled, ...visibleSnoozed].map((card) => threadKey(card.id, card.machine));
+  return [...sortedPins, ...sortedPriority, ...sortedActive, ...visibleSettled, ...visibleSnoozed].map(card => threadKey(card.id, card.machine));
 }
