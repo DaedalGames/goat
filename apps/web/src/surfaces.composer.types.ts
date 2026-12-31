@@ -377,7 +377,7 @@ export interface V1ComposerEditorHandle {
   readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
   readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean }) => void;
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
-  readonly openAddSecret?: () => void;
+  readonly openAddSecret?: () => void; readonly holdForSecrets?: (options?: { readonly alternateModifier?: boolean }, resend?: () => void) => boolean;
 }
 
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
@@ -401,7 +401,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
-    readonly draftIdentity?: string | null | undefined;
+    readonly draftIdentity?: string | null | undefined; readonly secretDestination?: string | import("@goat2/contracts-rs").MachineRef | null | undefined;
     readonly draftChips?: V1ComposerDraftChips | undefined;
     readonly onDraftChipsChange?: ((chips: V1ComposerDraftChips) => void) | undefined;
     readonly onContextRecordsChange?: (records: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
@@ -520,7 +520,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
   readonly draftKey?: string | null;
   readonly chatKey?: string | null;
-  readonly timelinePrompts?: ReadonlyArray<string>;
+  readonly timelinePrompts?: ReadonlyArray<string>; readonly lines?: ReadonlyArray<{ readonly type: string; readonly seq: number }> | undefined;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly suspended?: boolean;
   readonly botTargets?: boolean | undefined;

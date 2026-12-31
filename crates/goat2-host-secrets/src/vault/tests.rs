@@ -382,34 +382,23 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
     let dir = tempfile::tempdir().unwrap();
     let (clock, _) = fixed_clock(1_764_637_200_000);
     let vault = open_env_key(&dir.path().join("secrets"), clock);
+    let (page, port) = ("https://example.com/login", "https://example.com:8443");
     let cases = [
         (Some("example.com"), "https://example.com", true),
         (Some("Example.COM."), "https://example.com", true),
         (Some("https://example.com"), "https://example.com", true),
-        (
-            Some("https://example.com/login"),
-            "https://example.com",
-            true,
-        ),
-        (
-            Some("https://example.com:8443"),
-            "https://example.com:8443",
-            true,
-        ),
+        (Some(page), "https://example.com", true),
+        (Some(port), port, true),
         (Some("http://localhost:3000"), "http://localhost:3000", true),
         (Some("example.com"), "https://www.example.com", false),
         (Some("www.example.com"), "https://example.com", false),
         (Some("example.com"), "https://example.com.evil.test", false),
-        (Some("example.com"), "https://example.com:8443", false),
-        (
-            Some("https://example.com"),
-            "https://example.com:8443",
-            false,
-        ),
+        (Some("example.com"), port, false),
+        (Some("https://example.com"), port, false),
         (Some("example.com"), "http://example.com", false),
         (Some("http://example.com"), "http://example.com", false),
         (Some("localhost"), "http://localhost:3000", false),
-        (Some("example.com:8443"), "https://example.com:8443", false),
+        (Some("example.com:8443"), port, false),
         (Some("example.com@evil.test"), "https://evil.test", false),
         (Some("example.com/x"), "https://example.com", false),
         // Not in the form normalize_secret_origin gives.
@@ -421,7 +410,7 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
     ];
     for (n, (domain, origin, matches)) in cases.into_iter().enumerate() {
         let entry = vault.create(secret(&format!("KEY_{n}"), domain)).unwrap();
-        match vault.resolve_for_origin(&entry.id, origin) {
+        match vault.resolve_for_origin(&entry.id, origin, &"thr_1".into()) {
             Ok(value) => {
                 assert!(matches, "{domain:?} {origin}");
                 assert_eq!(value.expose().as_slice(), CANARY_INITIAL.as_bytes());
@@ -433,7 +422,8 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
             }
         }
     }
-    let missing = vault.resolve_for_origin(&new_secret_id(), "https://example.com");
+    let missing =
+        vault.resolve_for_origin(&new_secret_id(), "https://example.com", &"thr_1".into());
     assert_eq!(missing.unwrap_err().code(), "not_found");
 }
 

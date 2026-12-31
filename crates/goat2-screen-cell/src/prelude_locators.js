@@ -77,7 +77,8 @@ const __parseSelectorSteps = (selector, scoped = false) => {
   if (typeof selector !== 'string' || selector.trim().length === 0)
     throw __locatorProblem('locator requires a nonempty CSS selector string');
   const parts = __splitSelector(selector);
-  const steps = parts.map((part) => __parseSelectorPart(part, scoped || parts.length > 1));
+  const alone = parts.length === 1 || (parts.length === 2 && parts[1].startsWith('nth='));
+  const steps = parts.map((part) => __parseSelectorPart(part, scoped || !alone));
   if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
   return steps;
 };
@@ -88,12 +89,16 @@ const __isChainSelector = (target) =>
 const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
 const __combineCss = (steps) =>
   steps.length === 1 ? steps[0].selector : steps.map((step) => (step.selector.includes(',') ? ':is(' + step.selector + ')' : step.selector)).join(' ');
-// The selector of a chain the host can resolve alone, as it takes the first match. Such a chain never
+// The selector of a chain the host can resolve alone, and the one of all its matches. Such a chain never
 // asks the page: GOAT refuses to fill a secret on a page a script has run on.
 const __directSelector = (steps) => {
   const last = steps[steps.length - 1];
-  const css = steps.length > 1 && last.kind === 'nth' && last.index === 0 ? steps.slice(0, -1) : steps;
-  return css.every((step) => step.kind === 'css') ? __combineCss(css) : undefined;
+  const css = steps.length > 1 && last.kind === 'nth' ? steps.slice(0, -1) : steps;
+  if (!css.every((step) => step.kind === 'css')) return undefined;
+  const all = __combineCss(css);
+  if (css === steps) return { all, one: all };
+  if (all.startsWith('role=') && last.index !== 0) throw __locatorProblem('role= takes .first() only; use getByRole(role, { name }).nth(i)');
+  return { all, one: all + ' >> nth=' + last.index };
 };
 // Optional leading CSS scope steps, one role step, then filter and nth steps: observe() answers these.
 const __rolePlan = (steps) => {
@@ -189,19 +194,65 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+const __networkEntries = (answer) =>
+  (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
+const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
+const __networkOptions = (tab, what, given, more) => {
+  if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
+  return __only(what + ' options', given, ['url', 'method', 'status', 'resourceType', 'failedOnly', ...more]);
+};
+// tab.network() with a cursor: the number of the newest request in the answer.
+const __readNetwork = async (tab, call, given) => {
+  const answer = await call('tab_network', __networkOptions(tab, 'network', given, ['limit']));
+  return { ...answer, cursor: __newestSeq(answer) };
+};
+// Waits for a request recorded after the cursor to be answered or to fail. The cursor is asked for, because a
+// request that ended before the wait began would otherwise be missed without a word.
+const __waitForResponse = async (tab, call, given) => {
+  const { after, timeoutMs = 10000, ...query } = __networkOptions(tab, 'waitForResponse', given, ['after', 'timeoutMs']);
+  if (!Number.isSafeInteger(after) || after < 0)
+    throw __locatorProblem('waitForResponse needs after: read const { cursor } = await tab.network() before the action, then pass after: cursor');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > __LOCATOR_MAX_WAIT_MS)
+    throw __locatorProblem('timeoutMs is a whole number from 0 to ' + __LOCATOR_MAX_WAIT_MS + '; 0 looks once');
+  // The browser asks a server of another origin for permission first. That preflight can have a later number than its
+  // request and an earlier answer, so it would hide the real one. One that never got an answer has the type other.
+  const asked = query.resourceType === 'preflight' || String(query.method).toUpperCase() === 'OPTIONS';
+  const isPreflight = (entry) => entry.resourceType === 'preflight' || (entry.method === 'OPTIONS' && entry.resourceType === 'other');
+  const end = __locatorNow() + timeoutMs;
+  for (let turn = 0; ; turn += 1) {
+    const answer = await call('tab_network', { ...query, limit: 200 });
+    const entries = __networkEntries(answer);
+    const response = entries
+      .filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined) && (asked || !isPreflight(entry)))
+      .reduce((first, entry) => (first === undefined || entry.seq < first.seq ? entry : first), undefined);
+    if (response !== undefined) {
+      const cut = answer.truncated === true || answer.matched > entries.length || answer.dropped > 0;
+      const omitted = cut && response.seq > after + 1 && entries.every((entry) => entry.seq > after);
+      return { met: true, response, cursor: response.seq, ...(omitted ? { earlierOmitted: true } : {}) };
+    }
+    const left = end - __locatorNow();
+    if (left <= 0) {
+      // A tab that slept or was claimed again counts from the start.
+      const restarted = after > 0 && __newestSeq(await call('tab_network', { limit: 1 })) < after;
+      return restarted ? { met: false, reason: 'record_restarted', cursor: 0 } : { met: false, reason: 'timeout', cursor: after };
+    }
+    await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[turn] ?? 2000));
+  }
+};
 const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
 const __foundNone = (answer, code) => Boolean(answer) && answer.nothingSent === true && __NO_ELEMENT.has(code);
 // Runs an action on a selector. While the host finds no element and has sent nothing, the action waits
 // for one to appear and runs again, until the time is up.
-const __onSelector = async (page, steps, selector, waitMs, run) => {
+const __onSelector = async (page, steps, { all, one }, waitMs, run) => {
   const end = __locatorNow() + waitMs;
   for (let turn = 0; ; turn += 1) {
     let settle;
     try {
-      const done = await run(selector, Math.max(1, end - __locatorNow()));
+      const done = await run(one, Math.max(1, end - __locatorNow()));
       if (!done || done.verdict !== 'refused' || !__foundNone(done, done.refusalCode)) return done;
       settle = () => done;
     } catch (error) {
+      if (error instanceof ScreenError && error.code === 'target_ambiguous' && error.nothingSent === true) throw __ambiguous(steps, undefined, []);
       if (!(error instanceof ScreenError) || !__foundNone(error, error.code)) throw error;
       settle = () => { throw error; };
     }
@@ -213,7 +264,7 @@ const __onSelector = async (page, steps, selector, waitMs, run) => {
       continue;
     }
     try {
-      const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: Math.max(1, left) });
+      const { met } = await page.common.waitFor({ target: all, state: 'attached' }, { timeoutMs: Math.max(1, left) });
       if (!met) throw __missing(steps, waitMs);
     } catch (error) {
       // The host does not wait for some selectors, such as [href*="/cart"]. The action itself then asks again.
