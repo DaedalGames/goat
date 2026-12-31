@@ -73,23 +73,14 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     };
 
     const mgr = new DownloadGuardManager(api, (f) => events.push(f), clock);
+    const begin = (tabId: number, guid: string, url: string, suggestedFilename: string) => mgr.recordCdpDownloadWillBegin({ tabId, guid, url, suggestedFilename });
     await mgr.armDownloadGuard(10, "tab-ten", 30_000);
     clock.advance(50);
     await mgr.armDownloadGuard(20, "tab-twenty", 30_000);
 
     // Tab 10 and Tab 20 both trigger identical export URL in FIFO order
-    mgr.recordCdpDownloadWillBegin({
-      tabId: 10,
-      guid: "g-1",
-      url: "https://app.example/export.csv",
-      suggestedFilename: "export.csv",
-    });
-    mgr.recordCdpDownloadWillBegin({
-      tabId: 20,
-      guid: "g-2",
-      url: "https://app.example/export.csv",
-      suggestedFilename: "export.csv",
-    });
+    begin(10, "g-1", "https://app.example/export.csv", "export.csv");
+    begin(20, "g-2", "https://app.example/export.csv", "export.csv");
 
     const suggested: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
     // First onCreated matches Tab 10 (FIFO), even though Tab 20 has the newer guard window!
@@ -111,12 +102,7 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     expect(events[1]?.tabId).toBe(20);
 
     // Redirected download where onCreated has empty filename correlates cleanly in onDeterminingFilename within 5 s
-    mgr.recordCdpDownloadWillBegin({
-      tabId: 10,
-      guid: "g-redir",
-      url: "https://app.example/download-redirect",
-      suggestedFilename: "invoice.pdf",
-    });
+    begin(10, "g-redir", "https://app.example/download-redirect", "invoice.pdf");
     listeners.created?.({ id: 104, url: "https://cdn.example/signed/abc", filename: "" });
     listeners.filename?.(
       { id: 104, url: "https://cdn.example/signed/abc", filename: "invoice.pdf", mime: "application/pdf" },
@@ -125,12 +111,7 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     expect(suggested[2]?.filename).toBe("goat-downloads/tab-ten/invoice.pdf");
 
     // Entry older than 5,000 ms expires and does NOT correlate
-    mgr.recordCdpDownloadWillBegin({
-      tabId: 10,
-      guid: "g-expired",
-      url: "https://app.example/stale.csv",
-      suggestedFilename: "stale.csv",
-    });
+    begin(10, "g-expired", "https://app.example/stale.csv", "stale.csv");
     clock.advance(5_001);
     listeners.created?.({ id: 103, url: "https://app.example/stale.csv", filename: "stale.csv" });
     expect(mgr.getCorrelatedTabForDownload(103)).toBeUndefined();

@@ -131,9 +131,14 @@ export function buildTrustedInputWatcherScript(isPopup = false): string {
     };
     globalThis.__goat2ResolveYield = finish;
     globalThis.__goat2StopWatching = () => finish(null);
-    for (const type of ${types}) window.addEventListener(type, onTrusted, { capture: true, passive: true });
+    const listen = () => { for (const type of ${types}) window.addEventListener(type, onTrusted, { capture: true, passive: true }); };
+    globalThis.__goat2ListenAgain = () => { if (!settled) listen(); };
+    listen();
   })`;
 }
+
+/** For a page a script wrote anew, which ends the listeners. What the agent just sent is still expected. */
+export const LISTEN_AGAIN_SCRIPT = 'if (typeof globalThis.__goat2ListenAgain === "function") globalThis.__goat2ListenAgain();';
 
 /** A frame inside a page, with the session of the process it lives in when that is not the page's own. */
 export interface WatchedFrame {
@@ -190,6 +195,7 @@ export class FrameWatch {
   private readonly agentInput = new Map<number, Array<{ readonly type: string; until: number }>>();
   private readonly popups = new Set<number>();
   private readonly idle = new Set<number>();
+  private readonly turns = new Set<number>();
 
   constructor(deps: FrameWatchDeps) {
     this.deps = deps;
@@ -249,14 +255,22 @@ export class FrameWatch {
     this.watches.delete(tabId);
   }
 
-  /** The tab was let go because nothing happened, in the middle of a turn. What the person does now still counts. */
-  releasedIdle(tabId: number): void {
-    this.idle.add(tabId);
+  /** The host asked for something in this tab. */
+  turnGoesOn(tabId: number): void {
+    this.turns.add(tabId);
+  }
+
+  /** The tab is let go. In the middle of a turn, because nothing happened, and what the person does now still counts. */
+  released(tabId: number): void {
+    if (this.turns.has(tabId)) this.idle.add(tabId);
   }
 
   /** The turn is over: the tab is the person's to use, and nothing they do now stops the next one. */
-  forget(tabIds: readonly number[] = [...this.idle]): void {
-    for (const tabId of tabIds) this.idle.delete(tabId);
+  forget(tabIds: readonly number[] = [...this.idle, ...this.turns]): void {
+    for (const tabId of tabIds) {
+      this.idle.delete(tabId);
+      this.turns.delete(tabId);
+    }
   }
 
   isReleasedIdle(tabId: number): boolean {
@@ -307,8 +321,9 @@ export async function watchFrames({ api, humanYield }: WatchContext, tabId: numb
 
 /** Watches a page whose document is new, and all its frames. */
 export async function watchPage(ctx: WatchContext, tabId: number, restored = false): Promise<void> {
-  await ctx.humanYield.mountOverlayAndWatch(tabId, restored);
+  // First, because the page itself may take long to answer.
   for (const sessionId of sessionsOf(ctx, tabId)) void watchFrames(ctx, tabId, sessionId);
+  await ctx.humanYield.mountOverlayAndWatch(tabId, restored);
 }
 
 /** Starts to watch a tab that was just attached, unless a person acted in it while it was released: then it is theirs. */
@@ -331,9 +346,7 @@ export function watchNewFrame(ctx: WatchContext, runtime: AttachedTabRuntime, se
   const frameId = method === "Page.frameAttached" ? params["frameId"] : isRecord(params["frame"]) ? params["frame"]["id"] : undefined;
   if (!/^Page\.(?:frameAttached|frameNavigated|documentOpened)$/u.test(method) || typeof frameId !== "string") return;
   if (frameId !== runtime.mainFrameId) return void ctx.humanYield.frames.watch(runtime.tabId, { frameId, ...(sessionId === undefined ? {} : { sessionId }) });
-  if (method !== "Page.documentOpened") return;
-  ctx.humanYield.resetOverlayForNavigation(runtime.tabId);
-  void watchPage(ctx, runtime.tabId);
+  if (method === "Page.documentOpened") void ctx.humanYield.listenAgain(runtime.tabId);
 }
 
 /** Longest Chrome may take to attach. Longer means the computer slept, and a person may be at the tab now. */

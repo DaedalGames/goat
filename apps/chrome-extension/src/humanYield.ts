@@ -18,7 +18,7 @@ import {
   pointerTarget,
 } from "./controlBar.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
-import { FrameWatch, buildAgentInputWindowScript, buildTrustedInputWatcherScript, expectedInputEchoes, type WatchedFrame } from "./takeoverGuards.ts";
+import { LISTEN_AGAIN_SCRIPT, FrameWatch, buildAgentInputWindowScript, buildTrustedInputWatcherScript, expectedInputEchoes, type WatchedFrame } from "./takeoverGuards.ts";
 
 const OBSERVATION_CDP_METHODS = new Set([
   "Accessibility.getFullAXTree",
@@ -277,6 +277,12 @@ export class HumanYieldManager {
     // Asked once the person's input is watched, so nothing falls between. A page back from the cache may hold their work.
     const used = await this.evalInTime(tabId, "navigator.userActivation.hasBeenActive");
     if (used === false && !restored) this.unusedTabs.add(tabId);
+  }
+
+  /** A script wrote the page anew: its listeners and the bar are gone, and all else goes on. */
+  async listenAgain(tabId: number): Promise<void> {
+    if (!this.activeWatcherTabs.has(tabId)) return;
+    await this.callbacks.sendIsolatedEval?.(tabId, LISTEN_AGAIN_SCRIPT + buildOverlayInstallScript(), false).catch(() => {});
   }
 
   async setOverlayHiddenForScreenshot(tabId: number, hidden: boolean): Promise<void> {

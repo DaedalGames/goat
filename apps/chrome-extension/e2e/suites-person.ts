@@ -77,9 +77,12 @@ async function runPersonInput(harness: ChromeExtensionE2EHarness, fixtures: Fixt
 
   harness.clearEvents();
   const clicked = await openTab(harness, url);
-  const again = await watching(clicked);
+  await watching(clicked);
   const clicking = await personAt(harness, url);
   try {
+    // A page that writes itself anew takes the bar and the listeners with it, and both come back.
+    await clicking.send("Runtime.evaluate", { expression: "document.open(); document.write('<button id=\\'action-btn\\'>again</button>'); document.close()" });
+    const again = await watching(clicked);
     await dispatchMouseClick(harness, clicked, again.x, again.y);
     // discipline-allow: test-fixed-sleep the agent's own press must have expired before the person's press at the same point
     await new Promise((resolve) => setTimeout(resolve, AGENT_INPUT_ECHO_MS + 50));

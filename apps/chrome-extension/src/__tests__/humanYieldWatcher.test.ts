@@ -6,12 +6,13 @@ import {
   AGENT_INPUT_ECHO_MS,
   AGENT_INPUT_GRACE_MS,
   FrameWatch,
+  LISTEN_AGAIN_SCRIPT,
   buildAgentInputWindowScript,
   buildTrustedInputWatcherScript,
   expectedInputEchoes,
 } from "../takeoverGuards.ts";
 import { IDLE_DETACH_MS } from "../debuggerPolicy.ts";
-import { FakeClock, makeDebuggerHarness } from "./testHelpers.ts";
+import { FakeClock, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -44,6 +45,8 @@ function watchedPage(isPopup = false) {
       input(false);
     },
     window: input,
+    /** A script writes the page anew, which ends every listener. */
+    writeAnew: () => { listeners.clear(); vm.runInContext(LISTEN_AGAIN_SCRIPT, context); },
     run: (script: string) => vm.runInContext(script, context) as unknown,
     fire: (type: string, event: Record<string, unknown> = {}) => {
       for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, isTrusted: true, ...event });
@@ -116,9 +119,14 @@ describe("the person taking over", () => {
     page.reattach();
     page.agent("Input.dispatchMouseEvent", press(40, 40), () => page.fire("pointerdown", { clientX: 40, clientY: 40 }));
     expect(await page.yielded()).toEqual([]);
+    // Nor in a page that a script wrote anew just before the press arrived.
+    page.agent("Input.dispatchMouseEvent", press(40, 40), () => { page.writeAnew(); page.fire("pointerdown", { clientX: 40, clientY: 40 }); });
+    expect(await page.yielded()).toEqual([]);
     page.pass(AGENT_INPUT_ECHO_MS);
     page.fire("pointerdown", { clientX: 40, clientY: 40 });
     expect(await page.yielded()).toEqual(["trusted_click"]);
+    page.writeAnew();
+    expect(page.watched()).toEqual([]);
   });
 
   it("yields to a key press as well", async () => {
@@ -238,6 +246,7 @@ describe("A person who takes over where the page does not show it", () => {
     const worlds: Record<string, number> = { main: 1, sub: 2, other: 3, empty: 4, late: 5 };
     const h = makeDebuggerHarness({
       isWatched: true,
+      drivenTabs: new Set([10]),
       ...(windowType ? { windowType } : {}),
       sendCommandImpl: async (target, method, params) => {
         if (stuck.is && ((method === "Page.getFrameTree" && target.sessionId) || (params?.["contextId"] === 2 && !params["awaitPromise"]))) return new Promise(() => {});
@@ -262,13 +271,14 @@ describe("A person who takes over where the page does not show it", () => {
     const before = h.waiting.get(3);
     for (const [method, frame, heard] of [
       ["Page.frameNavigated", { id: "sub", parentId: "main" }, [2]], ["Page.documentOpened", { id: "sub", parentId: "main" }, [2]],
-      ["Page.documentOpened", { id: "main" }, [1, 2, 3]], ["Page.frameNavigated", { id: "main" }, [1, 2, 3]],
+      ["Page.documentOpened", { id: "main" }, []], ["Page.frameNavigated", { id: "main" }, [1, 2, 3]],
     ] as const) {
       h.waiting.clear();
       h.tell(method, { frame });
       await h.clock.advanceAsync(0, 40);
       expect([...h.waiting.keys()].sort(), method + frame.id).toEqual(heard);
     }
+    expect(h.sent.filter(({ params }) => String(params?.["expression"]).startsWith(LISTEN_AGAIN_SCRIPT))).toHaveLength(1);
     before?.answer("keydown");
     await h.clock.advanceAsync(0);
     expect(h.humanYield.isPaused(10)).toBe(false);
@@ -295,20 +305,23 @@ describe("A person who takes over where the page does not show it", () => {
   it("gives them the tab they used while it was released in the middle of a turn, and not once the turn is over or they gave it back", async () => {
     type Framed = ReturnType<typeof makeFramed>;
     const asks = (h: Framed) => h.tell("Page.javascriptDialogOpening", { type: "alert", message: "" });
+    const show = (h: Framed, url: string) => { h.tabs.set(10, makeTab(10, url)); return h.dbg.handleTabUrlChanged(10, makeTab(10, url)); };
     const idle = (h: Framed) => h.clock.advanceAsync(IDLE_DETACH_MS + 1_000);
     const cases: Array<[world: number, isTheirs: boolean, before?: ((h: Framed) => unknown) | undefined, after?: (h: Framed) => unknown]> = [
       [1, true], [2, true], [3, true], [0, false],
       [1, false, undefined, (h) => h.dbg.notifyTurnEnded([10])],
       [1, false, undefined, (h) => h.dbg.notifyTurnEnded()],
       [1, false, undefined, (h) => h.dbg.dropHostCommands()],
-      [1, false, (h) => h.dbg.dropHostCommands()],
+      [1, false, async (h) => { await h.clock.advanceAsync(IDLE_DETACH_MS - 1); h.dbg.dropHostCommands(); await h.clock.advanceAsync(1_000); expect(h.dbg.isAttached(10)).toBe(false); }],
+      // The person leaves a page GOAT may not drive after the turn, and the tab is attached again without being asked for.
+      [1, false, async (h) => { await show(h, "chrome://settings"); await h.dbg.notifyTurnEnded([10]); await show(h, "https://app.example.com/"); expect(h.dbg.isAttached(10)).toBe(true); }],
       [1, false, async (h) => { asks(h); await h.dbg.notifyTurnEnded([10]); await idle(h); h.tell("Page.javascriptDialogClosed", { result: true }); }],
       [1, false, undefined, async (h) => { await h.humanYield.triggerYield(10, "take_over_button"); h.humanYield.handBack(10); }],
       [0, false, undefined, (h) => { h.stuck.is = true; }],
     ];
     for (const [index, [world, isTheirs, before, after]] of cases.entries()) {
       const h = makeFramed();
-      await h.dbg.attachTab(10);
+      await (world === 3 ? h.dbg.sendCommand(10, "Page.getLayoutMetrics") : h.dbg.attachTab(10));
       await before?.(h);
       await idle(h);
       expect(h.dbg.isAttached(10), String(index)).toBe(false);
