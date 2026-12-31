@@ -59,7 +59,27 @@ Baseline `c848569e7cc` (origin/goat2, 2026-12-31). Read from code at that commit
 
 ## Verification Proofs
 
-PENDING
+Run on 2026-12-31 on the lane Mac with `RUST_TEST_THREADS=4` and the host runtime variables removed.
+
+- PASS cargo fmt --all -- --check
+- PASS cargo clippy --locked --all-targets -- -D warnings on the ten touched crates
+- PASS cargo test -p goat2-host-mcp-dispatch --lib: 958 passed, 1 failed on incomplete data in its own new test. After
+  that was fixed, mcp::ssh_connect: 8 passed
+- PASS cargo test -p goat2-host: mcp_part5_ops 11, storage_mcp 6, projects_lifecycle 9, mcp_project_write 2,
+  mcp_control_extended, vault_fence_files, mcp_aside_thread_bridge
+- PASS cargo test -p goat2-host-control-runtime: 18; goat2-host-core bot and grants: 135; goat2-host-screen journal:
+  26
+- PASS cargo test -p goat2-host-ports -p goat2-host-api -p goat2-host-mcp-catalog -p goat2-secret-redaction
+- PASS packages/secret-redaction tests: 659
+- PASS pnpm check:ratchets, check-layers.py --manifests, check-discipline.ts (0 findings), 0 .dSYM,
+  scripts/disk-preflight.sh
+- FAIL on the lane Mac: goat2-host-mcp --lib, 615 passed and 10 stdio_pool teardown tests failed. This branch does not
+  touch that code. The tests wait for end-of-file on a named pipe, and a short script without GOAT code shows that
+  this Mac (macOS 26.6.2) never signals it.
+- FAIL on the lane Mac: h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap. Its last step runs /usr/bin/python3,
+  whose Xcode shim cannot load inside the sandbox there. This branch does not touch the sandbox.
+- NOT RUN: both failing groups on the base commit, cargo test --workspace, a live app or a real SSH host, Pen node or
+  phone.
 
 ## Independent Review
 
@@ -67,6 +87,7 @@ PENDING
 |---|---|---|---|
 | 1 (antigravity, gemini-4-hydrogen high) | `f2174f24f8c` | FAIL | P1: invites kept in the `goat_run` journal. P1: a side chat passes the owner check. Four P2. |
 | 2 (same model) | `d293c7a084e` | no P0 or P1 in the report received, which was cut off before its verdict line | Both round 1 fixes hold. Three P2, three P3. |
+| 3 (same model) | `dc0f7ed3e71` | PASS | No open P0 or P1. Three P3, in the open gaps below. |
 
 Round 1 answers. Both P1 are fixed with tests. The SSH review token is now withdrawn on cancellation too. Pairing tests
 cover a declined phone, an unknown pairing, a settled alert and a repeated invite. `bot.update` cannot show a made-up bot
@@ -88,3 +109,5 @@ bots.
    mode. CTRL-2 owns that file.
 3. The full-access shortcut of the shared write gate checks the thread's mode again before it passes, without the ceiling
    of the running turn, which it read once before.
+4. A `thread.delete_finished` that started in full access goes on when the thread leaves full access midway. Stopping the
+   run stops it.
