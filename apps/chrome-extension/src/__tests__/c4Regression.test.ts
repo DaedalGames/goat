@@ -350,17 +350,11 @@ describe("C4 Round-1 Regressions: P0 #4 (Vault bypasses, NaN ttlMs, lifecycle re
     const h = makeDebuggerHarness({ vaultGate: gate });
     await h.dbg.attachTab(10);
 
-    // Fetch.continueRequest & Network.continueInterceptedRequest & nested vaultSecretRef blocked without grant
+    // Fetch.continueRequest & nested vaultSecretRef blocked without grant
     await expect(
       h.dbg.sendCommand(10, "Fetch.continueRequest", {
         requestId: "r1",
         headers: [{ name: "Authorization", value: "Bearer leak" }],
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
-    await expect(
-      h.dbg.sendCommand(10, "Network.continueInterceptedRequest", {
-        interceptionId: "i1",
-        authChallengeResponse: { response: "ProvideCredentials", username: "u", password: "p" },
       }),
     ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
     await expect(

@@ -705,7 +705,7 @@ export class NativePortManager {
   }
 
   private async dispatchCdpCall(msg: Record<string, unknown>): Promise<void> {
-    const { tabId, method, sessionId } = msg;
+    const { tabId, method, sessionId, scriptId, scriptSha256 } = msg;
     if (typeof tabId !== "number" || typeof method !== "string") return;
     await this.dispatchRequest(msg, "CDP call", async (request, effectiveBudgetMs) => {
       const frame: CdpCallFrame = {
@@ -716,6 +716,8 @@ export class NativePortManager {
         effect: parseCommandEffect(method, msg["effect"]),
         ...(typeof sessionId === "string" ? { sessionId } : {}),
         ...(isRecord(msg["params"]) ? { params: msg["params"] } : {}),
+        ...(typeof scriptId === "string" ? { scriptId } : {}),
+        ...(typeof scriptSha256 === "string" ? { scriptSha256 } : {}),
       };
       const result = await this.handlers.onCdpCall(frame, effectiveBudgetMs);
       return { v: PROTOCOL_VERSION, t: "cdp.res", reqId: request.reqId, ok: true, result };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mayForwardEvent } from "../cdpAllowlist.ts";
 import { MAX_EVENT_BUDGET, MAX_EVENT_STRING_UNITS } from "../consoleEventCaps.ts";
 import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
 import { HumanYieldManager } from "../humanYield.ts";
@@ -44,6 +45,12 @@ function strings(value: unknown): string[] {
 const HUGE = "x".repeat(300_000);
 
 describe("console and exception events sent to the host", () => {
+  it("keeps log entries, and live frames of a tab the person has, from the host", () => {
+    expect(mayForwardEvent("Page.screencastFrame", "attached")).toBe(true);
+    for (const state of ["user_in_control", "withheld", "detached_idle"] as const) expect(mayForwardEvent("Page.screencastFrame", state), state).toBe(false);
+    expect(mayForwardEvent("Log.entryAdded", "attached")).toBe(false);
+  });
+
   it("caps every string of a console event, nested previews included", () => {
     const params = {
       type: "error",

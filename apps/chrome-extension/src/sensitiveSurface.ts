@@ -47,6 +47,7 @@ export function isSensitiveSurfaceMutation(
     "DOM.setFileInputFiles",
     "DOM.setNodeValue",
     "Page.handleJavaScriptDialog",
+    "Page.startScreencast",
     "Runtime.callFunctionOn",
   ]).has(method);
 }

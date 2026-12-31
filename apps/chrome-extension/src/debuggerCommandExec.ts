@@ -2,10 +2,10 @@
 // extracted from DebuggerManager to keep each module focused and <= 550 lines.
 
 import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
+import { isAllowedCdpMethod } from "./cdpAllowlist.ts";
 import {
   activateTabWithoutFocusSteal,
   assertActivationTargetMatchesTab,
-  isForbiddenCdpMethod,
   isNonFocusStealingActivationMethod,
   mapCdpCommandError,
   type AttachedTabRuntime,
@@ -293,7 +293,7 @@ export async function executeSendCommandLocked(
   effect: CommandEffect = "act",
   assertWanted: AssertWanted = () => {},
 ): Promise<Record<string, unknown>> {
-  if (isForbiddenCdpMethod(method, params)) {
+  if (!isAllowedCdpMethod(method, params)) {
     throw new BridgeOperationError({
       code: "restricted_cdp_method",
       message: `CDP method "${method}" is blocked by extension firewall.`,

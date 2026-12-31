@@ -125,9 +125,6 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
   };
 }
 
-// Debugger.* can pause the page and rewrite its scripts; the host never uses it.
-const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database.", "Debugger."];
-
 /** CDP methods that steal OS window focus if forwarded to chrome.debugger.sendCommand. */
 export function isNonFocusStealingActivationMethod(method: string): boolean {
   return method === "Page.bringToFront" || method === "Target.activateTarget";
@@ -212,39 +209,6 @@ export function sanitizeCdpDialogLocation(raw: unknown): {
   } catch {
     return {};
   }
-}
-
-/** A drag carrying files or a URI list drops local files or links on the page (the desktop's lease schema refuses both). */
-function dragCarriesFilesOrLinks(params?: Record<string, unknown>): boolean {
-  const data = params?.["data"];
-  if (!data || typeof data !== "object") return false;
-  const record = data as { readonly files?: unknown; readonly items?: unknown };
-  if (record.files !== undefined) return true;
-  return (
-    Array.isArray(record.items) &&
-    record.items.some((item: unknown) => {
-      const mime = item && typeof item === "object" ? (item as { readonly mimeType?: unknown }).mimeType : undefined;
-      return typeof mime === "string" && mime.toLowerCase() === "text/uri-list";
-    })
-  );
-}
-
-export function isForbiddenCdpMethod(method: string, params?: Record<string, unknown>): boolean {
-  // A script added for every new document outlives the call that added it and runs before the page's own code.
-  if (method === "Page.setBypassCSP" || method === "Page.addScriptToEvaluateOnNewDocument") return true;
-  if (method === "Page.createIsolatedWorld") {
-    if (params?.["grantUniveralAccess"] === true || params?.["grantUniversalAccess"] === true) {
-      return true;
-    }
-  }
-  if (method === "Input.dispatchDragEvent" && dragCarriesFilesOrLinks(params)) return true;
-  if (method === "Network.enable" && params?.["enableDurableMessages"] === true) {
-    return true;
-  }
-  for (const prefix of FORBIDDEN_CDP_DOMAINS) {
-    if (method.startsWith(prefix)) return true;
-  }
-  return false;
 }
 
 export function isForeignExtensionConflictError(message: string): boolean {
