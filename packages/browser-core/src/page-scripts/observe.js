@@ -32,51 +32,54 @@
     return el;
   }
 
-  // The time before and after when nothing else in a short text changed, and that by one or two seconds.
+  // The time before and after when nothing else in a short text changed.
   function tickOf(was, is) {
     var TIME = /^(.*?)(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])(.*)$/s;
     var from = was.length <= 200 && TIME.exec(was);
     var to = is.length <= 200 && TIME.exec(is);
     if (!from || !to || from[1] !== to[1] || from[5] !== to[5]) return null;
-    var seconds = [from, to].map(function (time) { return time[2] * 3600 + time[3] * 60 + Number(time[4]); });
-    var moved = Math.abs(seconds[1] - seconds[0]);
-    return moved === 1 || moved === 2 ? seconds : null;
+    return [from, to].map(function (time) { return time[2] * 3600 + time[3] * 60 + Number(time[4]); });
   }
-  // Whether a text belongs to something to click or to one of many rows. There another time is another item.
-  var ITEMS = "a,button,label,summary,select,textarea,li,tr,article,[tabindex],[onclick],[contenteditable]," +
+  // Whether the document shows one time only. A log shows one in each entry, and there another time is another entry.
+  var isOnlyTime = null;
+  function showsOneTime() {
+    function timesIn(node) { return (node.textContent.match(/\d:[0-5]\d:[0-5]\d/g) || []).length; }
+    if (isOnlyTime === null) {
+      var unseen = Array.from(document.querySelectorAll("script,style"));
+      isOnlyTime = unseen.reduce(function (left, node) { return left - timesIn(node); }, timesIn(document.documentElement)) === 1;
+    }
+    return isOnlyTime;
+  }
+  // Whether a text belongs to something to click or to one of many rows.
+  var ITEMS = "a,button,label,summary,select,textarea,li,tr,article,[tabindex]:not([tabindex^='-']),[onclick],[contenteditable]," +
     ["article", "button", "gridcell", "link", "listitem", "menuitem", "option", "row", "tab", "treeitem"]
       .map(function (role) { return '[role="' + role + '"]'; }).join();
-  function isInItem(node) {
-    var el = node.nodeType === 1 ? node : node.parentElement || node.getRootNode().host;
-    if (!el || getComputedStyle(el).cursor === "pointer") return true;
-    for (; el; el = el.getRootNode().host) if (el.closest(ITEMS)) return true;
-    return false;
-  }
-  // Whether a change is the next tick of the one clock of the page, which goes with the time that passes.
+  // Whether a change is a tick of the one clock of the document, which goes with the time that passes.
   function isClock(change) {
     var gone = change.removedNodes;
     var come = change.addedNodes;
     var isText = change.type === "characterData";
     if (!isText && !(gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3)) return false;
     var tick = isText ? tickOf(change.oldValue, change.target.data) : tickOf(gone[0].data, come[0].data);
-    if (!tick || isInItem(change.target)) return false;
+    var el = isText ? change.target.parentElement : change.target;
+    // The times in a shadow root or a frame are not in the text of the document.
+    if (!tick || !el || !document.contains(el) || !showsOneTime()) return false;
+    if (el.closest(ITEMS) || getComputedStyle(el).cursor === "pointer") return false;
     var now = performance.now() / 1000;
-    var clock = reg.clock;
-    // The same clock may be shown twice.
-    if (clock && clock.was === tick[0] && clock.is === tick[1]) return true;
-    var goesOn = !clock || (clock.is === tick[0] &&
-      Math.abs(Math.abs(tick[1] - clock.start) - (now - clock.at)) <= 2);
-    if (!clock || !goesOn) reg.clock = clock = { start: tick[0], at: now };
-    clock.was = tick[0];
-    clock.is = tick[1];
-    return goesOn;
+    var clock = reg.clock || (reg.clock = { start: tick[0], at: now });
+    if (Math.abs(Math.abs(tick[1] - clock.start) - (now - clock.at)) <= 2) return true;
+    reg.clock = { start: tick[1], at: now };
+    return false;
   }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
     reg.mutations = new MutationObserver(function (changes) {
-      if (changes.filter(isClock).length < changes.length) reg.generation += 1;
+      isOnlyTime = null;
+      // Counted first, so that a change still counts when the check fails.
+      reg.generation += 1;
+      if (changes.every(isClock)) reg.generation -= 1;
     });
     reg.watched = new WeakSet();
   }

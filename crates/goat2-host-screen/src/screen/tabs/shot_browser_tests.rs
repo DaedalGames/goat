@@ -575,20 +575,21 @@ async fn responsive_capture_respects_disabled_scripts_through_freeze_and_reset()
     rig.port.shutdown().await;
 }
 
-/// A clock that ticks once a second, and things a button acts on that an observation says nothing about.
-const FILES: &str = r##"<!doctype html><p id="clock"></p><time id="react"></time><ul><li id="ann" role="option"
-aria-selected="true"><span>Ann</span><li id="bob" role="option"><span>Bob</span></ul><input id="note" value="yes">
-<div id="photo" style="width:200px;height:200px;background:red"></div><input id="send" type="button" value="Approve">
-<div><b>12:00:03 Check</b> <button>Drop</button></div><div><b>12:00:01 Check</b> <button>Drop</button></div><script>
-const node = react.appendChild(document.createTextNode(''));
-const show = (ahead, who = '') => {
-  clock.textContent = node.data = who + new Date(Date.now() + ahead).toTimeString().slice(0, 8);
-};
-show(0); setInterval(() => { show(0); dispatchEvent(new Event('tick')); }, 1000);
+/// A clock that is drawn twice a second, and things a button acts on that an observation says nothing about.
+const FILES: &str = r##"<!doctype html><main tabindex="-1"><p id="clock">Now </p></main><ul><li id="ann" role="option"
+aria-selected="true"><span>Ann</span><li id="bob" role="option"><span>Bob</span></ul><div id="photo"></div>
+<input id="note" value="yes"><input id="send" type="button" value="Approve"><script>
+const button = send, node = clock.appendChild(document.createTextNode(''));
+const show = (ahead, who = '') => { node.data = who + new Date(Date.now() + ahead).toTimeString().slice(0, 8); };
+let draw = show, half = 0;
+draw(0); setInterval(() => { draw(0); if (half ^= 1) dispatchEvent(new Event('tick')); }, 500);
 const afterTick = (change) => new Promise((done) => addEventListener('tick', () => queueMicrotask(() => done(change())), { once: true }));
-const later = (text) => text.replace(/[0-9](?= )/, (s) => +s + 1);
-const nextEntry = () => document.querySelectorAll('b').forEach((b) => { b.textContent = later(b.textContent); });
 const hurry = async () => { for (const s of [1, 2, 3, 4, 5]) { show(s * 1000); await 0; } };
+const log = (entries) => {
+  const rows = entries.map(() => document.createElement('div'));
+  document.body.replaceChildren(button, ...rows);
+  draw = () => { rows.forEach((row, i) => { row.textContent = new Date(Date.now() + entries[i]).toTimeString().slice(0, 8); }); };
+};
 </script>"##;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -603,7 +604,7 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
             await tick(change);
             return t.click(seen.ref(send)).then(() => 'clicked', (e) => e.code);
         };
-        const held = [await click('1', 6, {}), await click('1')];
+        const held = [await click('1', 5, {}), await click('1')];
         const changed = [];
         for (const change of [
             'ann.ariaSelected = null, bob.ariaSelected = true',
@@ -611,17 +612,16 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
             'note.setAttribute("value", "no")',
             'photo.style.background = "blue"',
             'bob.firstChild.textContent = "Dan", bob.firstChild.textContent = "Bob"',
-            'nextEntry()',
             'hurry()',
-            'clock.textContent = "01:02:03"',
+            'node.data = "01:02:03"',
             'show(1000, "Bob ")',
         ]) changed.push(await click(change));
-        await tick('1');
         held.push(await click('1'));
-        await t.evaluate('ann.append(clock)');
-        changed.push(await click('1'));
+        for (const [change, send] of [['ann.append(clock)', 2], ['log([0, 1000])', 1], ['log([0, 0])', 1]]) {
+            changed.push(await t.evaluate(change).then(() => click('1', send)));
+        }
         return { held, changed };"#;
     let (out, _) = rig.cell((800, 600, 1, false), code).await;
-    let (held, changed) = (["clicked"; 3], ["stale_ref"; 10]);
+    let (held, changed) = (["clicked"; 3], ["stale_ref"; 11]);
     assert_eq!(out, json!({"held": held, "changed": changed}));
 }
