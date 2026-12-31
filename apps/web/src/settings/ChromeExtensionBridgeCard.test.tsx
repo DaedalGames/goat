@@ -241,9 +241,7 @@ describe("ChromeExtensionBridgeCard", () => {
   it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
     vi.useFakeTimers();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResp(samplePayload()));
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
+    const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     const card = createElement(ChromeExtensionBridgeCard, { remoteMachineId: null, isAllEnvironments: false, hostAvailable: true, scopeGeneration: 99 });
     await act(async () => {
@@ -265,5 +263,11 @@ describe("ChromeExtensionBridgeCard", () => {
     fetchSpy.mockImplementation(async () => jsonResp(samplePayload({ connectedProfiles: [] })));
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(row("chrome")).toContain("Extension not connected");
+    // A failed reading stays on screen while the next one is on its way.
+    fetchSpy.mockImplementation(async () => jsonResp({ error: { code: "x", message: "Host is busy." } }, 503));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    fetchSpy.mockImplementation(() => new Promise(() => {}));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(container.querySelector("[data-chrome-bridge-error]")?.textContent).toContain("Host is busy.");
   });
 });

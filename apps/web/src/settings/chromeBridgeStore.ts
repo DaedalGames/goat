@@ -139,6 +139,8 @@ interface ErrorEnvelope {
 export async function refreshChromeBridge(
   key: string,
   remoteMachineId: string | null,
+  /** A reading nobody asked for: what the card shows, an error included, stays until the answer is there. */
+  background = false,
 ): Promise<void> {
   const entry = getOrCreateEntry(key);
   entry.controller?.abort();
@@ -157,12 +159,14 @@ export async function refreshChromeBridge(
     return;
   }
 
-  emit(entry, {
-    ...entry.snapshot,
-    status: entry.snapshot.data ? "ready" : "loading",
-    errorCode: null,
-    errorMessage: null,
-  });
+  if (!background) {
+    emit(entry, {
+      ...entry.snapshot,
+      status: entry.snapshot.data ? "ready" : "loading",
+      errorCode: null,
+      errorMessage: null,
+    });
+  }
 
   try {
     const response = await endpoint.fetchFn(
@@ -376,7 +380,7 @@ function startLiveRefresh(key: string, remoteMachineId: string | null): () => vo
     const answered = data !== null && busyAction === null && conflictBrowsers === null && (status === "error" || errorCode === null);
     if (reading || !answered) return;
     reading = true;
-    void refreshChromeBridge(key, remoteMachineId).finally(() => {
+    void refreshChromeBridge(key, remoteMachineId, true).finally(() => {
       reading = false;
     });
   }, LIVE_REFRESH_MS);

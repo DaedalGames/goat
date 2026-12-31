@@ -33,6 +33,7 @@ const rows = new Map<number, TabRow>();
 let controlledTabs: readonly ControlledTabUiInfo[] = [];
 let action: PopupView["action"] = "reconnect";
 let pending = 0;
+let acting = false;
 
 /** Writes only a change, so a refresh is not read out again. */
 function setText(el: HTMLElement, text: string): void {
@@ -57,9 +58,9 @@ function createRow(tabId: number): TabRow {
   meta.className = "row-meta";
   button.className = "text-btn";
   button.type = "button";
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (event) => {
     const paused = controlledTabs.find((tab) => tab.tabId === tabId)?.paused === true;
-    void run([{ type: paused ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId }]);
+    void act(event, [{ type: paused ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId }]);
   });
   copy.append(title, meta);
   item.append(copy, button);
@@ -116,13 +117,25 @@ async function run(messages: readonly UiMessage[]): Promise<void> {
   if (pending === 0) render(snapshot);
 }
 
-function runPrimaryAction(): void {
+/** One action at a time, and never on the second half of a double click: the button may mean the opposite by then. */
+async function act(event: MouseEvent, messages: readonly UiMessage[]): Promise<void> {
+  if (acting || event.detail > 1) return;
+  acting = true;
+  try {
+    await run(messages);
+  } finally {
+    acting = false;
+  }
+}
+
+function runPrimaryAction(event: MouseEvent): void {
   if (action === "reconnect") {
-    void run([{ type: "goat.ui.reconnect" }]);
+    void act(event, [{ type: "goat.ui.reconnect" }]);
     return;
   }
   const handBack = action === "hand_back";
-  void run(
+  void act(
+    event,
     controlledTabs
       .filter((tab) => tab.paused === handBack)
       .map(({ tabId }) => ({ type: handBack ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId })),
