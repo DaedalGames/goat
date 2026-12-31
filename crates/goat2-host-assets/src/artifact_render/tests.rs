@@ -334,7 +334,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
             serde_json::json!({"frameGeneration": g, "key": "k", "value": "v"})
         )
         .unwrap(),
-        serde_json::json!({"ok": true})
+        serde_json::json!({"ok": true, "rev": 1, "value": {"rev": 1}})
     );
     assert_eq!(
         call(
@@ -348,7 +348,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
     );
     assert_eq!(
         call(&f, h, "keys", serde_json::json!({"frameGeneration": g})).unwrap(),
-        serde_json::json!({"keys": ["k"]})
+        serde_json::json!({"keys": ["k"], "value": ["k"]})
     );
     assert_eq!(
         call(
@@ -358,7 +358,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
             serde_json::json!({"frameGeneration": g, "key": "k"})
         )
         .unwrap(),
-        serde_json::json!({"deleted": true})
+        serde_json::json!({"deleted": true, "value": true})
     );
     // Deleting the artifact deletes its storage and ends the bridge.
     f.store
@@ -774,6 +774,6 @@ fn a_storage_write_below_the_free_space_floor_answers_507() {
             serde_json::json!({"frameGeneration": g, "key": "k"})
         )
         .unwrap(),
-        serde_json::json!({"deleted": true})
+        serde_json::json!({"deleted": true, "value": true})
     );
 }

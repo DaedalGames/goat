@@ -439,6 +439,26 @@ impl McpSurface {
         self.rebroadcast_code_run_progress(&caller.thread_id, &caller.run_id, &snapshot);
     }
 
+    async fn mcp_goat_app(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        use crate::core::actor::{OwningBotResolution, resolve_owning_bot_status};
+        let Some(apps) = goat2_host_ports::apps::AppsHub::of(&self.options().data_dir) else {
+            let message = "GOAT apps are not running on this host.";
+            return SurfaceResult::err(ErrorCode::Unavailable, "not_supported", message, false);
+        };
+        let who = goat2_host_ports::apps::caller_of(
+            caller,
+            |thread| self.store().card(thread),
+            |card| {
+                crate::core::commands::is_bot_work_caller(self, card)
+                    || !matches!(
+                        resolve_owning_bot_status(self, card),
+                        OwningBotResolution::NotABot
+                    )
+            },
+        );
+        (apps.dispatch(who, path, args).await).map_or_else(Into::into, SurfaceResult::ok)
+    }
+
     pub(super) async fn mcp_dispatch_extra(
         &self,
         caller: &Caller,
@@ -450,6 +470,9 @@ impl McpSurface {
         }
         if crate::mcp::artifacts::handles(path) {
             return crate::mcp::artifacts::handle_host(self, caller, path, args).await;
+        }
+        if goat2_host_ports::mcp::goat_apps::handles(path) {
+            return Some(self.mcp_goat_app(caller, path, args).await);
         }
         if crate::mcp::device_dispatch::handles(path) {
             return crate::mcp::device_dispatch::handle_host(self, caller, path, args).await;

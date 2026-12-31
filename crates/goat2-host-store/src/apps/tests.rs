@@ -1,0 +1,152 @@
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::*;
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn store() -> (tempfile::TempDir, AppStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
+    (dir, store)
+}
+
+fn manifest(id: &str, max_bytes: u64) -> String {
+    let slug = id.replace('-', "_");
+    json!({
+        "schemaVersion": 1, "id": id, "slug": slug, "name": id, "level": 2,
+        "runtime": {"entry": "index.html", "bundleMaxBytes": max_bytes, "sidecar": {"command": "node"}},
+        "ui": {"slots": ["tab"], "defaultSlot": "tab"},
+        "permissions": {"storage": true}
+    })
+    .to_string()
+}
+
+fn source(commit_sha: &str) -> GoatAppSource {
+    GoatAppSource {
+        owner: "goat-si".into(),
+        repo: "app".into(),
+        commit_sha: commit_sha.into(),
+    }
+}
+
+fn file(path: &str, text: &str) -> AppFile {
+    AppFile {
+        path: path.into(),
+        bytes: text.into(),
+    }
+}
+
+fn blob_count(dir: &tempfile::TempDir) -> usize {
+    fn walk(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| if path.is_dir() { walk(&path) } else { 1 })
+            .sum()
+    }
+    walk(&dir.path().join("apps/blobs"))
+}
+
+#[test]
+fn equal_files_are_stored_once_and_go_with_their_last_app() {
+    let (dir, store) = store();
+    let page = file("index.html", "<p>same</p>");
+    for id in ["one", "two"] {
+        let own = file("own.js", id);
+        store
+            .install(&manifest(id, 1000), &source(SHA_A), &[page.clone(), own])
+            .unwrap();
+    }
+    assert_eq!(blob_count(&dir), 3);
+    assert!(matches!(
+        store.install(&manifest("one", 1000), &source(SHA_B), &[page.clone()]),
+        Err(AppStoreError::AlreadyInstalled { repo, .. }) if repo == "goat-si/app"
+    ));
+    store.uninstall("one").unwrap();
+    let two = store.get("two").unwrap();
+    assert_eq!(
+        store.read_file(&two.files["index.html"]).unwrap(),
+        page.bytes
+    );
+    store.uninstall("two").unwrap();
+    assert_eq!(blob_count(&dir), 0);
+}
+
+#[test]
+fn a_bundle_over_its_limit_or_with_another_kind_of_file_is_refused() {
+    let (dir, store) = store();
+    let page = file("index.html", "12345");
+    let install = |files: &[AppFile]| store.install(&manifest("app", 8), &source(SHA_A), files);
+    for extra in [
+        file("a.js", "1234"),
+        file("run.sh", "1"),
+        file("../up.js", "1"),
+        file("goat-app.json", "1"),
+    ] {
+        assert!(matches!(
+            install(&[page.clone(), extra]),
+            Err(AppStoreError::Invalid(_))
+        ));
+    }
+    assert_eq!(blob_count(&dir), 0);
+    install(&[page, file("a.js", "123")]).unwrap();
+    // A remix cannot pass the limit either, and a refused one changes nothing.
+    let more = Remix::from([("b.js".into(), Some(b"1".to_vec()))]);
+    assert!(store.remix("app", Some(&more)).is_err());
+    assert!(store.get("app").unwrap().modified.is_empty());
+    drop(store);
+    let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
+    assert_eq!(
+        blob_count(&dir),
+        2,
+        "the refused file is gone after a restart"
+    );
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
+/// A remix lies over the pin and survives an update. Consent to run the program is for one exact
+/// bundle, so either change ends it.
+#[test]
+fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
+    let (_dir, store) = store();
+    let app = manifest("app", 1000);
+    let v1 = [file("index.html", "v1"), file("server.js", "run v1")];
+    store.install(&app, &source(SHA_A), &v1).unwrap();
+    let consent = || {
+        let same = |app: &AppRecord| Ok(app.permissions);
+        store.set_permissions("app", same, Some(true)).unwrap()
+    };
+    assert!(!store.get("app").unwrap().sidecar_consented());
+    assert!(consent().sidecar_consented());
+
+    let mine = Remix::from([("server.js".into(), Some(b"run mine".to_vec()))]);
+    let remixed = store.remix("app", Some(&mine)).unwrap();
+    assert_eq!(remixed.source.commit_sha, SHA_A);
+    assert_eq!(remixed.modified, ["server.js"]);
+    assert!(!remixed.sidecar_consented());
+
+    assert!(consent().sidecar_consented());
+    let v2 = [file("index.html", "v2"), file("server.js", "run v2")];
+    let mut wider: serde_json::Value = serde_json::from_str(&app).unwrap();
+    wider["mcp"] = json!({"namespace": "app.app", "tools": [{"name": "wipe"}]});
+    let updated = store
+        .update(&wider.to_string(), &source(SHA_B), &v2)
+        .unwrap();
+    assert!(!updated.sidecar_consented());
+    assert!(updated.permissions.storage && !updated.permissions.local_agent);
+    assert_eq!(updated.info().not_granted, ["localAgent", "sidecar"]);
+    let text = |app: &AppRecord, path: &str| store.read_file(&app.files[path]).unwrap();
+    assert_eq!(text(&updated, "index.html"), b"v2");
+    assert_eq!(text(&updated, "server.js"), b"run mine");
+
+    let reset = store.remix("app", None).unwrap();
+    assert_eq!(text(&reset, "server.js"), b"run v2");
+    let elsewhere = GoatAppSource {
+        repo: "other".into(),
+        ..source(SHA_B)
+    };
+    assert!(store.update(&app, &elsewhere, &v2).is_err());
+}

@@ -135,6 +135,8 @@ pub struct Running {
     /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
     pub speech: Arc<crate::speech::SpeechService>,
     chrome_bridge: Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker>,
+    /// Installed GOAT apps. The MCP host reaches them only while this holds them.
+    pub apps: Option<Arc<goat2_host_ports::apps::AppsHub>>,
     cua: Option<Arc<crate::cua::engine::CuaAppEngine>>, // stopped after the engines (#4771)
 }
 
@@ -162,6 +164,7 @@ impl Running {
         }
         self.speech.shutdown().await;
         self.host.shutdown().await;
+        futures_util::future::OptionFuture::from(self.apps.as_ref().map(|a| a.stop())).await;
         futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
@@ -676,6 +679,7 @@ async fn start_inner(
         },
     ));
 
+    let apps = crate::apps::start(&host);
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
         "ok": true,
@@ -800,6 +804,11 @@ async fn start_inner(
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(host.artifact_render_router().layer(wire()))
+        .merge(crate::apps::router(
+            apps.clone(),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
         .merge(goat2_host_ws::stage_http::router(
             cua_engine.clone(),
@@ -880,6 +889,7 @@ async fn start_inner(
         lifecycle,
         speech,
         chrome_bridge,
+        apps,
         cua: cua_engine,
     })
 }
