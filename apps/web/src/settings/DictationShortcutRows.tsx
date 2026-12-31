@@ -88,55 +88,57 @@ export function DictationShortcutRows({ shortcut, mode, onChange }: DictationSho
 
   return (
     <>
-      <SettingRow label={t("settings.voice.pushToTalkShortcutLabel")} description={t("settings.voice.shortcutHint")}>
-        <button
-          type="button"
-          data-voice-shortcut-reset=""
-          disabled={shortcut === null}
-          onClick={() => {
-            recorder.current?.focus();
-            setRefused(null);
-            finish();
-            onChange({ shortcut: null });
-          }}
-          style={{ ...SECONDARY_BUTTON, ...disabledStyle(shortcut === null) }}
-        >
-          {t("settings.voice.shortcutReset")}
-        </button>
-        <button
-          ref={recorder}
-          type="button"
-          data-voice-ptt-shortcut=""
-          aria-label={recording ? t("settings.voice.shortcutRecording") : t("settings.voice.shortcutChange", { shortcut: label })}
-          aria-pressed={recording}
-          {...(recording ? { "data-keybinding-capture": "" } : {})}
-          onClick={(event) => {
-            // Safari does not focus a clicked button, and the keys go to the focused one.
-            event.currentTarget.focus();
-            setRefused(null);
-            setRecording(true);
-          }}
-          onKeyDown={capture}
-          onKeyUp={(event) => {
-            if (recording) setHeld(heldModifiers(event, isMacPlatform(platform)));
-            // Releasing Space would press the button again.
-            if (recording || capturedCode.current === event.code) event.preventDefault();
-            if (capturedCode.current === event.code) capturedCode.current = null;
-          }}
-          onBlur={() => {
-            setRefused(null);
-            finish();
-          }}
-          style={{ ...SECONDARY_BUTTON, ...text(12, recording ? MUTED : INK, 500), ...MONO_TEXT, minWidth: 132, textAlign: "center" }}
-        >
-          {recording ? held || t("settings.voice.shortcutRecording") : label}
-        </button>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <SettingRow label={t("settings.voice.pushToTalkShortcutLabel")} description={t("settings.voice.shortcutHint")}>
+          <button
+            type="button"
+            data-voice-shortcut-reset=""
+            disabled={shortcut === null}
+            onClick={() => {
+              recorder.current?.focus();
+              setRefused(null);
+              finish();
+              onChange({ shortcut: null });
+            }}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(shortcut === null) }}
+          >
+            {t("settings.voice.shortcutReset")}
+          </button>
+          <button
+            ref={recorder}
+            type="button"
+            data-voice-ptt-shortcut=""
+            aria-label={recording ? t("settings.voice.shortcutRecording") : t("settings.voice.shortcutChange", { shortcut: label })}
+            aria-pressed={recording}
+            {...(recording ? { "data-keybinding-capture": "" } : {})}
+            onClick={(event) => {
+              // Safari does not focus a clicked button, and the keys go to the focused one.
+              event.currentTarget.focus();
+              setRefused(null);
+              setRecording(true);
+            }}
+            onKeyDown={capture}
+            onKeyUp={(event) => {
+              if (recording) setHeld(heldModifiers(event, isMacPlatform(platform)));
+              // Releasing Space would press the button again.
+              if (recording || capturedCode.current === event.code) event.preventDefault();
+              if (capturedCode.current === event.code) capturedCode.current = null;
+            }}
+            onBlur={() => {
+              setRefused(null);
+              finish();
+            }}
+            style={{ ...SECONDARY_BUTTON, ...text(12, recording ? MUTED : INK, 500), ...(recording && held === "" ? {} : MONO_TEXT), minWidth: 132, textAlign: "center" }}
+          >
+            {recording ? held || t("settings.voice.shortcutRecording") : label}
+          </button>
+        </SettingRow>
         {problem === null ? null : (
-          <div role="alert" data-voice-shortcut-problem="" style={{ ...text(12, DANGER_TEXT), flexBasis: "100%", textAlign: "right" }}>
+          <div role="alert" data-voice-shortcut-problem="" style={{ ...text(12, DANGER_TEXT), overflowWrap: "anywhere" }}>
             {t(PROBLEM_KEYS[problem.problem], { shortcut: problem.label, keys: isMacPlatform(platform) ? "⌃ / ⌥ / ⌘" : "Ctrl / Alt" })}
           </div>
         )}
-      </SettingRow>
+      </div>
       <SettingRow label={t("settings.voice.shortcutModeLabel")} description={t("settings.voice.shortcutModeDescription")}>
         <select
           aria-label={t("settings.voice.shortcutModeLabel")}
