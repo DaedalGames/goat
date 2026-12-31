@@ -163,6 +163,26 @@ describe('detached native agent recovery', () => {
     f.dispose()
   })
 
+  it('retains an open request and its original workflow detail across pages and reused task ids', async () => {
+    const f = fixture()
+    try {
+      const completed = (seq: number, runId: string, id: string, extra = {}) => line(seq, at, { type: 'item.completed', runId, engineLocator: null,
+        item: item('p', runId, 'item-' + seq, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: id,
+          providerInstanceId: 'provider', childThreadId: null, prompt: 'task', result: null, ...extra }) })
+      const workflow = { taskId: 'wf', workflowName: 'Review', status: 'completed', phases: [], agents: [{ index: 0, state: 'completed', agentId: 'shared' }],
+        unphasedCounts: { total: 1, completed: 1, running: 0, failed: 0, queued: 0 } }
+      const ask = line(302, at, { type: 'request.opened', requestId: 'q', runId: 'r1', itemId: 'item-2', kind: 'approval', summary: 'Review' })
+      f.transport.emit({ type: 'thread_event', subId: f.sub.subId, threadId: 'p', line: ask })
+      f.recovery.start()
+      f.answer(f.transport.pages()[0]!, [completed(3, 'r2', 'shared')], true)
+      await flush()
+      f.answer(f.transport.pages()[1]!, [completed(1, 'r1', 'wf', { workflow }), completed(2, 'r1', 'shared')], false)
+      await flush()
+      expect(f.store.getSnapshot()).toMatchObject({ complete: true, counts: { needsYou: 1 } })
+      expect(f.store.getSnapshot().entries.filter(e => e.needsYou)).toMatchObject([{ runId: 'r1', itemId: 'item-2' }])
+    } finally { f.dispose() }
+  })
+
   it.each(['before', 'after'])('ignores pages settled %s the last close even on immediate remount', async (timing) => {
     const f = fixture(); f.recovery.start()
     const request = f.transport.pages()[0]!

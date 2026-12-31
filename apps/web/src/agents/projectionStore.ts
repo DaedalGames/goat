@@ -81,12 +81,14 @@ function hasNewMissingItems(view: ThreadView, before: ThreadView | undefined, re
   const missing = nativeRange(view, false)?.required
   if (!missing?.size) return false
   const previous = before && nativeRange(before, false)?.required
-  for (const [seq, key] of missing) {
-    if (previous?.get(seq) === key) continue
-    const known = recovered?.entries.get(key)
-    if (!known || seq < known.firstSeq || seq > known.lastSeq) return true
+  for (const [seq, key] of missing) if (previous?.get(seq) === key) missing.delete(seq)
+  if (!missing.size) return false
+  for (const record of recovered?.entries.values() ?? []) {
+    for (const seq of [record.firstSeq, record.lastSeq]) {
+      if (missing.get(seq) === record.nativeKey) missing.delete(seq)
+    }
   }
-  return false
+  return missing.size > 0
 }
 
 function nativeSnapshot(epoch: string, view: ThreadView | undefined): RecoveredNativeSnapshot {
