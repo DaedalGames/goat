@@ -142,10 +142,12 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #trigger.visible ~ #safe::before{content:"Ready";position:fixed;left:400px;top:340px}
         #late::after{content:"${CARD}";position:fixed;top:370px;left:420px;white-space:nowrap;opacity:0;transition:opacity .1s .25s}
         #trigger:hover ~ #late::after{opacity:1}
+        #trigger:hover ~ #ancestor{animation:reveal .1s .25s forwards}@keyframes reveal{to{--tip:"${CARD}"}}
+        #inherited::before{content:var(--tip,none);position:fixed;top:400px;left:420px}
         #fault{position:fixed;top:420px;left:20px}#fault:hover::before{content:"${CARD}";position:fixed;top:380px;left:20px;rotate:10deg}
       </style><button id=trigger aria-describedby=popup><span>Hover</span></button>
       <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
-      <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div>
+      <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div><div id=ancestor><div id=inherited></div></div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
       `const root = shadow.attachShadow({mode:'closed'});
        root.innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + div::before{content:"${CARD}";position:fixed;top:500px;left:320px}' +
@@ -168,7 +170,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.deepEqual([await covered("card"), await covered("tip"), await covered("plain")], [true, true, false]);
       await evaluate("later.className = 'on'; " + paint);
       assert.equal(await covered("later"), true);
-      // The host clock stays stopped until after the first hover and both delayed reveals.
+      // The host clock stays stopped until after the hover and delayed reveals.
       const hover = async (y: number) => {
         await page.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: 40, y });
         await evaluate(paint);
@@ -183,7 +185,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       await checkRun("joined");
       assert.equal(await covered("plain"), false);
       await evaluate("Promise.all(document.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
-      assert.equal(await covered("late"), true);
+      for (const id of ["late", "inherited"]) assert.equal(await covered(id), true, id);
       await evaluate("trigger.className = dynamic.className = 'visible'; " + paint);
       for (const id of ["sibling", "safe"]) assert.equal(await covered(id), true, id);
       await checkRun("dynamic");
@@ -193,8 +195,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       await checkRun("root");
       redaction.startHold();
       for (let i = 0; i < 2; i++) { timers.advance(RECORDING_VERIFY_INTERVAL_MS); await redaction.verify(); }
-      assert.equal(await covered("safe"), false);
-      assert.equal(await covered("sibling"), true);
+      assert.deepEqual([await covered("safe"), await covered("sibling")], [false, true]);
       await checkRun("root");
       await hover(30);
       assert.equal(await covered("popup"), true);

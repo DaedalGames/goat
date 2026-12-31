@@ -28,17 +28,11 @@ export function captureRedactionHover(page: RecordingPage) {
     }
   }
 
-  function* textBlocks(root: Node) {
-    for (const text of page.textNodes(root, visit)) {
-      const block = page.blockContainerOf(text);
-      yield { text, block, moved: blocks.has(text) && blocks.get(text) !== block };
-    }
-  }
-
   function inspectText(root: Node) {
     const runs = new Map<Node | null, Text[]>(), changed = new Set<Node | null>();
-    for (const { text, block, moved } of textBlocks(root)) {
-      if (moved) changed.add(block);
+    for (const text of page.textNodes(root, visit)) {
+      const block = page.blockContainerOf(text);
+      if (blocks.has(text) && blocks.get(text) !== block) changed.add(block);
       const run = runs.get(block) ?? [];
       run.push(text);
       runs.set(block, run);
@@ -48,13 +42,21 @@ export function captureRedactionHover(page: RecordingPage) {
     for (const [block, run] of runs) for (const text of run) blocks.set(text, block);
   }
 
-  // Look outside an animated subtree only when a text run actually changed.
-  function inspectRegrouped(elements: Iterable<Element>) {
+  // An animated custom property can first produce content on a descendant,
+  // including across a shadow host or a slot. Each element enters the queue once.
+  function inspectAnimatedTree(elements: Set<Element>) {
     const regrouped = new Set<Node>();
+    const shadows = new Map<Element, ShadowRoot>();
+    for (const root of page.roots) if (root instanceof ShadowRoot) shadows.set(root.host, root);
+    function inspect(node: Node) {
+      visit();
+      if (node instanceof Element) elements.add(node);
+      else if (node instanceof Text && blocks.has(node) && blocks.get(node) !== page.blockContainerOf(node)) regrouped.add(node.getRootNode());
+    }
     for (const el of elements) {
-      const root = el.getRootNode();
-      if (regrouped.has(root)) continue;
-      for (const { moved } of textBlocks(el)) if (moved) { regrouped.add(root); break; }
+      el.childNodes.forEach(inspect);
+      shadows.get(el)?.childNodes.forEach(inspect);
+      if (el instanceof HTMLSlotElement) el.assignedNodes().forEach(inspect);
     }
     for (const root of regrouped) inspectText(root);
   }
@@ -97,7 +99,7 @@ export function captureRedactionHover(page: RecordingPage) {
       else targets.add(el);
     }
     const moving = new Set([...prior, ...animating].filter(el => el.isConnected));
-    inspectRegrouped(moving);
+    if (moving.size) inspectAnimatedTree(moving);
     for (const el of moving) targets.add(el);
     if (targets.size) reader.look(targets);
   }
