@@ -43,7 +43,8 @@ function workflowEntry(
   };
 }
 
-export function workflowAgentsOf(threadId: string, providerInstanceId: string | null, records: Iterable<NativeAgentRecord>) {
+export function workflowAgentsOf(threadId: string, providerInstanceId: string | null, records: Iterable<NativeAgentRecord>,
+  storedMembers: ReadonlyMap<string, NativeAgentRecord>) {
   const workflows = new Map<string, NativeAgentRecord>();
   const over = new Set<NativeAgentRecord>();
   const byTask = new Map<string, NativeAgentRecord>();
@@ -74,7 +75,7 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
     for (const phase of run.phases) {
       for (const agent of [...phase.agents].sort((a, b) => a.index - b.index)) {
         const candidate = agent.agentId === null ? unnamed.get(scope(parent, `${parent.workflow.taskId}:agent:${agent.index}`))
-          : byTask.get(scope(parent, agent.agentId));
+          : byTask.get(scope(parent, agent.agentId)) ?? storedMembers.get(scope(parent, agent.agentId));
         const member = candidate?.parentTaskId && candidate.parentTaskId !== parent.subagentId ? undefined : candidate;
         if (member) represented.add(member);
         entries.push(workflowEntry(threadId, providerInstanceId, parent, workflowAgentKey(threadId, parent.driver, parent.subagentId, agent.index), agent, phase.title, member));

@@ -83,17 +83,24 @@ export const nativeRunKey = (driver: string | null, runId: string | null | undef
   JSON.stringify([driver, runId, id])
 
 /** The store resolves the ACP slug against the thread's engine at the time of the item. */
-export function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[], live?: readonly LiveWorkItem[]) {
+function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[], live?: readonly LiveWorkItem[]) {
   if (item.driver !== 'acpRegistry') return item.driver
   const candidates = (summaries ?? []).filter(a => typeof a.driver === 'object' && a.subagentId === item.subagentId)
   const anchor = candidates.find(a => a.firstSeq === seq || a.lastSeq === seq)
-  if (anchor) return liveWorkDriver(anchor)
+  if (anchor) return anchor.driver
   const owners = candidates.filter(a => a.runId === item.runId && (!seq || (a.firstSeq < seq && seq < a.lastSeq)))
   const [owner, ambiguous] = owners
-  if (owner && !ambiguous) return liveWorkDriver(owner)
+  if (owner && !ambiguous) return owner.driver
   const [call, other] = (live ?? []).filter(work => typeof work.driver === 'object' && work.taskId === item.subagentId &&
     work.runId === item.runId && work.itemId === item.id)
-  return call && !other ? liveWorkDriver(call) : item.driver
+  return call && !other ? call.driver : item.driver
+}
+
+export function nativeItemIdentity(...args: Parameters<typeof nativeItemDriver>) {
+  const wire = nativeItemDriver(...args)
+  const driver = typeof wire === 'string' ? wire : liveWorkDriver({ driver: wire })
+  const nativeKey = nativeRecordKey(driver, args[0].subagentId)
+  return typeof wire === 'string' ? { driver, nativeKey } : { driver, nativeKey, registryDriver: wire }
 }
 
 /** First item is thread-wide for request matching. Graph edges only use items of the selected run. */

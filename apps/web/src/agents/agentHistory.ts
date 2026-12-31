@@ -2,7 +2,7 @@ import { isKnownTurnItem, type NativeAgentSummary } from '@goat2/contracts-rs'
 import type { HostClient } from '../host/client.ts'
 import { threadKeyParts } from '../host/threadIdentity.ts'
 import type { LogLine } from '../host/wire.ts'
-import { NativeItemAliases, nativeItemDriver, nativeRecordKey, type NativeAgentRecord } from './model.ts'
+import { NativeItemAliases, nativeItemIdentity, nativeRunKey, type NativeAgentRecord } from './model.ts'
 import { getAgentProjectionStore, nativeHistoryRange, type AgentProjectionStore, type NativeHistoryRange, type RecoveryGeneration } from './projectionStore.ts'
 import { webT } from "../i18n/index.ts";
 
@@ -61,12 +61,13 @@ function historyRecords(epoch: string, rawId: string, required: Map<number, stri
       if (line.type !== 'item.completed' || !isKnownTurnItem(line.item)) continue
       const item = line.item
       if (item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== rawId) continue
-      const driver = nativeItemDriver(item, line.seq, summaries)
-      const key = nativeRecordKey(driver, item.subagentId)
-      if (required.get(line.seq) === key) required.delete(line.seq)
+      const identity = nativeItemIdentity(item, line.seq, summaries)
+      const { driver, nativeKey } = identity
+      if (required.get(line.seq) === nativeKey) required.delete(line.seq)
+      const key = nativeRunKey(driver, line.runId, item.subagentId)
       const old = entries.get(key)
-      const record: NativeAgentRecord = { epoch, nativeKey: key, itemId: item.id, parentItemId: item.parentItemId,
-        firstItemId: item.id, runId: line.runId, ordinal: item.ordinal, driver, subagentId: item.subagentId,
+      const record: NativeAgentRecord = { epoch, ...identity, itemId: item.id, parentItemId: item.parentItemId,
+        firstItemId: item.id, runId: line.runId, ordinal: item.ordinal, subagentId: item.subagentId,
         childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt,
         provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null, workflow: item.workflow,
         firstSeq: line.seq, lastSeq: line.seq, firstAt: timestamp(line.at), lastAt: timestamp(line.at) }

@@ -9,7 +9,7 @@ import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
 import { agentLifecycle as lifecycle, childLifecycle, isDelegatedChild } from './childState.ts'
 import { currentWork, liveWorkDriver, workflowParents } from '@goat2/client/runtime/state/liveWork'
 import { nativeAgentKey, workflowAgentsOf } from './workflowAgents.ts'
-import { NativeItemAliases, nativeItemDriver, nativeRecordKey, nativeRunKey, type AgentEntry, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
+import { NativeItemAliases, nativeItemIdentity, nativeRecordKey, nativeRunKey, type AgentEntry, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
 
 const peerLabelOf = (card: ThreadCard): string | null => {
   const name = card.machine?.name?.trim()
@@ -209,6 +209,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const appEntryCount = entries.length
   const cards = new Set(localEntries.map(entry => entry.childThreadId))
   const candidates = new Map<string, NativeAgentRecord>()
+  const storedMembers = new Map<string, NativeAgentRecord>()
   const aliases = new NativeItemAliases()
   const derived = valid ? deriveThreadCached(view) : null
   const { markRequests, matchRequest } = nativeRequests(derived)
@@ -219,6 +220,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     matchRequest(record)
     aliases.add(record)
     const key = nativeRecordKey(record.driver, record.subagentId)
+    if (!record.workflow) {
+      const scoped = nativeRunKey(record.driver, record.runId, record.subagentId)
+      storedMembers.set(scoped, mergeNativeRecord(storedMembers.get(scoped), record))
+    }
     candidates.set(key, mergeNativeRecord(candidates.get(key), record))
   }
   if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
@@ -227,8 +232,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     if (!epoch) return null
-    const driver = nativeItemDriver(item, seq, view?.nativeAgents, calls)
-    return { epoch, nativeKey: nativeRecordKey(driver, item.subagentId), itemId: item.id, parentItemId: item.parentItemId, runId: item.runId, ordinal: item.ordinal, driver, subagentId: item.subagentId,
+    return { epoch, ...nativeItemIdentity(item, seq, view?.nativeAgents, calls), itemId: item.id, parentItemId: item.parentItemId,
+      runId: item.runId, ordinal: item.ordinal, subagentId: item.subagentId,
       childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null, workflow: item.workflow,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
   }
@@ -271,7 +276,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       provider: old?.provider ?? state.cards[parentThreadId]?.engine.providerInstanceId ?? null, model: old?.model ?? null, summary: work.progress ?? work.lastToolSummary ?? old?.summary ?? null,
       firstSeq: old?.firstSeq ?? 0, lastSeq: old?.lastSeq ?? 0, firstAt: earliest(old?.firstAt ?? 0, time(work.startedAt) ?? 0), lastAt: at })
   }
-  const members = workflowAgentsOf(parentThreadId, state.cards[parentThreadId]?.engine.providerInstanceId ?? null, candidates.values())
+  const members = workflowAgentsOf(parentThreadId, state.cards[parentThreadId]?.engine.providerInstanceId ?? null, candidates.values(), storedMembers)
   for (const record of candidates.values()) {
     if (record.childThreadId && cards.has(record.childThreadId)) continue
     matchRequest(record)
