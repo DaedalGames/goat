@@ -59,7 +59,7 @@ export function resolveAppsHttpTransport(override?: AppsHttpTransport | null): A
 
 type RequestOptions = { transport?: AppsHttpTransport | null | undefined; signal?: AbortSignal | undefined };
 type AppsRpcMethod =
-  | "list" | "update_sha" | "uninstall"
+  | "list" | "get" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
   | "pin_rail" | "set_permissions" | "set_bridge"
@@ -215,6 +215,10 @@ function readApp(json: Record<string, unknown>, appId?: string) {
 }
 
 const readRevision = ({ revision }: Record<string, unknown>) => typeof revision === "number" ? revision : undefined;
+
+export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) {
+  return callAppsRpc("get", { appId }, json => readApp(json, appId), { transport });
+}
 
 /** The apps, and the revision of the last change of any app. */
 export function listGoatApps(transport?: AppsHttpTransport | null) {

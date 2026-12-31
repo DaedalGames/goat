@@ -14,7 +14,7 @@ import {
 } from "../artifacts/ArtifactFrame.tsx";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
-import { closeGoatAppRender, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
+import { closeGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
@@ -36,7 +36,7 @@ export interface GoatAppFrameProps {
 
 /** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
-  app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
+  app.permissions.storage, app.permissions.composerChip, reachOf(app).toSorted(), app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 
 /** Needs the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
@@ -47,8 +47,11 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   const agreed = useAgreedRevision(props.app.manifest.id);
   const reload = () => setPage({ app: props.app, load: page.load + 1 });
   const changed = pageKey(page.app) !== pageKey(props.app);
+  // An older host gives no revisions and does not say what it opened a page with. There any difference counts.
+  const isOlderHost = props.app.revision === undefined;
+  const lostReach = isOlderHost ? String(reachOf(page.app)) !== String(reachOf(props.app)) : hasLostReach(page.app, props.app);
   // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
-  if (changed && (!page.app.manifest.ui || (page.app.revision ?? Infinity) < agreed || hasLostReach(page.app, props.app))) reload();
+  if (lostReach || (changed && (!page.app.manifest.ui || (page.app.revision ?? Infinity) < agreed))) reload();
   // The page is right for this revision too, so nothing that was agreed to until now can load it again later.
   else if (!changed && page.app !== props.app) setPage({ ...page, app: props.app });
   const { app } = page;
@@ -112,7 +115,10 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
             type="button"
             className="goat-app-icon-btn"
             aria-label={t("goatApps.actions.reload")}
-            onClick={reload}
+            onClick={() => {
+              if (isOlderHost) void goatAppsStore.refreshApp(appId);
+              reload();
+            }}
           >
             <RefreshGlyph size={14} />
           </button>
@@ -245,14 +251,18 @@ function useAppRender(props: AppPageProps) {
           if (again.code === "network_error" || again.code === "host_unavailable") throw new Error(again.code);
           return null;
         }
-        const { bridgeHandle, frameGeneration, versionId, capabilities, app: installed } = again.value;
+        const { bridgeHandle, frameGeneration, versionId, capabilities, app: opened } = again.value;
+        // An older host is asked after the new session exists, so that a right that was taken away meanwhile counts.
+        const asked = opened ? null : await getGoatApp(appId, transport);
+        const installed = asked?.ok ? asked.value : opened;
         // Meanwhile the page can have gone, and the window can show the apps of another host.
         const isOpen = iframe.isConnected && owner === goatAppsStore.generation;
-        if (isOpen) void (installed ? goatAppsStore.show(installed) : goatAppsStore.refresh());
+        if (isOpen && opened) goatAppsStore.show(opened);
         // The page on screen has to be the same app with the same rights. Any other opens as a new page.
-        const same = pageKey(installed ?? app) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        const same = installed && pageKey(installed) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
         if (!isOpen || !same || !bridgeHandle) {
           void closeGoatAppRender(appId, frameGeneration, transport);
+          if (isOpen) void goatAppsStore.refresh();
           return null;
         }
         generation.current = frameGeneration;

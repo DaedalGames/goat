@@ -493,6 +493,26 @@ it("shows the latest state of the host, whatever the order in which its answers 
   expect(shown()).toEqual([]);
   await importAgain()({ app: app(12) });
   expect(shown()).toEqual([12]);
+  // A list that comes late moves no app, because a panel in the sidebar that loses its place loses what was typed there.
+  const other = { ...app(13), manifest: { ...manifest, id: "other" } };
+  await refresh()(list(13, other, app(12)));
+  const before = refresh();
+  await pin()({ app: app(14) });
+  await before(list(13, other, app(12)));
+  expect(shown()).toEqual([13, 14]);
+  // An older host gives no revisions. What it said about one app while a list was on its way counts as later.
+  const older = { ...app(0), revision: undefined };
+  await refresh()({ apps: [] });
+  const empty = refresh();
+  await importAgain()({ app: older });
+  await empty({ apps: [] });
+  expect(shown()).toEqual([undefined]);
+  const [full, change] = [refresh(), pin()];
+  await uninstall()({});
+  await change({ app: older });
+  await full({ apps: [older] });
+  expect(shown()).toEqual([]);
+  await importAgain()({ app: app(15) });
   // An open page asks its host for a new session. When the answer comes, the window shows the apps of another host.
   const opened = { renderUrl: "/api/artifacts/render/a/index.html", frameGeneration: 1, bridgeHandle: "a", capabilities: { storage: true }, app: app(90) };
   const next = () => vi.waitFor(() => { expect(answers).not.toHaveLength(0); return answers.pop()!; });

@@ -578,13 +578,19 @@ it("keeps an open page when someone else changes its app, until the person loads
   let revision = 0;
   let isListed = true;
   let isOlderHost = false;
+  let heldList: Promise<void> | undefined;
   let installed: InstalledGoatApp = { ...app, revision };
   /** What the host has after the next change of the app. */
   const becomes = (next: InstalledGoatApp) => { installed = { ...next, revision: ++revision, ...(isOlderHost && { revision: undefined }) }; };
   let held: Promise<void> | undefined;
   try {
     setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url, init) => {
-      if (String(url).endsWith("/list")) return Response.json({ apps: isListed ? [installed] : [], ...(!isOlderHost && { revision }) });
+      if (String(url).endsWith("/list")) {
+        const answer = Response.json({ apps: isListed ? [installed] : [], ...(!isOlderHost && { revision }) });
+        await heldList;
+        return answer;
+      }
+      if (String(url).endsWith("/get")) return Response.json({ app: installed });
       if (/\/(pin_rail|set_permissions|install_local|update_sha|remix_local)$/.test(String(url))) {
         const answer = Response.json({ app: installed, remix: { active: false } });
         await held;
@@ -693,15 +699,27 @@ it("keeps an open page when someone else changes its app, until the person loads
       }
       await next();
     }
-    // An older host does not say what it opened a page with. There any other address loads the page again.
+    // An older host does not say what it opened a page with. There any other address loads the page again, also one that
+    // was gone before the window got its next list.
     isOlderHost = true;
+    await change(reach(true));
+    const list = Promise.withResolvers<void>();
+    heldList = list.promise;
+    const overtaken = goatAppsStore.refresh();
+    const again = async (act: () => unknown) => {
+      const before = open;
+      await act();
+      open = await vi.waitFor(() => {
+        const loaded = host.querySelector("iframe")!;
+        expect([before.isConnected, loaded.dataset.frameGeneration, loaded.dataset.shown]).toEqual([false, String(generation), "true"]);
+        return loaded;
+      }, FRAME_LOADS);
+    };
     becomes(reach(true, "https://a.test"));
-    button(reload).click();
-    await next();
-    for (const addresses of [["https://a.test"], []]) {
-      await change(reach(true, ...addresses));
-      await next();
-    }
+    await again(() => button(reload).click());
+    list.resolve();
+    await overtaken;
+    for (const addresses of [[], ["https://a.test"], []]) await again(() => change(reach(true, ...addresses)));
     isOlderHost = false;
     await change(reach(false));
     await next();
