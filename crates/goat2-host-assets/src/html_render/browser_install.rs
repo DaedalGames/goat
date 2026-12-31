@@ -19,8 +19,7 @@ use sha2::{Digest, Sha256};
 
 const VERSION: &str = chromium::PINNED_VERSION;
 const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
-const MANAGED_OFF: &str =
-    "GOAT's own browser is turned off (GOAT2_MANAGED_CHROME=0) and no other browser was found.";
+const MANAGED_OFF: &str = "GOAT's own browser is turned off (GOAT2_MANAGED_CHROME=0). Install Google Chrome or Chromium, or remove that setting.";
 const AUTO_INSTALL_OFF: &str = "GOAT's headless browser is not installed and its automatic download is turned off (GOAT2_BROWSER_AUTO_INSTALL=0).";
 /// The most a browser may take, both as an archive and unpacked.
 const MAX_BYTES: u64 = 500 * 1024 * 1024;
@@ -303,7 +302,11 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if let Some(path) = chromium::system_browser() {
         return Ok(path);
     }
-    let managed = Managed::from_env();
+    managed_executable(data_dir, Managed::from_env())
+}
+
+/// The part of [executable] that is about GOAT's own browser.
+fn managed_executable(data_dir: &Path, managed: Managed) -> Result<PathBuf, String> {
     if managed == Managed::Off {
         return Err(MANAGED_OFF.to_owned());
     }
@@ -331,15 +334,35 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     Err(INSTALLING.to_string())
 }
 
-struct Staging(PathBuf);
+/// The folder of a running install, with the lock that keeps other installs out until the folder is gone.
+struct Staging {
+    path: PathBuf,
+    lock: Option<BrowserLock>,
+}
+
+impl Staging {
+    /// Not on an async worker (#7116).
+    fn remove(mut self) {
+        if let Some(lock) = self.lock.take() {
+            remove_staging(&self.path, lock);
+        }
+    }
+}
+
 impl Drop for Staging {
     fn drop(&mut self) {
-        let path = self.0.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(path);
-            });
+        let path = std::mem::take(&mut self.path);
+        if let (Some(lock), Ok(runtime)) = (self.lock.take(), tokio::runtime::Handle::try_current())
+        {
+            runtime.spawn_blocking(move || remove_staging(&path, lock));
         }
+    }
+}
+
+fn remove_staging(path: &Path, _lock: BrowserLock) {
+    if std::fs::remove_dir_all(path).is_err() {
+        // The next install removes what is left (remove_stale_dirs).
+        tracing::warn!("browser install: could not remove its staging folder");
     }
 }
 
@@ -454,25 +477,6 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
     Ok(())
 }
 
-/// Downloads, verifies and publishes the release, then removes its staging folder (download and partial unpack)
-/// before returning, whether the install worked or not.
-async fn install(cache_root: &Path, release: Release, url: &str) -> Result<PathBuf, String> {
-    let (mut staging, mut lock) = (None, None);
-    // The lock outlives the staging folder, or the next host would find it half deleted.
-    let result = install_staged(cache_root, release, url, &mut staging, &mut lock).await;
-    if let Some(staging) = staging.take() {
-        let removed = staging.0.clone();
-        // Disarm the drop fallback: this removal is awaited.
-        std::mem::forget(staging);
-        let cleanup = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(removed)).await;
-        if !matches!(cleanup, Ok(Ok(()))) {
-            // The next install removes what is left (remove_stale_dirs).
-            tracing::warn!("browser install: could not remove its staging folder");
-        }
-    }
-    result
-}
-
 /// Takes the lock that keeps two hosts from installing into one platform folder at once.
 async fn lock_installs(platform_dir: &Path, wait: Duration) -> Result<BrowserLock, String> {
     let path = platform_dir.join(INSTALL_LOCK);
@@ -489,20 +493,16 @@ async fn lock_installs(platform_dir: &Path, wait: Duration) -> Result<BrowserLoc
     }
 }
 
-async fn install_staged(
-    cache_root: &Path,
-    release: Release,
-    url: &str,
-    staging_slot: &mut Option<Staging>,
-    lock_slot: &mut Option<BrowserLock>,
-) -> Result<PathBuf, String> {
+/// Downloads, verifies and publishes the release, then removes its staging folder (download and partial unpack)
+/// before returning, whether the install worked or not.
+async fn install(cache_root: &Path, release: Release, url: &str) -> InstallResult {
     let platform = release.platform;
     let root = cache_root.join(platform.key);
     tokio::fs::create_dir_all(cache_root)
         .await
         .and_then(|()| create_plain_dirs(cache_root, Path::new(platform.key)))
         .map_err(|e| format!("Cannot create install directory: {e}"))?;
-    *lock_slot = Some(lock_installs(&root, LOCK_WAIT).await?);
+    let lock = lock_installs(&root, LOCK_WAIT).await?;
     if let Some(path) = chromium::installed(cache_root, platform, VERSION) {
         return Ok(path);
     }
@@ -523,12 +523,28 @@ async fn install_staged(
     staging_dir
         .create(&staging_path)
         .map_err(|e| format!("Cannot create staging directory: {e}"))?;
-    let staging = staging_slot.insert(Staging(staging_path));
-    let archive_path = staging.0.join("download.zip");
+    let staging = Staging {
+        path: staging_path,
+        lock: Some(lock),
+    };
+    let archive = staging.path.join("download.zip");
+    let downloaded = download(release, url, &archive).await;
+    let cache_root = cache_root.to_path_buf();
+    // The unpacking owns the folder and the lock: it runs to its end even when nobody waits for this install any more.
+    tokio::task::spawn_blocking(move || {
+        let result = downloaded.and_then(|()| publish(&cache_root, platform, &archive, &staging));
+        staging.remove();
+        result
+    })
+    .await
+    .map_err(|e| format!("Browser extraction stopped: {e}"))?
+}
+
+async fn download(release: Release, url: &str, archive: &Path) -> Result<(), String> {
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&archive_path)
+        .open(archive)
         .await
         .map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder()
@@ -573,34 +589,37 @@ async fn install_staged(
     }
     file.flush()
         .await
-        .map_err(|e| format!("Cannot save browser download: {e}"))?;
-    drop(file);
-    let staging = staging.0.clone();
-    let cache_root = cache_root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let unpacked = staging.join("browser");
-        let archive_root = format!("{}/", platform.key);
-        extract(
-            &archive_path,
-            &unpacked,
-            &archive_root,
-            platform.binary,
-            MAX_BYTES,
-        )?;
-        let destination = root.join(VERSION);
-        // A folder without a browser in it is what an interrupted deletion left.
-        if std::fs::symlink_metadata(&destination).is_ok() {
-            rename(&destination, &staging.join("broken"))
-                .map_err(|e| format!("Cannot replace a broken browser installation: {e}"))?;
-        }
-        rename(&unpacked, &destination)
-            .map_err(|e| format!("Cannot publish browser installation: {e}"))?;
-        prune_old_versions(&cache_root, platform, &staging);
-        chromium::installed(&cache_root, platform, VERSION)
-            .ok_or_else(|| "Installed browser is missing or not executable.".to_owned())
-    })
-    .await
-    .map_err(|e| format!("Browser extraction stopped: {e}"))?
+        .map_err(|e| format!("Cannot save browser download: {e}"))
+}
+
+/// Unpacks a verified archive and moves it into place.
+fn publish(
+    cache_root: &Path,
+    platform: chromium::ShellPlatform,
+    archive: &Path,
+    staging: &Staging,
+) -> InstallResult {
+    let unpacked = staging.path.join("browser");
+    let archive_root = format!("{}/", platform.key);
+    extract(
+        archive,
+        &unpacked,
+        &archive_root,
+        platform.binary,
+        MAX_BYTES,
+    )?;
+    let destination = cache_root.join(platform.key).join(VERSION);
+    // A folder without a browser in it is what an interrupted deletion left.
+    if std::fs::symlink_metadata(&destination).is_ok() {
+        rename(&destination, &staging.path.join("broken"))
+            .map_err(|e| format!("Cannot replace a broken browser installation: {e}"))?;
+    }
+    rename(&unpacked, &destination)
+        .map_err(|e| format!("Cannot publish browser installation: {e}"))?;
+    let older = chromium::older_versions(cache_root, platform);
+    set_aside(cache_root, platform, older, &staging.path);
+    chromium::installed(cache_root, platform, VERSION)
+        .ok_or_else(|| "Installed browser is missing or not executable.".to_owned())
 }
 
 /// Renames a folder. Windows refuses that for as long as a virus scanner reads a file in it.
@@ -617,19 +636,95 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Moves the versions older than the pinned one into `staging`, which is deleted next. One that a browser still runs
-/// from stays. A failure costs only disk space.
-fn prune_old_versions(cache_root: &Path, platform: chromium::ShellPlatform, staging: &Path) {
+/// Moves versions into `staging` and returns the folders of those that stay, mostly because a browser runs from them.
+fn set_aside(
+    cache_root: &Path,
+    platform: chromium::ShellPlatform,
+    versions: Vec<String>,
+    staging: &Path,
+) -> Vec<PathBuf> {
     let platform_dir = cache_root.join(platform.key);
-    for version in chromium::older_versions(cache_root, platform) {
+    let mut kept = Vec::new();
+    for version in versions {
         let lock = chromium::use_lock_path(&platform_dir, &version);
-        let Ok(Some(_unused)) = BrowserLock::try_take(&lock, false) else {
-            continue;
-        };
-        if std::fs::rename(platform_dir.join(&version), staging.join(&version)).is_err() {
-            tracing::warn!("browser install: could not remove an old browser version");
+        let folder = platform_dir.join(&version);
+        let aside = staging.join(format!("{}-{version}", platform.key));
+        let unused = BrowserLock::try_take(&lock, false);
+        if !matches!(unused, Ok(Some(_))) || std::fs::rename(&folder, aside).is_err() {
+            kept.push(folder);
         }
     }
+    kept
+}
+
+/// Installs the pinned Chrome because a person asked, also with GOAT2_BROWSER_AUTO_INSTALL=0. With `replace` an earlier
+/// host's shell does not count as installed.
+pub async fn install_now(data_dir: &Path, replace: bool) -> Result<PathBuf, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    install_into(helper_roots(roots), release, replace, Managed::from_env()).await
+}
+
+async fn install_into(
+    roots: Vec<PathBuf>,
+    release: Release,
+    replace: bool,
+    managed: Managed,
+) -> InstallResult {
+    if managed == Managed::Off {
+        return Err(MANAGED_OFF.to_owned());
+    }
+    match cached_executable(&roots, release) {
+        Some(path) if !replace => Ok(path),
+        _ => install(&install_root(roots, release)?, release, &release.url()).await,
+    }
+}
+
+/// Every browser that GOAT installed on this host.
+pub fn installed(data_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    let browsers = |root: &PathBuf| chromium::cached_browsers(root, release.platform);
+    Ok(roots.iter().flat_map(browsers).collect())
+}
+
+/// Deletes the browsers that GOAT installed, or only an earlier host's shells. Returns the folders that stay.
+pub async fn remove(data_dir: &Path, only_shells: bool) -> Result<Vec<PathBuf>, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    remove_from(roots, release.platform, only_shells).await
+}
+
+async fn remove_from(
+    roots: Vec<PathBuf>,
+    chrome: chromium::ShellPlatform,
+    only_shells: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let shell = chromium::legacy_shell(chrome);
+    let mut kept = Vec::new();
+    for root in roots {
+        let folder = root.join(chrome.key);
+        if !folder.exists() && !root.join(shell.key).exists() {
+            continue;
+        }
+        create_plain_dirs(&root, Path::new(chrome.key))
+            .map_err(|e| format!("Cannot open the browser folder: {e}"))?;
+        let lock = lock_installs(&folder, Duration::from_secs(5)).await?;
+        for (folder, prefix) in [(&folder, STAGING), (&root.join(shell.key), ".install-")] {
+            let left_over = remove_stale_dirs(folder, prefix).await;
+            left_over.map_err(|e| format!("Cannot remove an unfinished download: {e}"))?;
+        }
+        let staging = folder.join(format!("{STAGING}{}", uuid::Uuid::new_v4()));
+        let stay = tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            std::fs::create_dir(&staging)?;
+            let kinds = [Some(shell), (!only_shells).then_some(chrome)];
+            let stay: Vec<_> = (kinds.into_iter().flatten())
+                .flat_map(|kind| set_aside(&root, kind, chromium::versions(&root, kind), &staging))
+                .collect();
+            std::fs::remove_dir_all(&staging).map(|()| stay)
+        });
+        let stay = stay.await.map_err(|e| e.to_string())?;
+        kept.extend(stay.map_err(|e| format!("Cannot remove the browser: {e}"))?);
+    }
+    Ok(kept)
 }
 
 /// Creates the folders of `relative` below `base`, never through a link.

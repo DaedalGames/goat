@@ -122,25 +122,19 @@ async fn evaluate_in_a_real_page(
         ..installed_browser()?
     };
     let deadline = Instant::now() + Duration::from_secs(60);
-    let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
-    let (process, connection, _events) = launched.await.unwrap();
-    let call = |session: Option<String>, method: &'static str, params: serde_json::Value| {
-        let connection = &connection;
-        async move {
-            connection
-                .call(session.as_deref(), method, params, deadline)
-                .await
-        }
+    let launched = BrowserProcess::launch(&spec, deadline).await;
+    let (process, connection, _events) = launched.unwrap();
+    let call = async |session: Option<&str>, method: &str, params: serde_json::Value| {
+        let answer = connection.call(session, method, params, deadline);
+        answer.await.unwrap()
     };
-    let targets = call(None, "Target.getTargets", serde_json::json!({}));
-    let targets = targets.await.unwrap();
+    let targets = call(None, "Target.getTargets", serde_json::json!({})).await;
     let mut targets = targets["targetInfos"].as_array().unwrap().iter();
     let page = targets.find(|t| t["type"] == "page").unwrap();
     let attach = serde_json::json!({"targetId": page["targetId"], "flatten": true});
-    let attached = call(None, "Target.attachToTarget", attach).await.unwrap();
-    let session = attached["sessionId"].as_str().map(str::to_owned);
+    let attached = call(None, "Target.attachToTarget", attach).await;
     let evaluate = serde_json::json!({"expression": expression});
-    let answer = call(session, "Runtime.evaluate", evaluate).await.unwrap();
+    let answer = call(attached["sessionId"].as_str(), "Runtime.evaluate", evaluate).await;
     process.shutdown().await;
     Some(answer["result"]["value"].clone())
 }
@@ -226,8 +220,8 @@ mod with_a_fence {
             ..spec(program(dir.path().join("a browser"), &text))
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
-        let (process, connection, _events) = launched.await.unwrap();
+        let launched = BrowserProcess::launch(&spec, deadline).await;
+        let (process, connection, _events) = launched.unwrap();
         assert!(!connection.is_closed());
         let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
         let args: Vec<&str> = args.lines().collect();
@@ -235,6 +229,30 @@ mod with_a_fence {
         assert_eq!(args[1], "--remote-debugging-pipe");
         assert_eq!(args[args.len() - 1], "about:blank");
         process.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_told_why_the_browser_ended() {
+        use crate::direct_cdp::{DirectCdpConfig, DirectCdpTabPort, test_support};
+        assert_eq!(
+            fixed_folders("bin:/usr/bin::/a/../b:/bin".as_ref()),
+            "/usr/bin:/bin"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().display();
+        let script = format!(
+            "#!/bin/sh\npwd > '{place}/started-in'\necho 'error while loading shared libraries: libx.so' >&2\nexit 127\n"
+        );
+        let program = program(dir.path().join("browser"), &script);
+        for fenced in [false, true] {
+            let _seen = fenced.then(|| fence_for_this_thread(fence().shared()));
+            let config = DirectCdpConfig::for_host(Some(program.clone()), None);
+            let open = serde_json::json!({"op": "open", "url": "https://example.com/"});
+            let outcome = test_support::send(&DirectCdpTabPort::new(config), open).await;
+            assert_eq!(test_support::refusal(outcome), "browser_needs_libraries");
+            let started_in = std::fs::read_to_string(dir.path().join("started-in")).unwrap();
+            assert!(started_in.contains("goat2-cdp-"), "{started_in}");
+        }
     }
 
     /// Whoever starts a browser with a port while a fence is there made a mistake, or the fence went on in between.
@@ -259,9 +277,8 @@ mod with_a_fence {
         let start = || async {
             let deadline = Instant::now() + Duration::from_secs(60);
             let started = std::time::Instant::now();
-            let guard = WsInstanceGuard::new();
             let spec = spec(program.clone());
-            let launched = BrowserProcess::launch_guarded(&spec, deadline, guard);
+            let launched = BrowserProcess::launch(&spec, deadline);
             (launched.await.map(drop).unwrap_err(), started.elapsed())
         };
         // The one that is ready when the fence goes on ends, and its launch with it.
@@ -272,7 +289,7 @@ mod with_a_fence {
             end_browsers_with_a_port();
         };
         let ((error, took), ()) = tokio::join!(start(), ends);
-        assert!(matches!(error, LaunchError::Exited), "{error}");
+        assert!(matches!(error, LaunchError::Exited(None)), "{error}");
         assert!(took < Duration::from_secs(50));
         assert!(with_a_port().is_empty());
         let _seen = fence_for_this_thread(fence().shared());
@@ -289,8 +306,8 @@ mod with_a_fence {
         };
         spec.by_pipe = true;
         let deadline = Instant::now() + Duration::from_secs(60);
-        let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
-        let (process, connection, _events) = launched.await.unwrap();
+        let launched = BrowserProcess::launch(&spec, deadline).await;
+        let (process, connection, _events) = launched.unwrap();
         let targets = connection.call(None, "Target.getTargets", serde_json::json!({}), deadline);
         assert!(targets.await.unwrap()["targetInfos"].is_array());
         assert!(!process.profile_path().join("DevToolsActivePort").exists());
@@ -307,11 +324,8 @@ mod with_a_fence {
         assert_eq!(resolve_browser(Some(&browser), None), Some(browser.clone()));
         let cached = |managed| resolve_from(None, Some(dir.path()), managed);
         assert_eq!(cached(true), Some(browser.clone()));
-        assert_ne!(
-            cached(false),
-            Some(browser.clone()),
-            "GOAT2_MANAGED_CHROME=0"
-        );
+        let managed_off = cached(false);
+        assert_ne!(managed_off, Some(browser.clone()));
         let mut fence = fence();
         fence.writable = dir.path().to_path_buf();
         let _seen = fence_for_this_thread(fence.shared());
@@ -349,11 +363,49 @@ fn sandbox_switches_match_the_helper() {
 }
 
 #[test]
+fn a_failed_start_names_its_cause_and_the_packages_to_install() {
+    use LaunchProblem::*;
+    let blocked = "[1:FATAL:zygote_host_impl_linux.cc:144] No usable sandbox! If you are";
+    let as_root = "[1:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is";
+    let lib = "chrome: error while loading shared libraries: libnss3.so: cannot open shared";
+    for (said, root, apparmor, problem, step) in [
+        (blocked, false, true, Some(AppArmor), "apparmor_parser"),
+        (blocked, false, false, Some(NoUserNamespaces), "containers"),
+        (blocked, true, true, Some(Root), "nonroot"),
+        (as_root, false, false, Some(Root), "nonroot"),
+        (lib, false, true, Some(MissingLibraries), "browser status"),
+        ("DevTools listening on ws://x", true, true, None, ""),
+    ] {
+        assert_eq!(LaunchProblem::find(said, root, apparmor), problem, "{said}");
+        let told = problem.and_then(|problem| LaunchProblem::step(problem.words().0));
+        assert!(told.unwrap_or_default().contains(step), "{told:?}");
+    }
+    let ldd = "\tlibcups.so.2 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x1)\n\tlibnss3.so => not found\n\t/tmp/x => not found\n";
+    let missing = diagnostics::not_found(ldd);
+    assert_eq!(missing, ["libcups.so.2", "libnss3.so"]);
+    let dpkg = tempfile::tempdir().unwrap();
+    let help = || diagnostics::library_help(&missing, dpkg.path());
+    assert!(help().ends_with("apt-get install libcups2 libnss3"));
+    std::fs::write(dpkg.path().join("libssl3t64.list"), "").unwrap();
+    assert!(help().ends_with("apt-get install libcups2t64 libnss3"));
+    assert!(diagnostics::library_help(&[], dpkg.path()).contains("could not name"));
+    let other = diagnostics::library_help(&missing, Path::new("/nonexistent"));
+    assert!(other.contains("libcups.so.2, libnss3.so") && !other.contains("apt-get"));
+}
+
+#[test]
+fn only_the_end_of_what_a_browser_says_is_kept() {
+    let mut said = String::new();
+    for line in ["first".to_owned(), "é".repeat(20_000), "last".to_owned()] {
+        diagnostics::remember(&mut said, &line);
+    }
+    assert!(said.len() <= 16 * 1024 && !said.contains("first") && said.ends_with("é\nlast\n"));
+}
+
+#[test]
 fn an_explicit_executable_that_is_missing_resolves_to_nothing() {
-    assert_eq!(
-        resolve_browser(Some(Path::new("/nonexistent/goat2-chrome")), None),
-        None
-    );
+    let missing = Path::new("/nonexistent/goat2-chrome");
+    assert_eq!(resolve_browser(Some(missing), None), None);
 }
 
 /// Live processes whose process group is `pgid` (Linux /proc; stat fields only, never cmdlines).
@@ -367,12 +419,9 @@ fn group_members(pgid: u32) -> usize {
         .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
         .filter(|stat| {
             // Fields after the last ')': state ppid pgrp ...
-            let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
-                return false;
-            };
-            let fields: Vec<&str> = rest.split_whitespace().collect();
-            fields.get(2).and_then(|f| f.parse::<u32>().ok()) == Some(pgid)
-                && fields.first() != Some(&"Z")
+            let fields = stat.rsplit(')').next().unwrap_or_default();
+            let fields: Vec<&str> = fields.split_whitespace().collect();
+            fields.len() > 2 && fields[2] == pgid.to_string() && fields[0] != "Z"
         })
         .count()
 }
