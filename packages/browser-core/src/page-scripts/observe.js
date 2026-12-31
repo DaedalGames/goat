@@ -214,6 +214,9 @@
     }
 
     function addText(node, parentId, raw) {
+      // A log can be one text. A read delivers a tenth of this at most, and so never the place where it is cut.
+      textCut = textCut || raw.length > 1000000;
+      raw = raw.slice(0, 1000000);
       var piece = readPiece(raw);
       if (!piece) return;
       charsLeft -= raw.length;
@@ -442,6 +445,7 @@
     contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
-    omittedCap: omittedCap
+    omittedCap: omittedCap,
+    textCut: textCut
   };
 })

@@ -547,7 +547,8 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <div style='display:flex'><i>Bearer</i><i>opaqueTokenValue12345</i></div><ol><meter role=listitem max=9e15 value=4111111111111111>x</meter></ol>
 <p>Key<code><i>sk-ABCDEFGHIJ</i><i>KLMNOP1234</i></code></p><p>Send <code>Cookie: <span>sid=abc123def</span></code></p>
 <pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
-<div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
+<div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
+<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
     let Some(page) = page(&body).await else {
         return;
@@ -556,7 +557,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
     for gone in
-        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|2Yotn|word word"
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|2Yotn|word word"
             .split('|')
     {
         assert!(!text.contains(gone), "{gone}: {text}");
@@ -568,6 +569,8 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
         days.join(" ")
     );
     assert!(text.ends_with(&end), "{text}");
+    let code = "cd https://example.com/\nmake\ntoken=[REDACTED]\n./run";
+    assert!(text.contains(code), "{text}");
     let long = page.op(json!({"op": "read_page", "scope": "#long"})).await;
     let long = long["text"].as_str().unwrap();
     assert!(long.contains("word [REDACTED]") && !long.contains("AbCd"));

@@ -153,12 +153,8 @@ impl ObserveLimits {
                 if field.get("value").is_some_and(|value| value == "") {
                     field.remove("value");
                 }
-                for label in field
-                    .get_mut("selected")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
+                let labels = field.get_mut("selected").and_then(Value::as_array_mut);
+                for label in labels.into_iter().flatten() {
                     clip(label, limits.max_name_chars);
                 }
                 whole += usize::from(!spent.get());
@@ -213,13 +209,10 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
     let out: String = chars.by_ref().take(cap).collect();
     let len = out.chars().count();
     *remaining = remaining.saturating_sub(len);
-    if chars.next().is_some() {
-        *cut = true;
-        if cap == 0 {
-            out
-        } else {
-            format!("{out}…[truncated]")
-        }
+    let more = chars.next().is_some();
+    *cut |= more;
+    if more && cap > 0 {
+        format!("{out}…[truncated]")
     } else {
         out
     }
@@ -238,7 +231,7 @@ pub(crate) fn finalize_observation(
     let redactor = DynamicSecretRedactor::strict(secrets);
     let redactor = redactor.as_ref();
     let mut budget = limits.max_text_chars;
-    let mut truncated = false;
+    let mut truncated = raw["textCut"] == true;
     let mut reasons: HashMap<String, usize> = HashMap::new();
     let mut add = |reason: &str, n: usize| {
         if n > 0 {
@@ -247,20 +240,16 @@ pub(crate) fn finalize_observation(
         }
     };
     let omitted = raw["omittedCap"].as_u64().unwrap_or(0) as usize;
-    if omitted > 0 {
-        truncated = true;
-        add("cap", omitted);
-    }
+    truncated |= omitted > 0;
+    add("cap", omitted);
     let title = clean(raw["title"].as_str().unwrap_or(""), redactor, false);
     let title = clamp(title, limits.max_name_chars, &mut budget, &mut truncated);
     let url = clean(raw["url"].as_str().unwrap_or(""), redactor, true);
     let url = clamp(url, limits.max_url_chars, &mut budget, &mut truncated);
     let frames_raw = raw["frames"].as_array().map_or(&[][..], Vec::as_slice);
     let extra = frames_raw.len().saturating_sub(limits.max_frames);
-    if extra > 0 {
-        truncated = true;
-        add("cap", extra);
-    }
+    truncated |= extra > 0;
+    add("cap", extra);
     let mut frames = Vec::new();
     let mut known = HashSet::new();
     let mut omitted_frames = HashSet::new();
@@ -284,11 +273,7 @@ pub(crate) fn finalize_observation(
         if let Some(reason) = f["omitted"]
             .as_str()
             .filter(|r| ["cross_origin", "unresolved"].contains(r))
-            .or(if sensitive_frame {
-                Some("cross_origin")
-            } else {
-                None
-            })
+            .or(sensitive_frame.then_some("cross_origin"))
         {
             omitted_frames.insert(id);
             add(reason, 1);
@@ -310,31 +295,23 @@ pub(crate) fn finalize_observation(
         }
         let id = e["frameId"].as_str().unwrap_or("");
         if !known.contains(id) || omitted_frames.contains(id) {
-            add(
-                if omitted_frames.contains(id) {
-                    "cross_origin"
-                } else if extra > 0 {
-                    "cap"
-                } else {
-                    "unresolved"
-                },
-                1,
-            );
+            let reason = match omitted_frames.contains(id) {
+                true => "cross_origin",
+                false if extra > 0 => "cap",
+                false => "unresolved",
+            };
+            add(reason, 1);
             continue;
         }
         let Some(node) = e["backendNodeId"].as_u64() else {
             add("unresolved", 1);
             continue;
         };
-        let role = e["role"]
-            .as_str()
-            .filter(|s| ROLES.contains(s))
-            .unwrap_or("generic");
+        let role = e["role"].as_str().filter(|s| ROLES.contains(s));
+        let role = role.unwrap_or("generic");
         let mut v = json!({"frameId":clean(id, redactor, false),"backendNodeId":node,"parentBackendNodeId":e["parentBackendNodeId"].as_u64(),"role":role});
-        let states: Vec<_> = e["states"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let states = e["states"].as_array().into_iter().flatten();
+        let states: Vec<_> = states
             .filter_map(Value::as_str)
             .filter(|s| STATES.split(' ').any(|known| known == *s))
             .take(16)
@@ -401,10 +378,8 @@ pub(crate) fn finalize_observation(
             let kind = field_kind(f.get("kind").unwrap_or(&Value::Null));
             let mut field = serde_json::Map::new();
             field.insert("kind".into(), json!(kind));
-            field.insert(
-                "filled".into(),
-                json!(f.get("filled").and_then(Value::as_bool).unwrap_or(false)),
-            );
+            let filled = f.get("filled").and_then(Value::as_bool);
+            field.insert("filled".into(), json!(filled.unwrap_or(false)));
             for k in ["required", "checked"] {
                 if let Some(x) = f.get(k).and_then(Value::as_bool) {
                     field.insert(k.into(), json!(x));
@@ -423,12 +398,9 @@ pub(crate) fn finalize_observation(
                 }
             }
             if let Some(selected) = f.get("selected").and_then(Value::as_array) {
-                if selected.len() > limits.max_selected {
-                    truncated = true;
-                }
-                let labels: Vec<Value> = selected
-                    .iter()
-                    .take(limits.max_selected)
+                truncated |= selected.len() > limits.max_selected;
+                let labels = selected.iter().take(limits.max_selected);
+                let labels: Vec<Value> = labels
                     .filter_map(Value::as_str)
                     .map(|s| {
                         let s = clean(s, redactor, false);
@@ -506,13 +478,25 @@ fn is_apart(element: &Value) -> bool {
 /// as hidden.
 fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<usize>> {
     const MASK: &str = "[REDACTED]";
-    let cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
-    let kept: Vec<&str> = cleaned.split(MASK).collect();
+    let mut cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
     // The rule for addresses takes a password or a fragment out and leaves no mark.
     let parts = |s: &str| s.matches(['@', '#']).count();
-    if kept.len() == 1 && parts(&cleaned) >= parts(text) {
+    let harmless = |new: &str, old: &str| !new.contains(MASK) && parts(new) >= parts(old);
+    if harmless(&cleaned, text) {
         return Vec::new();
     }
+    // It also spells harmless addresses anew, which must not look like something hidden.
+    for old in text
+        .split_whitespace()
+        .filter(|word| word.contains("://"))
+        .take(100)
+    {
+        let new = clean(old, redactor, false);
+        if harmless(&new, old) && !text.contains(&new) {
+            cleaned = cleaned.replace(&new, old);
+        }
+    }
+    let kept: Vec<&str> = cleaned.split(MASK).collect();
     let (first, last) = (kept[0], kept[kept.len() - 1]);
     // Each part costs a search through the text, so a text with very many is hidden from there on.
     let middle = kept.iter().take(kept.len() - 1).skip(1).take(100);
@@ -565,25 +549,32 @@ fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize
 }
 
 /// Where to search texts that were put together: from the start, and from where a text goes on in the middle of a word or
-/// begins with the name of a header. Rules find both only at the start of a word or a line.
+/// begins with the name of a header, to the end of the word or line. Rules find both only where one starts.
 fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
     const HEADERS: [&str; 4] = ["cookie", "set-cookie", "authorization", "proxy-"];
     let in_word = |c: char| c.is_alphanumeric() || "_*.-".contains(c);
-    let starts = (1..whole.len()).filter(|at| {
-        if from[*at].0 == from[at - 1].0 || from[*at].0 == usize::MAX {
-            return false;
+    let starts = (1..whole.len()).filter_map(|at| {
+        if from[at].0 == from[at - 1].0 || from[at].0 == usize::MAX {
+            return None;
         }
-        let (before, after) = whole.split_at(*at);
-        let begins = |name: &&str| {
-            let start = after.trim_start().get(..name.len());
-            start.is_some_and(|start| start.eq_ignore_ascii_case(name))
+        let after = &whole[at..whole.floor_char_boundary(at + 65_536)];
+        let line = after.trim_start();
+        let is_name = |name: &str| {
+            line.get(..name.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
         };
-        before.ends_with(in_word) && after.starts_with(in_word) || HEADERS.iter().any(begins)
+        let end = if HEADERS.into_iter().any(is_name) {
+            line.find(['\r', '\n'])
+                .map(|end| end + after.len() - line.len())
+        } else if whole[..at].ends_with(in_word) && after.starts_with(in_word) {
+            after.find(char::is_whitespace)
+        } else {
+            return None;
+        };
+        let end = end.unwrap_or(after.len()).max(512);
+        Some(at..whole.floor_char_boundary(at + end))
     });
-    let part = |at: usize| at..whole.floor_char_boundary(at + 2048);
-    std::iter::once(0..whole.len())
-        .chain(starts.map(part))
-        .collect()
+    std::iter::once(0..whole.len()).chain(starts).collect()
 }
 
 /// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
@@ -601,8 +592,12 @@ fn counts_up(texts: &[(&str, u64)]) -> bool {
 /// stands right inside one element, is searched as a whole too, and masked in each of its pieces.
 fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMap<usize, String> {
     let items = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
-    let part_of = |at: usize, key: &str| items[at][key].as_str();
-    let words = |at: usize| part_of(at, "text").or(part_of(at, "name")).unwrap_or("");
+    let words = |at: usize| {
+        let text = items[at]["text"].as_str().or(items[at]["name"].as_str());
+        text.unwrap_or("")
+    };
+    // Bounds the work a hostile page can ask for: what is not searched any more is hidden.
+    let mut left = 8_000_000_usize;
     let mut together: HashMap<_, Vec<usize>> = HashMap::new();
     for (at, item) in items.iter().enumerate() {
         let flow = &item["flow"];
@@ -630,7 +625,7 @@ fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMa
         };
         let texts: Vec<(&str, u64)> = places.iter().map(text).collect();
         let mut searched = HashSet::new();
-        for way in 0..5 {
+        for way in [0, 3, 4, 1, 2] {
             let (whole, from) = put_together(&texts, way);
             if !searched.insert(whole.clone()) {
                 continue;
@@ -638,10 +633,16 @@ fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMa
             let mut parts = searches(&whole, &from);
             // Where all space is taken out or put in, every text would seem to go on in a word.
             parts.truncate(if matches!(way, 1 | 2) { 1 } else { parts.len() });
-            let spans = parts.into_iter().flat_map(|part| {
+            let mut spans = Vec::new();
+            for (n, part) in parts.into_iter().enumerate() {
+                left = left.saturating_sub(if n > 0 { part.len() } else { 0 });
+                if n > 0 && left == 0 {
+                    spans.push(part.start..whole.len());
+                    break;
+                }
                 let found = hidden_in(&whole[part.clone()], redactor).into_iter();
-                found.map(move |span| part.start + span.start..part.start + span.end)
-            });
+                spans.extend(found.map(|span| part.start + span.start..part.start + span.end));
+            }
             for span in spans {
                 let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
                 let bytes: Vec<_> = bytes.collect();
@@ -709,7 +710,8 @@ fn inline_text(line: &[&Value], markdown: bool) -> String {
         let mut words = String::new();
         for element in run {
             let after = space(element["text"].is_null());
-            words += &[space(is_apart(element)), words_of(element), after].concat();
+            let text = element["text"].as_str().unwrap_or(words_of(element));
+            words += &[space(is_apart(element)), text, after].concat();
         }
         let link = (run[0]["href"].as_str(), one_spaced(&words));
         if link.0.is_some() && link == before {

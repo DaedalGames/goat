@@ -8,6 +8,7 @@
   var gap = 0;
   // More than any read delivers. It bounds what the host has to search.
   var charsLeft = 2000000;
+  var textCut = false;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
   function newFlowId() {

@@ -153,9 +153,7 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
             && e["name"] == "Apply Filter"
             && e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 41
             && e["bounds"]["width"] == 100.0
-            && e["states"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|v| v == "collapsed"))
+            && e["states"].to_string().contains("\"collapsed\"")
     }));
     // Password, CSS-masked, and Korean-labelled fields are marked sensitive and feed secrets.
     for secret in ["LiveS3cr3t!", "CssMask999", "HiddenPw777", "KoreanCard12"] {
@@ -163,10 +161,9 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
         assert!(known.iter().any(|s| s == secret), "{secret} in {known:?}");
     }
     // Hidden password (45) and display:none button (46) are NOT emitted.
-    assert!(!res.elements.iter().any(|e| {
-        e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 45
-            || e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 46
-    }));
+    let hidden = [45, 46].map(|id| json!(CLOSED_SHADOW_ID_OFFSET + id));
+    let mut ids = res.elements.iter().map(|e| &e["backendNodeId"]);
+    assert!(!ids.any(|id| hidden.contains(id)));
     // Same-process iframe document[1] (93) is NEVER pierced!
     assert!(!res.elements.iter().any(|e| e["name"] == "IframeSecretBtn"));
     assert!(!res.admitted_backend_ids.contains(&93));
