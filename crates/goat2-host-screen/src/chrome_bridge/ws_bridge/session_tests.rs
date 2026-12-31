@@ -230,8 +230,13 @@ async fn a_paired_browser_reaches_the_broker_again_without_a_code() {
     assert_eq!(read_frame_async(&mut broker, 64).await.unwrap(), b"one two");
 
     // Off and on again before the session could look at either.
+    host.bridge.set_route(Ok("{}".into()));
+    let route = session.recv.decrypt_record(&browser.next().await).unwrap();
+    assert_eq!(route, b"{}");
     host.bridge.set_enabled(false).unwrap();
     host.bridge.set_enabled(true).unwrap();
+    let route = session.recv.decrypt_record(&browser.next().await).unwrap();
+    assert_eq!(route, b"false", "told inside the encryption");
     assert_eq!(browser.closed().await, Closed::Removed);
     let mut browser = Browser::connect(&host);
     browser.open(&key, None, INSTANCE).await;
