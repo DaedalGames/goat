@@ -71,7 +71,11 @@ export const cleanupRunAtom = Atom.make((get): CleanupRunProgress | null => {
 });
 export async function respondToCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<void> {
   const current = currentCleanupPort();
-  if (input.response !== "confirm") return current.respond(input);
+  if (input.response === "seen") {
+    const preview = feed.report?.worktreePreview;
+    if (!preview || preview.id !== input.previewId || preview.seenAt !== null) return;
+    return current.respond(input);
+  }
   if (confirming.has(input.previewId)) return;
   const attempt = Symbol(input.previewId);
   confirming.set(input.previewId, attempt);
