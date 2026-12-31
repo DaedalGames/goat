@@ -481,9 +481,11 @@ pub(crate) fn finalize_observation(
                 let listed = options.iter().take(MAX_OPTIONS);
                 let labels = listed.clone().filter_map(|option| option["label"].as_str());
                 // Which labels of a list are hidden would tell what the secret is: "07" of the hours.
-                let hides = labels
-                    .clone()
-                    .any(|label| clean(label, redactor, false) != label);
+                let hides = labels.clone().any(|label| {
+                    let cleaned = clean(label, redactor, false);
+                    // Cleaning also completes a bare address: https://example.com/.
+                    cleaned != label && cleaned.strip_suffix('/') != Some(label)
+                });
                 let mut more = f.get("moreOptions").and_then(Value::as_u64).unwrap_or(0);
                 if hides {
                     more += options.len() as u64;

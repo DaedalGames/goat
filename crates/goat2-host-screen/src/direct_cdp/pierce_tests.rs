@@ -69,36 +69,30 @@ fn only_the_no_layout_answer_lets_a_node_go_unmasked() {
         message: message.to_owned(),
     };
     assert!(paints_nothing(&protocol(NO_LAYOUT)));
-    assert!(!paints_nothing(&protocol("No node with given id found")));
-    assert!(!paints_nothing(&protocol("")));
-    assert!(!paints_nothing(&CdpError::Timeout));
-    assert!(!paints_nothing(&CdpError::Closed));
+    let gone = protocol("No node with given id found");
+    for error in [gone, protocol(""), CdpError::Timeout, CdpError::Closed] {
+        assert!(!paints_nothing(&error));
+    }
 }
 
 #[test]
 fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     // A trailing dot in a host name must not get past the fence.
     let fenced = "https://pay.example/checkout|https://accounts.google.com/signin|https://accounts.google.com./signin|\
-        https://stripe.com./v3/|https://js.stripe.com/v3/|https://vault.nordpass.com/|https://client.arkoselabs.com/|about:blank";
+        https://stripe.com./v3/|https://js.stripe.com/v3/|https://vault.nordpass.com/|https://client.arkoselabs.com/|about:blank|\
+        https://js.stripe.network/|https://api.checkout.com/|https://pay.kakao.com/";
     for url in fenced.split('|') {
         assert!(is_sensitive_origin(url, &[]), "{url}");
     }
     let blocked = ["custom-blocked.example".to_owned()];
-    let url = "https://custom-blocked.example/app";
-    assert!(is_sensitive_origin(url, &blocked));
+    assert!(is_sensitive_origin("https://custom-blocked.example/app", &blocked));
     for url in "https://app.example/dashboard|http://127.0.0.1:8080/widget".split('|') {
         assert!(!is_sensitive_origin(url, &[]), "{url}");
     }
 
-    // Build a DOMSnapshot with:
-    // - doc0 (main frame): closed shadow root containing:
-    //   1) visible button ("Apply Filter", collapsed)
-    //   2) password input with LIVE inputValue ("LiveS3cr3t!", empty HTML value attr)
-    //   3) CSS-masked (-webkit-text-security: disc) input with live value ("CssMask999")
-    //   4) hidden password input (hidden attr) with live value ("HiddenPw777") -> must feed secrets, NOT emit
-    //   5) display:none button -> must NOT emit
-    //   6) <label for="ko-field">카드번호</label> + <input id="ko-field"> with live value ("KoreanCard12")
-    // - doc1 (same-process iframe): closed shadow root -> MUST NEVER be pierced!
+    // Document 0 holds a closed root with a visible collapsed button (41), a password (43) and a dotted (44) input with
+    // live values, a hidden password that is a secret but no element (45), a button that is not displayed (46), and a
+    // field with a Korean label (47 to 49). Document 1 is a frame in the same process, whose closed root stays unread.
     let snapshot = json!({
         "strings": [
             "", "https://app.example/", "#document", "DIV", "#document-fragment", "closed", "BUTTON", "aria-label", "Apply Filter", "aria-expanded", // from 0
@@ -115,15 +109,12 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
                     "nodeName":       [ 2,  3,  4,  6, 11, 11, 11,  6, 22,  0, 11],
                     "nodeValue":      [ 0,  0,  0,  0,  0,  0,  0,  0,  0, 25,  0],
                     "backendNodeId":  [ 1, 10, 11, 41, 43, 44, 45, 46, 47, 48, 49],
-                    "attributes": [
-                        [], [], [], [7, 8, 9, 10], [12, 13], [], [12, 13, 20, 0], [7, 28], [23, 24], [], [26, 24],
-                    ],
+                    "attributes": [[], [], [], [7, 8, 9, 10], [12, 13], [], [12, 13, 20, 0], [7, 28], [23, 24], [], [26, 24]],
                     "shadowRootType": { "index": [2], "value": [5] },
                     "inputValue": { "index": [4, 5, 6, 10], "value": [14, 19, 21, 27] },
                 },
                 "layout": {
-                    // Note: node 6 (hidden password) and node 7 (display:none button) have NO layout entry,
-                    // matching real Chromium DOMSnapshot.captureSnapshot behavior for display:none subtrees.
+                    // As in Chromium, what is not displayed (nodes 6 and 7) has no layout entry.
                     "nodeIndex": [3, 4, 5, 10],
                     "bounds": [[10, 20, 100, 30], [10, 60, 120, 24], [10, 90, 120, 24], [10, 120, 120, 24]],
                     "styles": [[15, 16, 17, 0], [15, 16, 17, 0], [15, 16, 18, 0], [15, 16, 17, 0]],
@@ -133,12 +124,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
             {
                 "documentURL": 29,
                 "nodes": {
-                    "parentIndex":   [-1,  0,  1,  2],
-                    "nodeType":      [ 9,  1, 11,  1],
-                    "nodeName":      [ 2,  3,  4,  6],
-                    "nodeValue":     [ 0,  0,  0,  0],
-                    "backendNodeId": [90, 91, 92, 93],
-                    "attributes":    [[], [], [], [7, 30]],
+                    "parentIndex": [-1, 0, 1, 2], "nodeType": [9, 1, 11, 1], "nodeName": [2, 3, 4, 6], "nodeValue": [0, 0, 0, 0],
+                    "backendNodeId": [90, 91, 92, 93], "attributes": [[], [], [], [7, 30]],
                     "shadowRootType": { "index": [2], "value": [5] },
                 },
                 "layout": { "nodeIndex": [], "bounds": [], "styles": [], "text": [] }
@@ -148,17 +135,14 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
 
     let res = parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], 1.0).unwrap();
     // Visible button emitted with offset + bounds + collapsed state.
-    assert!(res.elements.iter().any(|e| {
-        e["role"] == "button"
-            && e["name"] == "Apply Filter"
-            && e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 41
-            && e["bounds"]["width"] == 100.0
-            && e["states"].to_string().contains("\"collapsed\"")
-    }));
+    let mut elements = res.elements.iter();
+    let button = elements.find(|e| e["name"] == "Apply Filter").unwrap();
+    assert_eq!(button["backendNodeId"], CLOSED_SHADOW_ID_OFFSET + 41);
+    assert!(button["role"] == "button" && button["bounds"]["width"] == 100.0);
+    assert!(button["states"].to_string().contains("\"collapsed\""));
     // Password, CSS-masked, and Korean-labelled fields are marked sensitive and feed secrets.
     for secret in ["LiveS3cr3t!", "CssMask999", "HiddenPw777", "KoreanCard12"] {
-        let known = &res.secrets;
-        assert!(known.iter().any(|s| s == secret), "{secret} in {known:?}");
+        assert!(res.secrets.contains(&secret.to_owned()), "{secret}");
     }
     // Hidden password (45) and display:none button (46) are NOT emitted.
     let hidden = [45, 46].map(|id| json!(CLOSED_SHADOW_ID_OFFSET + id));
@@ -166,26 +150,16 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     assert!(!ids.any(|id| hidden.contains(id)));
     // Same-process iframe document[1] (93) is NEVER pierced!
     assert!(!res.elements.iter().any(|e| e["name"] == "IframeSecretBtn"));
-    assert!(!res.admitted_backend_ids.contains(&93));
-    assert!(res.admitted_backend_ids.contains(&41));
+    let admitted = |id| res.admitted_backend_ids.contains(&id);
+    assert!(admitted(41) && !admitted(93));
 
     // Sensitive origin emits only offset omitted: closed_shadow, zero secrets, zero admitted ids.
     let fenced =
         parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], 1.0).unwrap();
     assert_eq!(fenced.elements.len(), 1);
     assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
-    let id = &fenced.elements[0]["backendNodeId"];
-    assert_eq!(*id, CLOSED_SHADOW_ID_OFFSET + 11);
-    assert!(fenced.secrets.is_empty());
-    assert!(fenced.admitted_backend_ids.is_empty());
-}
-
-#[test]
-fn listed_hosts_and_their_subdomains_are_fenced() {
-    for host in ["js.stripe.network", "api.checkout.com", "pay.kakao.com"] {
-        let url = format!("https://{host}/");
-        assert!(is_sensitive_origin(&url, &[]), "{host}");
-    }
+    assert_eq!(fenced.elements[0]["backendNodeId"], CLOSED_SHADOW_ID_OFFSET + 11);
+    assert!(fenced.secrets.is_empty() && fenced.admitted_backend_ids.is_empty());
 }
 
 /// A secret can be split over generated texts that stand next to each other on screen.

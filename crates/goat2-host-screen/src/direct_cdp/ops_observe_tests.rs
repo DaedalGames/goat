@@ -218,6 +218,8 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
             let found = page.query(json!({key: guess})).await;
             assert!(found.is_empty(), "{key} {guess}: {found:?}");
         }
+        let wait = json!({"op": "wait_for", "condition": {"text": guess}, "timeoutMs": 0});
+        assert_eq!(page.op(wait).await["reason"], "text_not_found", "{guess}");
     }
     // What is delivered can be searched, in the page and in the closed root alike.
     let names = |found: Vec<Value>| -> Vec<String> {
@@ -535,13 +537,19 @@ if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } e
     let Some(page) = page(body).await else { return };
     // No answer tells whether a guess is right, before or after an observation.
     let value = json!({"value": "zq6xs", "target": {"kind": "selector", "selector": "#s"}});
-    let [part, whole, plain] = ["Code zq", "zq6xs", "Shown"].map(|text| json!({"text": text}));
-    let conditions = [(plain, true), (part, false), (whole, false), (value, false)];
-    for (condition, met) in conditions.iter().cycle().take(8) {
+    let [part, whole, wrong, plain] =
+        ["Code zq", "zq6xs", "Code zx", "Shown"].map(|text| json!({"text": text}));
+    let no = Some("text_not_found");
+    let conditions = [(plain, None), (part, no), (whole, no), (wrong, no)];
+    for (condition, reason) in conditions.iter().cycle().take(8) {
         let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 600});
-        assert_eq!(page.op(wait).await["met"], *met, "{condition}");
+        let said = page.op(wait).await;
+        assert_eq!(said["met"], reason.is_none(), "{condition}");
+        assert_eq!(said["reason"].as_str(), *reason, "{condition}");
         page.observe().await;
     }
+    let wait = json!({"op": "verify_state", "condition": value});
+    assert_eq!(page.op(wait).await["met"], false);
     // The same page in a frame of another site.
     let framed = || async { page.observe().await.to_string().matches("Shown").count() == 2 };
     assert!(eventually(framed).await);
@@ -554,6 +562,23 @@ if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } e
         let shown = ["Pin", "Shown", "•"].iter().all(|word| said.contains(word));
         assert!(shown, "{said}");
     }
+}
+
+/// A frame of another site with more hidden words than are looked for is left out. The page around it is still read.
+#[tokio::test]
+async fn a_frame_full_of_dots_does_not_stop_the_read_of_the_page() {
+    let body = r#"<p>Here</p><script>if (top === self) { const f = document.createElement("iframe");
+f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) } else for (let i = 0; i < 3000; i++) {
+const h = document.body.appendChild(document.createElement("x-s")); h.textContent = "zq" + i;
+h.attachShadow({mode: "closed"}).innerHTML = "<b style='-webkit-text-security:disc'><slot></slot></b>" }</script>"#;
+    let Some(page) = page(body).await else { return };
+    let loaded =
+        json!({"op": "wait_for", "condition": {"loadState": "networkIdle"}, "timeoutMs": 8000});
+    assert_eq!(page.op(loaded).await["met"], true);
+    let seen = page.observe().await;
+    page.port.shutdown().await;
+    assert!(mentions(&seen, "Here") && !mentions(&seen, "zq"), "{seen}");
+    assert_eq!(seen["frames"][1]["omitted"], "cross_origin", "{seen}");
 }
 
 #[tokio::test]

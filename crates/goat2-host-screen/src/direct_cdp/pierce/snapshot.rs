@@ -628,9 +628,48 @@ pub(crate) fn parse_closed_shadow_snapshot(
 const SNAPSHOT_ARGS: fn() -> Value =
     || json!({"computedStyles": CLOSED_SNAPSHOT_STYLES, "includeDOMRects": true});
 
+/// Every hidden word is looked for in every text. All frames together stay near what the page itself may have.
+const MAX_FRAME_WORDS: usize = 64;
+
+/// The documents the page script reads from one frame, or from the page: its own and those of the frames inside it, except
+/// of another site. Those are read on their own. Frames that share a document.domain have the end of their host in common.
+fn documents_of<'a>(snapshot: &'a Value, frame: Option<&str>) -> Option<Vec<&'a Value>> {
+    let strings = snapshot["strings"].as_array()?;
+    let all = snapshot["documents"].as_array()?;
+    if all.is_empty() && frame.is_none() {
+        return Some(Vec::new());
+    }
+    let site = |document: &Value| {
+        let url = url::Url::parse(snapshot_str(strings, document["documentURL"].as_i64())).ok()?;
+        let mut end: Vec<String> = url.host_str()?.rsplit('.').map(str::to_owned).collect();
+        end.truncate(2);
+        Some(end)
+    };
+    let own = all.iter().position(|document| {
+        frame.is_none_or(|id| snapshot_str(strings, document["frameId"].as_i64()) == id)
+    })?;
+    let home = site(&all[own]);
+    let (mut found, mut seen) = (vec![own], HashSet::from([own]));
+    let mut at = 0;
+    while let Some(document) = found.get(at).map(|index| &all[*index]) {
+        at += 1;
+        // An index past the end is a document of another process, which is read on its own too.
+        let inner = rare_string_map(&document["nodes"]["contentDocumentIndex"]).into_values();
+        let inner = inner.filter_map(|index| usize::try_from(index).ok());
+        for inner in inner.filter(|index| *index < all.len()) {
+            let other = home.is_some() && site(&all[inner]).is_some_and(|s| Some(s) != home);
+            if !other && seen.insert(inner) {
+                found.push(inner);
+            }
+        }
+    }
+    Some(found.into_iter().map(|index| &all[index]).collect())
+}
+
 /// The words in the slots of closed roots that show as dots. The page script finds them right in the host and cannot see
-/// the slot. A snapshot lists a slotted text under its slot. Every document in it is searched.
-fn dotted_in_closed_slots(snapshot: &Value) -> Vec<String> {
+/// the slot. A snapshot lists a slotted text under its slot. None when there are too many to look for.
+fn dotted_in_closed_slots(snapshot: &Value, frame: Option<&str>) -> Option<HashSet<String>> {
+    let most = frame.map_or(MAX_CLOSED_NODES, |_| MAX_FRAME_WORDS);
     let strings = snapshot["strings"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
@@ -639,8 +678,8 @@ fn dotted_in_closed_slots(snapshot: &Value) -> Vec<String> {
             .all(|c| "•●◦■∙".contains(c) || c.is_whitespace())
     };
     let index = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok());
-    let mut words = Vec::new();
-    for document in snapshot["documents"].as_array().into_iter().flatten() {
+    let mut words = HashSet::new();
+    for document in documents_of(snapshot, frame)? {
         let (nodes, layout) = (&document["nodes"], &document["layout"]);
         let mut closed = rare_string_map(&nodes["shadowRootType"]);
         closed.retain(|_, kind| snapshot_str(strings, Some(*kind)) == "closed");
@@ -662,17 +701,21 @@ fn dotted_in_closed_slots(snapshot: &Value) -> Vec<String> {
                 .filter(|slot| snapshot_str(strings, nodes["nodeName"][*slot].as_i64()) == "SLOT");
             let mut around = std::iter::successors(slot, parent).take(MAX_DEPTH);
             if around.any(|node| closed.contains_key(&node)) {
-                words.push(text.to_owned());
+                words.insert(text.to_owned());
+                if words.len() > most {
+                    return None;
+                }
             }
         }
     }
-    words
+    Some(words)
 }
 
 /// [dotted_in_closed_slots] of the document as it is now, or None when it cannot be read.
-pub(crate) async fn closed_slot_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+pub(crate) async fn closed_slot_secrets(handle: &TabHandle) -> Option<HashSet<String>> {
     let snapshot = handle.cdp("DOMSnapshot.captureSnapshot", SNAPSHOT_ARGS());
-    Some(dotted_in_closed_slots(&snapshot.await.ok()?))
+    let frame = handle.frame.as_ref().map(|scope| scope.frame_id.as_str());
+    dotted_in_closed_slots(&snapshot.await.ok()?, frame)
 }
 
 /// Raw CDP closed shadow DOM observation for `direct_cdp` via `DOMSnapshot.captureSnapshot`:
@@ -688,10 +731,10 @@ pub(crate) async fn closed_shadow_observe_elements(
     let snapshot = handle
         .cdp("DOMSnapshot.captureSnapshot", SNAPSHOT_ARGS())
         .await?;
-    let dotted = dotted_in_closed_slots(&snapshot);
+    let dotted = dotted_in_closed_slots(&snapshot, None).ok_or(OpError::Failed)?;
     if !has_closed_root(&snapshot) {
         return Ok(ClosedShadowObserveResult {
-            secrets: dotted,
+            secrets: dotted.into_iter().collect(),
             ..Default::default()
         });
     }
