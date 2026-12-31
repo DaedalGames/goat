@@ -608,17 +608,73 @@ mod saved_login_tests;
 #[cfg(test)]
 #[tokio::test]
 async fn caught_captcha_opens_one_card_and_done_wakes_once() {
+    for from in [InputSource::User, InputSource::System] {
+        captcha_cell(from, false).await;
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn captcha_survives_a_failed_stop() {
+    captcha_cell(InputSource::User, true).await;
+}
+
+#[cfg(test)]
+async fn captcha_cell(from: InputSource, stop: bool) {
+    use crate::mcp::extra_dispatch::test_support::*;
     use crate::screen::relay::{
         TabPort,
         fake::{FakeDesktop, tab},
     };
+    use crate::store::{LaneAStore, StoreFaults};
     use goat2_contracts::screen_relay::{
         ScreenTabController, ScreenTabEventKind, ScreenTabRequest::*,
     };
+    use goat2_contracts::{RunId, RuntimeMode};
     use std::sync::atomic::AtomicBool;
     crate::screen::test_support::ensure_helper();
-    let fx = super::task_cancel_pending_start_tests::fixture(|_| {}).await;
-    let (host, thread) = (&fx.host, &fx.parent);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let host = &Host::open(
+        host_options(dir.path(), "test"),
+        store.clone(),
+        Arc::new(manual_engine()),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let engine = codex_engine(
+        "gpt-5",
+        RuntimeMode::FullAccess,
+        dir.path().display().to_string(),
+    );
+    let thread = &crate::core::commands::create_thread(host, None, thread_spec("captcha", engine))
+        .unwrap()
+        .id;
+    let run = RunId::new("run");
+    let input = serde_json::from_value(
+        json!({"inputId":"in","from":from,"mode":"followup","text":"go","clientRequestId":"go"}),
+    )
+    .unwrap();
+    let start =
+        serde_json::from_value(json!({"runId":run,"inputIds":["in"],"generation":1})).unwrap();
+    host.append(
+        thread,
+        vec![LogEvent::InputAccepted(input), LogEvent::RunStarted(start)],
+    )
+    .unwrap();
+    host.runtime_update(thread, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.active_run = Some(run.clone());
+        rt.process_generation = 1;
+        rt.session_alive = true;
+    });
+    let caller = Caller {
+        thread_id: thread.clone(),
+        run_id: run,
+        process_generation: 1,
+        kind: ThreadKind::User,
+    };
     let relay = host.screen_state().screen_relay();
     relay.serve_for_tests();
     let key = relay.thread_key(thread).unwrap();
@@ -647,16 +703,14 @@ async fn caught_captcha_opens_one_card_and_done_wakes_once() {
     ));
     let code = "const tab = await screen.openTab({url:'https://example.org/'}); for (let i=0;i<2;i++) try { await tab.press('Enter') } catch {} return 1";
     let args = serde_json::from_value(json!({"code":code})).unwrap();
-    let result = McpSurface::of(host)
-        .screen_run(&fx.caller, args, true)
-        .await;
+    let result = McpSurface::of(host).screen_run(&caller, args, true).await;
     let SurfaceResult::NeedsHuman { handoff, .. } = result else {
         panic!("{result:?}")
     };
     assert_eq!(desk.requests().len(), 2);
     host.screen_state()
         .engine_router()
-        .run_finished_bg(thread, fx.caller.run_id.as_str());
+        .run_finished_bg(thread, caller.run_id.as_str());
     host.runtime_update(thread, |state| state.active_run = None);
     let id = RequestId::new(handoff.handoff_id);
     let done = || ClientFrame::ResolveRequest {
@@ -684,7 +738,32 @@ async fn caught_captcha_opens_one_card_and_done_wakes_once() {
             .await
             .is_err()
     );
-    assert_eq!(host.store().fold(thread).unwrap().open_requests.len(), 1);
+    let open = host.store().fold(thread).unwrap().open_requests;
+    assert_eq!(open.len(), 1);
+    if stop {
+        store.set_faults(StoreFaults {
+            fail_log_syncs: true,
+            ..Default::default()
+        });
+        ask(host, thread, |reply| Msg::Stop {
+            hold: true,
+            fence: None,
+            reply: Some(reply),
+        })
+        .await
+        .unwrap();
+        assert!(host.runtime_of(thread).unwrap().fenced.is_some());
+        let state = host.screen_state();
+        let card = &open[0];
+        let frames =
+            crate::screen::live_frames::BrowserLiveFramesHub::from_tabs(state.tab_port().clone());
+        state
+            .engine_router()
+            .verify_accept(thread, card, true, relay, &frames)
+            .await
+            .unwrap();
+        return;
+    }
     let live = Arc::new(AtomicBool::new(true));
     host.command_from_phone_connection(1, live.clone(), done())
         .await
@@ -695,12 +774,16 @@ async fn caught_captcha_opens_one_card_and_done_wakes_once() {
     let wakes: Vec<_> = log
         .iter()
         .filter_map(|l| match &l.event {
-            LogEvent::InputAccepted(i) => Some(i),
+            LogEvent::InputAccepted(i) if i.client_request_id != "go" => Some(i),
             _ => None,
         })
         .collect();
     assert_eq!(wakes.len(), 1);
     assert_eq!(wakes[0].mode, goat2_contracts::InputMode::Followup);
-    assert!(goat2_host_ports::core::cross_thread::is_person_authored_input(wakes[0]));
+    assert_eq!(wakes[0].from, from);
+    assert_eq!(
+        goat2_host_ports::core::cross_thread::is_person_authored_input(wakes[0]),
+        from == InputSource::User
+    );
     assert!(wakes[0].text.contains("Observe the tab") && wakes[0].created_by.is_none());
 }

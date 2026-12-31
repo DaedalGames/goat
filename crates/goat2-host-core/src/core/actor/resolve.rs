@@ -361,9 +361,8 @@ impl Actor {
         let captcha = is_captcha(&request);
         let screen = &self.host.inner.screen;
         let router = screen.engine_router().clone();
-        let done = captcha && r.outcome == RequestOutcome::Accept;
-        if done {
-            router
+        let wake = if captcha && r.outcome == RequestOutcome::Accept {
+            let source = router
                 .checked(
                     &self.id,
                     &request,
@@ -372,7 +371,10 @@ impl Actor {
                     screen.browser_preview_frames(),
                 )
                 .map_err(|why| Refusal::new(Reason::NotAllowed, why))?;
-        }
+            Some(source)
+        } else {
+            None
+        };
         // A typed answer to a decision: words in `text` (trimmed, 1 to DECISION_ANSWER_MAX_CHARS
         // characters, as `decision.answer`'s `text`), never with an option or structured answers,
         // so the log and the asking thread read one answer.
@@ -529,9 +531,9 @@ impl Actor {
                 .unwrap_or_default()
         };
         let followup = |text| NewInput::system(text, format!("answer:{}", r.request_id));
-        let answer_input = if done {
+        let answer_input = if let Some(from) = wake {
             Some(NewInput {
-                from: InputSource::User,
+                from,
                 mode: Some(InputMode::Followup),
                 ..followup(crate::screen::handoff_lease::WAKE.into())
             })
