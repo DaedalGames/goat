@@ -115,8 +115,12 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
                                         "scope": "read-write",
                                         "grantedAt": "2026-12-28T10:00:00Z"
                                     },
-                                    { "folderPath": "/Users/dev/docs" },
-                                    { "path": "relative/unparseable" }
+                                    {
+                                        "folderPath": "/Users/dev/docs"
+                                    },
+                                    {
+                                        "path": "relative/unparseable"
+                                    }
                                 ]
                             }
                         })),
@@ -230,9 +234,10 @@ async fn remote_errors_never_leak_opaque_api_token() {
         get(move || async move {
             (
                 StatusCode::UNAUTHORIZED,
-                Json(
-                    json!({ "code": "UNAUTHORIZED", "error": format!("Rejected token: {token}") }),
-                ),
+                Json(json!({
+                    "code": "UNAUTHORIZED",
+                    "error": format!("Rejected token: {token}")
+                })),
             )
         }),
     );

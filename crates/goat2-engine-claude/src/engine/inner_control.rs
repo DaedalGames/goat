@@ -512,10 +512,7 @@ impl Inner {
                     .and_then(Value::as_str)
                     .filter(|c| !c.trim().is_empty())
                     .map(str::to_owned);
-                let vault = goat2_contracts::is_vault_call(Some(&tool_name), &input);
-                let prompt = if vault {
-                    goat2_contracts::VAULT_STORE_REDACTED.to_owned()
-                } else if goat2_contracts::is_screen_tool_call(Some(&tool_name), &input) {
+                let prompt = if goat2_contracts::is_screen_tool_call(Some(&tool_name), &input) {
                     "Screen tool".to_string()
                 } else if goat2_contracts::is_code_run_tool_call(Some(&tool_name), &input) {
                     "Code mode".to_string()
@@ -549,7 +546,7 @@ impl Inner {
                         == Some(true);
                 let (reason, options) = items::approval_presentation(
                     &prompt,
-                    decision_reason.as_deref().filter(|_| !vault),
+                    decision_reason.as_deref(),
                     suppress_always_allow,
                 );
                 let exact = items::is_whole_command(&tool_name, request, &prompt);
