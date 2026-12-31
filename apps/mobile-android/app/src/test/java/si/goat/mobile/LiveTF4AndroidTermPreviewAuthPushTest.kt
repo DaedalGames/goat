@@ -313,7 +313,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
     @Test
     fun liveRemoteBrowserPreviewReceivesIncomingPreviewFramesAndControlUpdates() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
+        val bridge = FakeNativeClientBridge().apply { numbersSubscriptions = true }
         val live = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
@@ -339,7 +339,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertFalse("subscribe_preview_frames params must NOT contain reserved key 'subId'", subParams.has("subId"))
             assertEquals("t-1", subParams.getString("threadId"))
             assertEquals("browser", subParams.getString("surface"))
-            val assignedSubId = "sub-${sub.scopeId}"
+            val assignedSubId = "sub-${bridge.sentSubscriptions.indexOf(sub) + 1}"
             val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
             val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
             bridge.emitInboundFrame(
@@ -409,23 +409,20 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             )
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
-            live.runtime.frames.notifyPreviewEnvironmentDisconnected("env-1")
+
+            // Its own machine goes away and comes back on a new connection.
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-1", connected = false, closeCode = 1006, revision = 10L))
+            runCurrent()
             assertEquals("disconnected", vm.uiState.value.streamUnavailableReason)
+            bridge.emitInboundFrame("env-1", "sock-3", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+            runCurrent()
         } finally {
             handle.close()
         }
-        assertTrue(
-            "Closing preview handle must unregister from Rust HostRpcClientHandle via unsubscribeStream",
-            bridge.unsubscribedIds.contains("sub-preview-full:browser:env-1::t-1"),
-        )
-        assertTrue(
-            "Closing preview handle must unsubscribe using the Rust-assigned subId",
-            bridge.sentRawTextFrames.any { (_, raw) ->
-                val obj = JSONObject(raw)
-                obj.optString("type") == "unsubscribe" &&
-                    obj.optString("subId") == "sub-preview-full:browser:env-1::t-1"
-            },
-        )
+        val streams = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
+        assertEquals("sock-3", streams.last().value.socketId)
+        assertEquals("a stream still runs", emptyList<String>(), streams.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
+        assertTrue(bridge.sentRawTextFrames.any { (socket, raw) -> socket == "sock-3" && JSONObject(raw).optString("type") == "unsubscribe" })
     }
 
     @Test

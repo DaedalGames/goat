@@ -338,8 +338,7 @@ internal class LiveRemoteBrowserSource(
             ) ?: return false
             val newListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
                 // The person chose another tab, and its own stream has not started yet.
-                val shown = viewModel.uiState.value.selectedTabId
-                if (cleanTabId != null && shown != null && shown != cleanTabId) return@registerPreviewFrameListener
+                fun isOtherTab(): Boolean = viewModel.uiState.value.selectedTabId.let { cleanTabId != null && it != null && it != cleanTabId }
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
                     "frame" -> {
@@ -379,6 +378,7 @@ internal class LiveRemoteBrowserSource(
                                 null
                             }
                         }
+                        if (isOtherTab()) return@registerPreviewFrameListener
                         viewModel.onFrame(
                             RemoteBrowserFrame.Image(
                                 seq = event.optLong("seq", 0L),
@@ -398,7 +398,7 @@ internal class LiveRemoteBrowserSource(
                         if (reason == "disconnected") {
                             synchronized(subscriptionLock) { needsResubscribe = true }
                             viewModel.onDisconnected()
-                        } else {
+                        } else if (!isOtherTab()) {
                             viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
                         }
                     }

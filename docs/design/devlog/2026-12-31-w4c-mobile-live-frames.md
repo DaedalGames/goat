@@ -33,6 +33,11 @@ again, so the view would have stayed blank. Fixed, with a case of two machines t
 
 Also fixed: a picture of the tab before could show for a moment after a change of tabs, from a decode or a frame still on its way.
 
+Round 2 at `081622924c`: NO-GO for one finding. When a machine came back, the view subscribed again and the replay of the core repeated that
+subscription under a second id. Closing the view ended one of the two. The race is on `goat2` too, with a slow stream. The replay leaves
+this topic out now, because no listener knows the id it would give. The case of two machines goes on with a reconnect, and fails without
+the fix with one stream still running.
+
 ## Verification Proofs
 
 Linux x86_64.
@@ -51,6 +56,6 @@ NOT RUN: the rate on a phone. The host part that lets a viewer follow the screen
 
 - A moving page can take up to 6 MB a second, the limit of the host. The phones ask for the same rate on mobile data.
 - Android makes a new bitmap for every picture.
-- When the socket of a machine is replaced without a break, Android subscribes again under a new id, which the listener of the picture does
-  not know. That is so on `goat2` too. `FIRST_ID_TOPICS` in `LiveHostRpcSessionCoordinator.kt` solves it for other topics, by a search through
-  the text of each frame, which is too slow for pictures.
+- When the socket of a machine is replaced without a break, Android does not take the stream of a picture along, and the view does not hear
+  of it. That is so on `goat2` too, and read from the code. `FIRST_ID_TOPICS` in `LiveHostRpcSessionCoordinator.kt` solves it for other
+  topics, by a search through the text of each frame, which is too slow for pictures.

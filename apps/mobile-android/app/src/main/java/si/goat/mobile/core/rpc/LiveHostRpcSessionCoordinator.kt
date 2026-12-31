@@ -281,7 +281,8 @@ internal class LiveHostRpcSessionCoordinator(
         if (socketByEnv[environmentId] != socketId) return@synchronized emptyList()
         val expectedEpoch = epochByEnv[environmentId] ?: return@synchronized emptyList()
         if (attachmentEpoch != expectedEpoch) return@synchronized emptyList()
-        val retained = desiredByEnv[environmentId]?.values?.toList().orEmpty()
+        // A live picture asks for its own stream when its machine is back. A second one here would never be shown or ended.
+        val retained = desiredByEnv[environmentId]?.values?.filter { it.topic != "subscribe_preview_frames" }.orEmpty()
         if (retained.isEmpty()) return@synchronized emptyList()
         val localFfi = ffi
         if (localFfi != null) {
