@@ -50,15 +50,23 @@ lines 3089–3096 uses React Native, with no Compose capture implementation to l
   while Compose reports an active scroll capture. This keeps the nested scroll target attached
   across a command fold. The latest rows take effect at capture end. Searching for a target
   leaves the feed live. Navigation to a different thread gets its own list state.
+- Review of `a01f5c43772` identified two additional cases. Both failed on that revision with the
+  tests in `58b2aa4f58d`. Folding between search and start lost the very first tile. A provider
+  echo replacing a person's accepted report hid their file.
+- At `9c07249444d`, provider echoes of reports with attachments use the matching accepted input
+  to distinguish a person's upload from a child report. At `0a0b3f95bf0`,
+  `app/ScrollCaptureComposeView.kt:23–61` refreshes the Compose target at capture start on API 31+.
+  If the region is gone, it completes the request with an empty rectangle. Embedded native views
+  keep their callbacks. Earlier Android versions keep the original activity content setup.
 
 ## Checks
 
 - `cargo test --locked -p goat2-client-core` passed 1,119 tests and
   `cargo test --locked -p goat2-host-kit --lib reply_files::tests` passed 3.
-- Android `:app:testPreviewDebugUnitTest` with the host Rust library passed all three focused cases
-  on the restored BOM, including a tile above the viewport, pending fold, report visibility,
-  photo-only input and target searches during streaming. `Beta29ScrollComposerStabilityTest.kt:243`
-  at `d53a5223069` requests the original in-viewport redraw as well as the offscreen tile.
+- Android `:app:testPreviewDebugUnitTest` with the host Rust library passed 27 focused cases on
+  the code in `0a0b3f95bf0`. `Beta29ScrollComposerStabilityTest.kt` covers the missing target at
+  start, two in-viewport tiles and one above the viewport during a pending fold, streaming searches,
+  report visibility in both themes, user and child echoes and a photo without a caption.
 - `node scripts/check-discipline.ts`, `pnpm check:parity`, `pnpm check:ratchets`,
   `node scripts/check-native-mobile-ratchets.ts --android` and
   `python3 scripts/check-layers.py --manifests` passed on the lane.
