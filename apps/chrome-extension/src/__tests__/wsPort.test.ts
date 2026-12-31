@@ -1,5 +1,5 @@
-// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
 // discipline-allow: test-no-duplicate-sibling-file auth.test.ts covers the handshake inside this connection
+// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
 import { expect, it, vi } from "vitest";
