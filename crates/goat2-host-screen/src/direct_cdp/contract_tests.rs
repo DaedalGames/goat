@@ -217,33 +217,48 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
         })
         .await;
         for op in ["click", "press_key", "evaluate"] {
-            let args = json!({"emulation": {"reset": true}});
-            assert_eq!(fixture.op(op, args).await, refusal(reason), "{op}");
+            for args in [json!({}), json!({"emulation": {"reset": true}})] {
+                assert_eq!(fixture.op(op, args).await, refusal(reason), "{op}");
+            }
         }
         assert_eq!(fixture.transport.inputs(), 0);
         assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
     }
 }
 
-/// The look for a CAPTCHA waits for the page, and another document that takes over meanwhile gets no input.
+/// An op waits for the page more than once before its first input. Another document that takes over meanwhile gets none.
 #[tokio::test]
-async fn a_document_that_takes_over_during_the_captcha_look_gets_no_input() {
-    let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
-    let page = browser.clone();
-    let fixture = Fixture::new(&[], move |_, params| {
-        if params.to_string().contains("px-captcha") {
-            page.get()?.with_tab("tab-1", |t| {
-                t.invalidate_document();
-                t.paint_state.mark_painted();
-            });
+async fn a_document_that_takes_over_before_the_first_input_gets_none() {
+    use super::scripts::{CHALLENGE_PROBE_FN, PAGE_WITNESS_FN};
+    let point = json!({"kind": "point", "point": {"x": 5, "y": 5}});
+    for (read, op) in [
+        (CHALLENGE_PROBE_FN, "press_key"),
+        (PAGE_WITNESS_FN, "press_key"),
+        (PAGE_WITNESS_FN, "click"),
+    ] {
+        let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+        let page = browser.clone();
+        let fixture = Fixture::new(&[], move |_, params| {
+            if params["functionDeclaration"] == read {
+                page.get()?.with_tab("tab-1", |t| {
+                    t.invalidate_document();
+                    t.paint_state.mark_painted();
+                });
+            }
+            None
+        })
+        .await;
+        assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+        let args = json!({"key": "Enter", "modifiers": ["shift"], "target": point});
+        let mut args = args.as_object().cloned().unwrap();
+        if op != "click" {
+            args.remove("target");
         }
-        None
-    })
-    .await;
-    assert!(browser.set(fixture.handle.browser.clone()).is_ok());
-    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
-    assert_eq!(pressed["reason"], super::paint_guard::UNPAINTED_TAB_CODE);
-    assert_eq!(fixture.transport.inputs(), 0);
+        let sent = fixture.op(op, Value::Object(args)).await;
+        let refused = refusal(super::paint_guard::UNPAINTED_TAB_CODE);
+        assert_eq!(sent, refused, "{op}");
+        assert_eq!(fixture.transport.inputs(), 0, "{op}");
+    }
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.

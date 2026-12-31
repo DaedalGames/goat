@@ -945,7 +945,17 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     let request = port.handoffs.pending(&thread).pop().unwrap().request;
     let done = || port.verify_accept(&thread, &request, true, &relay, &frames);
     let check = |p: &str| port.checked(&thread, &request, Some(p), &relay, &frames);
+    let owes = |look| {
+        fx.handle
+            .with_tab(|t| std::mem::replace(&mut t.needs_fresh_observe, look))
+    };
+    owes(true);
     assert!(check(&done().await.unwrap().proof()).is_ok());
+    assert_eq!(owes(false), Some(true));
+    let pass = done().await.unwrap();
+    fx.handle.with_tab(|t| t.invalidate_document());
+    assert!(check(&pass.proof()).is_err());
+    drop(pass);
     let pass = done().await.unwrap();
     handle_transport_event(
         &fx.browser,

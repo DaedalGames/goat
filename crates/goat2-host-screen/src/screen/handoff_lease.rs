@@ -96,7 +96,8 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
                 return true;
             }
             entries.swap_remove(i);
-        } else if !challenge {
+        }
+        if !challenge {
             return false;
         }
         entries.push(Entry {
@@ -275,20 +276,28 @@ impl Lease {
         if frames.is_human_takeover(&self.thread, self.tab.tab_id.as_str()) {
             return Err(CONTROL);
         }
-        if route.1 == BrowserEngine::Chrome
-            && let Some(check) = check
+        if let Some(check) = check
+            && (route.1 == BrowserEngine::Chrome || check.seen.get().is_some())
         {
             use TabLifecycleState::{Attached, DetachedIdle};
-            let browser = check.browser.get().and_then(Weak::upgrade).ok_or(GONE)?;
-            if !browser
-                .with_tab(self.tab.tab_id.as_str(), |t| {
-                    !t.live.active
-                        && matches!(t.lifecycle_state, Attached | DetachedIdle)
-                        && t.tab_ref() == serde_json::json!(self.tab)
+            let (browser, page) = check.seen.get().ok_or(GONE)?;
+            let (free, now) = browser
+                .upgrade()
+                .and_then(|browser| {
+                    browser.with_tab(self.tab.tab_id.as_str(), |t| {
+                        let free = !t.live.active
+                            && matches!(t.lifecycle_state, Attached | DetachedIdle)
+                            && t.tab_ref() == serde_json::json!(self.tab);
+                        (free, t.page())
+                    })
                 })
-                .ok_or(GONE)?
-            {
+                .ok_or(GONE)?;
+            if !free {
                 return Err(CONTROL);
+            }
+            // The tab keeps its ref when it shows another page, and nobody looked at that one.
+            if now != *page {
+                return Err("The page changed during the check. Choose Done again.");
             }
         }
         if route.1 == BrowserEngine::Builtin {
@@ -308,7 +317,8 @@ impl Lease {
 // Only the command keeps a strong reference. Cancelling it frees the next read.
 pub struct Check {
     proof: String,
-    pub(crate) browser: OnceLock<Weak<Browser>>,
+    /// The browser that answered, and the page it read. The Desktop engine has neither.
+    pub(crate) seen: OnceLock<(Weak<Browser>, (u64, u64))>,
 }
 tokio::task_local! { pub(crate) static READING: Arc<Check>; }
 
@@ -332,7 +342,7 @@ impl RoutingTabPort {
         }
         let check = Arc::new(Check {
             proof: new_id("done"),
-            browser: OnceLock::new(),
+            seen: OnceLock::new(),
         });
         let lease = {
             let mut entries = self.handoffs.entries();
@@ -426,7 +436,7 @@ async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher
     let relay = Arc::new(TabRelay::with_credential(super::relay::new_credential()));
     relay.set_environment("env".into());
     let thread = ThreadId::new("t");
-    let tab = tab("env:t", "tab", 1);
+    let (older, tab) = (tab("env:t", "tab", 1), tab("env:t", "tab", 2));
     let borrowed = super::relay::fake::tab("env:t", "borrowed", 1);
     let reply = borrowed.clone();
     let _desk = super::relay::fake::FakeDesktop::attach(&relay, move |_| {
@@ -457,7 +467,11 @@ async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher
     ));
     assert!(!scope(&port, &thread, async { hold(&borrowed, true) }).await);
     assert!(port.handoffs.pending(&thread).is_empty());
+    relay.headless_opened(&older);
+    assert!(scope(&port, &thread, async { hold(&older, true) }).await);
     relay.headless_opened(&tab);
+    // Nobody saw a CAPTCHA in the tab that took its place.
+    assert!(!scope(&port, &thread, async { hold(&tab, false) }).await);
     assert!(scope(&port, &thread, async { hold(&tab, true) }).await);
     let card = port.handoffs.pending(&thread).pop().unwrap();
     relay.tab_closed(&tab, true);

@@ -13,14 +13,18 @@ mod ops_screenshot;
 pub(crate) use ops_screenshot::{Screening, WATCH_START_FN, WATCH_STOP_FN, freeze};
 
 use super::dynamic_secrets::{DynamicSecrets, merge};
+use super::ops_input::ADMITTED;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
+use crate::screen::handoff_lease::READING;
 use serde_json::{Map, Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -170,6 +174,16 @@ pub(crate) async fn dispatch(
         op,
         on_heap(|| dispatch_core(handle, op, request, upload_roots)),
     );
+    let core_fut = ADMITTED.scope(Cell::new(document), async {
+        let outcome = core_fut.await;
+        let admitted = ADMITTED.with(Cell::get);
+        let kept_back = admitted.is_some() && handle.with_tab(|t| t.doc_generation) != admitted;
+        // A paste or a set value may have changed the page before its first input.
+        if kept_back && outcome["kind"] == "unknown" && !matches!(op, "paste" | "set_value") {
+            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+        }
+        outcome
+    });
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
             if super::outcome::is_effecting(op) {
@@ -729,7 +743,9 @@ async fn verify_scope_exists(handle: &TabHandle, scope: Option<&str>) -> Result<
 }
 
 async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+    let Some((thread, tab_url, page)) =
+        handle.with_tab(|t| (t.thread_key.clone(), t.url.clone(), t.page()))
+    else {
         return refused("tab_closed");
     };
     let grant_session = handle.browser.grant_session_for(&thread);
@@ -794,29 +810,19 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             {
                 return refused(err.wire_code());
             }
-            use super::tab::TabLifecycleState::{Attached, DetachedIdle};
-            if handle.with_tab(|t| {
-                if t.live.active
-                    || !matches!(t.lifecycle_state, Attached | DetachedIdle)
-                    || t.tab_ref() != observation["ref"]
-                {
-                    return false;
-                }
-                t.needs_fresh_observe = false;
-                t.unknown_effect = false;
-                true
-            }) != Some(true)
-            {
-                return refused("user_in_control");
+            let read = READING.try_with(|check| {
+                let _ = check.seen.set((Arc::downgrade(&handle.browser), page));
+            });
+            // The read of a person's Done is not the look the agent still owes.
+            if read.is_err() {
+                handle.with_tab(|t| {
+                    t.needs_fresh_observe = false;
+                    t.unknown_effect = false;
+                });
             }
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
             }
-            let _ = crate::screen::handoff_lease::READING.try_with(|check| {
-                check
-                    .browser
-                    .set(std::sync::Arc::downgrade(&handle.browser))
-            });
             ok_value(observation, truncated)
         }
         Err(OpError::Expired) => refused("expired"),
