@@ -214,9 +214,9 @@
     }
 
     function addText(node, parentId, raw) {
-      // A log can be one text. A read delivers a tenth of this at most, and so never the place where it is cut.
-      textCut = textCut || raw.length > 1000000;
-      raw = raw.slice(0, 1000000);
+      // A log can be one text. A read delivers less than half of this, and so never the place where it is cut.
+      textCut = textCut || raw.length > 250000;
+      raw = raw.slice(0, 250000);
       var piece = readPiece(raw);
       if (!piece) return;
       charsLeft -= raw.length;
@@ -249,15 +249,13 @@
       var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
       if (!slottedText) return;
       var textBounds = null;
-      if (typeof frame.doc.createRange === "function") {
-        try {
-          var tr = frame.doc.createRange();
-          tr.selectNodeContents(node);
-          var trect = tr.getBoundingClientRect();
-          if (trect.width < 1 && trect.height < 1) return;
-          textBounds = tabBounds(trect);
-        } catch (e) {}
-      }
+      try {
+        var tr = frame.doc.createRange();
+        tr.selectNodeContents(node);
+        var trect = tr.getBoundingClientRect();
+        if (trect.width < 1 && trect.height < 1) return;
+        textBounds = tabBounds(trect);
+      } catch (e) {}
       var textEntry = {
         frameId: frame.id,
         backendNodeId: getOrAssignId(node),
@@ -266,11 +264,8 @@
         text: slottedText
       };
       if (textBounds) textEntry.bounds = textBounds;
-      if (elements.length >= maxElements) {
-        omittedCap += 1;
-        return;
-      }
-      elements.push(textEntry);
+      if (elements.length >= maxElements) omittedCap += 1;
+      else elements.push(textEntry);
     }
 
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
@@ -287,14 +282,6 @@
         return;
       }
 
-      if (node.nodeType === 11) {
-        var fragKids = node.childNodes || [];
-        for (var fi = 0; fi < fragKids.length; fi += 1) {
-          walk(fragKids[fi], parentId, inField, depth + 1, false);
-        }
-        return;
-      }
-
       if (node.nodeType !== 1) return;
       var current = node;
       var tag = current.tagName.toUpperCase();
@@ -308,16 +295,10 @@
       if (inField === "editable" && current.isContentEditable === false) inField = false;
 
       if (tag === "SLOT" && typeof current.assignedNodes === "function") {
-        var assigned = current.assignedNodes({ flatten: true });
-        if (assigned && assigned.length > 0) {
-          for (var ai = 0; ai < assigned.length; ai += 1) {
-            walk(assigned[ai], parentId, inField, depth + 1, !hiddenSelf);
-          }
-          return;
-        }
-        var fallbackKids = current.childNodes || [];
-        for (var si = 0; si < fallbackKids.length; si += 1) {
-          walk(fallbackKids[si], parentId, inField, depth + 1, !hiddenSelf);
+        var slotted = current.assignedNodes({ flatten: true });
+        if (!slotted || slotted.length === 0) slotted = current.childNodes || [];
+        for (var si = 0; si < slotted.length; si += 1) {
+          walk(slotted[si], parentId, inField, depth + 1, !hiddenSelf);
         }
         return;
       }
@@ -423,14 +404,11 @@
         }
         return;
       }
-      if (hasShadow) {
-        watch(current.shadowRoot);
-        walk(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
-      } else {
-        var childEls = (reading ? nativeChildNodes.call(current) : current.children) || [];
-        for (var ci = 0; ci < childEls.length; ci += 1) {
-          walk(childEls[ci], nextParentId, nextInField, depth + 1, false);
-        }
+      if (hasShadow) watch(current.shadowRoot);
+      var holder = current.shadowRoot || current;
+      var kids = (reading ? nativeChildNodes.call(holder) : holder.children) || [];
+      for (var ci = 0; ci < kids.length; ci += 1) {
+        walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }
       if (reading && said === saidBefore && !fInfo && !inField) addName(current, tag, role, parentId);
     }

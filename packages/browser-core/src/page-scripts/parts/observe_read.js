@@ -7,7 +7,7 @@
   // What stood between two texts of a line: 1 for space the page has, 2 for the edge of a box, 0 for nothing.
   var gap = 0;
   // More than any read delivers. It bounds what the host has to search.
-  var charsLeft = 2000000;
+  var charsLeft = 3000000;
   var textCut = false;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
@@ -72,7 +72,10 @@
     enterTable(el, tag, role, next);
     var inline = /^(?:inline|contents|ruby)/.test(style.display);
     // The items of a row stand side by side on screen.
-    if (!inline && !flow.flex) next.box = newFlowId();
+    var boxed = !inline && !flow.flex;
+    if (boxed) next.box = newFlowId();
+    // The outer elements inside the box: a key and the button that copies it are often one word.
+    next.inside = boxed ? [] : (flow.inside || []).concat(next.own).slice(0, 4);
     if (style.display !== "contents") next.flex = /flex|grid/.test(style.display);
     var breaks = tag === "BR" || tag === "IFRAME" || role === "heading" || role === "listitem" || !inline;
     var before = flow;

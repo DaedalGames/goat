@@ -7,7 +7,7 @@ use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Clone, Debug, Serialize)]
@@ -143,19 +143,17 @@ impl ObserveLimits {
                         element.remove(key);
                     }
                 }
-                let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
-                    whole += usize::from(!spent.get());
-                    continue;
-                };
-                if let Some(value) = field.get_mut("value") {
-                    clip(value, limits.max_name_chars);
-                }
-                if field.get("value").is_some_and(|value| value == "") {
-                    field.remove("value");
-                }
-                let labels = field.get_mut("selected").and_then(Value::as_array_mut);
-                for label in labels.into_iter().flatten() {
-                    clip(label, limits.max_name_chars);
+                if let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) {
+                    if let Some(value) = field.get_mut("value") {
+                        clip(value, limits.max_name_chars);
+                    }
+                    if field.get("value").is_some_and(|value| value == "") {
+                        field.remove("value");
+                    }
+                    let labels = field.get_mut("selected").and_then(Value::as_array_mut);
+                    for label in labels.into_iter().flatten() {
+                        clip(label, limits.max_name_chars);
+                    }
                 }
                 whole += usize::from(!spent.get());
             }
@@ -478,24 +476,33 @@ fn is_apart(element: &Value) -> bool {
 /// as hidden.
 fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<usize>> {
     const MASK: &str = "[REDACTED]";
-    let mut cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
+    let marked = |text: &str| {
+        let cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
+        cleaned.replace("data:,…", MASK)
+    };
+    let cleaned = marked(text);
     // The rule for addresses takes a password or a fragment out and leaves no mark.
     let parts = |s: &str| s.matches(['@', '#']).count();
     let harmless = |new: &str, old: &str| !new.contains(MASK) && parts(new) >= parts(old);
     if harmless(&cleaned, text) {
         return Vec::new();
     }
-    // It also spells harmless addresses anew, which must not look like something hidden.
+    // It also spells harmless addresses anew, which must not look like something hidden. Each is put back once.
+    let (mut spelled, mut rest) = (String::new(), cleaned.as_str());
     for old in text
         .split_whitespace()
         .filter(|word| word.contains("://"))
         .take(100)
     {
-        let new = clean(old, redactor, false);
-        if harmless(&new, old) && !text.contains(&new) {
-            cleaned = cleaned.replace(&new, old);
+        let new = marked(old);
+        if harmless(&new, old)
+            && let Some((before, after)) = rest.split_once(new.as_str())
+        {
+            spelled += &[before, old].concat();
+            rest = after;
         }
     }
+    let cleaned = spelled + rest;
     let kept: Vec<&str> = cleaned.split(MASK).collect();
     let (first, last) = (kept[0], kept[kept.len() - 1]);
     // Each part costs a search through the text, so a text with very many is hidden from there on.
@@ -553,6 +560,8 @@ fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize
 fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
     const HEADERS: [&str; 4] = ["cookie", "set-cookie", "authorization", "proxy-"];
     let in_word = |c: char| c.is_alphanumeric() || "_*.-".contains(c);
+    // What follows "data:" belongs to one address.
+    let goes_on = |c: char| in_word(c) || ":;,".contains(c);
     let starts = (1..whole.len()).filter_map(|at| {
         if from[at].0 == from[at - 1].0 || from[at].0 == usize::MAX {
             return None;
@@ -566,8 +575,12 @@ fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
         let end = if HEADERS.into_iter().any(is_name) {
             line.find(['\r', '\n'])
                 .map(|end| end + after.len() - line.len())
-        } else if whole[..at].ends_with(in_word) && after.starts_with(in_word) {
-            after.find(char::is_whitespace)
+        } else if whole[..at].ends_with(goes_on) && after.starts_with(in_word) {
+            // "Bearer x" and "key = x" are one secret.
+            after
+                .match_indices(char::is_whitespace)
+                .nth(2)
+                .map(|space| space.0)
         } else {
             return None;
         };
@@ -605,16 +618,18 @@ fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMa
             continue;
         }
         together.insert(("", None, at as u64, None), vec![at]);
-        for part in ["block", "box", "pre", "row", "own"] {
-            if let Some(id) = flow[part].as_u64() {
-                let cell = (part == "row").then(|| column_of(item));
-                let place = (part, item["frameId"].as_str(), id, cell);
-                together.entry(place).or_default().push(at);
-            }
+        let parts = ["block", "box", "pre", "row", "own"].into_iter();
+        let parts = parts.filter_map(|part| Some((part, flow[part].as_u64()?)));
+        let inside = flow["inside"].as_array().into_iter().flatten();
+        let inside = inside.filter_map(|id| Some(("inside", id.as_u64()?)));
+        for (part, id) in parts.chain(inside) {
+            let cell = (part == "row").then(|| column_of(item));
+            let place = (part, item["frameId"].as_str(), id, cell);
+            together.entry(place).or_default().push(at);
         }
     }
     let mut hidden: HashMap<usize, Vec<Range<usize>>> = HashMap::new();
-    for places in together.into_values().collect::<HashSet<_>>() {
+    for places in together.into_values().collect::<BTreeSet<_>>() {
         let mut before = &Value::Null;
         let text = |at: &usize| {
             let item = &items[*at];
@@ -670,7 +685,13 @@ fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMa
             done = done.max(span.end);
         }
         text += &words(at)[done..];
-        (at, clean(&text, redactor, false))
+        let mut text = clean(&text, redactor, false);
+        if items[at]["flow"]["pre"].is_null() {
+            // Space that no read shows must not use up its budget.
+            let mut blank = false;
+            text.retain(|c| !(std::mem::replace(&mut blank, c.is_whitespace()) && blank));
+        }
+        (at, text)
     };
     read.map(masked).collect()
 }
@@ -873,10 +894,8 @@ impl<'a> PageRow<'a> {
 
 /// The rows of a read, tables and code blocks whole.
 fn page_rows(elements: &[Value], markdown: bool) -> Vec<PageRow<'_>> {
-    let elements: Vec<&Value> = elements
-        .iter()
-        .filter(|element| element.get("omitted").is_none())
-        .collect();
+    let shown = elements.iter().filter(|e| e.get("omitted").is_none());
+    let elements: Vec<&Value> = shown.collect();
     let mut rows: Vec<PageRow> = Vec::new();
     let mut items = HashSet::new();
     let mut rest = elements.as_slice();
