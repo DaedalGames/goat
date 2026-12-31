@@ -70,8 +70,16 @@ pub fn test_git_config() -> &'static std::path::Path {
 /// Names the home folder that [isolate_home] made. A test program that finds it was started by another one.
 const OWN_HOME: &str = "GOAT2_TESTKIT_HOME";
 
-/// The folder that [isolate_home] made, and the process that made it.
-static MADE: std::sync::OnceLock<(std::path::PathBuf, u32)> = std::sync::OnceLock::new();
+/// The variable that names the home folder first (goat2_engine_api::home).
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// What [isolate_home] did.
+struct OwnHome {
+    folder: std::path::PathBuf,
+    made_by: u32,
+    before: Option<std::ffi::OsString>,
+}
+static OWN: std::sync::OnceLock<OwnHome> = std::sync::OnceLock::new();
 
 unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
@@ -79,11 +87,16 @@ unsafe extern "C" {
 
 extern "C" fn remove_own_home() {
     // A fork of the process that made it ends through here as well.
-    if let Some((home, maker)) = MADE.get()
-        && *maker == std::process::id()
-    {
-        let _ = std::fs::remove_dir_all(home);
+    if let Some(own) = OWN.get().filter(|own| own.made_by == std::process::id()) {
+        let _ = std::fs::remove_dir_all(&own.folder);
     }
+}
+
+/// The home folder this program was started with. Only for a test that compares it with what the system itself says.
+pub fn home_before_isolation() -> Option<std::path::PathBuf> {
+    let own = OWN.get();
+    own.map_or_else(|| std::env::var_os(HOME), |own| own.before.clone())
+        .map(Into::into)
 }
 
 /// Gives this process, and every program it starts, an empty home folder of its own, and removes inherited names of a
@@ -103,10 +116,11 @@ pub fn isolate_home() {
         if std::env::var_os(OWN_HOME).is_some() || given.is_some_and(|home| is_of_a_test(&home)) {
             return;
         }
-        let home = private_tempdir().keep();
+        let before = std::env::var_os(HOME);
+        let folder = private_tempdir().keep();
         // The host compares resolved paths, and the temp folder of macOS is behind a link.
         #[cfg(unix)]
-        let home = std::fs::canonicalize(home).unwrap();
+        let folder = std::fs::canonicalize(folder).unwrap();
         // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
         unsafe {
             for name in [
@@ -120,12 +134,15 @@ pub fn isolate_home() {
             ] {
                 std::env::remove_var(name);
             }
-            std::env::set_var(OWN_HOME, &home);
-            std::env::set_var("HOME", &home);
-            if cfg!(windows) {
-                std::env::set_var("USERPROFILE", &home);
+            for name in [OWN_HOME, "HOME", HOME] {
+                std::env::set_var(name, &folder);
             }
-            let _ = MADE.set((home, std::process::id()));
+            let made_by = std::process::id();
+            let _ = OWN.set(OwnHome {
+                folder,
+                made_by,
+                before,
+            });
             atexit(remove_own_home);
         }
     });
