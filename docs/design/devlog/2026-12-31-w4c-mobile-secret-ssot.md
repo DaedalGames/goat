@@ -75,6 +75,11 @@ Fixed in the same round:
 - On Android a text whose scan failed could fill an open request.
 - `Debug` of a saved item and `toString` of an Android chip printed a 1Password reference.
 
+Round 3 at `d3057c8655`: NO-GO for one finding in that fix. In a draft, the guess that `sk-Ab3De5` starts a key counted as a known end, so
+`DB_PASSWORD=sk-Ab3De5!rest` stored `!rest`. Guesses now come last and only ever hide more. On 1.5 million random texts made of pieces of keys the
+draft scan hid each of the 346,989 findings of the normal one. The numbers in the table did not change. Also fixed: numbering many long names
+that differ only at the end took time with the square of their count. 4,000 of them take 7 ms now.
+
 ## Verification Proofs
 
 Linux x86_64.

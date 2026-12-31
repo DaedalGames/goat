@@ -66,13 +66,22 @@ pub struct ComposerSecret {
     pub utf16: Range<usize>,
 }
 
+/// How sure the end of a finding is. Of two with one start, the surer one goes first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum End {
+    Known,
+    /// The value may go on after it, or end before.
+    Guessed,
+    /// The start of a key in a draft. It only ever hides more than the other findings.
+    Draft,
+}
+
 #[derive(Clone, Copy)]
 struct Found {
     rule_id: &'static str,
     start: usize,
     end: usize,
-    /// Its end is a guess, so a rule that knows the end goes first.
-    is_loose: bool,
+    sure: End,
 }
 
 impl Found {
@@ -81,7 +90,7 @@ impl Found {
             rule_id,
             start,
             end,
-            is_loose: false,
+            sure: End::Known,
         }
     }
 }
@@ -95,29 +104,36 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
         .filter_map(|hit| read_match(bytes, hit.rule_id, hit.start, hit.end))
         .chain(google_aq_keys(bytes))
         .collect();
-    if unfinished {
-        found.extend(unfinished_tokens(text));
-        found.extend(unfinished_password(text));
-    }
     // Of two keys with one start, the exact one and then the longer one stays in the map.
-    found.sort_by_key(|hit| (!hit.is_loose, hit.end));
+    found.sort_by_key(|hit| (Reverse(hit.sure), hit.end));
     let ends = found.iter().map(|hit| (hit.start, hit.end)).collect();
     found.extend(named_values(bytes, &ends));
-    found.sort_by_key(|hit| (hit.start, hit.is_loose, Reverse(hit.end)));
+    if unfinished {
+        let drafts = unfinished_tokens(text).into_iter();
+        let sure = End::Draft;
+        found.extend(
+            drafts
+                .chain(unfinished_password(text))
+                .map(|hit| Found { sure, ..hit }),
+        );
+    }
+    found.sort_by_key(|hit| (hit.start, hit.sure, Reverse(hit.end)));
 
     let mut names: HashMap<String, Option<String>> = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut used: HashSet<String> = HashSet::new();
     let mut secrets: Vec<ComposerSecret> = Vec::new();
     let (mut covered, mut utf8_at, mut utf16_at) = (0, 0, 0);
+    let mut last_end = End::Known;
     for hit in found {
         if hit.start < covered {
             // Two findings overlap: hide both. A guessed end does not move a known one.
-            let is_longer = hit.end > covered && !hit.is_loose;
+            let is_longer = hit.end > covered && (hit.sure, last_end) != (End::Guessed, End::Known);
             if let Some(last) = secrets.last_mut().filter(|_| is_longer) {
                 utf16_at += text[covered..hit.end].encode_utf16().count();
                 (last.utf8.end, last.utf16.end) = (hit.end, utf16_at);
                 (covered, utf8_at) = (hit.end, hit.end);
+                last_end = hit.sure;
             }
             continue;
         }
@@ -144,6 +160,7 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
             utf16: utf16_at..utf16_end,
         });
         (covered, utf8_at, utf16_at) = (hit.end, hit.end, utf16_end);
+        last_end = hit.sure;
     }
     secrets
 }
@@ -200,7 +217,10 @@ fn read_match(bytes: &[u8], rule_id: &'static str, start: usize, end: usize) -> 
         rule_id,
         start,
         end,
-        is_loose: rule_id == "bearer-auth",
+        sure: match rule_id {
+            "bearer-auth" => End::Guessed,
+            _ => End::Known,
+        },
     })
 }
 
@@ -263,7 +283,7 @@ fn named_values(bytes: &[u8], ends: &HashMap<usize, usize>) -> Vec<Found> {
             rule_id: "secret-assignment",
             start,
             end,
-            is_loose: !is_closed,
+            sure: if is_closed { End::Known } else { End::Guessed },
         });
     }
     found
@@ -429,7 +449,7 @@ fn unfinished_password(text: &str) -> Option<Found> {
         rule_id: hit.rule_id,
         start: start + hit.start,
         end: shown.len(),
-        is_loose: false,
+        sure: End::Draft,
     })
 }
 
@@ -476,7 +496,9 @@ fn numbered(
     if used.insert(name.clone()) {
         return name;
     }
-    let count = counts.entry(name.clone()).or_insert(1);
+    // Long names that differ only where the number goes share one count, or each would try all numbers again.
+    let stem = &name[..name.len().min(MAX_SECRET_NAME_LEN - 2)];
+    let count = counts.entry(stem.to_owned()).or_insert(1);
     loop {
         *count += 1;
         let tail = format!("_{count}");
@@ -622,6 +644,8 @@ mod tests {
             ),
             ("A_TOKEN=\"~ and more", "A_TOKEN=\"A_TOKEN and more"),
             ("A_2=~ A=~ A=~", "A_2=A_2 A=A A=A_3"),
+            ("A_PASSWORD=sk-Ab3De5!tail 1", "A_PASSWORD=A_PASSWORD 1"),
+            ("A_PASSWORD=\"sk-Ab3De5 tail", "A_PASSWORD=\"A_PASSWORD"),
             (
                 "A_TOKEN=Bearer Ab3De5Gh7Jk9Mn2Pq를",
                 "A_TOKEN=Bearer A_TOKEN를",
