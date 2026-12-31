@@ -10,8 +10,14 @@
   var broke = false;
   var sentLink;
   // Bounds the answer, as it is sent: the browser connection ends at 64 MiB, and a read is searched for secrets whole.
-  var charsLeft = reading ? 3000000 : 20000000;
+  var charsLeft = reading ? 3000000 : 40000000;
+  // The browser sends every other character as six.
+  function sentSize(value) {
+    return JSON.stringify(value).replace(/[^ -~]/g, "\\u0000").length;
+  }
   var textCut = false;
+  // Far more than is delivered of an address or a title.
+  var MAX_ADDRESS = 100000;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
   function newFlowId() {
@@ -109,8 +115,8 @@
     gap = 0;
     broke = false;
     // The host gives it to the other texts of the link.
-    if (flow.href && flow.link !== sentLink) piece.href = flow.href;
-    sentLink = flow.link;
+    if (flow.href && frame.id + flow.link !== sentLink) piece.href = flow.href;
+    sentLink = frame.id + flow.link;
     if (flow.level) piece.level = flow.level;
     if (raw.trim()) said += 1;
     return piece;
@@ -121,6 +127,3 @@
     broke = false;
     said += 1;
   }
-  // A page can name a form's field childNodes, and the form answers with that.
-  var nativeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, "childNodes").get;
-  var nativeShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;

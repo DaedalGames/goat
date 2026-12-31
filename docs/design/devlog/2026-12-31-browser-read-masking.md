@@ -21,10 +21,14 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 
 - Four of five independent reviews of the first version failed it, each on a real leak or an unbounded cost.
 - Hand-written cases missed leaks that a random test found within minutes. It splits known kinds of secrets at random places with random tags on real pages. Run it after every change to the joined search, and extend it with each shape a review reports.
+- A fix for one spacing broke its mirror image (space before or after a line break). Each line break is now tried as the one place that needs a space.
+- The browser sends a character outside ASCII as six. A limit counted in characters let a page of Korean labels end the connection.
+- A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline.
 - A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
 
 ## Known limits
 
 - Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
 - Harmless text beside a secret can be hidden with it.
+- A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.
 - A private key without its END line whose lines are separate boxes is not recognised.

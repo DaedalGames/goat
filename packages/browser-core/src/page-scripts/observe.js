@@ -56,7 +56,7 @@
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
   function flatParent(node) {
-    return node.assignedSlot || node.parentNode || node.host || null;
+    return node.assignedSlot || parentNodeOf(node) || node.host || null;
   }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
@@ -204,17 +204,17 @@
 
     function composedParentId(node, fallbackParentId) {
       if (fallbackParentId !== null) return fallbackParentId;
-      var anc = node.parentElement;
+      var anc = parentElementOf(node);
       while (anc) {
         var aid = parentIds.get(anc);
         if (aid !== undefined) return aid;
-        anc = anc.parentElement;
+        anc = parentElementOf(anc);
       }
       return null;
     }
 
     function push(entry) {
-      charsLeft -= JSON.stringify(entry).length;
+      charsLeft -= sentSize(entry);
       var fits = elements.length < maxElements && charsLeft >= 0;
       if (fits) elements.push(entry);
       else omittedCap += 1;
@@ -326,10 +326,11 @@
           frameEntry.omitted = "cross_origin";
           // Lets the host find this entry again when it may read the frame through its own session.
           frameEntry.ownerBackendNodeId = getOrAssignId(current);
-        } else if (frame.depth >= MAX_FRAME_DEPTH) {
+        } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
           frameEntry.omitted = "unresolved";
         } else {
-          frameEntry.url = innerUrl || current.getAttribute("src") || "about:blank";
+          frameEntry.url = (innerUrl || current.getAttribute("src") || "about:blank").slice(0, MAX_ADDRESS);
+          charsLeft -= sentSize(frameEntry);
           if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
         }
         frames.push(frameEntry);
@@ -337,7 +338,7 @@
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
-      var shadow = nativeShadowRoot.call(current);
+      var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
       var isInteractive = fInfo !== null || isActing(current, role);
@@ -411,7 +412,7 @@
         return;
       }
       if (hasShadow) watch(shadow);
-      var kids = nativeChildNodes.call(shadow || current);
+      var kids = childNodesOf(shadow || current);
       for (var ci = 0; ci < kids.length; ci += 1) {
         walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }
@@ -423,12 +424,13 @@
 
   return {
     domGeneration: reg.generation,
-    url: location.href,
-    title: document.title || "",
+    url: location.href.slice(0, MAX_ADDRESS),
+    title: (document.title || "").slice(0, MAX_ADDRESS),
     contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
     omittedCap: omittedCap,
-    textCut: textCut
+    textCut: textCut,
+    spent: charsLeft < 0
   };
 })

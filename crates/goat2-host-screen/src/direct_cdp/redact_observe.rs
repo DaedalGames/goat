@@ -553,13 +553,27 @@ fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<
 }
 
 /// Texts put together, and for each byte the text and the place it comes from. Way 0 keeps the texts as they are. Rules
-/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown, and
-/// 4 with only the space the page has, 5 also without what stands right after a new line. Each text comes with the gap before it: 1 for space the page has, 2 for space
-/// only the read shows, 3 for a new line, 0 for none.
+/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown,
+/// 4 with only the space the page has, 5 the same without space at a new line, and from 6 on with space at one new line.
+/// Each text comes with the gap before it: 1 for space the page has, 2 for space only the read shows, 3 for a new
+/// line, 4 for a new line after space, 0 for none.
 fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize)>) {
     let (mut whole, mut from) = (String::new(), Vec::new());
+    let mut lines = 0;
     for (n, (text, gap)) in texts.iter().enumerate() {
-        let apart = way == 2 || way == 3 && *gap > 0 || way > 3 && *gap == 1;
+        let line = n > 0 && *gap > 2;
+        lines += usize::from(line);
+        while line && way > 4 && whole.ends_with(' ') {
+            whole.pop();
+            from.pop();
+        }
+        let apart = match way {
+            0 | 1 => false,
+            2 => true,
+            3 => *gap > 0,
+            4 => matches!(gap, 1 | 4),
+            _ => *gap == 1 || line && way == 5 + lines,
+        };
         if n > 0 && apart {
             whole.push(' ');
             from.push((usize::MAX, 0));
@@ -567,7 +581,7 @@ fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize
         let (start, end) = (text.len() - text.trim_start().len(), text.trim_end().len());
         for (at, c) in text.char_indices() {
             let trimmed = matches!(way, 1 | 2) && at >= end;
-            let first = matches!(way, 1 | 2) || way == 5 && *gap == 3;
+            let first = matches!(way, 1 | 2) || way > 4 && line;
             if trimmed || first && at < start {
                 continue;
             }
@@ -664,6 +678,7 @@ fn masked_texts(
         let text = |at: &usize| {
             let item = &items[*at];
             let gap = match item["flow"]["gap"].as_u64() {
+                Some(1) if !share(before, item, "block") => 4,
                 Some(1) => 1,
                 _ if !share(before, item, "block") => 3,
                 _ if is_apart(item) || before["text"].is_null() => 2,
@@ -674,7 +689,8 @@ fn masked_texts(
         };
         let texts: Vec<(&str, u64)> = places.iter().map(text).collect();
         let mut searched = HashSet::new();
-        for way in [0, 3, 4, 5, 1, 2] {
+        let lines = texts.iter().skip(1).filter(|text| text.1 > 2).count();
+        for way in [0, 3, 4, 5, 1, 2].into_iter().chain(6..6 + lines.min(8)) {
             let (whole, from) = put_together(&texts, way);
             if !searched.insert(whole.clone()) {
                 continue;

@@ -301,7 +301,7 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
     };
     let mut frames = raw["frames"].as_array().into_iter().flatten();
-    if all.len() >= walk_cap && !frames.any(withheld) {
+    if all.len() >= walk_cap && raw["spent"] != true && !frames.any(withheld) {
         return edge;
     }
     // A frame was cut and then lost its withheld parts, or its texts were too long: which one is not known, so each gives

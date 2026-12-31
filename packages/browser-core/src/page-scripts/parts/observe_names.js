@@ -47,7 +47,7 @@
   }
   // Whether node is part of what a sensitive editor holds. Its parts that cannot be edited count too.
   function isInSensitiveEditor(node) {
-    for (var up = node.parentElement; up; up = up.parentElement) {
+    for (var up = parentElementOf(node); up; up = parentElementOf(up)) {
       if (up.isContentEditable !== true) continue;
       var info = fieldInfo(up, frame.win.getComputedStyle(up));
       if (info && info.sensitive) return true;
@@ -85,8 +85,9 @@
 
   function directText(el) {
     var parts = [];
-    for (var i = 0; i < el.childNodes.length; i += 1) {
-      var child = el.childNodes[i];
+    var children = childNodesOf(el);
+    for (var i = 0; i < children.length; i += 1) {
+      var child = children[i];
       if (child && child.nodeType === 3) {
         var trimmed = (child.nodeValue || "").replace(/\s+/g, " ").trim();
         if (trimmed) parts.push(trimmed);
