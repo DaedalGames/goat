@@ -492,6 +492,13 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     let mcp_corrupt = mcp_dir.path().join("projects.json");
     std::fs::write(&mcp_corrupt, corrupt_bytes).unwrap();
     let (store, _) = LaneAStore::open(mcp_dir.path()).unwrap();
+    let owned = project_thread(
+        "owner",
+        ThreadKind::User,
+        ProjectId::new("p1"),
+        mcp_dir.path(),
+    );
+    store.create(&ThreadId::new("owner"), owned).unwrap();
     let host = Host::open(
         HostOptions::new(
             mcp_dir.path().to_path_buf(),
@@ -504,18 +511,18 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
         StallRecorder::open(mcp_dir.path()).unwrap(),
     )
     .unwrap();
-    let bot = Caller {
+    let owner = Caller {
         process_generation: 1,
-        thread_id: ThreadId::new("bot"),
+        thread_id: ThreadId::new("owner"),
         run_id: RunId::new("run"),
-        kind: ThreadKind::Bot,
+        kind: ThreadKind::User,
     };
     let val = |r: SurfaceResult| serde_json::to_value(r).unwrap();
     assert_eq!(
         val(host
             .mcp()
             .project_list(
-                &bot,
+                &owner,
                 ProjectListInput {
                     host: None,
                     cursor: None,
@@ -530,7 +537,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
         val(host
             .mcp()
             .project_read(
-                &bot,
+                &owner,
                 ProjectReadInput {
                     project_id: ProjectId::new("p1"),
                     host: None
@@ -542,7 +549,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     let create_args: ProjectCreateArgs =
         serde_json::from_value(json!({"title":"x","clientRequestId":"k"})).unwrap();
     assert_eq!(
-        val(host.mcp().project_create(&bot, create_args).await)["error"]["reason"],
+        val(host.mcp().project_create(&owner, create_args).await)["error"]["reason"],
         "projects_unavailable"
     );
 }
@@ -1169,18 +1176,18 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
         .unwrap();
     let project_id = created.project_created.unwrap().project.id;
 
-    let thread_id = ThreadId::new("bot-in-proj");
+    let thread_id = ThreadId::new("thread-in-proj");
     host.store()
         .create(
             &thread_id,
-            project_thread("bot", ThreadKind::Bot, project_id.clone(), &repo),
+            project_thread("owner", ThreadKind::User, project_id.clone(), &repo),
         )
         .unwrap();
     host.command(followup(&thread_id, "s1", "k-s1", "work"))
         .await
         .unwrap();
 
-    // Wait for the bot run's MCP caller grant.
+    // Wait for the run's MCP caller grant.
     let caller = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let token = fake.calls().into_iter().find_map(|call| match call {

@@ -16,19 +16,12 @@
 //!   modes require explicit single-call person approval, offer `Accept` /
 //!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
 //!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
-//! - `machine.forget`: isolated single-target scope `machine.forget:<nodeId>` (`Accept` /
-//!   `Decline` only; never silently covered by a prior `settings.write` "Always allow" or by
-//!   forgetting a different machine). Always requires explicit human confirmation in every
-//!   runtime mode (never bypassed in `RuntimeMode::FullAccess`).
-//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Always
-//!   requires explicit person approval in every runtime mode (never bypassed in
-//!   `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never `AcceptForSession`),
-//!   scopes the request to the exact `(penNodeId, deviceId)` binding, and names both identifiers
-//!   in the approval prompt.
-//! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, `Accept` /
-//!   `Decline` only. A person approves every request in every mode. The one exception is a session that runs
-//!   behind the Vault fence and counts as enforced, in full access and in a run a person stands behind. The prompt
-//!   names the secret, the method and the host, and nothing else of the request.
+//! - `machine.trust`, `machine.forget`, `storage.clean`, `secret.fetch`, the mutating `pen.*` tools, and `workflow.run`
+//!   with paths outside its workspace: an isolated scope for the exact target or call, `Accept` /
+//!   `Decline` only, never covered by a prior "Always allow". `RuntimeMode::FullAccess` runs them
+//!   directly for a run the person stands behind (owner decision 2026-12-31). The card of
+//!   `secret.fetch` names the secret, the method and the host, and nothing else of the request.
+//! - `machine.decommission`: a person approves the exact machine and plan in every runtime mode.
 
 use std::collections::{HashMap, HashSet};
 
@@ -196,8 +189,7 @@ impl GatePolicy {
                 let secret = format!("{:?}", call.secret);
                 Ok(Self {
                     scope: format!("{SECRET_FETCH_SCOPE}:{}", call.digest),
-                    // No mode skips this card. The Vault fence does ([may_use_secret_alone]).
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     // Always the same title: a Decline earlier in the run is found by it.
                     summary: "Allow this agent to use a saved secret?".to_owned(),
@@ -230,8 +222,7 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    // Trust-root identity changes NEVER auto-approve in any runtime mode (2026-12-29 owner decision).
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
@@ -256,8 +247,7 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{MACHINE_FORGET_SCOPE}:{node_id}"),
-                    // Trust-root machine detach/forget NEVER auto-approves in any runtime mode (2026-12-29 owner decision).
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to forget a bound machine?".to_owned(),
                     detail: format!(
@@ -351,9 +341,8 @@ impl GatePolicy {
                     ),
                 })
             }
-            // storage.clean deletes files: ALWAYS a person's approval of these exact items for this
-            // exact call (the router's digest binds the (id, token) pairs and clientRequestId),
-            // in every runtime mode, never Always allow.
+            // The router's digest binds the (id, token) pairs and clientRequestId, so an approval
+            // covers these exact items for this exact call.
             "storage.clean" => {
                 let Some((digest, plan)) =
                     target.and_then(|t| t.split_once('|')).filter(|(d, p)| {
@@ -369,13 +358,13 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("storage.clean:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Delete GOAT storage on this machine?".to_owned(),
                     detail: format!(
                         "The agent wants to run storage.clean to delete {plan}. Deleting cannot be undone. Approve only if these files should go."
                     ),
-                    handoff_title: "Deleting GOAT storage always requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
+                    handoff_title: "Deleting GOAT storage requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
                 })
             }
             _ => {
@@ -823,18 +812,6 @@ pub async fn fence_and_authorize_write(
         return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
-    if path == "secret.fetch"
-        && matches!(runtime_mode, RuntimeMode::FullAccess)
-        && may_use_secret_alone(host, caller).await
-    {
-        let passed = full_access::shortcut(host, caller, path, &policy, fenced).await?;
-        // The fence can end while the log was read.
-        if may_use_secret_alone(host, caller).await {
-            return Ok(passed);
-        }
-        return Err(crate::grants::mode_changed());
-    }
-
     let cloned_host = host.clone();
     let thread = caller.thread_id.clone();
     let run = caller.run_id.clone();
@@ -861,12 +838,6 @@ pub async fn fence_and_authorize_write(
             Err(needs_human(&id, path, &policy.handoff_title))
         }
     }
-}
-
-/// Whether this agent uses saved secrets without a card: it cannot reach GOAT's data, and a person stands behind its run.
-async fn may_use_secret_alone(host: &Host, caller: &Caller) -> bool {
-    host.vault_fence_enforced(&caller.thread_id).await
-        && crate::grants::full_access_person_run(host, caller).await
 }
 
 /// Pre-key authorization check for control-plane mutations.

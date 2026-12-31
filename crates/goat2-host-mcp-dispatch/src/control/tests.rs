@@ -818,23 +818,6 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
         opened
     };
 
-    // 2. In FullAccess, bot.create and bot.update (Main Bot included) pass the gate directly with
-    //    no approval card.
-    for (path, target) in [
-        ("bot.create", "create-digest-a"),
-        ("bot.create", "create-digest-b"),
-        ("bot.update", "bot_member:digest-a"),
-        ("bot.update", "goat:digest-a"),
-    ] {
-        super::gate::authorize_control_write(&host, &full_caller, path, Some(target))
-            .await
-            .unwrap_or_else(|err| panic!("{path} {target} must pass in full-access: {err:?}"));
-    }
-    assert!(
-        opened_grant_requests(&host, &full_id).is_empty(),
-        "bot.write must not open an approval popup in full-access mode"
-    );
-
     // 3. Outside FullAccess, bot.create requires explicit Accept/Decline approval scoped to the
     //    single call digest.
     let (ask_id, ask_caller) =
@@ -1040,50 +1023,65 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
     let _ = inspect_opened(&auto_id, &auto_update_req);
 }
 
-/// Full-access boundary for the control gate: operational paths run directly, while the two
-/// irreversible deletions stay with the person in every mode.
+/// A person's full-access run passes every gate of the control plane except the decommission of a
+/// machine. Other modes, and full-access runs no person stands behind, ask.
 #[tokio::test]
-async fn full_access_runs_operational_gates_directly_and_keeps_irreversible_deletes_gated() {
-    let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
-    let (host, codex, dir) = make_host(probe).await;
+async fn full_access_runs_every_gate_directly_except_a_decommission() {
+    let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
-    let aside = Some("aside:node-b:codex-2");
-    let clean = format!("{}|2 GOAT caches", "a".repeat(64));
-    let decommission = Some("remote-alpha|uninstall");
+    let secret = goat2_host_ports::mcp::secret_fetch::secret_fetch_gate_target(
+        &serde_json::from_value(json!({
+            "secret": "SHOP_KEY", "url": "https://api.example.invalid/", "headers": {},
+            "clientRequestId": "fetch",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let share = goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target("aside");
+    let digest = format!("{}|what the card shows", "a".repeat(64));
+    let pen = digest.as_str();
+    let trust = format!("{}:device-1", "b".repeat(26));
+    let lifted = [
+        ("bot.create", "digest"),
+        ("bot.update", "bot_member:digest"),
+        ("bot.update", "goat:digest"),
+        ("provider.login", "aside:node-b:codex-2"),
+        ("storage.clean", pen),
+        ("machine.trust", trust.as_str()),
+        ("machine.forget", "machine-a"),
+        ("secret.fetch", secret.as_str()),
+        ("provider.update", share.as_str()),
+        ("workflow.run", "interp=sh;digest=1\nread \"/etc/hosts\""),
+        ("pen.pair_machine", pen),
+        ("pen.unpair_machine", pen),
+        ("pen.create_phone_invite", pen),
+        ("pen.answer_phone_pairing", pen),
+        ("pen.cancel_phone_invite", pen),
+    ];
+    let gate = super::gate::authorize_control_write;
 
-    // 1. Full-access: provider.login with the Aside handoff passes without a card...
     let (full_id, full_caller) =
         start_person_run(&host, &codex, "full-gates", RuntimeMode::FullAccess, &cwd).await;
-    super::gate::authorize_control_write(&host, &full_caller, "provider.login", aside)
-        .await
-        .expect("full-access provider.login (aside) runs directly");
-    assert!(opened_grant_requests(&host, &full_id).is_empty());
-
-    // ...while storage.clean and machine.decommission still ask the person.
-    for (path, target) in [
-        ("storage.clean", Some(clean.as_str())),
-        ("machine.decommission", decommission),
-    ] {
-        let id = needs_human_id(
-            super::gate::authorize_control_write(&host, &full_caller, path, target)
-                .await
-                .expect_err("irreversible deletes stay gated in full-access"),
-            path,
-        );
-        assert!(id.starts_with("grant_"), "{path}: {id}");
-    }
-    assert_eq!(opened_grant_requests(&host, &full_id).len(), 2);
-
-    // 2. Outside full-access, provider.login (aside) asks with Accept/Decline only.
-    let (auto_id, auto_caller) =
-        start_person_run(&host, &codex, "auto-gates", RuntimeMode::Auto, &cwd).await;
-    let aside_req = needs_human_id(
-        super::gate::authorize_control_write(&host, &auto_caller, "provider.login", aside)
+    for (path, target) in lifted {
+        gate(&host, &full_caller, path, Some(target))
             .await
-            .expect_err("provider.login (aside) asks outside full-access"),
-        "provider.login",
-    );
-    assert_eq!(opened_grant_requests(&host, &auto_id), vec![aside_req]);
+            .unwrap_or_else(|err| panic!("{path} runs directly in full-access: {err:?}"));
+    }
+    assert!(opened_grant_requests(&host, &full_id).is_empty());
+    let plan = Some("remote-alpha|uninstall");
+    let asked = gate(&host, &full_caller, "machine.decommission", plan).await;
+    needs_human_id(asked.unwrap_err(), "machine.decommission");
+    let unattended = unattended_run(&host, &full_id).await;
+    let (_, auto_caller) =
+        start_person_run(&host, &codex, "auto-gates", RuntimeMode::Auto, &cwd).await;
+    for caller in [&unattended, &auto_caller] {
+        for (path, target) in lifted {
+            let asked = gate(&host, caller, path, Some(target)).await;
+            needs_human_id(asked.expect_err(path), path);
+        }
+        let asked = opened_grant_requests(&host, &caller.thread_id);
+        assert_eq!(asked.len(), lifted.len());
+    }
 }
 
 #[tokio::test]

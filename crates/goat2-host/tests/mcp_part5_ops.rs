@@ -787,6 +787,17 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
 
     let user_tid = start_thread(&env.host, "user-full", &base, RuntimeMode::FullAccess, None).await;
     let user_client = env.client(&user_tid).await;
+    let worker_tid = start_thread_with_kind(
+        &env.host,
+        "worker-full",
+        &base,
+        ThreadKind::Worker,
+        RuntimeMode::FullAccess,
+        None,
+        Some(user_tid.clone()),
+    )
+    .await;
+    let worker_client = env.client(&worker_tid).await;
 
     let bot_restricted_tid = start_thread_with_kind(
         &env.host,
@@ -812,7 +823,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     .await;
     let bot_client = env.client(&bot_tid).await;
 
-    let user_clone = user_client
+    let worker_clone = worker_client
         .call(
             "project.clone",
             json!({
@@ -821,12 +832,12 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
             }),
         )
         .await;
-    assert_eq!(user_clone["status"], "error", "{user_clone}");
-    assert_eq!(user_clone["error"]["reason"], "bots_only");
+    assert_eq!(worker_clone["status"], "error", "{worker_clone}");
+    assert_eq!(worker_clone["error"]["reason"], "not_allowed");
 
-    // Retrying with the SAME clientRequestId and different args from the user thread still hits
-    // `bots_only` (NOT `idempotency_mismatch`), proving the key was never reserved/burned!
-    let user_clone_retry = user_client
+    // Retrying with the SAME clientRequestId and different args from the worker still hits
+    // `not_allowed` (NOT `idempotency_mismatch`), proving the key was never reserved/burned!
+    let worker_clone_retry = worker_client
         .call(
             "project.clone",
             json!({
@@ -835,8 +846,8 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
             }),
         )
         .await;
-    assert_eq!(user_clone_retry["status"], "error");
-    assert_eq!(user_clone_retry["error"]["reason"], "bots_only");
+    assert_eq!(worker_clone_retry["status"], "error");
+    assert_eq!(worker_clone_retry["error"]["reason"], "not_allowed");
 
     let bot_no_full = bot_restricted_client
         .call(
@@ -932,7 +943,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
         );
     }
 
-    let created_1 = bot_client
+    let created_1 = user_client
         .call(
             "project.create",
             json!({
@@ -958,18 +969,18 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     assert_eq!(created_2["status"], "ok", "{created_2}");
     let project_2_id = created_2["value"]["id"].as_str().unwrap().to_owned();
 
-    let user_del = user_client
+    let worker_del = worker_client
         .call(
             "project.delete",
             json!({
                 "projectId": project_1_id,
                 "confirm": true,
-                "clientRequestId": "user-del-key"
+                "clientRequestId": "worker-del-key"
             }),
         )
         .await;
-    assert_eq!(user_del["status"], "error", "{user_del}");
-    assert_eq!(user_del["error"]["reason"], "bots_only");
+    assert_eq!(worker_del["status"], "error", "{worker_del}");
+    assert_eq!(worker_del["error"]["reason"], "not_allowed");
 
     let restricted_del = bot_restricted_client
         .call(

@@ -424,8 +424,7 @@ async fn dry_run_and_refused_items_delete_nothing_and_ask_nobody() {
 #[tokio::test]
 async fn deletion_waits_for_a_persons_approval_of_this_exact_call() {
     let env = Env::start().await;
-    // Full access does not skip the person.
-    let (tid, token) = env.thread("clean", RuntimeMode::FullAccess).await;
+    let (tid, token) = env.thread("clean", RuntimeMode::Auto).await;
     let usage = value(
         &env.call(&token, "storage.usage", json!({"rescan": true}))
             .await,
@@ -507,7 +506,7 @@ async fn deletion_waits_for_a_persons_approval_of_this_exact_call() {
 #[tokio::test]
 async fn a_declined_approval_or_a_file_changed_after_approval_deletes_nothing() {
     let env = Env::start().await;
-    let (tid, token) = env.thread("decline", RuntimeMode::FullAccess).await;
+    let (tid, token) = env.thread("decline", RuntimeMode::Auto).await;
     let usage = value(
         &env.call(&token, "storage.usage", json!({"rescan": true}))
             .await,

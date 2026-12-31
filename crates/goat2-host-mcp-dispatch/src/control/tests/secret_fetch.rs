@@ -59,10 +59,9 @@ async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     fetch(host, caller, args).await
 }
 
-/// Without the Vault fence no mode lets an agent use a saved secret on its own.
 #[tokio::test]
-async fn full_access_asks_a_person_for_every_request() {
-    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+async fn outside_full_access_a_person_approves_every_request() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
     let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
     resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
     let mut next = call_args();
@@ -75,9 +74,32 @@ async fn full_access_asks_a_person_for_every_request() {
     assert_eq!(code, ErrorCode::PermissionDenied);
 }
 
+/// Full access needs no card and no Vault fence. A Decline in the run and a run without a person count.
+#[tokio::test]
+async fn full_access_sends_directly_for_a_person_who_did_not_decline() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call_args()).await);
+    assert_eq!(
+        reason, "host_not_allowed",
+        "the request rules come after the gate"
+    );
+    assert!(opened_grant_requests(&host, &id).is_empty());
+    let unattended = unattended_run(&host, &id).await;
+    needs_human_id(fetch(&host, &unattended, call_args()).await, PATH);
+
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    let asked = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+    resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
+    raise_to_full_access(&host, &id, "raise").await;
+    let mut next = call_args();
+    next["clientRequestId"] = json!("fetch-2");
+    let (_, reason, _) = err_parts(fetch(&host, &caller, next).await);
+    assert_eq!(reason, "capability_denied");
+}
+
 #[tokio::test]
 async fn the_handler_reaches_the_request_rules_and_stops_at_a_secret_without_a_site() {
-    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::Auto).await;
     let (code, reason, message) = err_parts(fetch_approved(&host, &caller, call_args()).await);
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "host_not_allowed");
@@ -359,55 +381,6 @@ exec \"$@\"
             .unwrap();
     }
 
-    async fn reason(host: &Host, caller: &Caller, key: &str) -> String {
-        let mut args = call_args();
-        args["clientRequestId"] = json!(key);
-        match fetch(host, caller, args).await {
-            SurfaceResult::NeedsHuman { .. } => "asks".into(),
-            other => err_parts(other).1,
-        }
-    }
-
-    #[tokio::test]
-    async fn only_an_enforced_session_uses_a_secret_without_a_card() {
-        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-        let home = tempfile::tempdir().unwrap();
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        turn(&host, true);
-        assert_eq!(reason(&host, &caller, "none").await, "asks");
-
-        // Its driver has not said yet that the program runs behind it.
-        let (_fence, state) = session(home.path(), &id, now, false).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "unconfirmed").await, "asks");
-
-        let other = tempfile::tempdir().unwrap();
-        let (_old, state) = session(other.path(), &id, now.wrapping_sub(1), true).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "older").await, "asks");
-
-        let last = tempfile::tempdir().unwrap();
-        let (_fence, state) = session(last.path(), &id, now, true).await;
-        put(&host, &id, state);
-        // The request rules come after the gate. On Linux a service that starts later is a gap, so no session counts there.
-        let passes = if cfg!(target_os = "macos") {
-            "host_not_allowed"
-        } else {
-            "asks"
-        };
-        assert_eq!(reason(&host, &caller, "enforced").await, passes);
-        turn(&host, false);
-        assert_eq!(reason(&host, &caller, "off").await, "asks");
-        turn(&host, true);
-        assert_eq!(reason(&host, &caller, "on").await, passes);
-
-        // GOAT was updated under it.
-        let install = last.path().join("apps/goat/versions/1");
-        std::fs::remove_file(install.join("goat2-sandbox-exec")).unwrap();
-        std::fs::write(install.join("goat2-sandbox-exec"), "another").unwrap();
-        assert_eq!(reason(&host, &caller, "updated").await, "asks");
-    }
-
     /// The settings show the number and the reasons.
     #[tokio::test]
     async fn the_host_says_which_sessions_run_behind_it() {
@@ -446,31 +419,5 @@ exec \"$@\"
             (0, 1)
         };
         assert_eq!((shown.enforced, shown.not_enforced.len()), expected);
-    }
-
-    #[tokio::test]
-    async fn a_decline_and_a_run_without_a_person_still_count() {
-        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-        let home = tempfile::tempdir().unwrap();
-        turn(&host, true);
-        let asked = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
-        resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        let (_fence, state) = session(home.path(), &id, now, true).await;
-        put(&host, &id, state);
-        let refused = reason(&host, &caller, "after").await;
-        if cfg!(target_os = "macos") {
-            assert_eq!(refused, "capability_denied");
-        }
-
-        let (host, _dir, person, _) = person_run(RuntimeMode::FullAccess).await;
-        let caller = unattended_run(&host, &person).await;
-        let id = caller.thread_id.clone();
-        turn(&host, true);
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        let home = tempfile::tempdir().unwrap();
-        let (_fence, state) = session(home.path(), &id, now, true).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "routine").await, "asks");
     }
 }
