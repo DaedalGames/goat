@@ -30,7 +30,10 @@ internal fun Modifier.endCaptureOnRemoval(identity: Any): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     val owner = LocalView.current.parent as? ScrollCaptureComposeView ?: return this
     val region = remember(owner, identity) { Rect() }
-    DisposableEffect(owner, identity) { onDispose { owner.contentRemoved(region) } }
+    DisposableEffect(owner, identity) {
+        owner.contentAdded(region)
+        onDispose { owner.contentRemoved(region) }
+    }
     return onGloballyPositioned { region.set(it.boundsInWindow().roundToIntRect().toAndroidRect()) }
 }
 
@@ -43,11 +46,17 @@ internal class ScrollCaptureComposeView(
     var content by mutableStateOf(content)
     @Composable override fun Content() = content()
 
+    private val regions = mutableListOf<Rect>()
     private var running: SessionTarget? = null
 
+    fun contentAdded(region: Rect) {
+        regions.add(region)
+    }
+
     fun contentRemoved(region: Rect) {
+        regions.removeAll { it === region }
         val capture = running ?: return
-        if (capture.bounds?.let(region::contains) == true) capture.onScrollCaptureEnd {}
+        if (capture.region === region) capture.onScrollCaptureEnd {}
     }
 
     override fun dispatchScrollCaptureSearch(localVisibleRect: Rect, windowOffset: Point, targets: Consumer<ScrollCaptureTarget>) {
@@ -62,7 +71,8 @@ internal class ScrollCaptureComposeView(
     }
 
     private inner class SessionTarget(private val found: ScrollCaptureTarget) : ScrollCaptureCallback by found.callback {
-        val bounds get() = found.scrollBounds
+        var region: Rect? = null
+            private set
         private var active: ScrollCaptureCallback? = null
         private var cancelTile: (() -> Unit)? = null
 
@@ -78,7 +88,10 @@ internal class ScrollCaptureComposeView(
 
         override fun onScrollCaptureStart(session: ScrollCaptureSession, signal: CancellationSignal, onReady: Runnable) {
             active = if (signal.isCanceled) null else currentTarget(session)
-            if (active != null) running = this
+            if (active != null) {
+                region = regions.lastOrNull { it == session.scrollBounds }
+                running = this
+            }
             active?.onScrollCaptureStart(session, signal, onReady) ?: onReady.run()
         }
 
@@ -88,10 +101,11 @@ internal class ScrollCaptureComposeView(
             captureArea: Rect,
             onComplete: Consumer<Rect>,
         ) {
-            // A request may have been resolved elsewhere since the last tile. Release Compose's session
-            // and report an empty area without sending a buffer if its scroll container disappeared.
             val capture = active ?: return onComplete.accept(Rect())
-            if (currentTarget(session) == null) return onScrollCaptureEnd { onComplete.accept(Rect()) }
+            // A new search may prefer a nested log that just scrolled into view. Keep the original
+            // container while it is mounted and still covers the requested scroll bounds.
+            val valid = region?.let { it == session.scrollBounds } ?: (currentTarget(session) != null)
+            if (!found.containingView.isShown || !valid) return onScrollCaptureEnd { onComplete.accept(Rect()) }
             // Compose waits a frame after scrolling. The request can disappear during that frame.
             val draw = CancellationSignal()
             signal.setOnCancelListener { draw.cancel() }
@@ -108,6 +122,7 @@ internal class ScrollCaptureComposeView(
         override fun onScrollCaptureEnd(onReady: Runnable) {
             val capture = active
             active = null
+            region = null
             if (running === this) running = null
             val cancel = cancelTile
             cancelTile = null
