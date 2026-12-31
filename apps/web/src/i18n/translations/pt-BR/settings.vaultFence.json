@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "O que muda enquanto está ativada",
   "settings.vaultFence.description": "As sessões do Codex com acesso total não conseguem ler a pasta de dados do GOAT.",
   "settings.vaultFence.enforced": "Sessões cuja barreira está totalmente ativa agora: {count}",
-  "settings.vaultFence.gaps": "A barreira não se mantém nestas sessões",
+  "settings.vaultFence.gaps": "A barreira não está totalmente ativa nestas sessões",
   "settings.vaultFence.limit": "Sessões sem a barreira, como as do Claude no macOS, ainda podem ler seus segredos salvos. Se uma delas executar um arquivo alterado por um agente atrás da barreira, por exemplo em um projeto, esse arquivo também poderá lê-los.",
   "settings.vaultFence.saveFailed": "A barreira do Vault não foi alterada. Tente novamente.",
   "settings.vaultFence.title": "Barreira do Vault"

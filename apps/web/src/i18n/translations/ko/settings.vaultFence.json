@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "켜져 있는 동안 달라지는 점",
   "settings.vaultFence.description": "전체 접근 권한의 Codex 세션이 GOAT 데이터 폴더를 읽지 못하게 해요.",
   "settings.vaultFence.enforced": "지금 울타리가 완전히 지켜지는 세션: {count}개",
-  "settings.vaultFence.gaps": "울타리가 유지되지 않는 세션",
+  "settings.vaultFence.gaps": "울타리가 완전히 지켜지지 않는 세션",
   "settings.vaultFence.limit": "macOS의 Claude처럼 울타리 없이 실행되는 세션은 여전히 저장된 시크릿을 읽을 수 있어요. 울타리 안의 에이전트가 바꾼 파일(예: 프로젝트 파일)을 그런 세션이 실행하면, 그 파일도 시크릿을 읽을 수 있어요.",
   "settings.vaultFence.saveFailed": "볼트 울타리를 바꾸지 못했어요. 다시 시도해 주세요.",
   "settings.vaultFence.title": "볼트 울타리"

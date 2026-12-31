@@ -262,6 +262,29 @@ describe("SecretsSettingsPage", () => {
     expect(container.textContent).not.toContain("GOAT encrypts each value");
   });
 
+  it("keeps a refused edit open and never leaves the focus behind", async () => {
+    const key = makeSecret({ id: "s1", name: "maps", itemKind: "api_key" });
+    const updateSecret = vi.fn<SecretsStorePort["updateSecret"]>()
+      .mockResolvedValueOnce({ ok: false, message: "Refused by the host" })
+      .mockResolvedValue({ ok: true, entry: { ...key, itemKind: "secret" } });
+    const { container } = await renderSecretsPage(makeMemoryStore([key], { updateSecret }).store);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-vault-category="apiKey"]')!.click(); });
+    const open = () => act(async () => { const button = findButton(container, "Edit")!; button.focus(); button.click(); });
+    const dialog = () => container.querySelector('[role="dialog"]');
+    await open();
+    expect(document.activeElement?.getAttribute("name")).toBe("editName");
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect([dialog(), document.activeElement]).toEqual([null, findButton(container, "Edit")]);
+    await open();
+    await act(async () => { setNativeValue(container.querySelector<HTMLSelectElement>('[name="editKind"]')!, "secret"); });
+    await clickButton(container, "Save changes");
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("Refused by the host");
+    await clickButton(container, "Save changes");
+    await flush();
+    // The entry left the chosen group, and its Edit button with it.
+    expect([dialog(), findButton(container, "Edit"), document.activeElement?.id]).toEqual([null, undefined, "vault-credentials"]);
+  });
+
   it("validates secret creation, blocks copy/cut, clears raw values, and preserves input on server error", async () => {
     let failFirst = true;
     const rawSecretValue = "sk-top-secret-never-render-9911";

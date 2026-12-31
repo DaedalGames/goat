@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "Was sich ändert, solange er an ist",
   "settings.vaultFence.description": "Codex-Sitzungen mit Vollzugriff können den Datenordner von GOAT nicht lesen.",
   "settings.vaultFence.enforced": "Sitzungen, deren Zaun jetzt vollständig hält: {count}",
-  "settings.vaultFence.gaps": "In diesen Sitzungen hält der Zaun nicht",
+  "settings.vaultFence.gaps": "In diesen Sitzungen hält der Zaun nicht vollständig",
   "settings.vaultFence.limit": "Sitzungen ohne den Zaun, zum Beispiel Claude unter macOS, können deine gespeicherten Secrets weiterhin lesen. Führt eine davon eine Datei aus, die ein Agent hinter dem Zaun geändert hat, zum Beispiel in einem Projekt, kann auch diese Datei sie lesen.",
   "settings.vaultFence.saveFailed": "Der Vault-Zaun wurde nicht geändert. Versuche es noch einmal.",
   "settings.vaultFence.title": "Vault-Zaun"

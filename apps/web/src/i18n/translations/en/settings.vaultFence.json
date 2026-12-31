@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "What changes while it is on",
   "settings.vaultFence.description": "Codex sessions with full access can't read GOAT's data folder.",
   "settings.vaultFence.enforced": "Sessions whose fence holds in full now: {count}",
-  "settings.vaultFence.gaps": "The fence doesn't hold in these sessions",
+  "settings.vaultFence.gaps": "The fence doesn't hold in full in these sessions",
   "settings.vaultFence.limit": "Sessions without the fence, such as Claude on macOS, can still read your saved secrets. If one of them runs a file that a fenced agent changed, for example in a project, that file can read them too.",
   "settings.vaultFence.saveFailed": "The Vault fence was not changed. Try again.",
   "settings.vaultFence.title": "Vault fence"

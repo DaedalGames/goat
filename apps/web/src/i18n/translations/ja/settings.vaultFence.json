@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "オンの間に変わること",
   "settings.vaultFence.description": "フルアクセスの Codex セッションが GOAT のデータフォルダーを読めないようにします。",
   "settings.vaultFence.enforced": "現在フェンスが完全に機能しているセッション: {count}",
-  "settings.vaultFence.gaps": "フェンスが有効でないセッション",
+  "settings.vaultFence.gaps": "フェンスが完全には機能していないセッション",
   "settings.vaultFence.limit": "macOS の Claude のようにフェンスなしで動くセッションは、保存したシークレットを引き続き読み取れます。フェンス内のエージェントが変更したファイル（プロジェクト内のファイルなど）をそのセッションが実行すると、そのファイルもシークレットを読み取れます。",
   "settings.vaultFence.saveFailed": "Vault フェンスを変更できませんでした。もう一度お試しください。",
   "settings.vaultFence.title": "Vault フェンス"

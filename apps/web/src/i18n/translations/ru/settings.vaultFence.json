@@ -11,7 +11,7 @@
   "settings.vaultFence.changes": "Что меняется, пока оно включено",
   "settings.vaultFence.description": "Сеансы Codex с полным доступом не могут читать папку данных GOAT.",
   "settings.vaultFence.enforced": "Сеансов, где ограждение сейчас держится полностью: {count}",
-  "settings.vaultFence.gaps": "В этих сеансах ограждение не действует",
+  "settings.vaultFence.gaps": "В этих сеансах ограждение держится не полностью",
   "settings.vaultFence.limit": "Сеансы без ограждения, например Claude в macOS, по-прежнему могут читать ваши сохранённые секреты. Если такой сеанс запустит файл, который изменил агент за ограждением, например в проекте, этот файл тоже сможет их прочитать.",
   "settings.vaultFence.saveFailed": "Ограждение Vault не изменено. Попробуйте ещё раз.",
   "settings.vaultFence.title": "Ограждение Vault"
