@@ -17,8 +17,11 @@ import {
 } from "./protocol.ts";
 import type { TabLifecycleManager, TabLifecycleSessionSnapshot } from "./tabLifecycle.ts";
 import type { UrlGuard } from "./urlGuard.ts";
+import type { WsCarrier } from "./wsCarrier.ts";
 
 export const SESSION_STATE_KEY = "goatBridge.sessionState";
+/** In local storage: a pause outlives an update and a browser restart. The tabs it took do not, and stay in the session. */
+export const AGENT_PAUSED_KEY = "goatBridge.agentPaused";
 
 export interface PersistedSessionState {
   readonly agentTabIds: readonly number[];
@@ -36,6 +39,7 @@ export interface PersistedSessionState {
   readonly profileLabel: string;
   readonly epoch: string | null;
   readonly updatePending: boolean;
+  readonly tabsTakenByPause: readonly number[];
 }
 
 export interface BridgeStateDeps {
@@ -47,6 +51,7 @@ export interface BridgeStateDeps {
   readonly debuggerManager: DebuggerManager;
   readonly tabLifecycle: TabLifecycleManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
   readonly getCachedIdentity: () => ProfileIdentity | null;
   readonly setCachedIdentity: (identity: ProfileIdentity) => void;
   readonly setCachedFileSchemeAllowed: (allowed: boolean) => void;
@@ -73,7 +78,7 @@ function filterStringRecord(obj: Record<string, unknown>): Record<string, string
 
 export function computeEffectiveStatus(deps: Pick<BridgeStateDeps, "nativePort" | "humanYield">): BridgeConnectionStatus {
   const base = deps.nativePort.getStatus();
-  if (base === "on" && deps.humanYield.hasAnyPausedTab()) {
+  if (base === "on" && (deps.humanYield.isAgentPaused() || deps.humanYield.hasAnyPausedTab())) {
     return "paused";
   }
   return base;
@@ -101,21 +106,24 @@ export function updateActionBadgeHelper(deps: Pick<BridgeStateDeps, "api" | "nat
   }
 }
 
-export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<BridgeUiSnapshot> {
-  const api = deps.api;
-  const identity = deps.getCachedIdentity() ?? (await deps.identityStore.loadOrCreate());
-  deps.setCachedIdentity(identity);
-
-  const trackedIds = new Set<number>([
+/** Every tab the agent has, or had until the person took it. */
+export function controlledTabIds(deps: Pick<BridgeStateDeps, "tabLifecycle" | "debuggerManager" | "humanYield">): Set<number> {
+  return new Set<number>([
     ...deps.tabLifecycle.getTrackedTabIds(),
     ...deps.debuggerManager.getAttachedTabIds(),
     ...deps.debuggerManager.getWithheldTabIds(),
     ...deps.debuggerManager.getUserCanceledTabIds(),
     ...deps.humanYield.getPausedTabIds(),
   ]);
+}
+
+export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<BridgeUiSnapshot> {
+  const api = deps.api;
+  const identity = deps.getCachedIdentity() ?? (await deps.identityStore.loadOrCreate());
+  deps.setCachedIdentity(identity);
 
   const controlledTabs: ControlledTabUiInfo[] = [];
-  for (const tabId of trackedIds) {
+  for (const tabId of controlledTabIds(deps)) {
     const tab = await api.tabs.get(tabId).catch(() => null);
     if (!tab) continue;
     const rawUrl = tab.url ?? tab.pendingUrl ?? "";
@@ -133,7 +141,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
       origin,
       agentOwned: deps.tabLifecycle.isAgentOwned(tabId),
       attached: deps.debuggerManager.isAttached(tabId),
-      paused: pause !== undefined || canceled,
+      paused: deps.humanYield.isPaused(tabId) || canceled,
       ...(pause !== undefined
         ? { pauseReason: pause.reason }
         : canceled
@@ -167,6 +175,8 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 
   return {
     status: effectiveStatus,
+    agentPaused: deps.humanYield.isAgentPaused(),
+    agentPauseSaved: deps.humanYield.isAgentPauseSaved,
     profileLabel: identity.profileLabel,
     instanceIdShort: identity.instanceId.slice(0, 6),
     profileKey: deps.nativePort.getProfileKey(),
@@ -182,10 +192,19 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
     downloadsApiAvailable: deps.capabilities.supportsOptionalDownloads,
     notificationsPermissionGranted: notificationsGranted,
     fileSchemeAccessAllowed: fileAccess,
+    wsPaired: deps.wsCarrier.isPaired(),
+    wsFailure: deps.wsCarrier.failure,
   };
 }
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
+  // A pause that cannot be read may be there, so it counts as one.
+  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]).catch(() => {
+    deps.humanYield.isAgentPauseSaved = false;
+    return { [AGENT_PAUSED_KEY]: true };
+  });
+  const isPaused = kept[AGENT_PAUSED_KEY] === true;
+  deps.humanYield.rehydrateAgentPause(isPaused ? [] : null);
   const sessionArea = deps.api.storage.session;
   if (!sessionArea) return;
   try {
@@ -219,6 +238,9 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
     };
     deps.tabLifecycle.rehydrate(snapshot);
     if (data["updatePending"] === true) deps.restoreUpdatePending();
+    if (isPaused && Array.isArray(data["tabsTakenByPause"])) {
+      deps.humanYield.rehydrateAgentPause(data["tabsTakenByPause"].filter((v): v is number => typeof v === "number"));
+    }
 
     if (Array.isArray(data["pausedTabIds"])) {
       const paused = data["pausedTabIds"].filter((v): v is number => typeof v === "number");
@@ -276,6 +298,7 @@ export async function persistSessionStateHelper(deps: BridgeStateDeps): Promise<
     profileLabel: deps.getCachedIdentity()?.profileLabel ?? "Profile",
     epoch: deps.nativePort.getEpoch(),
     updatePending: deps.isUpdatePending(),
+    tabsTakenByPause: deps.humanYield.getTabsTakenByPause(),
   };
   try {
     await sessionArea.set({ [SESSION_STATE_KEY]: state });

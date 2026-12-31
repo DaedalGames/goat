@@ -74,7 +74,7 @@ export type AutomationRefusalReason =
   | "unavailable"
   | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
-  | "no_open_dialog" | "ambiguous_option"
+  | "no_open_dialog" | "ambiguous_option" | "target_ambiguous"
   | "user_edited_field"
   | "disconnected"
   | "evaluation_failed"
@@ -229,7 +229,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   observe(
     ref: AgentTabRef,
-    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
+    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly read?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
   ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
   logs(ref: AgentTabRef, since: number | { readonly since?: number; readonly sinceTimestampMs?: number }): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
