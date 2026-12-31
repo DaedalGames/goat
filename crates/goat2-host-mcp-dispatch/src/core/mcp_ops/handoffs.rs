@@ -3,6 +3,68 @@
 use super::*;
 
 impl McpSurface {
+    pub(super) fn complete_screen_cell(
+        &self,
+        thread: &ThreadId,
+        row: goat2_contracts::ItemCompleted,
+    ) -> Option<SurfaceResult> {
+        let leases = &self.screen_state().engine_router().handoffs;
+        let cards = leases.pending(thread);
+        let mut events = vec![LogEvent::ItemCompleted(Box::new(row))];
+        events.extend(
+            cards
+                .iter()
+                .filter(|c| c.watch.is_some())
+                .map(|c| LogEvent::RequestOpened(c.request.clone())),
+        );
+        if let Err(error) = self.append(thread, events) {
+            for c in cards.into_iter().filter(|c| c.watch.is_some()) {
+                leases.resolved(thread, &c.request.request_id);
+            }
+            return Some(internal(error));
+        }
+        let request = &cards.first()?.request;
+        let handoff = Handoff {
+            handoff_id: request.request_id.to_string(),
+            approval: None,
+            kind: "captcha".into(),
+            title: request.summary.clone(),
+            state: "open".into(),
+            expires_at: request.expires_at.clone(),
+            target_path: "screen.run".into(),
+        };
+        for card in cards.into_iter().filter(|c| c.watch.is_some()) {
+            let (host, thread) = (self.0.clone(), thread.clone());
+            self.track(&tokio::spawn(async move {
+                let request_id = card.request.request_id.clone();
+                let state = host.screen_state();
+                if card
+                    .ended(state.engine_router(), state.screen_relay())
+                    .await
+                {
+                    let resolution = crate::core::actor::Resolution {
+                        request_id,
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: None,
+                        answers: None,
+                        answered_by: None,
+                    };
+                    if let Err(e) = ask(&host, &thread, |tx| Msg::Resolve(resolution, tx)).await
+                        && e.code != Reason::RequestNotFound
+                    {
+                        tracing::warn!("Could not close the CAPTCHA handoff: {}", e.message);
+                    }
+                }
+            }));
+        }
+        Some(SurfaceResult::NeedsHuman {
+            handoff,
+            next: None,
+            cell_abort: None,
+        })
+    }
+
     /// The [McpHost::handoff_create] effect.
     pub(super) async fn mcp_handoff_create(
         &self,
@@ -555,3 +617,99 @@ impl McpSurface {
 #[cfg(test)]
 #[path = "handoff_saved_login_tests.rs"]
 mod saved_login_tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn caught_captcha_opens_one_card_and_done_wakes_once() {
+    use crate::screen::relay::{
+        TabPort,
+        fake::{FakeDesktop, tab},
+    };
+    use goat2_contracts::screen_relay::{
+        ScreenTabController, ScreenTabEventKind, ScreenTabRequest::*,
+    };
+    use std::sync::atomic::AtomicBool;
+    crate::screen::test_support::ensure_helper();
+    let fx = super::task_cancel_pending_start_tests::fixture(|_| {}).await;
+    let (host, thread) = (&fx.host, &fx.parent);
+    let relay = host.screen_state().screen_relay();
+    relay.serve_for_tests();
+    let key = relay.thread_key(thread).unwrap();
+    let original = tab(key.as_str(), "tab-1", 1);
+    let target = original.clone();
+    let desk = FakeDesktop::attach(relay, move |req| {
+        let reply = match req {
+            Open { .. } => {
+                json!({"kind":"ok","tabRef":target,"value":{"url":"https://example.org/"}})
+            }
+            PressKey { .. } => json!({"kind":"refused","reason":"bot_challenge"}),
+            Observe { .. } => {
+                json!({"kind":"ok","value":{"ref":target,"url":"https://example.org/","challenge":false}})
+            }
+            _ => panic!("unexpected browser operation"),
+        };
+        Some(serde_json::from_value(reply).unwrap())
+    });
+    assert!(relay.event_with_controller(
+        desk.seq,
+        &key,
+        &original,
+        &ScreenTabEventKind::State,
+        None,
+        Some(&ScreenTabController::Agent)
+    ));
+    let code = "const tab = await screen.openTab({url:'https://example.org/'}); for (let i=0;i<2;i++) try { await tab.press('Enter') } catch {} return 1";
+    let args = serde_json::from_value(json!({"code":code})).unwrap();
+    let result = McpSurface::of(host)
+        .screen_run(&fx.caller, args, true)
+        .await;
+    let SurfaceResult::NeedsHuman { handoff, .. } = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(desk.requests().len(), 2);
+    let id = RequestId::new(handoff.handoff_id);
+    let done = || ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "done".into(),
+        client_request_id: new_id("answer"),
+        thread_id: thread.clone(),
+        request_id: id.clone(),
+        outcome: RequestOutcome::Accept,
+        text: None,
+        answers: None,
+        option_id: None,
+    };
+    assert!(host.command(done()).await.is_err());
+    let forged = crate::core::actor::Resolution {
+        request_id: id.clone(),
+        outcome: RequestOutcome::Accept,
+        option_id: None,
+        text: None,
+        answers: None,
+        answered_by: Some("phone_person".into()),
+    };
+    assert!(
+        ask(host, thread, |tx| Msg::Resolve(forged, tx))
+            .await
+            .is_err()
+    );
+    assert_eq!(host.store().fold(thread).unwrap().open_requests.len(), 1);
+    let live = Arc::new(AtomicBool::new(true));
+    host.command_from_phone_connection(1, live.clone(), done())
+        .await
+        .unwrap();
+    assert!(host.command_from_connection(1, live, done()).await.is_err());
+    assert_eq!(desk.requests().len(), 3);
+    let log = host.store().read_after(thread, 0).unwrap();
+    let wakes: Vec<_> = log
+        .iter()
+        .filter_map(|l| match &l.event {
+            LogEvent::InputAccepted(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].mode, goat2_contracts::InputMode::Followup);
+    assert!(goat2_host_ports::core::cross_thread::is_person_authored_input(wakes[0]));
+    assert!(wakes[0].text.contains("Observe the tab") && wakes[0].created_by.is_none());
+}

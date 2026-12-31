@@ -86,6 +86,20 @@ impl Actor {
         });
     }
 
+    pub(super) fn cancel_captchas(&self, requests: &[RequestOpened], events: &mut Vec<LogEvent>) {
+        use crate::screen::handoff_lease::is_captcha;
+        let leases = &self.host.inner.screen.engine_router().handoffs;
+        for r in requests.iter().filter(|r| is_captcha(r)) {
+            let id = &r.request_id;
+            leases.resolved(&self.id, id);
+            events.push(resolved_request_event(
+                id.clone(),
+                RequestOutcome::Cancel,
+                None,
+            ));
+        }
+    }
+
     fn push_run_end_request_cancellations(
         &self,
         open_requests: &[RequestOpened],
@@ -93,6 +107,9 @@ impl Actor {
         finished_outcome: Option<&RunOutcome>,
         events: &mut Vec<LogEvent>,
     ) {
+        if finished_outcome == Some(&RunOutcome::Interrupted) {
+            self.cancel_captchas(open_requests, events);
+        }
         for request in open_requests {
             let keeps_person_card = finished_outcome.is_some_and(|outcome| {
                 *outcome != RunOutcome::Interrupted

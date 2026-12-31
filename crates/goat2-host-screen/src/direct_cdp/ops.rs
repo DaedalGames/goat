@@ -770,10 +770,21 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             {
                 return refused(err.wire_code());
             }
-            handle.with_tab(|t| {
+            use super::tab::TabLifecycleState::{Attached, DetachedIdle};
+            if handle.with_tab(|t| {
+                if t.live.active
+                    || !matches!(t.lifecycle_state, Attached | DetachedIdle)
+                    || t.tab_ref() != observation["ref"]
+                {
+                    return false;
+                }
                 t.needs_fresh_observe = false;
                 t.unknown_effect = false;
-            });
+                true
+            }) != Some(true)
+            {
+                return refused("user_in_control");
+            }
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
             }

@@ -14,9 +14,11 @@ use super::chrome_authorizer::{
 use super::routing::EngineSelection;
 use crate::chrome_bridge::broker::ConnectedProfileInfo;
 use crate::screen::browser_policy::BrowserPolicySource;
+use crate::screen::handoff_lease::{Handoffs, Route};
 use crate::screen::headless_browser::FallbackTabPort;
 use crate::screen::relay::{TabPort, TabSend};
 use async_trait::async_trait;
+use goat2_contracts::screen_relay::ScreenTabRef;
 use goat2_contracts::screen_relay::{
     ScreenBrowserPolicy, ScreenRelayShortText, ScreenRelayThreadKey, ScreenTabOutcome,
     ScreenTabRefusalReason, ScreenTabRequest,
@@ -89,6 +91,7 @@ pub trait ExternalTabEngine: Send + Sync {
 
 /// Routes agent tabs across Aside, Chrome, Ego and GOAT browser (PRD part3/engines.md & part6).
 pub struct RoutingTabPort {
+    pub handoffs: Handoffs,
     builtin: Arc<dyn TabPort>,
     externals: Vec<Arc<dyn ExternalTabEngine>>,
     selection: EngineSelection,
@@ -118,6 +121,7 @@ impl RoutingTabPort {
         device: impl Into<String>,
     ) -> Self {
         Self {
+            handoffs: Handoffs::default(),
             builtin,
             externals,
             selection,
@@ -126,6 +130,65 @@ impl RoutingTabPort {
             policy_source: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
             chrome_authorizer: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn handoff_route(&self, thread: &ThreadId, tab: &ScreenTabRef) -> Option<Route> {
+        let key = self.thread_key(thread)?;
+        if key.as_str() != tab.thread_id.as_str() {
+            return None;
+        }
+        let id = tab.tab_id.as_str();
+        let route = self
+            .lock()
+            .tabs
+            .get(&(key.as_str().into(), id.into()))
+            .cloned();
+        let seq = route.as_ref().map_or(0, |r| r.seq);
+        if let Some(r) = route
+            && r.engine != BrowserEngine::Builtin
+        {
+            let engine = self.external(&r.engine)?;
+            let profile = engine.tab_profile(id);
+            if r.engine == BrowserEngine::Chrome && r.chrome_auth?.profile != profile {
+                return None;
+            }
+            return Some((seq, r.engine, None, profile));
+        }
+        let backend = self.builtin.backend_of(thread, Some(id))?;
+        Some((seq, BrowserEngine::Builtin, Some(backend), None))
+    }
+
+    // Done is a person's read of the already bound tab. There may be no running agent.
+    pub(crate) async fn read_handoff(
+        &self,
+        thread: &ThreadId,
+        tab: &ScreenTabRef,
+        expected: Option<&Route>,
+        until: Instant,
+    ) -> TabSend {
+        self.apply_external_browser_policy().await;
+        let request = ScreenTabRequest::Observe {
+            tab_ref: tab.clone(),
+            limits: None,
+            interactive_only: Some(false),
+            full_page: Some(true),
+            scope: None,
+            query: None,
+            compact: Some(false),
+        };
+        let Some((_, engine, _, _)) = expected else {
+            return TabSend::Unavailable;
+        };
+        if self.handoff_route(thread, tab).as_ref() != expected {
+            return TabSend::Unavailable;
+        }
+        if *engine == BrowserEngine::Builtin {
+            return self.builtin.send(thread, request, until).await;
+        }
+        match (self.external(engine), self.thread_key(thread)) {
+            (Some(port), Some(key)) => port.send(&key, request, until).await,
+            _ => TabSend::Unavailable,
         }
     }
 
