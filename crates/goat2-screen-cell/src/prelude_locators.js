@@ -192,32 +192,37 @@ const __findLocator = async (page, steps, mode, waitMs) => {
 const __networkEntries = (answer) =>
   (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
 const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
+const __networkOptions = (tab, what, given, more) => {
+  if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
+  return __only(what + ' options', given, ['url', 'method', 'status', 'resourceType', 'failedOnly', ...more]);
+};
 // tab.network() with a cursor: the number of the newest request in the answer.
-const __readNetwork = async (call, query) => {
-  const answer = await call('tab_network', query);
+const __readNetwork = async (tab, call, given) => {
+  const answer = await call('tab_network', __networkOptions(tab, 'network', given, ['limit']));
   return { ...answer, cursor: __newestSeq(answer) };
 };
 // Waits for a request recorded after the cursor to be answered or to fail. The cursor is asked for, because a
 // request that ended before the wait began would otherwise be missed without a word.
-const __waitForResponse = async (call, given) => {
-  const { after, timeoutMs = 10000, ...query } = __only('waitForResponse options', given, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'after', 'timeoutMs']);
+const __waitForResponse = async (tab, call, given) => {
+  const { after, timeoutMs = 10000, ...query } = __networkOptions(tab, 'waitForResponse', given, ['after', 'timeoutMs']);
   if (!Number.isSafeInteger(after) || after < 0)
     throw __locatorProblem('waitForResponse needs after: read const { cursor } = await tab.network() before the action, then pass after: cursor');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > __LOCATOR_MAX_WAIT_MS)
     throw __locatorProblem('timeoutMs is a whole number from 0 to ' + __LOCATOR_MAX_WAIT_MS + '; 0 looks once');
-  // The browser asks a server of another origin for permission first. That preflight gets a later number than its
-  // request and an earlier answer, so it would hide the real one.
-  const preflights = query.resourceType === 'preflight' || String(query.method).toUpperCase() === 'OPTIONS';
+  // The browser asks a server of another origin for permission first. That preflight can have a later number than its
+  // request and an earlier answer, so it would hide the real one. One that never got an answer has the type other.
+  const asked = query.resourceType === 'preflight' || String(query.method).toUpperCase() === 'OPTIONS';
+  const isPreflight = (entry) => entry.resourceType === 'preflight' || (entry.method === 'OPTIONS' && entry.resourceType === 'other');
   const end = __locatorNow() + timeoutMs;
   for (let turn = 0; ; turn += 1) {
     const answer = await call('tab_network', { ...query, limit: 200 });
     const entries = __networkEntries(answer);
     const response = entries
-      .filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined) && (preflights || entry.resourceType !== 'preflight'))
+      .filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined) && (asked || !isPreflight(entry)))
       .reduce((first, entry) => (first === undefined || entry.seq < first.seq ? entry : first), undefined);
     if (response !== undefined) {
       const cut = answer.truncated === true || answer.matched > entries.length || answer.dropped > 0;
-      const omitted = cut && entries.every((entry) => entry.seq > after);
+      const omitted = cut && response.seq > after + 1 && entries.every((entry) => entry.seq > after);
       return { met: true, response, cursor: response.seq, ...(omitted ? { earlierOmitted: true } : {}) };
     }
     const left = end - __locatorNow();

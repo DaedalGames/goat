@@ -119,8 +119,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   Then act, and `await tab.waitForResponse({ url: "/api/save", after: cursor })`. It takes the filters above except `limit`,
   and `timeoutMs` (0 to 30000, default 10000, about 10 of the cell's calls). The answer is `{ met: true, response, cursor }`
   for the first request after the cursor that has a status or failed. Its body may still be loading. CORS preflights are
-  left out unless you ask for `method: "OPTIONS"`. `earlierOmitted: true` says that older requests no longer fit in the
-  answer. Pass the new cursor to wait for the next one. A request that started earlier and has no answer yet is then
+  left out unless you ask for `method: "OPTIONS"` or `resourceType: "preflight"`. `earlierOmitted: true` says that older
+  requests may be missing, because the record or the answer was full. Pass the new cursor to wait for the next one. A request that started earlier and has no answer yet is then
   passed over. `{ met: false }` has the reason `timeout`, or `record_restarted` when the tab slept or was claimed again.
   Read `tab.network()` in that case.
 - `await tab.wsFrames({ direction: "received", limit: 20 })` lists recorded WebSocket frames (socket url, direction,

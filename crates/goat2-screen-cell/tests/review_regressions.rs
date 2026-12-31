@@ -1400,7 +1400,7 @@ fn a_response_wait_starts_after_its_cursor_and_skips_open_requests_and_preflight
         "net",
         r#"[
           ["tab_network", {"limit":null}, {"v":{"entries":[{"seq":3,"status":200},{"seq":7,"status":200}]}}],
-          ["tab_network", {"url":"/api","after":null,"limit":200}, {"v":{"entries":[{"seq":7,"status":200},{"seq":8},{"seq":9},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"url":"/api","after":null,"limit":200}, {"v":{"entries":[{"seq":7,"status":200},{"seq":8,"method":"OPTIONS","resourceType":"other","failed":"net::ERR"},{"seq":9},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
           ["tab_network", {"url":"/api"}, {"v":{"entries":[{"seq":7},{"seq":8},{"seq":9,"status":500},{"seq":10,"status":204,"resourceType":"preflight"},{"seq":12,"status":200}],"matched":9}}],
           ["tab_network", {}, {"v":{"entries":[{"seq":8},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
           ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":10}]}}],
