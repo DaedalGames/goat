@@ -6364,7 +6364,7 @@ async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
     t.emit_message(&id, &turn, "late-1", "");
     t.fake.finish_turn(&id, "");
     eventually("result", || !notified(&t, &id).is_empty()).await;
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![(
@@ -6420,7 +6420,7 @@ async fn an_ack_and_a_worker_then_no_reply_sends_nothing_more() {
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![(
@@ -6662,7 +6662,7 @@ async fn a_combined_result_answers_every_message_the_bot_had_read() {
     let sent = send_to_user(&t, &me, NotifyKind::Result, answer).await;
     assert!(sent.is_ok(), "{sent:?}");
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![session_line(NotifyKind::Result, answer)]
@@ -6769,7 +6769,7 @@ async fn a_leaked_directive_is_neither_an_ack_nor_an_answer() {
     t.emit_message(&id, &turn_id, "ld-c", leak);
     t.emit_command(&id, "cmd-1", "true");
     t.fake.finish_turn(&id, &format!("It is free.\n{leak}"));
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![session_line(NotifyKind::Result, "It is free.")]
