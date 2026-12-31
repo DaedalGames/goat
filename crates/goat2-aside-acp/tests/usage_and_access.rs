@@ -95,7 +95,7 @@ async fn a_usage_reply_that_takes_seventeen_seconds_is_still_read() {
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"
+            r#"[ "$1" != usage ] || : > "{}"
 while [ ! -e "{}" ]; do sleep 0.02; done
 echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}}'"#,
             started.display(),
@@ -388,7 +388,7 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
+            r#"[ "$1" != usage ] || : > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
             started.display()
         ),
     );
