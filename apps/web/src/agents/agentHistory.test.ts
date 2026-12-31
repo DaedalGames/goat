@@ -163,40 +163,27 @@ describe('detached native agent recovery', () => {
     f.dispose()
   })
 
-  it('retains an open request and its original workflow detail across pages and reused task ids', async () => {
+  const call = (seq: number, runId: string, id: string, subagentId = 'shared', extra = {}) => line(seq, at, { type: 'item.completed', runId, engineLocator: null,
+    item: item('p', runId, id, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId, providerInstanceId: 'codex', childThreadId: null, prompt: 'task', result: null, ...extra }) })
+  const workflow = { taskId: 'wf', workflowName: 'Review', status: 'completed', phases: [], agents: [{ index: 0, state: 'completed', agentId: 'shared' }],
+    unphasedCounts: { total: 1, completed: 1, running: 0, failed: 0, queued: 0 } }
+  const first = call(1, 'r0', 'i1'), member = call(2, 'r1', 'i2'), reused = call(3, 'r2', 'i3'), other = call(4, 'r2', 'i2', 'other')
+  it.each([
+    { source: 'older workflow', runId: 'r1', subagentId: 'shared', pages: [[reused], [call(1, 'r1', 'wf', 'wf', { workflow }), member]] },
+    { source: 'one page', runId: 'r2', subagentId: 'other', pages: [[first, member, reused, other]] },
+    { source: 'split pages', runId: 'r2', subagentId: 'other', pages: [[member, reused, other], [first]] },
+  ])('preserves the exact approval and detail across reused task and item ids ($source)', async ({ pages, runId, subagentId }) => {
     const f = fixture()
     try {
-      const completed = (seq: number, runId: string, id: string, extra = {}) => line(seq, at, { type: 'item.completed', runId, engineLocator: null,
-        item: item('p', runId, 'item-' + seq, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: id,
-          providerInstanceId: 'provider', childThreadId: null, prompt: 'task', result: null, ...extra }) })
-      const workflow = { taskId: 'wf', workflowName: 'Review', status: 'completed', phases: [], agents: [{ index: 0, state: 'completed', agentId: 'shared' }],
-        unphasedCounts: { total: 1, completed: 1, running: 0, failed: 0, queued: 0 } }
-      const ask = line(302, at, { type: 'request.opened', requestId: 'q', runId: 'r1', itemId: 'item-2', kind: 'approval', summary: 'Review' })
+      const ask = line(302, at, { type: 'request.opened', requestId: 'q', runId, itemId: 'i2', kind: 'approval', summary: 'Review' })
       f.transport.emit({ type: 'thread_event', subId: f.sub.subId, threadId: 'p', line: ask })
       f.recovery.start()
-      f.answer(f.transport.pages()[0]!, [completed(3, 'r2', 'shared')], true)
-      await flush()
-      f.answer(f.transport.pages()[1]!, [completed(1, 'r1', 'wf', { workflow }), completed(2, 'r1', 'shared')], false)
-      await flush()
+      for (const [i, lines] of pages.entries()) {
+        f.answer(f.transport.pages()[i]!, lines, i + 1 < pages.length)
+        await flush()
+      }
       expect(f.store.getSnapshot()).toMatchObject({ complete: true, counts: { needsYou: 1 } })
-      expect(f.store.getSnapshot().entries.filter(e => e.needsYou)).toMatchObject([{ runId: 'r1', itemId: 'item-2' }])
-    } finally { f.dispose() }
-  })
-
-  it.each([false, true])('matches approvals by the run of the item even across pages (split: %s)', async split => {
-    const f = fixture()
-    try {
-      const call = (seq: number, runId: string, id: string, subagentId = 'shared') => line(seq, at, { type: 'item.completed', runId, engineLocator: null,
-        item: item('p', runId, id, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId, providerInstanceId: 'codex', childThreadId: null, prompt: 'test', result: null }) })
-      const ask = line(302, at, { type: 'request.opened', requestId: 'q', runId: 'r2', itemId: 'i2', kind: 'approval', summary: 'Review' })
-      f.transport.emit({ type: 'thread_event', subId: f.sub.subId, threadId: 'p', line: ask })
-      f.recovery.start()
-      const first = call(1, 'r0', 'i1')
-      const latest = [call(2, 'r1', 'i2'), call(3, 'r2', 'i3'), call(4, 'r2', 'i2', 'other')]
-      f.answer(f.transport.pages()[0]!, split ? latest : [first, ...latest], split)
-      await flush()
-      if (split) { f.answer(f.transport.pages()[1]!, [first], false); await flush() }
-      expect(f.store.getSnapshot().entries.filter(e => e.needsYou).map(e => e.subagentId)).toEqual(['other'])
+      expect(f.store.getSnapshot().entries.filter(e => e.needsYou)).toMatchObject([{ runId, subagentId, itemId: 'i2' }])
     } finally { f.dispose() }
   })
 
