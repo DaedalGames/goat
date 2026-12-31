@@ -142,10 +142,11 @@ function SaveLoginForm({ offer, bridge }: { readonly offer: Goat2LoginOffer; rea
   );
 }
 
-export function BrowserSaveLoginBar({ tabId, bridge = window.goat2Desktop?.loginOffers }: {
+export function BrowserSaveLoginBar({ tabId, bridge: given }: {
   readonly tabId: string | null;
   readonly bridge?: Goat2LoginOffersBridge | undefined;
 }) {
+  const bridge = given ?? window.goat2Desktop?.loginOffers;
   const shared = bridge ? sharedOffers(bridge) : null;
   const offers = useSyncExternalStore(shared?.subscribe ?? NEVER, shared?.read ?? none, none);
   const offer = tabId === null ? undefined : offers.find((open) => open.tabId === tabId);

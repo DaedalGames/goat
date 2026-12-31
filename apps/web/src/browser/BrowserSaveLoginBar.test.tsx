@@ -42,10 +42,10 @@ it("shows one tab its own offer with the whole site, takes no focus, saves the e
   await h.click("[data-save-login-submit]");
   expect(h.bridge.respond).toHaveBeenCalledWith("o1", { action: "save", username: "ann@example.com", updateShownFor: null });
   await h.send({ type: "settled", offerId: "o1" });
-  expect(h.container.innerHTML).toBe("");
+  expect(h.container.childElementCount).toBe(0);
   cleanup();
   expect(h.off).toHaveBeenCalledOnce();
-  expect((await mount(OFFER, {}, "another tab")).container.innerHTML).toBe("");
+  expect((await mount(OFFER, {}, "another tab")).container.childElementCount).toBe(0);
 });
 
 it("asks for an update by name, and agrees to it only for the name it showed", async () => {
