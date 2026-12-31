@@ -38,7 +38,7 @@ Locators (second pull request):
   gives its label, never what it holds.
 - The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
   checks every byte of an expression.
-- Held keys, held mouse buttons, paste and pacing need host changes and follow separately.
+- Held keys, held mouse buttons and paste need host changes and follow separately.
 
 Request wait (third pull request):
 
@@ -61,6 +61,15 @@ Several CSS matches (fourth pull request):
 - The end of a drag is looked up twice: once before the start is scrolled, only to refuse several matches, and again after. A
   review found that keeping the element of the first lookup dropped on the wrong row of a list that reuses its elements.
 - After an action has been sent, a lookup that finds several matches is never answered as "nothing was sent".
+
+Pause between writes (fifth pull request):
+
+- `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds between the writes on one tab. It is off by default.
+- The pause starts when the write before has ended, and belongs to the thread and the tab. Clicks, keys, text, fields, drags,
+  uploads, fills and navigations keep it. Reads, scrolling, hovering and settings of the tab do not wait.
+- The pause comes before the checks of the call. An emergency stop during it ends the call, and the settings of the person and
+  the owner of the clipboard are checked after it.
+- A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused

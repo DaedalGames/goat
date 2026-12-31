@@ -114,6 +114,29 @@ impl TabMethod {
         })
     }
 
+    /// Whether a site sees the call as a step of its visitor. Only these keep the pause of pace.rs.
+    pub(in crate::screen) fn paced(self) -> bool {
+        matches!(
+            self,
+            Self::Navigate
+                | Self::Back
+                | Self::Forward
+                | Self::Reload
+                | Self::Click
+                | Self::RightClick
+                | Self::TypeText
+                | Self::PressKey
+                | Self::SetValue
+                | Self::Select
+                | Self::Drag
+                | Self::Upload
+                | Self::FillSecret
+                | Self::FillLogin
+                | Self::FillCard
+                | Self::FillOneTimeCode
+        )
+    }
+
     /// Whether the call can change the tab; only these can have landed.
     pub(in crate::screen) fn effecting(self) -> bool {
         match self {
