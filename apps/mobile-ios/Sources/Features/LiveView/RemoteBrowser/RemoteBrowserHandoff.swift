@@ -101,6 +101,7 @@ struct RemoteBrowserHandoffBar: View {
             if let message = handoff.errorMessage {
                 Text(message)
                     .font(.caption)
+                    .lineLimit(3)
                     .foregroundStyle(palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
