@@ -27,7 +27,7 @@ import { cancelRelayRequest, deadlineClock, relayRequestSeq, settleRelayRequest,
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
 import { installAgentBrowserPolicy, parseAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
-import { heldByChallenge, withChallenge } from "./ScreenTabChallenge.ts";
+import { heldBack, withChallenge } from "./ScreenTabChallenge.ts";
 import { closeDisallowedAgentTabs } from "./relayBrowserPolicy.ts";
 
 // The tab operations and their verification are loaded on the first relayed request, so app startup does not load
@@ -227,16 +227,6 @@ export function eventFrame(threadKey: string, event: AutomationEvent): Record<st
   return null;
 }
 
-/** Gets the tab ready for a step. Answers the refusal when nothing may be sent to it now. */
-async function holdBack(port: AutomationPort, op: string, tabRef: AgentTabRef, deadline: number, now: () => number): Promise<Outcome | null> {
-  // A tab that hibernated for idleness wakes before any step but close (AutomationAgentTabSleep.ts).
-  if (op !== "close" && port.wakeAgentTab) {
-    await port.wakeAgentTab(tabRef, deadline);
-    if (now() >= deadline) return refused("expired");
-  }
-  return (await heldByChallenge(port, op, tabRef)) ? refused("bot_challenge") : null;
-}
-
 /**
  * Serves one screen_tab_request through the thread's port. Exported for tests; the relay calls it per frame.
  * deadline is the frame's arrival time plus its budgetMs.
@@ -299,8 +289,8 @@ export async function serveRequest(
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
-    const held = await holdBack(port, op, tabRef, deadline, now);
-    if (held) return held;
+    const held = await heldBack(port, op, tabRef, deadline, now);
+    if (held) return refused(held);
     switch (op) {
       case "close": {
         const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline, ...(request["byPerson"] === true ? { byPerson: true } : {}) }));
