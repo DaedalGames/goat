@@ -47,6 +47,7 @@ import { TabLifecycleManager } from "./tabLifecycle.ts";
 import { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import { UrlGuard } from "./urlGuard.ts";
 import { VaultPermissionGate } from "./vaultPermissionGate.ts";
+import { WsCarrier } from "./wsCarrier.ts";
 
 export { SESSION_STATE_KEY };
 export const WATCHDOG_ALARM_NAME = "goat-bridge-watchdog";
@@ -65,6 +66,7 @@ export class BridgeController {
   readonly tabLifecycle: TabLifecycleManager;
   readonly downloadGuard: DownloadGuardManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
 
   private updatePending = false;
   private readonly keptPauses: KeptPauses;
@@ -192,6 +194,7 @@ export class BridgeController {
         onTabDraggedOut: async (tabId) => {
           await this.humanYield.triggerYield(tabId, "tab_dragged_out");
         },
+        isHeldByPerson: (tabId) => this.humanYield.isHeldByPerson(tabId),
         onSessionStateChanged: () => {
           void this.persistSessionState();
         },
@@ -203,9 +206,14 @@ export class BridgeController {
       (frame) => this.nativePort.sendFrame(frame),
     );
 
+    this.wsCarrier = new WsCarrier({
+      storage: resolvedApi.storage.local,
+      getExtensionId: () => resolvedApi.runtime.id,
+      reconnect: () => this.nativePort.reconnectNow(),
+    });
     this.nativePort = new NativePortManager(
       {
-        connectNative: (hostName) => resolvedApi.runtime.connectNative(hostName),
+        connectNative: (hostName) => this.wsCarrier.connect() ?? resolvedApi.runtime.connectNative(hostName),
         getExtensionId: () => resolvedApi.runtime.id,
         getExtensionVersion: () => resolvedApi.runtime.getManifest().version,
         getUserAgent: () => (typeof navigator !== "undefined" ? navigator.userAgent : ""),
@@ -213,6 +221,7 @@ export class BridgeController {
           ...computeAdvertisedCapabilities(this.capabilities),
           ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
         ],
+        getFileSchemeAccess: () => (this.capabilities.hasAllowedFileSchemeAccess ? this.cachedFileSchemeAllowed : undefined),
         identityStore: this.identityStore,
       },
       {
@@ -247,8 +256,9 @@ export class BridgeController {
 
     this.registerBrowserListeners();
     try {
-      this.cachedIdentity = await this.identityStore.loadOrCreate();
       await rehydrateSessionStateHelper(this.stateDeps());
+      this.cachedIdentity = await this.identityStore.loadOrCreate();
+      await this.wsCarrier.load();
       if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
         try {
           this.cachedFileSchemeAllowed = (await this.api.extension.isAllowedFileSchemeAccess()) === true;
@@ -456,6 +466,7 @@ export class BridgeController {
       debuggerManager: this.debuggerManager,
       tabLifecycle: this.tabLifecycle,
       nativePort: this.nativePort,
+      wsCarrier: this.wsCarrier,
       getCachedIdentity: () => this.cachedIdentity,
       setCachedIdentity: (identity) => {
         this.cachedIdentity = identity;
@@ -482,6 +493,7 @@ export class BridgeController {
       tabLifecycle: this.tabLifecycle,
       downloadGuard: this.downloadGuard,
       nativePort: this.nativePort,
+      wsCarrier: this.wsCarrier,
       vaultGate: this.vaultGate,
       panelFallback: this.panelFallback,
       persistSessionState: () => this.persistSessionState(),

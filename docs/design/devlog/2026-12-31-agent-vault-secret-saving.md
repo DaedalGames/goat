@@ -7,7 +7,7 @@ approval card. No tool returns a saved value.
 
 ## Baseline & Audit Evidence
 
-Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 included) was merged in later that day.
+Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 included) was merged in later that day, and `29d3ebe39d` on 2027-01-01.
 
 - Only a person's client could write to the Vault, through `create_secret`, `rotate_secret` and `revoke_secret`
   (`crates/goat2-host-core/src/core/commands/secrets.rs`).
@@ -29,6 +29,7 @@ Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 
   owner's rule for the secret asks.
 - JUN, 2026-12-31: agents may not rotate or delete an item that is never shared (`secret_never_shared`). They may do it with the keys of
   media and speech providers, as with any other key.
+- While a person has the Vault locked, a save and a deletion answer `vault_locked` and change nothing.
 - Decode errors are fixed text. The key store and the reservation map get a digest of the value. The value is also a live redaction
   value until the run ends.
 - The three saving tools are refused inside `goat_run`, and their arguments leave no summary.

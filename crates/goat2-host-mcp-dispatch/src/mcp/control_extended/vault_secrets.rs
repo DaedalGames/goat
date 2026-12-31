@@ -51,9 +51,12 @@ impl From<Refusal> for SurfaceResult {
             E::CapacityReached => (ErrorCode::ResourceExhausted, "capacity_exceeded"),
             E::Refused => (ErrorCode::PermissionDenied, "vault_item_refused"),
             E::Unavailable => (ErrorCode::Unavailable, "vault_unavailable"),
+            E::Locked => (ErrorCode::FailedPrecondition, "vault_locked"),
+            E::TryLater => (ErrorCode::ResourceExhausted, "try_later"),
             E::Storage | E::UnlistedValues => (ErrorCode::Internal, "vault_storage_failed"),
         };
-        Self::err(code, reason, error.to_string(), error == E::Unavailable)
+        let retryable = matches!(error, E::Unavailable | E::TryLater);
+        Self::err(code, reason, error.to_string(), retryable)
     }
 }
 

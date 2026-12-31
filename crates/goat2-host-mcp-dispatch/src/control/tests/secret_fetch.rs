@@ -41,7 +41,7 @@ fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
     let item = VaultItem {
         name: name.into(),
         domain: None,
-        access,
+        access: Some(access),
         payload: VaultPayload::ApiKey(key),
     };
     let scope = goat2_contracts::SecretScope::Global;
@@ -514,7 +514,7 @@ async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
     let item = |name: &str, access, payload| VaultItem {
         name: name.into(),
         domain: None,
-        access,
+        access: Some(access),
         payload,
     };
     let login = || {
