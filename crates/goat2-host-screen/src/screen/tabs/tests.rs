@@ -6,6 +6,7 @@ use crate::screen::goat_port::{
 use crate::screen::journal::CellJournalStore;
 use crate::screen::relay::fake::{EPOCH, FakeDesktop, tab};
 use crate::screen::relay::{TabPort, TabRelay};
+use crate::screen::site_notes::SiteNotesStore;
 use crate::screen::supervisor::{CellResult, Supervisor};
 use crate::secrets::{
     HeldStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
@@ -13,7 +14,7 @@ use crate::secrets::{
 use base64::Engine as _;
 use goat2_contracts::screen_relay::{
     ScreenRelayRequestId, ScreenRelayValue, ScreenTabOutcome, ScreenTabReceipt,
-    ScreenTabReceiptKind, ScreenTabRequest, ScreenTabUnknownReason,
+    ScreenTabReceiptKind, ScreenTabRefusalReason, ScreenTabRequest, ScreenTabUnknownReason,
 };
 use goat2_contracts::{
     RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
@@ -192,7 +193,7 @@ fn opened(id: &str, value: Option<ScreenRelayValue>) -> ScreenTabOutcome {
     }
 }
 
-fn declined(reason: goat2_contracts::screen_relay::ScreenTabRefusalReason) -> ScreenTabOutcome {
+fn declined(reason: ScreenTabRefusalReason) -> ScreenTabOutcome {
     ScreenTabOutcome::Refused {
         reason,
         receipt: None,
@@ -258,17 +259,8 @@ async fn a_cell_drives_a_desktop_tab_and_an_app_through_the_relay() {
         "{}",
         result.frame
     );
-    let ops: Vec<String> = desktop
-        .requests()
-        .into_iter()
-        .map(|(_, key, request)| {
-            assert_eq!(key, "env:t");
-            serde_json::to_value(&request).unwrap()["op"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect();
+    assert!(desktop.requests().iter().all(|(_, key, _)| key == "env:t"));
+    let ops = operations(&desktop);
     assert_eq!(
         ops,
         ["open", "navigate", "history", "observe", "logs", "close"]
@@ -412,19 +404,8 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
 /// `screen.tab({mentionId})`) forward cleanly to the desktop.
 #[tokio::test]
 async fn unsupported_prelude_options_are_refused_before_sending() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
-    let hints = crate::screen::ScreenBindingHints::from_context_records(&[
-        goat2_contracts::ComposerContextRecord::Tab {
-            mention_id: "m-1".into(),
-            tab_id: "tab-1".into(),
-            title: None,
-            url: None,
-            environment_id: None,
-            browser_instance_id: None,
-        },
-    ]);
+    let (s, desktop) = tab_session(desktop);
+    let hints = mention("m-1", "tab-1");
     let result = s
         .run(
             s.admit("t").unwrap(),
@@ -452,9 +433,7 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         .unwrap();
     assert_eq!(
         result.frame["value"],
-        json!([["ok", false], ["ok", false], ["ok", false], ["ok", false]]),
-        "{}",
-        result.frame
+        json!([["ok", false], ["ok", false], ["ok", false], ["ok", false]])
     );
     // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
     // verify({download: true}) reached the desktop as a zero-timeout wait_for_download. The click first read the
@@ -489,9 +468,7 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
     let r1 = cell(&s, "turn-all", "c1", code).await;
     assert_eq!(
         r1.frame["value"],
-        json!({"listedCount": 1, "tabId": "tab-2", "verified": "met"}),
-        "{}",
-        r1.frame
+        json!({"listedCount": 1, "tabId": "tab-2", "verified": "met"})
     );
 
     // Cell 2: claim, keep, reload, status, read, select, evaluate, dialog, upload, direct screenshot
@@ -523,9 +500,7 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
     .await;
     assert_eq!(
         r2.frame["value"],
-        json!({"title": "Home", "body": "Page body text", "ev": 42, "shotMime": "image/png"}),
-        "{}",
-        r2.frame
+        json!({"title": "Home", "body": "Page body text", "ev": 42, "shotMime": "image/png"})
     );
 
     let ops = operations(&desktop);
@@ -575,8 +550,7 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
 
 #[tokio::test]
 async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_sent() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, |req| match req {
+    let (s, desktop) = tab_session(|req| match req {
         // Return a tab belonging to a DIFFERENT thread on SelectTab!
         ScreenTabRequest::SelectTab { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab("env:other-thread", "tab-evil", 1)),
@@ -586,7 +560,6 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
         }),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
 
     // 1. Invalid args (empty upload files, bad dialog action, missing select value/label) never reach desktop.
     let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
@@ -644,12 +617,7 @@ async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_
         json!({"imageBytes": 10}),
     )
     .await;
-    assert_eq!(
-        r_big.frame["value"],
-        json!(["image_too_large", true]),
-        "{}",
-        r_big.frame
-    );
+    assert_eq!(r_big.frame["value"], json!(["image_too_large", true]));
 }
 
 #[tokio::test]
@@ -753,9 +721,7 @@ async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
         ScreenTabRequest::Navigate { .. } => Some(ScreenTabOutcome::Unknown {
             reason: ScreenTabUnknownReason::LostChannel,
         }),
-        ScreenTabRequest::History { .. } => Some(declined(
-            goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
-        )),
+        ScreenTabRequest::History { .. } => Some(declined(ScreenTabRefusalReason::UserInControl)),
         other => desktop(other),
     });
     let s = supervisor(&relay, None);
@@ -778,9 +744,7 @@ async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
 /// is sent (its targetRef names the old turn).
 #[tokio::test]
 async fn a_tab_from_an_earlier_turn_is_refused_before_sending() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
+    let (s, desktop) = tab_session(desktop);
     cell(
         &s,
         "turn-1",
@@ -795,12 +759,7 @@ async fn a_tab_from_an_earlier_turn_is_refused_before_sending() {
         "try { return await screen.state.t.observe() } catch (e) { return [e.code, e.nothingSent] }",
     )
     .await;
-    assert_eq!(
-        result.frame["value"],
-        json!(["stale_reference", true]),
-        "{}",
-        result.frame
-    );
+    assert_eq!(result.frame["value"], json!(["stale_reference", true]));
     assert_eq!(
         desktop.requests().len(),
         1,
@@ -841,7 +800,7 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
             .unwrap(),
     };
     let port = Arc::new(Fixed(ScreenTabOutcome::Refused {
-        reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::TabClosed,
+        reason: ScreenTabRefusalReason::TabClosed,
         receipt: Some(receipt),
         diagnostic: None,
     }));
@@ -858,12 +817,7 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
             try { return await t.back() } catch (e) { return [e.code, e.nothingSent] }",
     )
     .await;
-    assert_eq!(
-        result.frame["value"],
-        json!(["unknown_outcome", false]),
-        "{}",
-        result.frame
-    );
+    assert_eq!(result.frame["value"], json!(["unknown_outcome", false]));
     assert_eq!(result.possibly_landed_call_ids, vec![1, 2]);
 }
 
@@ -968,9 +922,7 @@ fn large_page(elements: Value) -> Value {
 
 #[tokio::test]
 async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_caller_limits() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
+    let (s, desktop) = tab_session(desktop);
 
     // 1. Default 64 KiB cell return limit forwards a safe totalChars cap <= 24_000 and < return_bytes.
     let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
@@ -1109,18 +1061,8 @@ async fn observe_truncates_giant_ascii_page_to_fit_return_bytes() {
             const o = await t.observe(); \
             return ({ truncated: o.truncated, hasPrefix: o.text.startsWith('[1] heading'), len: o.text.length })";
     let res = cell(&s, "turn-ascii", "ascii", code).await;
-    assert_eq!(
-        res.frame["value"]["truncated"],
-        json!(true),
-        "{}",
-        res.frame
-    );
-    assert_eq!(
-        res.frame["value"]["hasPrefix"],
-        json!(true),
-        "{}",
-        res.frame
-    );
+    assert_eq!(res.frame["value"]["truncated"], json!(true));
+    assert_eq!(res.frame["value"]["hasPrefix"], json!(true));
     assert!(res.frame["value"]["len"].as_u64().unwrap() > 1000);
 }
 
@@ -1156,9 +1098,7 @@ async fn observe_truncates_giant_cjk_and_emoji_page_on_utf8_boundaries() {
     let res = cell(&s, "turn-cjk", "cjk", code).await;
     assert_eq!(
         res.frame["value"],
-        json!({"truncated": true, "hasHangul": true, "hasEmoji": true}),
-        "{}",
-        res.frame
+        json!({"truncated": true, "hasHangul": true, "hasEmoji": true})
     );
 }
 
@@ -1213,9 +1153,7 @@ async fn observe_truncates_large_elements_array_to_fit_return_bytes() {
     let res = cell(&s, "turn-elems", "elems", code).await;
     assert_eq!(
         res.frame["value"],
-        json!({"truncated": true, "hasFirst": true, "missingCode": "stale_reference"}),
-        "{}",
-        res.frame
+        json!({"truncated": true, "hasFirst": true, "missingCode": "stale_reference"})
     );
 }
 
@@ -1233,12 +1171,7 @@ async fn non_observe_methods_and_tiny_observe_envelope_still_refuse_with_reply_t
     let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
             try { await t.evaluate('1'); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }";
     let res = cell(&s, "turn-too-large", "eval-over", code).await;
-    assert_eq!(
-        res.frame["value"],
-        json!(["reply_too_large", false]),
-        "{}",
-        res.frame
-    );
+    assert_eq!(res.frame["value"], json!(["reply_too_large", false]));
 
     // 2. Observe still refuses with reply_too_large if return_bytes cannot fit even the minimal envelope.
     let (target_ref, bindings) = open_tab_directly(&relay, 65_536).await;
@@ -1335,18 +1268,8 @@ async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes()
             const r = await t.read(); \
             return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영'), gap: r.text.includes('left out ...]') }";
     let res = completed_cell(&s, "turn-read-cjk", "read-cjk", code).await;
-    assert_eq!(
-        res.frame["value"]["truncated"],
-        json!(true),
-        "{}",
-        res.frame
-    );
-    assert_eq!(
-        res.frame["value"]["startsWith"],
-        json!(true),
-        "{}",
-        res.frame
-    );
+    assert_eq!(res.frame["value"]["truncated"], json!(true));
+    assert_eq!(res.frame["value"]["startsWith"], json!(true));
     // The middle is what goes: both ends of the page are there.
     assert_eq!(res.frame["value"]["gap"], json!(true), "{}", res.frame);
     assert!(res.frame["value"]["len"].as_u64().unwrap_or(0) > 1_000);
@@ -1445,7 +1368,6 @@ async fn browser_actions_emit_cursor_phases_points_and_hide_on_close() {
 async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel() {
     use crate::cursor::{CursorPhaseEvent, ScreenCursorPhases};
     use goat2_contracts::AgentCursorPhase;
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
 
     let relay = relay();
     let mode = Arc::new(std::sync::Mutex::new("ok"));
@@ -1478,7 +1400,7 @@ async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel(
              return true;",
     )
     .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(
         events.lock().unwrap().last().map(|e| &e.snapshot.phase),
         Some(&AgentCursorPhase::Resting)
@@ -1502,7 +1424,7 @@ async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel(
              return true;",
     )
     .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(
         events.lock().unwrap().last().map(|e| &e.snapshot.phase),
         Some(&AgentCursorPhase::Yielded)
@@ -1587,7 +1509,7 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
              catch (e) { return [e.code, e.nothingSent]; }",
     )
     .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     // Pixels of the page before the navigation name nothing on the new one.
     assert_eq!(res.frame["value"], json!(["stale_reference", true]));
 
@@ -1768,16 +1690,7 @@ async fn screen_binding_select_tab_by_mention_id_refuses_unknown_and_mismatched_
         desktop(req)
     });
 
-    let hints = crate::screen::ScreenBindingHints::from_context_records(&[
-        goat2_contracts::ComposerContextRecord::Tab {
-            mention_id: "tab_ctx_1".into(),
-            tab_id: "tab-auth-42".into(),
-            title: None,
-            url: None,
-            environment_id: None,
-            browser_instance_id: None,
-        },
-    ]);
+    let hints = mention("tab_ctx_1", "tab-auth-42");
     let mut b = crate::screen::child::Bindings::default();
     b.turn = "turn-mention".into();
     let bindings = std::sync::Mutex::new(b);
@@ -1826,8 +1739,6 @@ async fn screen_binding_select_tab_by_mention_id_refuses_unknown_and_mismatched_
 
 #[tokio::test]
 async fn tab_screenshot_preserves_diagnostic_refusal_reasons_with_actionable_next_steps() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
-
     for (reason, expected_code, expected_hint) in [
         (
             ScreenTabRefusalReason::CaptureTimeout,
@@ -1861,19 +1772,9 @@ async fn tab_screenshot_preserves_diagnostic_refusal_reasons_with_actionable_nex
                  catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
         )
         .await;
-        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
-        assert_eq!(
-            res.frame["value"]["code"],
-            json!(expected_code),
-            "{}",
-            res.frame
-        );
-        assert_eq!(
-            res.frame["value"]["nothingSent"],
-            json!(true),
-            "{}",
-            res.frame
-        );
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(res.frame["value"]["code"], json!(expected_code));
+        assert_eq!(res.frame["value"]["nothingSent"], json!(true));
         let next_step = res.frame["value"]["nextStep"].as_str().unwrap_or("");
         assert!(
             next_step.contains(expected_hint),
@@ -1961,9 +1862,7 @@ async fn tab_fetch_validates_scheme_forwards_options_and_truncates() {
 
 #[tokio::test]
 async fn vault_policy_refuses_all_secret_fill_methods_before_dispatch() {
-    let relay = relay();
-    let _desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
+    let (s, _desktop) = tab_session(desktop);
     s.set_vault_policy(Arc::new(|_| crate::screen::supervisor::VaultAccess::Denied));
     let res = cell(
         &s,
@@ -2015,9 +1914,7 @@ async fn vault_policy_refuses_all_secret_fill_methods_before_dispatch() {
 
 #[tokio::test]
 async fn tab_secret_fills_without_store_return_credential_unavailable() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
+    let (s, desktop) = tab_session(desktop);
 
     let res = cell(
         &s,
@@ -2271,12 +2168,7 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
         ),
     )
     .await;
-    assert_eq!(
-        mismatch.frame["value"],
-        json!(["origin_mismatch", true]),
-        "{}",
-        mismatch.frame
-    );
+    assert_eq!(mismatch.frame["value"], json!(["origin_mismatch", true]));
     assert!(received_fills.lock().unwrap().is_empty());
 
     // 2. Blocked IdP host refused before touching secret store.
@@ -2293,12 +2185,7 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
         ),
     )
     .await;
-    assert_eq!(
-        blocked.frame["value"],
-        json!(["blocked_host", true]),
-        "{}",
-        blocked.frame
-    );
+    assert_eq!(blocked.frame["value"], json!(["blocked_host", true]));
     assert!(received_fills.lock().unwrap().is_empty());
 
     // 3. Matching origin fills secret, login, one-time code, and card cleanly with zero value leak.
@@ -2530,17 +2417,7 @@ async fn tab_wait_verify_click_hover_forward_new_options_and_defaults() {
 async fn tab_select_forwards_mention_id_and_resolves_turn_identity() {
     let (s, recorded) = tab_session(desktop);
 
-    let hints = crate::screen::ScreenBindingHints::from_context_records(&[
-        goat2_contracts::ComposerContextRecord::Tab {
-            mention_id: "m-42".into(),
-            tab_id: "tab-1".into(),
-            title: None,
-            url: None,
-            environment_id: None,
-            browser_instance_id: None,
-        },
-    ])
-    .from_person();
+    let hints = mention("m-42", "tab-1").from_person();
     let res = s
         .run(
             s.admit("t").unwrap(),
@@ -2865,25 +2742,15 @@ async fn tab_observe_resets_after_desktop_truncation_and_diffs_after_a_host_cut(
 #[tokio::test]
 async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
     let fixture = SecretFixture::new();
-    let oversized_ref = fixture
-        .save(
-            "req-oversized",
+    let save = |id, secret| {
+        fixture.save(
+            id,
             SecretRequestKind::Secret,
-            SecretRequestAnswer::Save {
-                secret: "x".repeat(8193),
-            },
+            SecretRequestAnswer::Save { secret },
         )
-        .await;
-    let ctrl_ref = fixture
-        .save(
-            "req-ctrl",
-            SecretRequestKind::Secret,
-            SecretRequestAnswer::Save {
-                secret: "bad\x00secret".into(),
-            },
-        )
-        .await;
-
+    };
+    let oversized_ref = save("req-oversized", "x".repeat(8193)).await;
+    let ctrl_ref = save("req-ctrl", "bad\x00secret".into()).await;
     let fill_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fill_sent_c = fill_sent.clone();
     let relay = relay();
@@ -2932,29 +2799,25 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
         !fill_sent.load(std::sync::atomic::Ordering::SeqCst),
         "invalid secret must never be dispatched to desktop"
     );
-    // Both one-use refs must remain intact in the store.
-    assert!(
-        fixture
-            .secrets
-            .saved_ref(&fixture.tid, &RequestId::from("req-oversized"))
-            .is_some(),
-        "oversized secret ref must not be burned on validation failure"
-    );
-    assert!(
-        fixture
-            .secrets
-            .saved_ref(&fixture.tid, &RequestId::from("req-ctrl"))
-            .is_some(),
-        "control-char secret ref must not be burned on validation failure"
-    );
+    for id in ["req-oversized", "req-ctrl"] {
+        assert!(
+            fixture
+                .secrets
+                .saved_ref(&fixture.tid, &RequestId::from(id))
+                .is_some(),
+            "{id}"
+        );
+    }
 }
 
-/// Three plain `fillSecret` calls of one ref, the first refused by the desktop with `reason`;
-/// returns the cell's outcomes.
-async fn fill_secret_thrice_first_refused(
-    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason,
-) -> Value {
-    fill_secret_thrice(None, Some(reason)).await
+fn assert_retry_spends_ref(out: &Value) {
+    assert_eq!(out[1]["filled"], true, "{out}");
+    assert_eq!(out[1]["delivery"], "complete", "{out}");
+    assert_eq!(
+        out[1]["submission_diagnostics"]["schema_version"], 1,
+        "{out}"
+    );
+    assert_eq!(out[2], json!(["credential_unavailable", true]), "{out}");
 }
 
 /// Three `fillSecret` calls with one one-use ref. `first_status_url` is the tab's live URL on the
@@ -2996,11 +2859,7 @@ async fn fill_secret_thrice(
             if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
                 && let Some(reason) = first_refusal.clone()
             {
-                Some(ScreenTabOutcome::Refused {
-                    reason,
-                    receipt: None,
-                    diagnostic: None,
-                })
+                Some(declined(reason))
             } else {
                 Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
             }
@@ -3043,19 +2902,9 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
         (R::UserInControl, "user_in_control"),
         (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
     ] {
-        let out = fill_secret_thrice_first_refused(reason).await;
+        let out = fill_secret_thrice(None, Some(reason)).await;
         assert_eq!(out[0], json!([code, true]), "{code}: {out}");
-        assert_eq!(out[1]["filled"], true, "{code}: {out}");
-        assert_eq!(out[1]["delivery"], "complete", "{code}: {out}");
-        assert_eq!(
-            out[1]["submission_diagnostics"]["schema_version"], 1,
-            "{code}: {out}"
-        );
-        assert_eq!(
-            out[2],
-            json!(["credential_unavailable", true]),
-            "{code}: {out}"
-        );
+        assert_retry_spends_ref(&out);
     }
 }
 
@@ -3069,17 +2918,7 @@ async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
     ] {
         let out = fill_secret_thrice(Some(url), None).await;
         assert_eq!(out[0], json!([code, true]), "{url}: {out}");
-        assert_eq!(out[1]["filled"], true, "{url}: {out}");
-        assert_eq!(out[1]["delivery"], "complete", "{url}: {out}");
-        assert_eq!(
-            out[1]["submission_diagnostics"]["schema_version"], 1,
-            "{url}: {out}"
-        );
-        assert_eq!(
-            out[2],
-            json!(["credential_unavailable", true]),
-            "{url}: {out}"
-        );
+        assert_retry_spends_ref(&out);
     }
 }
 
@@ -3099,17 +2938,7 @@ async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
         let label = format!("{reason:?}");
         let out = fill_secret_thrice(None, Some(reason)).await;
         assert_eq!(out[0][1], json!(true), "{label}: {out}");
-        assert_eq!(out[1]["filled"], true, "{label}: {out}");
-        assert_eq!(out[1]["delivery"], "complete", "{label}: {out}");
-        assert_eq!(
-            out[1]["submission_diagnostics"]["schema_version"], 1,
-            "{label}: {out}"
-        );
-        assert_eq!(
-            out[2],
-            json!(["credential_unavailable", true]),
-            "{label}: {out}"
-        );
+        assert_retry_spends_ref(&out);
     }
 }
 
@@ -3125,18 +2954,15 @@ async fn tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_re
         (R::TabClosed, "tab_closed"),
         (R::Unavailable, "unavailable"),
     ] {
-        let out = fill_secret_thrice_first_refused(reason).await;
+        let out = fill_secret_thrice(None, Some(reason)).await;
         assert_eq!(out[0][0], json!(code), "{out}");
-        assert_eq!(
-            out[1],
-            json!(["credential_unavailable", true]),
-            "{code}: {out}"
-        );
-        assert_eq!(
-            out[2],
-            json!(["credential_unavailable", true]),
-            "{code}: {out}"
-        );
+        for attempt in [1, 2] {
+            assert_eq!(
+                out[attempt],
+                json!(["credential_unavailable", true]),
+                "{out}"
+            );
+        }
     }
 }
 
@@ -3197,12 +3023,7 @@ async fn tab_fill_login_answered_none_spends_the_ref() {
         "{}",
         res.frame
     );
-    assert_eq!(
-        out[1],
-        json!(["credential_unavailable", true]),
-        "{}",
-        res.frame
-    );
+    assert_eq!(out[1], json!(["credential_unavailable", true]));
     assert!(!res.frame.to_string().contains("CANARY-NONE-PW-444"));
 }
 
@@ -3351,8 +3172,6 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
 
 #[tokio::test]
 async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_desktop_note() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let relay = relay();
     let store = Arc::new(SiteNotesStore::new());
     for (origin, text) in [
@@ -3487,8 +3306,6 @@ async fn site_notes_deliver_once_on_tab_bind_observe_read_status_and_keep_deskto
 
 #[tokio::test]
 async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let store = Arc::new(SiteNotesStore::new());
     store.record_visit("seed-thread", "https://tight.example");
     store
@@ -3565,16 +3382,12 @@ async fn site_notes_omitted_when_return_budget_too_small_and_delivered_later() {
 
 #[tokio::test]
 async fn site_notes_unverified_open_does_not_touch_while_desktop_sitenote_with_verified_url_does() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let store = Arc::new(SiteNotesStore::new());
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, |req| match req {
         // Unverified open: desktop omits tab.url completely and status is unavailable.
         ScreenTabRequest::Open { .. } => Some(opened("tab-no-url", None)),
-        ScreenTabRequest::Status { .. } => Some(declined(
-            goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
-        )),
+        ScreenTabRequest::Status { .. } => Some(declined(ScreenTabRefusalReason::Unavailable)),
         // Desktop supplies explicit siteNote AND verified tab.url.
         ScreenTabRequest::SelectTab { .. } => Some(opened(
             "tab-desktop-verified",
@@ -3612,8 +3425,6 @@ async fn site_notes_unverified_open_does_not_touch_while_desktop_sitenote_with_v
 
 #[tokio::test]
 async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_unavailable() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let store = Arc::new(SiteNotesStore::new());
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, |req| match req {
@@ -3683,12 +3494,7 @@ async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_una
              try { await t.writeSiteNote('cannot persist'); } catch (e) { err = e.code; } \
              return { passiveNote: t.note ?? null, readErr, err };";
     let r_degraded = cell(&s_degraded, "turn-degraded", "d1", code).await;
-    assert_eq!(
-        r_degraded.frame["status"],
-        json!("completed"),
-        "{}",
-        r_degraded.frame
-    );
+    assert_eq!(r_degraded.frame["status"], json!("completed"));
     assert!(
         r_degraded.frame["value"]["passiveNote"]
             .as_str()
@@ -3708,8 +3514,6 @@ async fn site_notes_read_and_write_via_tab_methods_enforce_touch_secrets_and_una
 
 #[tokio::test]
 async fn site_notes_open_without_url_queries_verified_status_and_tracks_redirect_origin() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let store = Arc::new(SiteNotesStore::new());
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, |req| match req {
@@ -3775,12 +3579,7 @@ async fn site_notes_open_without_url_queries_verified_status_and_tracks_redirect
              try { await t.readSiteNote(); } catch (e) { readErr = e.code; } \
              return { tabId: t.tabId, note: t.note ?? null, readErr };";
     let r_blank = cell(&s_blank, "turn-blank", "b1", code).await;
-    assert_eq!(
-        r_blank.frame["status"],
-        json!("completed"),
-        "{}",
-        r_blank.frame
-    );
+    assert_eq!(r_blank.frame["status"], json!("completed"));
     assert_eq!(r_blank.frame["value"]["tabId"], json!("tab-blank"));
     assert!(r_blank.frame["value"]["note"].is_null());
     assert_eq!(r_blank.frame["value"]["readErr"], json!("invalid_argument"));
@@ -3789,8 +3588,6 @@ async fn site_notes_open_without_url_queries_verified_status_and_tracks_redirect
 
 #[tokio::test]
 async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_budget() {
-    use crate::screen::site_notes::SiteNotesStore;
-
     let store = Arc::new(SiteNotesStore::new());
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, |req| match req {
@@ -3962,8 +3759,6 @@ async fn df804_list_tabs_recovers_on_retry_after_transient_relay_stall() {
 
 #[tokio::test]
 async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
-
     for (reason, expected_code) in [
         (
             ScreenTabRefusalReason::RedactionRefused,
@@ -3990,7 +3785,7 @@ async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
                  catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
         )
         .await;
-        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
         assert_eq!(res.frame["value"]["code"], json!(expected_code));
         assert_eq!(res.frame["value"]["nothingSent"], json!(true));
         let next_step = res.frame["value"]["nextStep"]
@@ -4016,8 +3811,7 @@ async fn a_refused_screenshot_tells_the_cell_why_in_fixed_words() {
 
     let told = json!({"rule": "mask_moved", "category": "sensitive_field", "phase": "verify", "elementRole": "field", "frameKind": "top"});
     let diagnostic: ScreenTabRefusalDiagnostic = serde_json::from_value(told.clone()).unwrap();
-    let relay = relay();
-    let _desk = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desk) = tab_session(move |req| match req {
         ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::RedactionRefused,
             receipt: None,
@@ -4025,7 +3819,6 @@ async fn a_refused_screenshot_tells_the_cell_why_in_fixed_words() {
         }),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
     let res = cell(
         &s,
         "turn-refused-why",
@@ -4069,7 +3862,7 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
                  catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }",
         )
         .await;
-        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
         assert_eq!(res.frame["value"]["code"], json!("evaluation_failed"));
         assert_eq!(res.frame["value"]["nothingSent"], json!(true));
     }
@@ -4099,13 +3892,8 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
                  catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
         )
         .await;
-        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
-        assert_eq!(
-            res.frame["value"]["code"],
-            json!(reason_str),
-            "{}",
-            res.frame
-        );
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(res.frame["value"]["code"], json!(reason_str));
         assert_eq!(
             res.frame["value"]["nothingSent"],
             json!(false),
@@ -4454,9 +4242,7 @@ async fn auth_wall_sees_pages_reached_by_goto_or_click_without_a_reply_url() {
     let res = completed_cell(&s, "turn-moved", "c-moved", code).await;
     assert_eq!(
         res.frame["value"],
-        json!(["auth_wall", "auth_wall", "typed"]),
-        "{}",
-        res.frame
+        json!(["auth_wall", "auth_wall", "typed"])
     );
     let ops = operations(&desktop);
     assert_eq!(
@@ -4586,8 +4372,6 @@ async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_ben
 
 #[tokio::test]
 async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redaction_refused() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
-
     let Err((err, landed)) = super::relay_send::unwrap_tab_outcome(
         declined(ScreenTabRefusalReason::TransientFrameNavigation),
         false,
@@ -4604,7 +4388,6 @@ async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redac
 
 #[test]
 fn chrome_access_refusal_says_nothing_was_sent() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
     let outcome = declined(ScreenTabRefusalReason::Unknown(
         "chrome_access_refused".into(),
     ));
@@ -5147,9 +4930,7 @@ async fn supervisor_without_browser_policy_refuses_tab_calls_and_sends_nothing()
     let result = cell(&s, "turn", "deny-default", OPEN_AND_REPORT).await;
     assert_eq!(
         result.frame["value"],
-        json!(["browser_disabled", true, false]),
-        "{}",
-        result.frame
+        json!(["browser_disabled", true, false])
     );
     assert_eq!(port.sends(), 0, "nothing may reach a browser");
 }
@@ -5164,12 +4945,7 @@ async fn agent_browser_access_switch_is_enforced_live_per_call() {
         .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
         .with_browser_policy(switch.clone());
     let off = cell(&s, "turn", "off", OPEN_AND_REPORT).await;
-    assert_eq!(
-        off.frame["value"],
-        json!(["browser_disabled", true, false]),
-        "{}",
-        off.frame
-    );
+    assert_eq!(off.frame["value"], json!(["browser_disabled", true, false]));
     assert_eq!(port.sends(), 0);
 
     switch.0.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -5194,9 +4970,7 @@ async fn disabled_browser_skill_refuses_tab_calls_at_runtime() {
     let result = cell(&s, "turn", "skill-off", OPEN_AND_REPORT).await;
     assert_eq!(
         result.frame["value"],
-        json!(["browser_disabled", true, false]),
-        "{}",
-        result.frame
+        json!(["browser_disabled", true, false])
     );
     assert_eq!(port.sends(), 0);
     drop(tx);
@@ -5338,9 +5112,7 @@ async fn script_reset_refusals_are_retried_before_the_next_cell() {
             if emulation.is_reset()
                 && observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2
             {
-                return Some(declined(
-                    goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
-                ));
+                return Some(declined(ScreenTabRefusalReason::Unavailable));
             }
             Some(ok(Some(json!({}))))
         }
@@ -5536,12 +5308,7 @@ async fn blocked_browser_host_is_refused_before_the_port_and_read_live() {
             crate::screen::browser_policy::SettingsBrowserPolicy::new(rx),
         ));
     let blocked = cell(&s, "turn", "blocked", OPEN_AND_REPORT).await;
-    assert_eq!(
-        blocked.frame["value"],
-        json!(["blocked_host", true, false]),
-        "{}",
-        blocked.frame
-    );
+    assert_eq!(blocked.frame["value"], json!(["blocked_host", true, false]));
     assert_eq!(port.sends(), 0, "nothing may reach a browser");
 
     tx.send_modify(|settings| settings.blocked_browser_hosts = vec!["example.com".to_owned()]);
@@ -5767,9 +5534,7 @@ async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() 
     let res = cell(&s, "turn-eval-cut", "eval-cut", code).await;
     assert_eq!(
         res.frame["value"],
-        json!({"whole": "whole", "truncated": true, "len": 4_100, "totalChars": 10_000, "returnedChars": 4_096, "step": "string"}),
-        "{}",
-        res.frame
+        json!({"whole": "whole", "truncated": true, "len": 4_100, "totalChars": 10_000, "returnedChars": 4_096, "step": "string"})
     );
 }
 
@@ -5802,7 +5567,6 @@ fn agent_cells_cannot_reach_the_person_live_view_ops() {
 /// never `unknown_outcome`) and does not poison subsequent calls in the same cell.
 #[tokio::test]
 async fn open_tab_unavailable_refusal_is_definite_nothing_sent_never_unknown_outcome() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
     let relay = relay();
     let open_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let attempts_ref = open_attempts.clone();
@@ -5828,7 +5592,7 @@ async fn open_tab_unavailable_refusal_is_definite_nothing_sent_never_unknown_out
          return { first, secondOpened: Boolean(second) };",
     )
     .await;
-    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(res.frame["value"]["first"]["code"], json!("unavailable"));
     assert_eq!(res.frame["value"]["first"]["nothingSent"], json!(true));
     assert!(
@@ -5968,14 +5732,10 @@ async fn a_claim_without_an_engine_follows_the_tab_id() {
 
 #[tokio::test]
 async fn unsupported_script_emulation_does_not_block_following_cells() {
-    let relay = relay();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Emulate { .. } => Some(declined(
-            goat2_contracts::screen_relay::ScreenTabRefusalReason::UnsupportedOp,
-        )),
+    let (s, _desktop) = tab_session(move |req| match req {
+        ScreenTabRequest::Emulate { .. } => Some(declined(ScreenTabRefusalReason::UnsupportedOp)),
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
     let res = cell(
         &s,
         "turn-script",
@@ -5999,9 +5759,7 @@ async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
         ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
             observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some(declined(
-                goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
-            ))
+            Some(declined(ScreenTabRefusalReason::UserInControl))
         }
         ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
         other => desktop(other),
