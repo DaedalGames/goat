@@ -53,7 +53,7 @@ export function hydrateCachedState(cached: CacheSnapshot | null, kept: number): 
     const foldedTurns = cached.foldedTurns?.[threadId];
     for (const id of collectAcceptedClientRequestIds(lines)) acceptedIds.add(id);
     state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
-      cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }),
+      ...(card && last ? { cursor: { epoch: card.epoch, seq: last.seq }, readThroughSeq: last.seq } : {}), ...(replayRule === undefined ? {} : { replayRule }),
       ...(foldedTurns && foldedTurns.length > 0 ? { foldedTurns } : {}) };
   }
   const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));

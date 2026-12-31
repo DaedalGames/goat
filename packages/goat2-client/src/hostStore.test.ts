@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { apply, emptyState, emptyThread, type HostState } from "./hostStore.ts";
+import { hydrateCachedState } from "./cacheHydration.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { planReadOlder } from "./threadCommands.ts";
 
@@ -100,6 +101,31 @@ describe("hostStore apply", () => {
     const s = run(withSub(), ev(line(1, { type: "run.finished", runId: "r", outcome: "completed" })), { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
     expect(s.threads.t?.lines).toEqual([]);
     expect(s.threads.t?.resetCount).toBe(1);
+  });
+
+  it("reads a thread again, once, when the host took a secret out of lines held here", () => {
+    const said = (seq: number, text: string) => line(seq, { type: "input.accepted", inputId: "i" + seq, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c" + seq });
+    const scrub = line(3, { type: "secret.scrubbed", inputIds: ["i1"], replacements: 1 });
+    const caughtUp = (subId: string, seq: number) => ({ type: "thread_caught_up", subId, threadId: "t", cursor: { epoch: "e", seq } }) as HostFrame;
+    const batch = (subId: string, ...lines: LogLine[]) => ({ type: "thread_event_batch", subId, threadId: "t", lines }) as HostFrame;
+    const live = run(withSub(), ev(said(1, "key SECRET")), caughtUp("s1", 1));
+    const cached = hydrateCachedState({ cards: { t: { ...card("t", 1), epoch: "e" } as ThreadCard }, bots: {}, lines: { t: [said(1, "key SECRET")] } }, 8).state;
+    const restored: HostState = { ...cached, threads: { t: { ...cached.threads.t!, subId: "s1" } } };
+    const filling: HostState = { ...live, threads: { t: { ...live.threads.t!, backfillReqId: "b" } } };
+    const backfill = { type: "history_backfill", reqId: "b", threadId: "t", lines: [scrub], hasMore: false } as unknown as HostFrame;
+    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", said(2, "more"), scrub)], [restored, ev(scrub)], [filling, backfill]] as const) {
+      const { state: dropped, outgoing } = apply(state, frame);
+      expect(JSON.stringify(dropped.threads)).not.toContain("SECRET");
+      expect(outgoing).toMatchObject([{ type: "unsubscribe", subId: "s1" }, { type: "subscribe_thread", threadId: "t", after: null }]);
+      const subId = dropped.threads.t!.subId!;
+      expect(subId).not.toBe("s1");
+      // A frame of the old subscription that was still on its way brings nothing back.
+      expect(run(dropped, ev(said(1, "key SECRET"))).threads.t?.lines).toEqual([]);
+      const replay = apply(dropped, batch(subId, said(1, "key [removed]"), scrub));
+      const settled = apply(run(replay.state, caughtUp(subId, 3)), batch(subId, scrub, said(4, "next")));
+      expect([...replay.outgoing, ...settled.outgoing]).toEqual([]);
+      expect(settled.state.threads.t?.lines.map((l) => l.seq)).toEqual([1, 3, 4]);
+    }
   });
 });
 
