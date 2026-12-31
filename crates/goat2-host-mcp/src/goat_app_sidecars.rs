@@ -1,0 +1,175 @@
+//! Programs of level 2 GOAT apps on [SharedMcpStdioPool]: it starts a program with the first call, gives it
+//! no secret and no `GOAT2_*` variable of the host, and ends it with its whole process group once nothing
+//! used it for the time its manifest names.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_host_ports::apps::sidecar::{Sidecar, SidecarError, SidecarRunner, SidecarSpec, Unpack};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::stdio_pool::{
+    PooledStdioLease, SharedMcpStdioPool, StdioPoolConfig, StdioPoolError, StdioServerSpec,
+    TrustPartition,
+};
+
+/// The MCP version offered in the handshake.
+const PROTOCOL: &str = "2025-06-18";
+
+/// The program of one bundle. The pool's idle time is one for the whole pool, so every app has its own.
+struct Program {
+    spec: SidecarSpec,
+    pool: SharedMcpStdioPool,
+    unpack: Unpack,
+    start: Mutex<Start>,
+}
+
+/// One start at a time: a handshake belongs to the run of the program that made it.
+#[derive(Default)]
+struct Start {
+    /// How to start it, once its files are written.
+    launch: Option<StdioServerSpec>,
+    /// The run that finished the handshake.
+    greeted: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct GoatAppSidecars {
+    programs: Mutex<HashMap<String, Arc<Program>>>,
+}
+
+fn failed(error: StdioPoolError) -> SidecarError {
+    match error {
+        StdioPoolError::RequestTimedOut { .. } => SidecarError::Timeout,
+        error => SidecarError::Unavailable(error.to_string()),
+    }
+}
+
+/// The `result` of the answer, or the program's error.
+async fn request(
+    lease: &PooledStdioLease,
+    method: &str,
+    params: Value,
+) -> Result<Value, SidecarError> {
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let mut answer = lease.forward_jsonrpc(message).await.map_err(failed)?;
+    match answer.get("error") {
+        Some(error) => {
+            let message = error["message"].as_str().unwrap_or("no message");
+            Err(SidecarError::Refused(message.to_owned()))
+        }
+        None => Ok(answer["result"].take()),
+    }
+}
+
+impl Program {
+    async fn launch(&self) -> Result<StdioServerSpec, SidecarError> {
+        let unpack = self.unpack.clone();
+        let unpacked = tokio::task::spawn_blocking(move || unpack()).await;
+        let stopped = |_| SidecarError::Unavailable("its files were not written".into());
+        Ok(StdioServerSpec {
+            server_name: self.spec.app_id.clone(),
+            command: self.spec.command.clone(),
+            args: self.spec.args.clone(),
+            cwd: unpacked.map_err(stopped)??,
+            env: Default::default(),
+            env_secret_refs: Default::default(),
+            secret_spawn_context: None,
+            trust_partition: TrustPartition::new("goat-app", &self.spec.app_id, "none"),
+            inherit_minimal_env: true,
+        })
+    }
+
+    /// The running program after its handshake, and which run of it that is. One that ended starts again.
+    async fn lease(&self) -> Result<(PooledStdioLease, u64), SidecarError> {
+        let mut start = self.start.lock().await;
+        let launch = match &start.launch {
+            Some(launch) => launch.clone(),
+            None => start.launch.insert(self.launch().await?).clone(),
+        };
+        let lease = self.pool.acquire(launch).await.map_err(failed)?;
+        let run = lease.generation();
+        if start.greeted != Some(run) {
+            let hello = json!({
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": { "name": "goat", "version": goat2_host_kit::build_info::version() },
+            });
+            request(&lease, "initialize", hello).await?;
+            let ready = lease.notify("notifications/initialized", json!({}));
+            ready.await.map_err(failed)?;
+            start.greeted = Some(run);
+        }
+        Ok((lease, run))
+    }
+}
+
+#[async_trait]
+impl Sidecar for Program {
+    async fn call(&self, tool: &str, args: Value) -> Result<Value, SidecarError> {
+        let (lease, run) = self.lease().await?;
+        let answer = request(
+            &lease,
+            "tools/call",
+            json!({ "name": tool, "arguments": args }),
+        )
+        .await;
+        // The pool sent the call to a new run when this one ended first, and that run had no handshake.
+        if lease.generation() != run {
+            return Err(SidecarError::Unavailable("it ended before the call".into()));
+        }
+        answer
+    }
+}
+
+#[async_trait]
+impl SidecarRunner for GoatAppSidecars {
+    async fn open(
+        &self,
+        spec: SidecarSpec,
+        unpack: Unpack,
+    ) -> Result<Arc<dyn Sidecar>, SidecarError> {
+        let mut programs = self.programs.lock().await;
+        let old = programs.get(&spec.app_id);
+        if let Some(same) = old.filter(|old| old.spec.bundle_id == spec.bundle_id) {
+            return Ok(same.clone());
+        }
+        if let Some(old) = old {
+            old.pool.shutdown().await;
+        }
+        let config = StdioPoolConfig {
+            idle_ttl: spec.idle_timeout,
+            request_timeout: Duration::from_secs(60),
+            max_pooled_servers: 1,
+            ..StdioPoolConfig::default()
+        };
+        let program = Arc::new(Program {
+            pool: SharedMcpStdioPool::new(config).map_err(failed)?,
+            unpack,
+            start: Mutex::default(),
+            spec: spec.clone(),
+        });
+        programs.insert(spec.app_id, program.clone());
+        Ok(program)
+    }
+
+    async fn stop(&self, app_id: &str) {
+        let program = self.programs.lock().await.remove(app_id);
+        if let Some(program) = program {
+            program.pool.shutdown().await;
+        }
+    }
+
+    async fn stop_all(&self) {
+        let programs = std::mem::take(&mut *self.programs.lock().await);
+        let stopping = programs.values().map(|program| program.pool.shutdown());
+        futures_util::future::join_all(stopping).await;
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "goat_app_sidecars_tests.rs"]
+mod tests;

@@ -493,8 +493,9 @@ impl Service {
         breaker: &circuit_breaker::McpCircuitBreaker,
         grant: McpGrant,
         path: &str,
-        mut args: Value,
+        args: Value,
     ) -> SurfaceResult {
+        let (path, mut args) = goat2_host_ports::mcp::goat_apps::one_path(path, args);
         if let Err(refused) = thread_links::resolve(path, &mut args) {
             return *refused;
         }

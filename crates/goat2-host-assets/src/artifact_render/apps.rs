@@ -8,7 +8,7 @@ use std::time::Duration;
 use goat2_contracts::{
     ARTIFACT_RENDER_TTL_MS, ArtifactRender, ArtifactRenderShell, ArtifactVersionId,
 };
-use goat2_host_store::apps::{AppStore, AppStoreError};
+use goat2_host_store::apps::{AppStore, AppStoreError, storage_id};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -97,7 +97,7 @@ impl ArtifactRenderService {
                 &app.bundle_id[..32]
             )),
             content_sha256: app.bundle_id.clone(),
-            artifact_id: app.storage_id(),
+            artifact_id: storage_id(app_id),
             source: Source::App {
                 app_id: app_id.to_owned(),
                 bundle_id: app.bundle_id,
@@ -178,9 +178,9 @@ impl ArtifactRenderService {
             state.handles.values().map(|h| h.owner.conn_id).collect();
         (state.generations)
             .retain(|(session, _), _| *session < 1 << 63 || sessions.contains(session));
-        let handles: std::collections::HashSet<String> = state.handles.keys().cloned().collect();
-        drop(state);
-        self.relay.retain(|handle| handles.contains(handle));
+        // Still under the lock, so that a frame opened right now is not taken for an ended one.
+        self.relay
+            .retain(|handle| state.handles.contains_key(handle));
     }
 
     pub fn app_is_open(&self, app_id: &str) -> bool {

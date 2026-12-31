@@ -305,6 +305,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "artifact.update"
                 | "artifact.read"
                 | "artifact.list"
+                | "goat_apps.discover"
                 | "artifact.delete"
                 | "artifact.rename"
                 | "artifact.promote"

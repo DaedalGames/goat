@@ -680,6 +680,9 @@ fn registry_schema_fields_match_structs() {
             "artifact.update" => fields::<artifacts::ArtifactUpdateArgs>(e),
             "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
+            "goat_apps.discover" => {
+                fields::<goat2_host_ports::mcp::goat_apps::DiscoverArgs>(e)
+            }
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
             "artifact.rename" => fields::<artifacts::ArtifactRenameArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),

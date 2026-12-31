@@ -167,7 +167,8 @@ impl ToolRelay {
                 .frames
                 .iter_mut()
                 .filter(|(_, frame)| frame.app_id == app_id && frame.is_open())
-                .max_by_key(|(_, frame)| frame.opened)
+                // One whose shell waits right now is there for certain.
+                .max_by_key(|(_, frame)| (frame.waits > 0, frame.opened))
                 .ok_or(RelayError::NotOpen)?;
             let event = json!({
                 "type": "app_tool_call", "callId": call_id, "appId": app_id, "tool": tool, "args": args,

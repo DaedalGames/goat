@@ -26,7 +26,6 @@ pub use goat2_host_mesh::{pen_lan, pen_links, pen_supervisor};
 pub use goat2_host_worktree_runtime::worktree;
 pub use goat2_host_ws::phone_pairing;
 
-pub mod apps;
 pub mod auth;
 pub mod core;
 pub mod cua;

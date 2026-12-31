@@ -1,10 +1,9 @@
-use std::path::PathBuf;
-use std::sync::Mutex;
-
 use async_trait::async_trait;
 use goat2_contracts::goat_app::GoatAppCaller::{self, Bot, ExternalAcp, LocalAgent, Person};
+use goat2_contracts::goat_app::GoatAppSource;
 use goat2_contracts::{RunId, ThreadCard, ThreadId, ThreadKind};
-use goat2_host_assets::app_bundle::archive::repository_zip;
+use goat2_host_assets::app_bundle::archive::{names_and_text, repository_zip};
+use goat2_host_store::apps::storage_id;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
 use super::sidecar::{Sidecar, SidecarError, SidecarSpec, Unpack};
@@ -25,24 +24,24 @@ impl AppSource for Commits {
     }
 }
 
-/// Programs that answer with the folder and the code they were started with.
+/// Programs that answer with the code they were started with.
 #[derive(Default)]
 struct Programs(Mutex<Vec<String>>);
 
-struct Program(PathBuf);
+struct Program(Unpack);
 
 #[async_trait]
 impl SidecarRunner for Programs {
-    async fn start(
+    async fn open(
         &self,
-        spec: &SidecarSpec,
+        spec: SidecarSpec,
         unpack: Unpack,
-    ) -> Result<Box<dyn Sidecar>, SidecarError> {
+    ) -> Result<Arc<dyn Sidecar>, SidecarError> {
         self.0
             .lock()
             .unwrap()
-            .push(format!("start {}", spec.command));
-        Ok(Box::new(Program(unpack()?)))
+            .push(format!("open {}", spec.command));
+        Ok(Arc::new(Program(unpack)))
     }
     async fn stop(&self, app_id: &str) {
         self.0.lock().unwrap().push(format!("stop {app_id}"));
@@ -53,11 +52,8 @@ impl SidecarRunner for Programs {
 #[async_trait]
 impl Sidecar for Program {
     async fn call(&self, tool: &str, _args: Value) -> Result<Value, SidecarError> {
-        let code = std::fs::read_to_string(self.0.join("server.js"));
-        Ok(json!([
-            tool,
-            code.map_err(|e| SidecarError::Unavailable(e.to_string()))?
-        ]))
+        let code = std::fs::read_to_string((self.0)()?.join("server.js"));
+        Ok(json!([tool, code.unwrap()]))
     }
 }
 
@@ -222,7 +218,7 @@ async fn a_program_runs_only_the_code_a_person_agreed_to() {
         |bundle: &Value| json!({"appId": "sheets", "sidecarConsent": true, "bundleId": bundle});
     let blind = r.rpc("set_permissions", consent(&json!("other"))).await;
     assert_eq!(blind, Err("invalid_app".into()));
-    assert!(r.programs().iter().all(|p| !p.starts_with("start")));
+    assert!(r.programs().iter().all(|p| !p.starts_with("open")));
     r.rpc("set_permissions", consent(&app["bundleId"]))
         .await
         .unwrap();
@@ -248,7 +244,7 @@ async fn a_program_runs_only_the_code_a_person_agreed_to() {
 async fn publishing_exports_the_code_and_none_of_the_storage() {
     let r = rig(&[(SHA_1, web_app(), "")]);
     r.install().await;
-    let id = r.hub.store.get("goat-canvas").unwrap().storage_id();
+    let id = storage_id("goat-canvas");
     let private = "a private drawing";
     r.hub.store.kv().set(&id, "doc-of-jun", private).unwrap();
     let ready = r.rpc("publish_prepare", json!({"appId": "goat-canvas"}));
@@ -257,7 +253,7 @@ async fn publishing_exports_the_code_and_none_of_the_storage() {
     assert_eq!(ready["excludedUserDataKeys"], 1);
     assert_eq!(ready["visibility"], "private");
     let zip = r.hub.export("goat-canvas".into()).await.unwrap();
-    let mut exported = app_bundle::archive::names_and_text(&zip);
+    let mut exported = names_and_text(&zip);
     exported.sort();
     assert_eq!(exported.len(), 2);
     assert_eq!(
@@ -292,12 +288,22 @@ fn an_agent_counts_as_whoever_started_its_thread() {
     };
     let below = |parent: &str| json!({"parent": {"threadId": parent, "byItemId": "item"}});
     let client = json!({"key": "oc_1", "label": "outside", "kind": "other", "transport": "mcp"});
+    let launch = |by: &str, machine: Value| {
+        json!({"kind": "user", "launchedBy": {
+            "kind": "launch", "threadId": by, "environmentId": machine,
+            "environmentLabel": null, "threadTitle": null
+        }})
+    };
     let cards = [
         card("person", json!({"kind": "user"})),
         card("child", below("person")),
+        card("launched", launch("child", Value::Null)),
         card("outside", json!({"kind": "user", "originClient": client})),
         card("grandchild", below("outside")),
+        card("orphan", below("deleted")),
+        card("elsewhere", launch("person", json!("another-machine"))),
         card("bot", json!({"kind": "bot"})),
+        card("work", launch("bot", Value::Null)),
     ];
     let who = |id: &str| {
         let caller = Caller {
@@ -309,9 +315,16 @@ fn an_agent_counts_as_whoever_started_its_thread() {
         let find = |id: &ThreadId| cards.iter().find(|card| card.id == *id).cloned();
         caller_of(&caller, find, |card| card.kind == ThreadKind::Bot)
     };
-    assert_eq!(who("person"), LocalAgent);
-    assert_eq!(who("child"), LocalAgent);
-    assert_eq!(who("grandchild"), ExternalAcp);
-    assert_eq!(who("bot"), Bot);
-    assert_eq!(who("unknown"), ExternalAcp);
+    for (expected, threads) in [
+        (LocalAgent, ["person", "child", "launched"].as_slice()),
+        (Bot, &["bot", "work"]),
+        (
+            ExternalAcp,
+            &["outside", "grandchild", "orphan", "elsewhere", "unknown"],
+        ),
+    ] {
+        for thread in threads {
+            assert_eq!(who(thread), expected, "{thread}");
+        }
+    }
 }

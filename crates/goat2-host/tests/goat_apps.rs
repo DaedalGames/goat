@@ -1,5 +1,7 @@
-//! GOAT apps on the live host: the person's HTTP routes and their token, a level 1 tool call from the MCP
-//! router through an open frame and back, and the program of a level 2 app from its first call to its end.
+// discipline-allow: test-no-duplicate-sibling-file apps have no other test on the whole host to extend
+// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes and the frame feed together
+//! GOAT apps on the live host: the person's HTTP routes and their token, and a tool call from the MCP
+//! router through an open frame and back, for each kind of caller.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -15,12 +17,15 @@ use goat2_host::http_guard::HttpGuard;
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 use goat2_host_assets::app_bundle::archive::repository_zip;
+use goat2_host_kit::primitives::now_ms;
+use goat2_host_mcp::goat_app_sidecars::GoatAppSidecars;
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::{
     make_host_with_artifacts, start_thread_with_options,
 };
 use goat2_host_ports::apps::AppsHub;
 use goat2_host_ports::apps::source::AppSource;
+use goat2_host_store::apps::AppStore;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -70,7 +75,14 @@ struct Rig {
 
 async fn rig() -> Rig {
     let (host, codex, data) = make_host_with_artifacts().await;
-    let apps = goat2_host::apps::start_with(&host, Arc::new(Repository)).unwrap();
+    let data_dir = &host.options().data_dir;
+    let apps = AppsHub::new(
+        Arc::new(AppStore::open(data_dir, Arc::new(now_ms)).unwrap()),
+        host.artifact_render(),
+        Arc::new(GoatAppSidecars::default()),
+        Arc::new(Repository),
+    );
+    apps.serve(data_dir);
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().display().to_string();
     let mode = RuntimeMode::FullAccess;
@@ -79,12 +91,13 @@ async fn rig() -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let guard = HttpGuard::for_server(port);
-    let routes = goat2_host::apps::router(Some(apps.clone()), TOKEN.into(), guard.clone())
-        .merge(host.artifact_render_router())
-        .layer(axum::middleware::from_fn_with_state(
-            guard,
-            goat2_host::http_guard::middleware,
-        ));
+    let routes =
+        goat2_host_ws::goat_apps_http::router(Some(apps.clone()), TOKEN.into(), guard.clone())
+            .merge(host.artifact_render_router())
+            .layer(axum::middleware::from_fn_with_state(
+                guard,
+                goat2_host::http_guard::middleware,
+            ));
     tokio::spawn(async move { axum::serve(listener, routes).await });
     Rig {
         service: Service::for_test(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
@@ -280,7 +293,11 @@ async fn a_bot_reaches_no_app_until_a_person_lets_bots_in() {
             process_generation: 1,
             kind: goat2_contracts::ThreadKind::User,
         };
-        let called = r.host.mcp().dispatch_extra(&caller, TOOL, json!({}));
+        let called = r.host.mcp().dispatch_extra(
+            &caller,
+            goat2_host_ports::mcp::goat_apps::APP_TOOL,
+            json!({"path": TOOL}),
+        );
         match called.await.unwrap() {
             SurfaceResult::Error { error } => error.reason,
             other => panic!("{other:?}"),
@@ -322,6 +339,27 @@ async fn an_outside_client_sees_no_app_until_a_person_opens_one() {
         assert_eq!(refused, Err("app_not_available".into()), "{closed}");
     }
 
+    // goat_describe says the same about a tool that is there and one that is not.
+    let about = async |path: &str| {
+        let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
+        let asked = r.service.call(
+            &breaker,
+            full.clone(),
+            "surface.describe",
+            json!({"path": path}),
+        );
+        match asked.await {
+            SurfaceResult::Ok { value, .. } => value.to_string(),
+            other => format!("{other:?}"),
+        }
+    };
+    let (there, missing) = (about(TOOL).await, about("app.nowhere.read_layers").await);
+    assert_eq!(
+        there.replace(TOOL, ""),
+        missing.replace("app.nowhere.read_layers", "")
+    );
+    assert!(there.contains("goat_apps.discover"), "{there}");
+
     let open = json!({"appId": "canvas", "permissions": {"externalAcp": true}});
     r.rpc("set_permissions", open).await;
     let seen = r.mcp(&full, "goat_apps.discover", json!({})).await.unwrap();
@@ -335,71 +373,4 @@ async fn an_outside_client_sees_no_app_until_a_person_opens_one() {
         r.mcp(&reader, TOOL, json!({})).await,
         Err("capability_denied".into())
     );
-}
-
-/// Started by the first call, shared by the next, gone after its idle time and started again by the call
-/// after that. It refuses calls before the end of the handshake, as servers of the Python SDK do.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
-    use goat2_host_ports::apps::sidecar::{SidecarRunner as _, SidecarSpec, Unpack};
-    use std::time::Duration;
-
-    const PROGRAM: &str = r#"ready=no
-while read -r line; do
-  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
-  case "$line" in
-    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":"%s","result":{}}\n' "$id";;
-    *'"method":"notifications/initialized"'*) ready=yes;;
-    *) printf '{"jsonrpc":"2.0","id":"%s","result":{"pid":%s,"ready":"%s","host":"%s"}}\n' "$id" "$$" "$ready" "$GOAT2_DATA_DIR";;
-  esac
-done
-"#;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("server.js"), PROGRAM).unwrap();
-    let sidecars = goat2_host::apps::StdioSidecars::default();
-    let spec = SidecarSpec {
-        app_id: "sheets".into(),
-        bundle_id: "one".into(),
-        command: "sh".into(),
-        args: vec!["server.js".into()],
-        idle_timeout: Duration::from_millis(300),
-    };
-    let folder = dir.path().to_path_buf();
-    let unpack = || -> Unpack {
-        let folder = folder.clone();
-        Box::new(move || Ok(folder))
-    };
-    let call = async || {
-        let program = sidecars.start(&spec, unpack()).await.unwrap();
-        program.call("sum", json!({})).await.unwrap()
-    };
-    // SAFETY: signal 0 only asks whether the process is there.
-    let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
-    let gone = async |pid: i32| {
-        let start = std::time::Instant::now();
-        while alive(pid) {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "{pid} still runs"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
-        }
-    };
-
-    let (one, two) = tokio::join!(call(), call());
-    assert_eq!(one, two, "both calls reached one program");
-    assert_eq!((&one["ready"], &one["host"]), (&json!("yes"), &json!("")));
-    let first = one["pid"].as_i64().unwrap() as i32;
-    let held = sidecars.start(&spec, unpack()).await.unwrap();
-    tokio::time::sleep(spec.idle_timeout * 2).await; // discipline-allow: test-fixed-sleep the idle time itself passes while the program is in use
-    assert!(alive(first), "a program in use is not idle");
-    drop(held);
-    gone(first).await;
-
-    let again = call().await["pid"].as_i64().unwrap() as i32;
-    assert_ne!(first, again);
-    let _busy = sidecars.start(&spec, unpack()).await.unwrap();
-    sidecars.stop("sheets").await;
-    assert!(!alive(again), "stop returns once the program is gone");
 }

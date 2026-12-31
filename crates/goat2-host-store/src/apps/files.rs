@@ -37,16 +37,20 @@ impl Files {
         Ok(Self { root: root.into() })
     }
 
-    /// Removes the files no app names: a change that failed, or a crash, leaves them.
+    /// Removes the files no app names: a change that failed, or a crash, leaves them. What does not look
+    /// like a stored file, such as a `.DS_Store`, stays.
     pub(super) fn sweep(&self, named: &BTreeSet<String>) -> io::Result<()> {
-        for ab in std::fs::read_dir(blobs::sha_dir(&self.root))? {
-            for cd in std::fs::read_dir(ab?.path())? {
-                for file in std::fs::read_dir(cd?.path())? {
-                    let file = file?;
-                    let name = file.file_name();
-                    let sha256 = name.to_str().and_then(blobs::sha_of_file_name);
+        let folders = |dir: &Path| -> io::Result<Vec<PathBuf>> {
+            let entries = std::fs::read_dir(dir)?.map(|entry| Ok(entry?.path()));
+            entries.collect()
+        };
+        for ab in folders(&blobs::sha_dir(&self.root))? {
+            for cd in folders(&ab).unwrap_or_default() {
+                for file in folders(&cd).unwrap_or_default() {
+                    let name = file.file_name().and_then(|name| name.to_str());
+                    let sha256 = name.and_then(blobs::sha_of_file_name);
                     if sha256.is_some_and(|sha256| !named.contains(sha256)) {
-                        blobs::remove_if_exists(&file.path())?;
+                        blobs::remove_if_exists(&file)?;
                     }
                 }
             }

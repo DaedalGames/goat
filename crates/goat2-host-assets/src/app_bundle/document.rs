@@ -35,8 +35,10 @@ pub fn check_page(entry: &str, bundle: &Bundle) -> Result<(), GoatAppInvalid> {
 }
 
 pub fn app_page(entry: &str, bundle: &Bundle) -> Result<AppPage, GoatAppInvalid> {
+    let patterns = PATTERNS.as_ref().or_else(|e| invalid(e.to_string()))?;
     let page = text(entry, bundle)?;
     let mut written = Inliner {
+        patterns,
         folder: entry.rsplit_once('/').map_or("", |(folder, _)| folder),
         bundle,
         deferred: String::new(),
@@ -62,19 +64,27 @@ pub fn app_page(entry: &str, bundle: &Bundle) -> Result<AppPage, GoatAppInvalid>
     }
     let files = serde_json::Value::Object(files).to_string();
     let base = serde_json::json!(format!("{BUNDLE_URL}{}/", written.folder)).to_string();
-    let prelude = BUNDLE_FETCH
-        .replace("$BASE", &escape_script(&base))
-        .replace("$FILES", &escape_script(&files));
+    let [before, between, after] = BUNDLE_FETCH;
+    let prelude = format!(
+        "{before}{}{between}{}{after}",
+        escape_script(patterns, &files),
+        escape_script(patterns, &base)
+    );
     Ok(AppPage { html, prelude })
 }
 
-const BUNDLE_FETCH: &str = "<script>(function(){\"use strict\";var files=$FILES,base=$BASE,root=\"goat-app://bundle/\",real=window.fetch;\
+/// `fetch` for the files of the bundle: before the files, before the base, and the rest.
+const BUNDLE_FETCH: [&str; 3] = [
+    "<script>(function(){\"use strict\";var files=",
+    ",base=",
+    ",root=\"goat-app://bundle/\",real=window.fetch,run=Reflect.apply;\
 window.fetch=function(input){var u=typeof input===\"string\"?input:input&&typeof input.url===\"string\"?input.url:String(input);\
-if(/^[a-z][a-z0-9+.-]*:|^\\/\\//i.test(u)&&u.indexOf(root)!==0)return real.apply(this,arguments);\
+if(/^[a-z][a-z0-9+.-]*:|^\\/\\//i.test(u)&&u.indexOf(root)!==0)return run(real,this,arguments);\
 var path;try{path=decodeURIComponent(new URL(u,base).pathname).replace(/^\\/+/,\"\");}catch(e){return Promise.reject(e);}\
 if(!Object.prototype.hasOwnProperty.call(files,path))return Promise.resolve(new Response(null,{status:404}));\
 var raw=atob(files[path][1]),bytes=new Uint8Array(raw.length);for(var i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);\
-return Promise.resolve(new Response(bytes,{headers:{\"content-type\":files[path][0]}}));};})();</script>";
+return Promise.resolve(new Response(bytes,{headers:{\"content-type\":files[path][0]}}));};})();</script>",
+];
 
 fn text<'a>(path: &str, bundle: &'a Bundle) -> Result<&'a str, GoatAppInvalid> {
     let Some(bytes) = bundle.get(path) else {
@@ -85,35 +95,39 @@ fn text<'a>(path: &str, bundle: &'a Bundle) -> Result<&'a str, GoatAppInvalid> {
     std::str::from_utf8(bytes).or_else(|_| invalid(format!("{path} is not UTF-8 text")))
 }
 
-// discipline-allow: rust-production-unwrap-expect the patterns are literals of this file
-#[allow(clippy::expect_used)]
-fn pattern(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a literal pattern")
+struct Patterns {
+    /// A comment, a script or style with its content, or a tag that names a file.
+    parts: Regex,
+    attribute: Regex,
+    css_url: Regex,
+    script_import: Regex,
+    script_break: Regex,
+    style_break: Regex,
 }
 
-/// A comment, a script or style with its content, or a tag that names a file.
-static PARTS: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
-        r#"(?is)<!--.*?-->|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>.*?</script\s*>|<style\b.*?</style\s*>|<(link|img)\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#,
-    )
+static PATTERNS: LazyLock<Result<Patterns, regex::Error>> = LazyLock::new(|| {
+    Ok(Patterns {
+        parts: Regex::new(
+            r#"(?is)<!--.*?-->|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>.*?</script\s*>|<style\b.*?</style\s*>|<(link|img)\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#,
+        )?,
+        attribute: Regex::new(
+            r#"(?s)([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#,
+        )?,
+        css_url: Regex::new(r#"(?i)url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)"#)?,
+        script_import: Regex::new(r#"(?:\bfrom|\bimport)\s*\(?\s*["'](\.{0,2}/[^"'\s]+\.js)["']"#)?,
+        script_break: Regex::new(r"(?i)<(/?script|!--)")?,
+        style_break: Regex::new(r"(?i)</(style)")?,
+    })
 });
-static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"(?s)([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#)
-});
-static CSS_URL: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"(?i)url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)"#));
-static SCRIPT_IMPORT: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"(?:\bfrom|\bimport)\s*\(?\s*["'](\.{0,2}/[^"'\s]+\.js)["']"#));
-static SCRIPT_BREAK: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)<(/?script|!--)"));
-static STYLE_BREAK: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)</(style)"));
 
 /// `code` with nothing that ends or nests a script element. `<` as `\x3C` means the same in a string, a
-/// template and a regular expression, the only places a script holds these words.
-fn escape_script(code: &str) -> Cow<'_, str> {
-    SCRIPT_BREAK.replace_all(code, r"\x3C$1")
+/// template and a regular expression. Minifiers write these words nowhere else, for this very reason.
+fn escape_script<'a>(patterns: &Patterns, code: &'a str) -> Cow<'a, str> {
+    patterns.script_break.replace_all(code, r"\x3C$1")
 }
 
 struct Inliner<'a> {
+    patterns: &'static Patterns,
     folder: &'a str,
     bundle: &'a Bundle,
     /// Classic `defer` scripts, which run after the page is read.
@@ -126,7 +140,7 @@ impl Inliner<'_> {
     fn inline(&mut self, page: &str) -> Result<String, GoatAppInvalid> {
         let mut out = String::with_capacity(page.len());
         let mut at = 0;
-        for part in PARTS.captures_iter(page) {
+        for part in self.patterns.parts.captures_iter(page) {
             let Some(whole) = part.get(0) else { continue };
             out.push_str(&page[at..whole.start()]);
             at = whole.end();
@@ -142,12 +156,12 @@ impl Inliner<'_> {
     /// The part written anew, or none to keep it.
     fn part(&mut self, part: &Captures<'_>) -> Result<Option<String>, GoatAppInvalid> {
         if let Some(tag) = part.get(1) {
-            return self.script(&attributes(tag.as_str()));
+            return self.script(&attributes(self.patterns, tag.as_str()));
         }
         let (Some(name), Some(tag)) = (part.get(2), part.get(3)) else {
             return Ok(None);
         };
-        let tag = attributes(tag.as_str());
+        let tag = attributes(self.patterns, tag.as_str());
         if name.as_str().eq_ignore_ascii_case("img") {
             let Some(path) = tag.get("src").and_then(|src| self.path(self.folder, src)) else {
                 return Ok(None);
@@ -177,7 +191,12 @@ impl Inliner<'_> {
             return Ok(None);
         };
         let code = text(&path, self.bundle)?;
-        if let Some(import) = SCRIPT_IMPORT.captures(code).and_then(|found| found.get(1)) {
+        if let Some(import) = self
+            .patterns
+            .script_import
+            .captures(code)
+            .and_then(|found| found.get(1))
+        {
             return invalid(format!(
                 "{path} loads {}. Build the app as one script file",
                 import.as_str()
@@ -191,7 +210,7 @@ impl Inliner<'_> {
         } else {
             "<script>"
         };
-        let script = format!("{open}{}</script>", escape_script(&code));
+        let script = format!("{open}{}</script>", escape_script(self.patterns, &code));
         self.used.push(path);
         if !module && tag.contains_key("defer") {
             self.deferred.push_str(&script);
@@ -203,13 +222,20 @@ impl Inliner<'_> {
     fn style(&mut self, path: &str) -> Result<String, GoatAppInvalid> {
         let css = text(path, self.bundle)?;
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let css = CSS_URL.replace_all(css, |url: &Captures<'_>| {
-            let named = (1..=3).find_map(|i| url.get(i)).map_or("", |m| m.as_str());
-            self.path(folder, named)
-                .and_then(|path| self.data_url(&path).ok())
-                .map_or_else(|| url[0].to_owned(), |data| format!("url({data})"))
-        });
-        let css = STYLE_BREAK.replace_all(&css, r"<\/$1").into_owned();
+        let css = self
+            .patterns
+            .css_url
+            .replace_all(css, |url: &Captures<'_>| {
+                let named = (1..=3).find_map(|i| url.get(i)).map_or("", |m| m.as_str());
+                self.path(folder, named)
+                    .and_then(|path| self.data_url(&path).ok())
+                    .map_or_else(|| url[0].to_owned(), |data| format!("url({data})"))
+            });
+        let css = self
+            .patterns
+            .style_break
+            .replace_all(&css, r"<\/$1")
+            .into_owned();
         self.used.push(path.to_owned());
         Ok(format!("<style>{css}</style>"))
     }
@@ -250,8 +276,9 @@ impl Inliner<'_> {
     }
 }
 
-fn attributes(tag: &str) -> BTreeMap<String, String> {
-    ATTRIBUTE
+fn attributes(patterns: &Patterns, tag: &str) -> BTreeMap<String, String> {
+    patterns
+        .attribute
         .captures_iter(tag)
         .map(|found| {
             let value = (2..=4)

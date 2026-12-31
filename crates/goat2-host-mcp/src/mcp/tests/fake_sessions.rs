@@ -895,6 +895,7 @@ impl_fake_host! {
                 return Some(self.create_result.lock().unwrap().take()
                     .unwrap_or_else(|| SurfaceResult::ok(json!({}))));
             }
+            "goat_apps.discover" => "goat_apps.discover",
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
             "cloud.capabilities" => "cloud.capabilities",

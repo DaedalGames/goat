@@ -89,7 +89,7 @@ impl ArtifactRenderService {
         } else {
             self.store
                 .with_kv(id, &handle.version_id, still_valid, |kv, guard| {
-                    run(kv, id, op, &body, &source, guard)
+                    Ok(run(kv, id, op, &body, &source, guard))
                 })
                 .map_err(|refused| match refused {
                     KvRefusal::NotFound => StorageRefusal::NOT_FOUND,
@@ -98,9 +98,10 @@ impl ArtifactRenderService {
                     KvRefusal::Busy => StorageRefusal::BUSY,
                     KvRefusal::Internal => StorageRefusal::INTERNAL,
                 })?
+                .map_err(kv_refusal)?
         };
         Ok(StorageAnswer {
-            value: answered.map_err(kv_refusal)?,
+            value: answered?,
             shell_origin: handle.shell_origin,
         })
     }
@@ -114,12 +115,12 @@ fn run(
     body: &StorageBody,
     source: &str,
     guard: &dyn Fn() -> bool,
-) -> Result<Value, KvError> {
+) -> Result<Value, StorageRefusal> {
     let key = body.key.as_deref().unwrap_or_default();
     Ok(match op {
-        "get" => json!({ "value": kv.get(id, key)? }),
+        "get" => json!({ "value": kv.get(id, key).map_err(kv_refusal)? }),
         "getWithRev" => {
-            let entry = kv.get_with_rev(id, key)?;
+            let entry = kv.get_with_rev(id, key).map_err(kv_refusal)?;
             json!({ "value": entry.map(|(value, rev)| json!({ "value": value, "rev": rev })) })
         }
         "set" => {
@@ -131,17 +132,23 @@ fn run(
             };
             let written = kv.put(id, put, guard);
             if body.keep_conflict && matches!(&written, Err(e) if e.code == KvErrorCode::Conflict) {
-                kv.keep_conflict_copy(id, put, guard)?;
+                // Still a conflict to the page, but it has to know that its value is nowhere.
+                kv.keep_conflict_copy(id, put, guard)
+                    .map_err(|_| StorageRefusal {
+                        status: 409,
+                        code: "conflict_not_kept",
+                    })?;
             }
-            let rev = written?;
+            let rev = written.map_err(kv_refusal)?;
             json!({ "ok": true, "rev": rev, "value": { "rev": rev } })
         }
         "delete" => {
-            let deleted = kv.delete_guarded(id, key, body.expected_rev, source, guard)?;
+            let deleted = kv.delete_guarded(id, key, body.expected_rev, source, guard);
+            let deleted = deleted.map_err(kv_refusal)?;
             json!({ "deleted": deleted, "value": deleted })
         }
         _ => {
-            let mut keys = kv.keys(id)?;
+            let mut keys = kv.keys(id).map_err(kv_refusal)?;
             if let Some(prefix) = &body.prefix {
                 keys.retain(|key| key.starts_with(prefix));
             }

@@ -14,6 +14,8 @@ use zip::{ZipArchive, ZipWriter};
 
 /// Entries a repository archive may list, the ones an app does not use included.
 const MAX_ENTRIES: usize = 20_000;
+/// Files named to the person as left out.
+const MAX_SKIPPED: usize = 20;
 
 #[derive(Debug)]
 pub struct Unpacked {
@@ -21,6 +23,8 @@ pub struct Unpacked {
     /// The manifest as its author wrote it, with fields this build does not know.
     pub manifest_text: String,
     pub files: Vec<AppFile>,
+    /// The first files of the app's folder that are of no kind an app may hold.
+    pub skipped: Vec<String>,
 }
 
 fn invalid(message: impl Into<String>) -> GoatAppInvalid {
@@ -66,7 +70,7 @@ pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid
     let manifest_text = String::from_utf8(manifest).map_err(damaged)?;
     let manifest = GoatAppManifest::parse(manifest_text.as_bytes())?;
 
-    // A web app is the folder of its page. A program may use any file of its repository.
+    // A web app is the folder of its page. A program gets its whole repository.
     let entry = manifest.runtime.entry.as_deref().unwrap_or_default();
     let folder = match entry.rsplit_once('/') {
         Some((folder, _)) if manifest.level == 1 => format!("{folder}/"),
@@ -74,13 +78,19 @@ pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid
     };
     let mut seen = HashSet::new();
     let mut files = Vec::new();
+    let mut skipped = Vec::new();
     let mut left = manifest.runtime.bundle_max_bytes;
     for name in names {
-        let Some(path) = name.strip_prefix(&root).filter(|path| {
-            path.starts_with(&folder) && goat_app_path_ok(path) && goat_app_mime(path).is_some()
-        }) else {
+        let of_app = |path: &&str| path.starts_with(&folder) && !path.ends_with('/');
+        let Some(path) = name.strip_prefix(&root).filter(of_app) else {
             continue;
         };
+        if goat_app_mime(path).is_none() || !goat_app_path_ok(path) {
+            if skipped.len() < MAX_SKIPPED && path != GOAT_APP_MANIFEST_FILE {
+                skipped.push(path.to_owned());
+            }
+            continue;
+        }
         // One file on a Mac or on Windows, two in the archive.
         if !seen.insert(path.to_lowercase()) {
             return Err(invalid("two files differ only in upper and lower case"));
@@ -104,6 +114,7 @@ pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid
         manifest,
         manifest_text,
         files,
+        skipped,
     })
 }
 
@@ -204,6 +215,7 @@ mod tests {
         let app = unpack(&zip, SHA).unwrap();
         let paths: Vec<_> = app.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["dist/index.html", "dist/engine.wasm"]);
+        assert_eq!(app.skipped, ["dist/index.js.map"]);
 
         let packed = pack(&app.manifest_text, &app.files).unwrap();
         let mut packed = ZipArchive::new(Cursor::new(packed)).unwrap();

@@ -14,8 +14,8 @@ pub mod shapes;
 
 pub use catalog::SOURCES;
 pub use registry::{
-    entry, is_resource, listed, listed_contract_schema, not_a_resource, register_app_tools,
-    registry, unknown_name_search, unknown_path_message, version,
+    APP_TOOL, entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
+    unknown_name_search, unknown_path_message, version,
 };
 pub use sanitizer::{
     MAX_NESTING_DEPTH, MAX_OBJECT_KEYS, MAX_PAYLOAD_NODES, MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH,

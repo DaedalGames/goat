@@ -530,6 +530,10 @@ fn registry_examples_decode() {
                 "artifact.read" => {
                     serde_json::from_value::<artifacts::ArtifactReadArgs>(a).map(|_| ())
                 }
+                "goat_apps.discover" => {
+                    serde_json::from_value::<goat2_host_ports::mcp::goat_apps::DiscoverArgs>(a)
+                        .map(|_| ())
+                }
                 "artifact.list" => {
                     serde_json::from_value::<artifacts::ArtifactListArgs>(a).map(|_| ())
                 }

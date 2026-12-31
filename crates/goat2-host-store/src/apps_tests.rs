@@ -65,7 +65,11 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
         store.install(&manifest("one", 1000), &source(SHA_B), &[page.clone()]),
         Err(AppStoreError::AlreadyInstalled { repo, .. }) if repo == "goat-si/app"
     ));
+    let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();
+    store.kv().set(&storage_id("one"), "doc", "mine").unwrap();
+    store.kv().set(&storage_id("two"), "doc", "too").unwrap();
     store.uninstall("one").unwrap();
+    assert_eq!((kept("one"), kept("two")), (None, Some("too".into())));
     let two = store.get("two").unwrap();
     assert_eq!(
         store.read_file(&two.files["index.html"]).unwrap(),
@@ -98,7 +102,9 @@ fn a_bundle_over_its_limit_or_with_another_kind_of_file_is_refused() {
     assert!(store.remix("app", Some(&more)).is_err());
     assert!(store.get("app").unwrap().modified.is_empty());
     drop(store);
+    std::fs::write(dir.path().join("apps/blobs/sha256/.DS_Store"), b"Finder").unwrap();
     let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
+    std::fs::remove_file(dir.path().join("apps/blobs/sha256/.DS_Store")).unwrap();
     assert_eq!(
         blob_count(&dir),
         2,
@@ -116,8 +122,8 @@ fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
     let v1 = [file("index.html", "v1"), file("server.js", "run v1")];
     store.install(&app, &source(SHA_A), &v1).unwrap();
     let consent = || {
-        let same = |app: &AppRecord| Ok(app.permissions);
-        store.set_permissions("app", same, Some(true)).unwrap()
+        let same = store.get("app").unwrap().permissions;
+        store.set_permissions("app", &same, Some(true)).unwrap()
     };
     assert!(!store.get("app").unwrap().sidecar_consented());
     assert!(consent().sidecar_consented());
