@@ -46,6 +46,7 @@ import { TabLifecycleManager } from "./tabLifecycle.ts";
 import { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import { UrlGuard } from "./urlGuard.ts";
 import { VaultPermissionGate } from "./vaultPermissionGate.ts";
+import { WsCarrier } from "./wsCarrier.ts";
 
 export { SESSION_STATE_KEY };
 export const WATCHDOG_ALARM_NAME = "goat-bridge-watchdog";
@@ -64,6 +65,7 @@ export class BridgeController {
   readonly tabLifecycle: TabLifecycleManager;
   readonly downloadGuard: DownloadGuardManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
 
   private updatePending = false;
   /** False until the tabs a worker before this one left attached have been looked through. */
@@ -202,9 +204,14 @@ export class BridgeController {
       (frame) => this.nativePort.sendFrame(frame),
     );
 
+    this.wsCarrier = new WsCarrier({
+      storage: resolvedApi.storage.local,
+      getExtensionId: () => resolvedApi.runtime.id,
+      reconnect: () => this.nativePort.reconnectNow(),
+    });
     this.nativePort = new NativePortManager(
       {
-        connectNative: (hostName) => resolvedApi.runtime.connectNative(hostName),
+        connectNative: (hostName) => this.wsCarrier.connect() ?? resolvedApi.runtime.connectNative(hostName),
         getExtensionId: () => resolvedApi.runtime.id,
         getExtensionVersion: () => resolvedApi.runtime.getManifest().version,
         getUserAgent: () => (typeof navigator !== "undefined" ? navigator.userAgent : ""),
@@ -241,6 +248,7 @@ export class BridgeController {
     this.registerBrowserListeners();
     try {
       this.cachedIdentity = await this.identityStore.loadOrCreate();
+      await this.wsCarrier.load();
       await rehydrateSessionStateHelper(this.stateDeps());
       if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
         try {
@@ -448,6 +456,7 @@ export class BridgeController {
       debuggerManager: this.debuggerManager,
       tabLifecycle: this.tabLifecycle,
       nativePort: this.nativePort,
+      wsCarrier: this.wsCarrier,
       getCachedIdentity: () => this.cachedIdentity,
       setCachedIdentity: (identity) => {
         this.cachedIdentity = identity;
@@ -473,6 +482,7 @@ export class BridgeController {
       tabLifecycle: this.tabLifecycle,
       downloadGuard: this.downloadGuard,
       nativePort: this.nativePort,
+      wsCarrier: this.wsCarrier,
       vaultGate: this.vaultGate,
       panelFallback: this.panelFallback,
       persistSessionState: () => this.persistSessionState(),

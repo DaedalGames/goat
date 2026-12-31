@@ -16,6 +16,7 @@ import {
 } from "./protocol.ts";
 import type { TabLifecycleManager, TabLifecycleSessionSnapshot } from "./tabLifecycle.ts";
 import type { UrlGuard } from "./urlGuard.ts";
+import type { WsCarrier } from "./wsCarrier.ts";
 
 export const SESSION_STATE_KEY = "goatBridge.sessionState";
 
@@ -46,6 +47,7 @@ export interface BridgeStateDeps {
   readonly debuggerManager: DebuggerManager;
   readonly tabLifecycle: TabLifecycleManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
   readonly getCachedIdentity: () => ProfileIdentity | null;
   readonly setCachedIdentity: (identity: ProfileIdentity) => void;
   readonly setCachedFileSchemeAllowed: (allowed: boolean) => void;
@@ -180,6 +182,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
     downloadsApiAvailable: deps.capabilities.supportsOptionalDownloads,
     notificationsPermissionGranted: notificationsGranted,
     fileSchemeAccessAllowed: fileAccess,
+    wsPaired: deps.wsCarrier.isPaired(),
   };
 }
 

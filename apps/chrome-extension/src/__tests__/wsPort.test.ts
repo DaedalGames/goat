@@ -1,11 +1,14 @@
+// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
+// discipline-allow: test-no-duplicate-sibling-file auth.test.ts covers the handshake inside this connection
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
 import { expect, it, vi } from "vitest";
 import { startCpace } from "../cpace.ts";
 import { Line } from "../line.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
+import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
 import { connectWsPort, LOCAL_HOSTS, PairingCode } from "../wsPort.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, MemoryStorage } from "./testHelpers.ts";
 /** What the Rust host answered to the random values and the hello below: a pairing, then a second connection. */
 import host from "./wsPortHost.json" with { type: "json" };
 
@@ -26,6 +29,7 @@ function fixedRandom(seed: number) {
 class RecordedHost extends EventTarget {
   binaryType = "";
   sent = 0;
+  first: Uint8Array = new Uint8Array();
   close = vi.fn(() => this.end(1005));
   readonly #answers: Uint8Array[];
   #ended = false;
@@ -37,7 +41,7 @@ class RecordedHost extends EventTarget {
   }
 
   send(message: Uint8Array): void {
-    this.sent += 1;
+    if (this.sent++ === 0) this.first = message;
     // The empty record that confirms the keys has no answer.
     const answer = message.length === 16 ? undefined : this.#answers.shift();
     if (answer) queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: answer.slice().buffer })));
@@ -157,4 +161,49 @@ it("carries whole frames in records and refuses the rest", () => {
     expect(raw(...parts)).toThrow();
   }
   expect(raw(...Array.from({ length: Math.ceil(MAX_HOST_FRAME_BYTES / 64_999) + 1 }, () => long))).toThrow();
+});
+
+it("keeps a pairing for later connections, spends a code on one, and goes back to Native Messaging", async () => {
+  const storage = new MemoryStorage();
+  const sockets: RecordedHost[] = [];
+  const answers = [host.pairing, host.again].map((messages) => messages.map(bytes));
+  const seeds = [0x40, 1, 2, 3, 0x20];
+  const random = vi.spyOn(crypto, "getRandomValues");
+  random.mockImplementation((array) => ((array as unknown as Uint8Array).fill(seeds.shift()!), array));
+  let port: chrome.runtime.Port | null = null;
+  const connect = () => {
+    port?.disconnect();
+    port = carrier.connect();
+    port?.postMessage(HELLO);
+  };
+  const carrier = new WsCarrier({
+    storage,
+    getExtensionId: () => EXTENSION_ID,
+    reconnect: async () => connect(),
+    createSocket: () => {
+      sockets.push(new RecordedHost(answers.shift() ?? []));
+      return sockets.at(-1) as unknown as WebSocket;
+    },
+  });
+  await carrier.load();
+  expect(carrier.connect()).toBeNull();
+  expect(await carrier.pair("O0O0O0", "release")).toContain("six");
+  const typed = ` ${host.code.toLowerCase().slice(0, 3)}-${host.code.slice(3)}`;
+  expect(await carrier.pair(typed, "release")).toBeNull();
+  const hostKey = Buffer.from(host.hostKey, "base64").toString("base64url");
+  expect(await storage.get([STORAGE_KEY_WS])).toMatchObject({ [STORAGE_KEY_WS]: { channel: "release", hostKey } });
+  connect();
+  await vi.waitFor(() => expect(sockets[1]!.sent).toBe(3));
+  random.mockRestore();
+
+  // A failed second pairing keeps the first, and its code is not offered again.
+  const failure = carrier.pair("AAAAAA", "release");
+  await vi.waitFor(() => expect(sockets[2]!.sent).toBe(1));
+  sockets[2]!.end(4403);
+  expect(await failure).toContain("no longer valid");
+  connect();
+  await vi.waitFor(() => expect(sockets[3]!.sent).toBe(1));
+  expect(sockets[3]!.first[0]).toBe(1);
+  await carrier.forget();
+  expect([carrier.isPaired(), carrier.connect()]).toEqual([false, null]);
 });
