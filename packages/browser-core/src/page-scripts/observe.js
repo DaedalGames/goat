@@ -378,7 +378,7 @@
               var fieldLabel = labelForInput(current);
               if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
               if (fieldLabel) entry.name = fieldLabel;
-              if (tag === "SELECT" && !reading) listOptions(current, entry.field);
+              listOptions(current, entry.field);
             }
           } else {
             var name = nameOf(current, tag, role);

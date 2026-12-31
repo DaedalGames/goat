@@ -175,7 +175,7 @@ impl ObserveLimits {
             clip(message, limits.max_run_chars);
         }
         if let Some(elements) = observation["elements"].as_array_mut() {
-            whole = whole.min(fit_options(elements, budget));
+            fit_options(elements, budget.min(MAX_OPTIONS_TEXT));
         }
         if extra > 0 {
             truncated = true;
@@ -236,12 +236,9 @@ const MAX_OPTIONS: usize = 50;
 const MAX_OPTION_CHARS: usize = 100;
 const MAX_OPTIONS_TEXT: usize = 20_000;
 
-/// Keeps the options that fit in what the texts of a page left of the budget, and counts the others. Returns how many of
-/// the first elements kept all of theirs.
-fn fit_options(elements: &mut [Value], budget: usize) -> usize {
-    let mut left = budget.min(MAX_OPTIONS_TEXT);
-    let mut whole = elements.len();
-    for (at, element) in elements.iter_mut().enumerate() {
+/// Keeps the options that fit in this many bytes and counts the others.
+fn fit_options(elements: &mut [Value], mut left: usize) {
+    for element in elements {
         let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
             continue;
         };
@@ -256,7 +253,6 @@ fn fit_options(elements: &mut [Value], budget: usize) -> usize {
             fits
         });
         if options.len() < listed {
-            whole = whole.min(at);
             let more = field.get("moreOptions").and_then(Value::as_u64);
             let more = more.unwrap_or(0) + (listed - options.len()) as u64;
             field.insert("moreOptions".into(), json!(more));
@@ -265,7 +261,6 @@ fn fit_options(elements: &mut [Value], budget: usize) -> usize {
             field.insert("options".into(), json!(options));
         }
     }
-    whole
 }
 
 const STATES: &str = "active checked mixed disabled expanded collapsed pressed selected focused pointer \
@@ -483,18 +478,28 @@ pub(crate) fn finalize_observation(
                 field.insert("selected".into(), json!(labels));
             }
             if let Some(options) = f.get("options").and_then(Value::as_array) {
-                let options = options.iter().take(MAX_OPTIONS).filter_map(|option| {
-                    let label = clean(option["label"].as_str()?, redactor, false);
-                    let mut room = MAX_OPTION_CHARS;
-                    let label = clamp(label, MAX_OPTION_CHARS, &mut room, &mut false);
-                    let mut listed = json!({"index": option["index"].as_u64()?, "label": label});
-                    if option["disabled"] == true {
-                        listed["disabled"] = json!(true);
-                    }
-                    Some(listed)
-                });
-                field.insert("options".into(), options.collect());
-                if let Some(more) = f.get("moreOptions").and_then(Value::as_u64) {
+                let listed = options.iter().take(MAX_OPTIONS);
+                let labels = listed.clone().filter_map(|option| option["label"].as_str());
+                // Which labels of a list are hidden would tell what the secret is: "07" of the hours.
+                let hides = labels
+                    .clone()
+                    .any(|label| clean(label, redactor, false) != label);
+                let mut more = f.get("moreOptions").and_then(Value::as_u64).unwrap_or(0);
+                if hides {
+                    more += options.len() as u64;
+                } else {
+                    let listed = listed.zip(labels).map(|(option, label)| {
+                        let (mut room, mut cut) = (MAX_OPTION_CHARS, false);
+                        let label = clamp(label.to_owned(), MAX_OPTION_CHARS, &mut room, &mut cut);
+                        let mut listed = json!({"index": option["index"].as_u64(), "label": label});
+                        if option["disabled"] == true {
+                            listed["disabled"] = json!(true);
+                        }
+                        listed
+                    });
+                    field.insert("options".into(), listed.collect());
+                }
+                if more > 0 {
                     field.insert("moreOptions".into(), json!(more));
                 }
             }
@@ -505,7 +510,8 @@ pub(crate) fn finalize_observation(
         }
         elements.push(v);
     }
-    fit_options(&mut elements, budget);
+    // Bounds the work. What is delivered is cut after the filters.
+    fit_options(&mut elements, 10 * MAX_OPTIONS_TEXT);
     if let Some(redactor) = redactor {
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");

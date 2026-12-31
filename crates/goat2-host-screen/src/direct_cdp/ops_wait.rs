@@ -282,6 +282,9 @@ async fn value_met(
     let Some(node) = element["backendNodeId"].as_u64() else {
         return false;
     };
+    if element["field"].is_null() && !sees_all_dots(handle).await {
+        return element["text"] == wanted.as_str();
+    }
     let answer = handle
         .call_world(
             scripts::MATCH_VALUE_BY_ID_FN,
@@ -299,6 +302,13 @@ async fn value_met(
         }
         _ => false,
     }
+}
+
+/// Whether the page script can tell every text that is drawn as dots. Where it cannot, only the masked observation may
+/// answer: what the script says to a guess that holds a part of such a text would tell whether it is right.
+async fn sees_all_dots(handle: &TabHandle) -> bool {
+    let hidden = Box::pin(super::pierce::closed_slot_secrets(handle)).await;
+    hidden.is_some_and(|hidden| hidden.is_empty())
 }
 
 fn shows_text(element: &Value, needle: &str) -> bool {
@@ -322,6 +332,9 @@ async fn page_text_in_view(
         .await
         .map(|k| k.secret_values());
     if text_overlaps_secret(needle, known.as_deref()) {
+        return None;
+    }
+    if !sees_all_dots(handle).await {
         return None;
     }
     let args = PageWaitArgs {
@@ -631,17 +644,8 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             if !met {
                 break;
             }
-            // The page script cannot tell that a closed root draws a text as dots.
-            let mut known = super::ops::known_secrets(handle).await;
-            if args.text.is_some() {
-                let closed = super::pierce::closed_shadow_observe_elements(handle, &status.url);
-                let dotted = closed.await.ok().map(|closed| closed.secrets);
-                known = known.zip(dotted).map(|(mut known, dotted)| {
-                    known.sensitive_values.extend(dotted);
-                    known
-                });
-            }
-            if text_fenced(known) {
+            let hides_words = args.text.is_some() && !sees_all_dots(handle).await;
+            if hides_words || text_fenced(super::ops::known_secrets(handle).await) {
                 failures = MAX_IN_PAGE_FAILURES + 1;
                 break;
             }

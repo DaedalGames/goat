@@ -323,7 +323,10 @@ pub(crate) fn redact_cross_frame_fragments(
                 }
                 let after: Vec<_> = pair[1].iter().filter(|p| p.2.starts_with(end)).collect();
                 if !after.is_empty() {
-                    flagged.extend(before.into_iter().chain(after).map(|part| (part.0, part.1)));
+                    // The text beside a list is as it was without one.
+                    let both = before.into_iter().chain(after);
+                    let labels = both.filter(|part| is_label(&part.1));
+                    flagged.extend(labels.map(|part| (part.0, part.1)));
                 }
             }
         }
@@ -355,7 +358,17 @@ pub(crate) fn redact_cross_frame_fragments(
                     }
                 }
                 FieldSlot::Selected(at) => el["field"]["selected"][at] = replacement.into(),
-                FieldSlot::Option(at) => el["field"]["options"][at]["label"] = replacement.into(),
+                // Which labels of a list are hidden would tell what the secret is.
+                FieldSlot::Option(_) => {
+                    let field = el.get_mut("field").and_then(Value::as_object_mut);
+                    if let Some(field) = field
+                        && let Some(Value::Array(options)) = field.remove("options")
+                    {
+                        let more = field.get("moreOptions").and_then(Value::as_u64);
+                        let more = more.unwrap_or(0) + options.len() as u64;
+                        field.insert("moreOptions".into(), more.into());
+                    }
+                }
             }
         }
     }

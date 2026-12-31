@@ -133,6 +133,7 @@
   }
   // The first options a person can see. A chosen one further on takes the last place. The rest is only counted.
   function listOptions(el, state) {
+    if (reading || tagOf(el) !== "SELECT") return;
     var options = el.options;
     var listed = [];
     var at = 0;

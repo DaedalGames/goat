@@ -625,42 +625,54 @@ pub(crate) fn parse_closed_shadow_snapshot(
     })
 }
 
-/// The words of texts that show as dots although their element is not drawn that way: the page script cannot see the slot
-/// of a closed root they are in. Every document of the snapshot is searched.
-fn texts_dotted_by_a_slot(snapshot: &Value) -> Vec<String> {
+const SNAPSHOT_ARGS: fn() -> Value =
+    || json!({"computedStyles": CLOSED_SNAPSHOT_STYLES, "includeDOMRects": true});
+
+/// The words in the slots of closed roots that show as dots. The page script finds them right in the host and cannot see
+/// the slot. A snapshot lists a slotted text under its slot. Every document in it is searched.
+fn dotted_in_closed_slots(snapshot: &Value) -> Vec<String> {
     let strings = snapshot["strings"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     let is_dots = |text: &str| {
-        !text.trim().is_empty()
-            && text
-                .chars()
-                .all(|c| "•●◦■∙".contains(c) || c.is_whitespace())
+        text.chars()
+            .all(|c| "•●◦■∙".contains(c) || c.is_whitespace())
     };
-    let documents = snapshot["documents"].as_array().into_iter().flatten();
-    let texts = documents.flat_map(|document| {
+    let index = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok());
+    let mut words = Vec::new();
+    for document in snapshot["documents"].as_array().into_iter().flatten() {
         let (nodes, layout) = (&document["nodes"], &document["layout"]);
+        let mut closed = rare_string_map(&nodes["shadowRootType"]);
+        closed.retain(|_, kind| snapshot_str(strings, Some(*kind)) == "closed");
+        if closed.is_empty() {
+            continue;
+        }
         let boxes = layout["nodeIndex"].as_array().into_iter().flatten();
-        let places: HashMap<u64, usize> = boxes
-            .enumerate()
-            .filter_map(|(at, node)| Some((node.as_u64()?, at)))
-            .collect();
-        let of = |value: &Value| snapshot_str(strings, value.as_i64()).to_owned();
-        let hidden = places.iter().filter_map(|(node, at)| {
-            let node = usize::try_from(*node).ok()?;
-            let words = of(&nodes["nodeValue"][node]);
-            let shown = of(&layout["text"][*at]);
-            if nodes["nodeType"][node] != 3 || !is_dots(&shown) || is_dots(&words) {
-                return None;
+        for (at, node) in boxes.enumerate() {
+            let Some(node) = index(node).filter(|node| nodes["nodeType"][*node] == 3) else {
+                continue;
+            };
+            let text = snapshot_str(strings, nodes["nodeValue"][node].as_i64()).trim();
+            let shown = snapshot_str(strings, layout["text"][at].as_i64()).trim();
+            if shown.is_empty() || !is_dots(shown) || is_dots(text) {
+                continue;
             }
-            let parent = places.get(&nodes["parentIndex"][node].as_u64()?);
-            let style = parent.map(|at| of(&layout["styles"][*at][2]));
-            let dotted = style.is_some_and(|style| !style.is_empty() && style != "none");
-            (!dotted && !words.trim().is_empty()).then(|| words.trim().to_owned())
-        });
-        hidden.collect::<Vec<_>>()
-    });
-    texts.collect()
+            let parent = |node: &usize| index(&nodes["parentIndex"][*node]);
+            let slot = parent(&node)
+                .filter(|slot| snapshot_str(strings, nodes["nodeName"][*slot].as_i64()) == "SLOT");
+            let mut around = std::iter::successors(slot, parent).take(MAX_DEPTH);
+            if around.any(|node| closed.contains_key(&node)) {
+                words.push(text.to_owned());
+            }
+        }
+    }
+    words
+}
+
+/// [dotted_in_closed_slots] of the document as it is now, or None when it cannot be read.
+pub(crate) async fn closed_slot_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    let snapshot = handle.cdp("DOMSnapshot.captureSnapshot", SNAPSHOT_ARGS());
+    Some(dotted_in_closed_slots(&snapshot.await.ok()?))
 }
 
 /// Raw CDP closed shadow DOM observation for `direct_cdp` via `DOMSnapshot.captureSnapshot`:
@@ -673,9 +685,10 @@ pub(crate) async fn closed_shadow_observe_elements(
     handle: &TabHandle,
     url: &str,
 ) -> Result<ClosedShadowObserveResult, OpError> {
-    let styles = json!({"computedStyles": CLOSED_SNAPSHOT_STYLES, "includeDOMRects": true});
-    let snapshot = handle.cdp("DOMSnapshot.captureSnapshot", styles).await?;
-    let dotted = texts_dotted_by_a_slot(&snapshot);
+    let snapshot = handle
+        .cdp("DOMSnapshot.captureSnapshot", SNAPSHOT_ARGS())
+        .await?;
+    let dotted = dotted_in_closed_slots(&snapshot);
     if !has_closed_root(&snapshot) {
         return Ok(ClosedShadowObserveResult {
             secrets: dotted,
