@@ -458,15 +458,16 @@ class PendingComposerSecretsStore internal constructor(
             return ComposerPasteRoute.FilledRequest(open.key.requestId, withoutSecrets(text, found))
         }
         val secrets = thread(threadKey)
-        val names = found.map { secret ->
+        val names = found.mapNotNull { secret ->
             val known = secrets.values.entries.firstOrNull { (_, value) -> value.contentEquals(secret.value.toCharArray()) }?.key
             if (known != null) updateChips(threadKey) { if (it.id == known) it.copy(sent = false) else it }
             secrets.chips.value.firstOrNull { it.id == known }?.name ?: run {
                 val taken = secrets.chips.value.mapTo(HashSet()) { it.name }
-                // A name that is refused must not send the key back into the message.
+                // A name that is refused must not send the key back into the message. Without the shared core no name is accepted,
+                // and the key is dropped.
                 (add(threadKey, ComposerSecretScanner.uniqueName(secret.name, taken), secret.value, secured = false)
-                    ?: checkNotNull(add(threadKey, ComposerSecretScanner.uniqueName("API_KEY", taken), secret.value, secured = false)))
-                    .name
+                    ?: add(threadKey, ComposerSecretScanner.uniqueName("API_KEY", taken), secret.value, secured = false))
+                    ?.name
             }
         }
         return ComposerPasteRoute.HeldAsChips(withoutSecrets(text, found), names)

@@ -32,16 +32,22 @@ const FILE_MARK: &str = " (saved in `";
 pub fn read_secret_references(text: &str) -> Vec<SecretReference> {
     let mut found = Vec::new();
     let mut code: Option<Vec<(u32, u32)>> = None;
-    let (mut at, mut utf8_at, mut utf16_at) = (0, 0, 0);
+    let (mut at, mut utf8_at, mut utf16_at, mut code_at) = (0, 0, 0, 0);
     while let Some((kind, name, range)) = next_reference(text, at) {
         utf16_at += text[utf8_at..range.start].encode_utf16().count();
         let end = utf16_at + text[range.clone()].encode_utf16().count();
         let code = code.get_or_insert_with(|| closed_code_ranges_utf16(text));
+        while code
+            .get(code_at)
+            .is_some_and(|(_, to)| *to as usize <= utf16_at)
+        {
+            code_at += 1;
+        }
         // The path of a file reference is code itself.
         let is_code = kind != SecretReferenceKind::File
             && code
-                .iter()
-                .any(|(from, to)| (*from as usize) < end && utf16_at < *to as usize);
+                .get(code_at)
+                .is_some_and(|(from, _)| (*from as usize) < end);
         if !is_code {
             found.push(SecretReference {
                 kind,

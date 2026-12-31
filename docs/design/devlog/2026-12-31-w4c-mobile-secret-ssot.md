@@ -30,6 +30,8 @@ Base `31e4a6814f`.
 - The core adds what only a composer needs: names, placeholders, public values and unfinished keys. An unfinished key is found by completing
   the word and asking the same rules, so there is no second list of shapes. Google's `AQ.` keys stand in the core, because `rules.json`
   does not list them.
+- Values are found by their name (`API_KEY=...`, `"apiKey": "..."`) in one pass of the core, with the names of the `secret-assignment` rules.
+  The rules need a closing quote and do not know `"privateKey"` or `"passphrase"` in JSON, which the Swift scanner found.
 - If a scan fails, the whole text counts as a key. A build without the library, which only tests use, finds no key and accepts no name.
 - `ComposerSecretScanner` keeps its name in both apps as a thin call, so its callers did not change.
 - The wire has `captcha`, `auth_wall`, `oauth`, `two_factor`, `payment` and `custom`. The apps get `captcha`, `sign_in` (`auth_wall` and
@@ -37,11 +39,25 @@ Base `31e4a6814f`.
 - The host sends no summary of a card. `cardSummary` is the name of the saved card when just one fits.
 - Version 2 envelopes stay out. A host takes them from another host only, so no phone could send one.
 
+## Review
+
+GPT-6.3 Astra at `c1ad655341`, round 1: NO-GO. Fixed, each scanner finding with a case:
+
+- Unclosed quoted values and the JSON names `privateKey`, `accessKey`, `signingKey`, `authKey` and `passphrase` were missed. A password in an
+  address that starts like a token was cut after the token. A key of nine characters was stored while it was typed.
+- A paste on Android stopped the app when the library was missing. The key is dropped now.
+- Many values or references in one text without spaces were read again and again, in Rust and in two Kotlin loops.
+- `Debug` of a saved item printed its name. One iOS test was missing in the list and one stood under the wrong class.
+
+Then 250,000 random texts went through the deleted Kotlin scanner and the new one, 268,205 findings. What the old one found and the new one
+does not are public variables in the middle of a line, which iOS already left alone, characters after a complete Slack or AWS key, and a cut
+off private key glued to another key. The comparison is not committed.
+
 ## Verification Proofs
 
 Linux x86_64.
 
-- `cargo test --locked -p goat2-client-core -p goat2-client-ffi`: 1,796 passed. `goat2-secret-redaction`: 70 passed. Clippy with
+- `cargo test --locked -p goat2-secret-redaction -p goat2-client-core -p goat2-client-ffi`: 1,866 passed. Clippy with
   `-D warnings` on all targets of the three crates: passed. Eight tests in `cloud_auth_ffi` need umask 022 and fail with 0002.
 - Android, preview debug:
 

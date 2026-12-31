@@ -77,6 +77,7 @@ pub fn is_assistant_markdown_stream(stream_kind: Option<&str>) -> bool {
     }
 }
 
+pub use crate::composer_subagent::secret_request::ProjectedRequestSecret;
 pub use approval_options::{
     normalize_approval_decision, project_thread_approval_options, supports_accept_always,
 };
@@ -107,8 +108,7 @@ pub use requests::{
     ProjectedInboxItem, ProjectedProviderRequestKind, ProjectedQuestion, ProjectedQuestionOption,
     ProjectedRequestHandoff, ProjectedRequestInteraction, ProjectedRequestKind,
     ProjectedRequestOpened, ProjectedRequestResolutionState, ProjectedRequestResolved,
-    ProjectedRequestSecret, ProjectedSecretItemKind, ProjectedVaultChoice, project_inbox_item,
-    project_request_opened, project_request_resolved, project_request_secret,
+    project_inbox_item, project_request_opened, project_request_resolved,
 };
 pub use steer_attempts::{ProjectedSteerCutAttempt, project_steer_cut_attempts};
 pub use todo_list::{ProjectedTodoListSnapshot, project_latest_todo_list};

@@ -23,8 +23,7 @@ object ComposerSecretScanner {
     fun detect(text: CharSequence): List<DetectedSecret> =
         if (text.isEmpty()) emptyList() else DirectSecretScanUniFfi.scan(text.toString())
 
-    fun redactDetected(text: String): String =
-        detect(text).asReversed().fold(text) { rest, secret -> rest.removeRange(secret.start, secret.end) }
+    fun redactDetected(text: String): String = text.withReplaced(detect(text).map { it.start until it.end to "" })
 
     fun isValidSecretName(name: String, value: CharSequence? = null): Boolean =
         name.isNotEmpty() && DirectSecretScanUniFfi.isValidName(name, value?.toString())
@@ -42,4 +41,15 @@ object ComposerSecretScanner {
         val prefix = if (isWholeKey) raw.take(raw.take(MAX_SHOWN_PREFIX).indexOfAny(charArrayOf('-', '_', '.')) + 1) else ""
         return if (raw.length - prefix.length < 16) MASK else prefix + MASK + raw.takeLast(4)
     }
+}
+
+/** This text with other words in place of [parts], which are in order. */
+internal fun String.withReplaced(parts: List<Pair<IntRange, String>>): String {
+    val out = StringBuilder(length)
+    var cursor = 0
+    for ((range, words) in parts) {
+        out.append(this, cursor, range.first).append(words)
+        cursor = range.last + 1
+    }
+    return out.append(this, cursor, length).toString()
 }

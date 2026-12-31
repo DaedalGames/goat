@@ -24,6 +24,7 @@ pub mod feed_thread_titles;
 pub mod mention_usage;
 pub mod nested_fold;
 pub mod secret_refs;
+pub mod secret_request;
 pub mod secret_scan;
 pub mod skill_ranking;
 pub mod slash_ranking;
@@ -89,6 +90,9 @@ pub use mention_usage::{
 pub use nested_fold::fold_nested_thread_tree;
 pub use secret_refs::{
     SecretReference, SecretReferenceKind, is_one_password_reference, read_secret_references,
+};
+pub use secret_request::{
+    ProjectedRequestSecret, ProjectedSecretItemKind, ProjectedVaultChoice, project_request_secret,
 };
 pub use secret_scan::{ComposerSecret, is_valid_secret_name, scan_composer_secrets};
 pub use skill_ranking::{

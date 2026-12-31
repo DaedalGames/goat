@@ -11,18 +11,24 @@ use goat2_secret_redaction::find_secret_matches;
 /// The longest name that a `[secret:NAME]` token may carry on every client.
 pub const MAX_SECRET_NAME_LEN: usize = 64;
 
-/// Rules that need a look at the value, because ordinary text and code match them too.
-const CONTEXT_RULES: [&str; 10] = [
-    "bearer-auth",
-    "url-userinfo",
-    "json-secret-pair",
-    "secret-assignment",
-    "secret-assignment-json-escaped-double",
-    "secret-assignment-json-escaped-unclosed",
-    "secret-assignment-quoted-double",
-    "secret-assignment-unclosed-double",
-    "secret-assignment-quoted-single",
-    "secret-assignment-unclosed-single",
+/// Rules that need a look at the value, because ordinary text matches them too.
+const CONTEXT_RULES: [&str; 2] = ["bearer-auth", "url-userinfo"];
+
+/// How the name of a secret value ends, without `_` and `-`: the names of the `secret-assignment` rules.
+const CREDENTIAL_ENDINGS: [&str; 13] = [
+    "token",
+    "apikey",
+    "secret",
+    "secretkey",
+    "password",
+    "passwd",
+    "passphrase",
+    "credential",
+    "credentials",
+    "privatekey",
+    "accesskey",
+    "signingkey",
+    "authkey",
 ];
 
 /// A front-end build ships these variables to every browser.
@@ -48,8 +54,8 @@ const PLACEHOLDERS: [&str; 7] = [
     "changeme",
 ];
 
-/// A shorter start of a key is an ordinary word too often.
-const MIN_UNFINISHED_LEN: usize = 10;
+/// A shorter start of a key is an ordinary word too often. No word starts like a JWT, so one character less will do there.
+const MIN_UNFINISHED_LEN: usize = 9;
 
 /// A key in a text. The range covers the value only, without its name or quotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +71,8 @@ struct Found {
     rule_id: &'static str,
     start: usize,
     end: usize,
-    is_token: bool,
+    /// Its end is a guess, so a rule that knows the end goes first.
+    is_loose: bool,
 }
 
 impl Found {
@@ -74,7 +81,7 @@ impl Found {
             rule_id,
             start,
             end,
-            is_token: true,
+            is_loose: false,
         }
     }
 }
@@ -87,12 +94,13 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
         .into_iter()
         .filter_map(|hit| read_match(bytes, hit.rule_id, hit.start, hit.end))
         .chain(google_aq_keys(bytes))
+        .chain(named_values(bytes))
         .collect();
     if unfinished {
         found.extend(unfinished_tokens(text));
         found.extend(unfinished_password(text));
     }
-    found.sort_by_key(|hit| (hit.start, !hit.is_token, Reverse(hit.end)));
+    found.sort_by_key(|hit| (hit.start, hit.is_loose, Reverse(hit.end)));
 
     let mut names: HashMap<String, Option<String>> = HashMap::new();
     let mut used: HashMap<String, usize> = HashMap::new();
@@ -100,17 +108,21 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
     let (mut covered, mut utf8_at, mut utf16_at) = (0, 0, 0);
     for hit in found {
         if hit.start < covered {
+            // Two findings overlap: hide both.
+            if let Some(last) = secrets.last_mut().filter(|_| hit.end > covered) {
+                utf16_at += text[covered..hit.end].encode_utf16().count();
+                (last.utf8.end, last.utf16.end) = (hit.end, utf16_at);
+                (covered, utf8_at) = (hit.end, hit.end);
+            }
             continue;
         }
         let assigned = assigned_name(bytes, hit.start);
-        let is_query = assigned.as_ref().is_some_and(|name| name.is_query);
-        if assigned.as_ref().is_some_and(|name| name.is_public) || (is_query && !hit.is_token) {
-            covered = hit.end;
+        if assigned.as_deref().is_some_and(is_public_name) {
             continue;
         }
-        let own = assigned.filter(|_| !is_query).and_then(|name| {
+        let own = assigned.and_then(|name| {
             names
-                .entry(name.text)
+                .entry(name)
                 .or_insert_with_key(|raw| {
                     let name = raw.replace('-', "_");
                     is_valid_secret_name(&name, None).then_some(name)
@@ -163,12 +175,11 @@ pub fn is_valid_secret_name(name: &str, value: Option<&str>) -> bool {
 
 /// Checks a match of a rule and cuts it down to the value.
 fn read_match(bytes: &[u8], rule_id: &'static str, start: usize, end: usize) -> Option<Found> {
-    let is_token = !CONTEXT_RULES.contains(&rule_id);
     let (mut start, mut end) = (start, end);
     match rule_id {
         // xai-grok-4 is a model.
         "xai-api-key" if bytes[start..].starts_with(b"xai-grok-") => return None,
-        _ if is_token => {}
+        "url-userinfo" if b"$<%*".contains(&bytes[start]) => return None,
         "bearer-auth" => {
             start = run(bytes, start, is_blank);
             while end > start && bytes[end - 1] == b'.' {
@@ -178,50 +189,69 @@ fn read_match(bytes: &[u8], rule_id: &'static str, start: usize, end: usize) -> 
                 return None;
             }
         }
-        "url-userinfo" => {
-            if b"$<%*".contains(&bytes[start]) {
-                return None;
-            }
-        }
-        "json-secret-pair" => {
-            if bytes[start] != b'"' {
-                return None;
-            }
-            start = after_bearer(bytes, start + 1);
-            end -= 1;
-            if end <= start || !is_likely_value(&bytes[start..end], true) {
-                return None;
-            }
-        }
-        _ => {
-            start = after_bearer(bytes, start);
-            let quote = start
-                .checked_sub(1)
-                .map(|at| bytes[at])
-                .filter(|byte| matches!(byte, b'"' | b'\''));
-            end = run(bytes, start, |byte| {
-                !is_line_end(byte)
-                    && match quote {
-                        Some(quote) => byte != quote,
-                        None => !is_blank(byte) && !matches!(byte, b'"' | b'\'' | b'`'),
-                    }
-            });
-            if quote.is_some() && end > start && bytes[end - 1] == b'\\' {
-                end -= 1;
-            }
-            let is_variable = assigned_name(bytes, start)
-                .is_some_and(|name| !name.text.bytes().any(|byte| byte.is_ascii_lowercase()));
-            if !is_likely_value(&bytes[start..end], is_variable) {
-                return None;
-            }
-        }
+        _ => {}
     }
     Some(Found {
         rule_id,
         start,
         end,
-        is_token,
+        is_loose: rule_id == "bearer-auth",
     })
+}
+
+/// The values of `API_KEY=value` and `"apiKey": "value"`, also when the closing quote is missing. Each value is read once.
+fn named_values(bytes: &[u8]) -> Vec<Found> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let is_json = bytes[at] == b':';
+        at += 1;
+        if !is_json && bytes[at - 1] != b'=' {
+            continue;
+        }
+        let gap = |byte| is_blank(byte) || (is_json && is_line_end(byte));
+        let mut start = run(&bytes[..bytes.len().min(at + 8)], at, gap);
+        let is_escaped = bytes.get(start) == Some(&b'\\');
+        let quote = bytes
+            .get(start + usize::from(is_escaped))
+            .copied()
+            .filter(|byte| *byte == b'"' || (*byte == b'\'' && !is_json));
+        if quote.is_some() {
+            start += 1 + usize::from(is_escaped);
+        } else if is_json {
+            continue;
+        }
+        start = after_bearer(bytes, start);
+        let Some(name) = assigned_name(bytes, start).filter(|name| !is_public_name(name)) else {
+            continue;
+        };
+        let folded = name.to_ascii_lowercase().replace(['_', '-'], "");
+        if !CREDENTIAL_ENDINGS.iter().any(|end| folded.ends_with(end)) {
+            continue;
+        }
+        let in_value = |byte| {
+            !is_line_end(byte)
+                && match quote {
+                    Some(quote) => byte != quote,
+                    None => !is_blank(byte) && !matches!(byte, b'"' | b'\'' | b'`'),
+                }
+        };
+        // The start of the value decides. The rest is read only when it is skipped afterwards.
+        let judged = run(&bytes[..bytes.len().min(start + 256)], start, in_value);
+        let is_variable = is_json || !name.bytes().any(|byte| byte.is_ascii_lowercase());
+        if !is_likely_value(&bytes[start..judged], is_variable) {
+            continue;
+        }
+        at = run(bytes, judged, in_value);
+        let end = at - usize::from(is_escaped && bytes[at - 1] == b'\\');
+        found.push(Found {
+            rule_id: "secret-assignment",
+            start,
+            end,
+            is_loose: quote.is_none(),
+        });
+    }
+    found
 }
 
 fn after_bearer(bytes: &[u8], start: usize) -> usize {
@@ -252,15 +282,13 @@ fn is_likely_value(value: &[u8], is_variable: bool) -> bool {
         && (is_variable || value.iter().any(u8::is_ascii_digit))
 }
 
-struct AssignedName {
-    text: String,
-    is_public: bool,
-    /// It names a parameter of a link.
-    is_query: bool,
+fn is_public_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    PUBLIC_NAMES.iter().any(|start| name.starts_with(start))
 }
 
-/// The name in `NAME=value`, `NAME = "value"` or `"name": "value"`, for the value at `start`.
-fn assigned_name(bytes: &[u8], start: usize) -> Option<AssignedName> {
+/// The name in `NAME=value`, `NAME = "value"` or `"name": "value"`, for the value at `start`. A parameter of a link names nothing.
+fn assigned_name(bytes: &[u8], start: usize) -> Option<String> {
     let back = |from: usize, limit: usize, accepts: fn(u8) -> bool| {
         let mut at = from;
         while at > 0 && from - at < limit && accepts(bytes[at - 1]) {
@@ -293,16 +321,9 @@ fn assigned_name(bytes: &[u8], start: usize) -> Option<AssignedName> {
         quote
     };
     let first = back(end, 129, is_token_byte);
-    if first == end || end - first > 128 {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&bytes[first..end]).into_owned();
-    let upper = text.to_ascii_uppercase();
-    Some(AssignedName {
-        is_public: PUBLIC_NAMES.iter().any(|start| upper.starts_with(start)),
-        is_query: first > 0 && b"?&;".contains(&bytes[first - 1]),
-        text,
-    })
+    let is_query = first > 0 && b"?&;".contains(&bytes[first - 1]);
+    let is_name = first < end && end - first <= 128 && !is_query;
+    is_name.then(|| String::from_utf8_lossy(&bytes[first..end]).into_owned())
 }
 
 /// Google's `AQ.` keys, which rules.json does not list.
@@ -331,7 +352,7 @@ fn unfinished_tokens(text: &str) -> Vec<Found> {
     let is_break = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
     for word in text.split(is_break) {
         let word = word.trim_end_matches('.');
-        if word.len() < MIN_UNFINISHED_LEN || !looks_random(word) {
+        if word.len() + 1 < MIN_UNFINISHED_LEN || !looks_random(word) {
             continue;
         }
         let start = word.as_ptr() as usize - text.as_ptr() as usize;
@@ -354,8 +375,8 @@ fn unfinished_tokens(text: &str) -> Vec<Found> {
             let start = word.start + hit - line;
             let is_model =
                 rule_id == "xai-api-key" && text[start.min(word.end)..].starts_with("xai-grok-");
-            (start + MIN_UNFINISHED_LEN <= word.end && !is_model)
-                .then(|| Found::token(rule_id, start, word.end))
+            let min = MIN_UNFINISHED_LEN - usize::from(rule_id == "jwt");
+            (start + min <= word.end && !is_model).then(|| Found::token(rule_id, start, word.end))
         })
         .collect()
 }
@@ -393,7 +414,7 @@ fn unfinished_password(text: &str) -> Option<Found> {
         rule_id: hit.rule_id,
         start: start + hit.start,
         end: shown.len(),
-        is_token: false,
+        is_loose: false,
     })
 }
 
@@ -553,7 +574,19 @@ mod tests {
             found("DB_PASSWORD=correct-horse#1 x")[0].2,
             "correct-horse#1"
         );
-        assert_eq!(found("A_TOKEN=\"two words 1&2\"")[0].2, "two words 1&2");
+        for text in "A_TOKEN=\"~\"|A_TOKEN=\"~|a-token='~|{\"privateKey\": \"~|\"my_passphrase\":\n \"~\"|{\\\"x\\\": \"A_TOKEN=\\\"~\\\"\"}".split('|') {
+            assert_eq!(found(&text.replace('~', "two words 1&2"))[0].2, "two words 1&2", "{text}");
+        }
+        let link = format!("https://a.com/?token=abcdef123456&key={sk}");
+        assert_eq!(
+            found(&link),
+            [("openai-style-key", "API_KEY".into(), sk.as_str())]
+        );
+        let password = format!("postgres://app:{sk}!tail@db.example.com");
+        assert_eq!(
+            replaced(&password, false),
+            "postgres://app:URL_PASSWORD@db.example.com"
+        );
         for text in ["VITE_API_KEY=~", "NEXT_PUBLIC_TOKEN=\"~\"", "STORYBOOK_X=~"] {
             assert_eq!(found(&text.replace('~', &sk)), [], "{text}");
         }
@@ -619,7 +652,7 @@ mod tests {
                 .find('A')
                 .filter(|_| rule == "jwt")
                 .unwrap_or(start.len());
-            for length in shown + 8..=key.len() {
+            for length in shown + 6..=key.len() {
                 let stored = replaced(&format!("메모 {}", &key[..length]), true);
                 assert!(
                     !stored.contains(&key[..shown + 6]),
@@ -685,7 +718,7 @@ mod tests {
 
     #[test]
     fn time_grows_with_the_text_only() {
-        for part in "sk-a |sk-aaaaaaaaaaaaaaa|eyJaaaaa.|eyJabcde.a.|-----BEGIN PRIVATE@KEY-----\nAAAA\n|a=|token=|API_KEY = |Bearer |xoxb-|\
+        for part in "sk-a |sk-aaaaaaaaaaaaaaa|eyJaaaaa.|eyJabcde.a.|-----BEGIN PRIVATE@KEY-----\nAAAA\n|a=|token=|token=a1b2c3d4,|API_KEY = |Bearer |xoxb-|\
             ya29.a.|a://a:|\"token\":\"a|https://|g2s1.|[secret:a|vault:a|A1b2C3d4E5f6 |[a](goat-context://v1/secret| (saved in `".split('|')
         {
             let part = part.replace('@', " ");

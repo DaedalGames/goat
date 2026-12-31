@@ -401,7 +401,7 @@ object ComposerSecretReferences {
     }
 
     /** One line of text for a list, with each reference shown as its name. */
-    fun readable(text: String): String = find(text).asReversed().fold(text) { rest, (range, name) -> rest.replaceRange(range, name) }
+    fun readable(text: String): String = text.withReplaced(find(text))
 
     fun outgoingText(text: String, names: List<String>): String = withTokens(text, names.map { "[secret:$it]" })
 

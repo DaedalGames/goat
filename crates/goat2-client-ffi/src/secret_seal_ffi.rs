@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use goat2_client_core::feed_projection::project_request_secret;
+use goat2_client_core::composer_subagent::project_request_secret;
 use goat2_contracts::{SealedSecretEnvelope, SecretEnvelopeMeta, SecretIntakeOffer};
 use goat2_mobile_transport::pen::identity::node_id;
 use goat2_mobile_transport::pen::machine_check::{CheckError, MachineKeys, Opening, PhoneRun};
@@ -240,7 +240,7 @@ pub fn project_secret_request_json(
     intake_json: Option<String>,
 ) -> Option<String> {
     std::panic::catch_unwind(|| {
-        let secret = project_request_secret(&secret_json, intake_json.as_deref()).ok()?;
+        let secret = project_request_secret(&secret_json, intake_json.as_deref())?;
         serde_json::to_string(&secret).ok()
     })
     .unwrap_or_default()
