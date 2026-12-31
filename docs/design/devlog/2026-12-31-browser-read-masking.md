@@ -1,0 +1,30 @@
+# Browser reads that keep a page's layout, and how they stay masked
+
+Status: direct engine landed or in review, Desktop reader still to come.
+
+## What changed
+
+- `read_page` on the direct engine returns a page as Markdown: sentences with their links, lists, tables, code blocks, the main part first.
+- Observations can be compact, and a page that is too long for one read is still followed by diffs. Desktop reports how many rows it read whole as well.
+
+## Why masking had to change with it
+
+A page can split a secret with a link, a line break or a box. Read as separate rows, the pieces are of little use. A reader that restores the sentence restores the secret too. The rules therefore run on the joined text, before anything is filtered, cut or paged.
+
+- The page script sends every text node alone, with numbers for its place. Only the host joins texts.
+- Texts that share a line, box, table cell, code block or inline element are searched together, with several ways to put space between them, because rules differ in the space they accept.
+- A search also starts again inside a word and at a header name, because rules only match at the start of one.
+- What a rule hid is found by matching the kept parts back to the text. Where that is not certain, more is hidden.
+- The answer of one page is bounded as it is sent. The browser connection ends at 64 MiB and takes all tabs with it.
+
+## Lessons
+
+- Four of five independent reviews of the first version failed it, each on a real leak or an unbounded cost.
+- Hand-written cases missed leaks that a random test found within minutes. It splits known kinds of secrets at random places with random tags on real pages. Run it after every change to the joined search, and extend it with each shape a review reports.
+- A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
+
+## Known limits
+
+- Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
+- Harmless text beside a secret can be hidden with it.
+- A private key without its END line whose lines are separate boxes is not recognised.
