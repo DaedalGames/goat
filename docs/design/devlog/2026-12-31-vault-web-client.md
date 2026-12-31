@@ -147,8 +147,9 @@ line, "Send redacted" also took away the sentences between them.
   card, with two, or when only a card beside a board of another machine is known, nothing can be saved or held.
 - Without an END line, up to three other lines in a row can stand between the lines of a key. Lines such as `Comment:` do not count.
 - A key ends at the END line of a private key. A certificate beside it does not end it.
-- Words between a mentioned BEGIN and END line stay, unless something among them looks like a key: a run of sixteen or a line of one
-  piece, with a capital or a digit.
+- Words between a mentioned BEGIN and END line stay only when all of them are plain words. A digit, a capital inside a word, or one of
+  `+`, `/` and `=` is enough to replace them, because a key can be written in short groups. In such groups and without an END line a
+  key can stay.
 
 **Known limits.**
 
