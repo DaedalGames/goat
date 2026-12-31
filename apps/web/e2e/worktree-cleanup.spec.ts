@@ -1,7 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { homedir } from "node:os";
 
-const out = homedir() + "/.cache/goat2/scratch/p5u2/cleanup/";
 const received = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { received: Array<{ type: string; response?: string }> } }).__goat2FakeHost.received.filter((f) => f.type === "respond_worktree_cleanup_preview" && f.response === "seen"));
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -19,7 +17,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.getByText("GOAT will clean up 3 worktrees")).toHaveCount(0);
     await openPreview(page);
-    await page.screenshot({ path: out + `notice-${theme}.png`, animations: "disabled" });
+    await page.screenshot({ path: test.info().outputPath(`notice-${theme}.png`), animations: "disabled" });
     await page.locator("[data-inbox-main]").getByRole("button", { name: "Review", exact: true }).click();
     await expect(page.locator('[data-settings-page="storage"]')).toBeVisible();
     await expect(page.getByRole("button", { name: "Clean up now", exact: true })).toBeVisible();

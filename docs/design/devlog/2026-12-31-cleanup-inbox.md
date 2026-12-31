@@ -6,7 +6,9 @@ At GOAT 1 `916b5ccc1b2`, `apps/web/src/components/WorktreeCleanupNotice.tsx:49-6
 
 The Inbox summary, list and detail share the local preview with the existing connection and permission gates. An explicit press on the warning in a visible, focused document submits the displayed preview id. The local feed also checks for replacement before dispatch. Plan review identified that the earlier Settings scope could point to a remote machine, so the link clears that scope. Existing requests keep their place ahead of the new notice.
 
-NOT RUN: verification and captures pending the shared machine slot.
+A demo feed observer counted one seen request on startup at the base. All three changed unit expectations failed there. At `82092c1fef47`, 177 targeted web tests passed. The 11 browser cases passed after directing test screenshots to the project output folder and selecting the available headless browser through the repository configuration. Final head evidence is recorded in the PR.
+
+NOT RUN: real worktree deletion. The fixture never issues a cleanup confirmation.
 
 Source review at `1b78d93b5cd7` found an implicit remote fallback and stale browser expectations. An explicit empty scope for the Storage tab now targets the local host even in a remote-only fleet. An unspecified scope still follows normal fleet selection. The Inbox action is keyed by cleanup connection generation and preview id. A callback from a retired connection cannot replace the current report.
 
