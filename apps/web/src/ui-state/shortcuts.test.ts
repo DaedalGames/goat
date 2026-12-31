@@ -791,9 +791,10 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   it("cycles threads (Cmd+Shift+[/]) and jumps (Cmd+1..9) when sidebar DOM is collapsed, and honors confirmThreadUnpin", async () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const remote = threadKey("t1", machine);
-    const pin = makeCard("t1", { pinnedAt: "2026-12-01T10:00:00.000Z", pinOrderKey: "a" });
+    const pin = makeCard("t1", { pinnedAt: "2026-12-01T10:00:00.000Z", pinOrderKey: "a", organizedParentThreadId: "t2" });
     const cards: Record<string, ThreadCard> = {
       [remote]: { ...pin, machine }, t1: pin, t2: makeCard("t2", { status: "running" }),
+      grouped: makeCard("grouped", { organizedParentThreadId: "t2", settledOverride: "active", unsettledAt: "2026-12-01T11:00:00.000Z" }),
       t3: makeCard("t3", { settledOverride: "active" }), t4: makeCard("t4"),
     };
     const commands: unknown[] = [];
@@ -802,25 +803,22 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: false };
     const deps = {
       ...dispatchDeps(ui, patch => patches.push(typeof patch === "function" ? patch(ui) : patch), cards),
-      client: {
-        command: vi.fn(async (cmd: unknown) => {
-          commands.push(cmd);
-          return { ok: true as const, value: undefined };
-        }),
-      } as never,
-      getThreadConfirmations: () => ({
-        confirmThreadUnpin: true,
-        confirmThreadArchive: false,
-        confirmThreadDelete: false,
-      }),
+      client: { command: async (cmd: unknown) => { commands.push(cmd); return { ok: true, value: undefined }; } } as never,
+      getThreadConfirmations: () => ({ confirmThreadUnpin: true, confirmThreadArchive: false, confirmThreadDelete: false }),
       confirmDialog: confirmFn,
     };
 
     const jump = (n: number) => dispatchDailyShortcut(dispatchableEvent(String(n), { metaKey: true, code: `Digit${n}` }), deps);
     expect([1, 2, 3, 4, 5].map(n => jump(n) ? patches.at(-1)?.threadId : null)).toEqual(["t1", remote, "t2", "t3", null]);
-    const nextEvt = dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" });
-    expect(dispatchDailyShortcut(nextEvt, deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: remote, nativeAgent: null });
+    for (const [from, to] of [["t1", remote], ["t2", "t3"]] as const) {
+      ui.threadId = from;
+      expect(dispatchDailyShortcut(dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), deps)).toBe(true);
+      expect(patches.at(-1)).toEqual({ mode: "threads", threadId: to, nativeAgent: null });
+    }
+    ui.threadId = "t1";
+    localStorage.setItem("goat:sidebar:launch-groups-expanded", JSON.stringify({ "goat2-local:t2": true }));
+    expect(jump(4) && patches.at(-1)?.threadId).toBe("grouped");
+    localStorage.removeItem("goat:sidebar:launch-groups-expanded");
     ui.threadsFoldOpen = true;
     expect(jump(5)).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t4", nativeAgent: null });

@@ -14,7 +14,7 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../ui-state/shortcuts.ts";
+import { deriveSidebarThreadIds, resolveAdjacentThreadId, visibleSidebarThreadIds } from "../ui-state/shortcuts.ts";
 import { jumpToSidebarSlot } from "../ui-state/sidebarJump.ts";
 import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { toastManager } from "../components/ui/toast.tsx";
@@ -144,6 +144,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     }
     const opened: string[] = [];
     const { container } = renderList({ cards, activeThreadId: "leaf-0", onOpenThread: (id) => opened.push(id) });
+    const unmountedOrder = () => deriveSidebarThreadIds({ cards: cards as Record<string, ThreadCard>, activeThreadId: "leaf-0" });
     const leaves = (count: number) => Array.from({ length: count }, (_, i) => "leaf-" + i);
     expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
     const active = container.querySelector<HTMLElement>('[data-launch-depth="2"] [aria-current="page"]')!;
@@ -153,12 +154,14 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(more.textContent).toBe("+50 more");
     act(() => more.click());
     expect(visibleSidebarThreadIds(document).slice(0, 60)).toEqual(["launcher", "branch", ...leaves(57), "other-0"]);
+    expect(unmountedOrder().slice(0, 60)).toEqual(visibleSidebarThreadIds(document).slice(0, 60));
     const next = container.querySelector<HTMLElement>('[data-sidebar-row="goat2-local:leaf-1"]')!;
     act(() => next.click());
     expect(opened).toEqual(["leaf-1"]);
     const toggle = container.querySelector<HTMLButtonElement>('[data-launch-group="goat2-local:branch"] > button')!;
     act(() => toggle.click());
     expect(visibleSidebarThreadIds(document).slice(0, 3)).toEqual(["launcher", "branch", "other-0"]);
+    expect(unmountedOrder().slice(0, 3)).toEqual(["launcher", "branch", "other-0"]);
     act(() => toggle.click());
     expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
   });

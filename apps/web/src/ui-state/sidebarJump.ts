@@ -1,7 +1,12 @@
 // Keyboard slots for Cmd+1..9 (inner sidebar) and Cmd+Option+1..9 (far-left rail), read from the DOM in visual order.
-import { splitScopedKey } from "@goat2/client/scoped-refs";
-import { cloudThreadKeyParts } from "@goat2/client";
-import { LOCAL_HOST_ENVIRONMENT_ID, threadKey } from "../host/threadIdentity.ts";
+import { splitScopedKey, scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { cardSnoozed, cloudThreadKeyParts } from "@goat2/client";
+import { foldLaunchedThreads, launchAncestorKeys, liftedPriorityRank, shownLaunchChildren } from "@goat2/client/runtime/state/launchFold";
+import { cardShell } from "../sidebar/cardShell.ts";
+import { launchPages } from "../sidebar/launchGroupShowMore.ts";
+import { readLaunchGroupExpansion } from "../components/sidebar/useLaunchGroups.ts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { LOCAL_HOST_ENVIRONMENT_ID, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { JOB_KEY_PREFIX } from "./uiState.ts";
 
 /** Marks a far-left rail destination with its 0-based keyboard slot (Workspace numbers them top to bottom). */
@@ -69,6 +74,80 @@ export function railSlotEntries(doc: QueryDoc | null | undefined): Array<{ reado
 }
 
 const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
+
+export function sidebarSortFields(card: ThreadCard) {
+  return {
+    id: card.id,
+    card,
+    environmentId: card.machine?.nodeId ?? LOCAL_HOST_ENVIRONMENT_ID,
+    createdAt: card.createdAt ?? card.lastActivityAt ?? card.updatedAt,
+    latestUserMessageAt: card.latestUserMessageAt ?? (card.createdAt ? null : card.updatedAt),
+    pinOrderKey: card.pinOrderKey,
+    unsettledAt: card.unsettledAt,
+  };
+}
+
+export const sidebarSortKey = (row: { environmentId: string; id: string }): string =>
+  scopedThreadKey(scopeThreadRef(row.environmentId, row.id));
+
+const cardKey = (card: ThreadCard) => scopedThreadKey(scopeThreadRef(card.machine?.nodeId ?? LOCAL_HOST_ENVIRONMENT_ID, card.id));
+
+/** Use the sidebar's fold only for families. Unrelated cards need no shell decoding on a key press. */
+export function groupSidebarCards(
+  ranked: ReadonlyMap<ThreadCard, 0 | 1 | 2 | null>, cards: Readonly<Record<string, ThreadCard>>,
+  active: string | null, nowMs: number,
+) {
+  const related = new Set<string>();
+  for (const card of ranked.keys()) {
+    if (card.pinnedAt != null) continue;
+    const parentKey = card.organizedParentThreadId !== undefined
+      ? card.organizedParentThreadId === null ? null : threadKey(card.organizedParentThreadId, card.machine)
+      : card.launchedBy ? resolveLauncherOwnerKey(card, card.launchedBy, cards) : null;
+    if (parentKey !== null) {
+      related.add(threadKey(card.id, card.machine));
+      related.add(parentKey);
+    }
+  }
+  if (!related.size) return null;
+  const family = [...ranked.keys()].filter(card => related.has(threadKey(card.id, card.machine))).flatMap(card => {
+    const shell = cardShell(card, cards);
+    return shell ? [{ ...shell, card }] : [];
+  });
+  const fold = foldLaunchedThreads({
+    visible: family, all: family, now: new Date(nowMs).toISOString(),
+    snoozed: row => cardSnoozed(row.card, nowMs), unseen: row => ranked.get(row.card) === 2,
+  });
+  const routeCard = active ? cards[active] : undefined;
+  const route = routeCard ? cardKey(routeCard) : null;
+  const ancestors = route ? launchAncestorKeys(fold, route) : [];
+  const routeKeys = new Set(route ? [route, ...ancestors] : []);
+  const expanded = readLaunchGroupExpansion(route, ancestors);
+  const summaries = new Map<string, { attention: number }>();
+  for (const [key, children] of fold.childrenByParentKey) {
+    const firstQuiet = children.findIndex(child => fold.stateByKey.get(sidebarSortKey(child)) !== "attention");
+    summaries.set(key, { attention: firstQuiet === -1 ? children.length : firstQuiet });
+  }
+  const shown = launchPages(fold, {
+    ancestorKeys: () => ancestors,
+    isExpanded: expanded,
+    shownChildren: key => shownLaunchChildren(fold.childrenByParentKey.get(key) ?? [], { expanded: expanded(key), showAll: false, routeKeys }),
+  }, route, summaries);
+  const grouped = new Set(fold.folded.map(row => row.card));
+  const order = (roots: readonly ThreadCard[]) => {
+    const result: string[] = [];
+    const visit = (card: ThreadCard) => {
+      result.push(threadKey(card.id, card.machine));
+      for (const row of shown(cardKey(card))) visit(row.card);
+    };
+    for (const root of roots) visit(root);
+    return result;
+  };
+  const root = ancestors.at(-1);
+  return {
+    grouped, order, activeRoot: root ? threadKeyFromSidebarRow(root) : active,
+    rank: (card: ThreadCard, own: 0 | 1 | 2 | null) => liftedPriorityRank(own, fold.liftByKey.get(cardKey(card))),
+  };
+}
 
 /** The header reads the same result order as Enter and opens the selected thread through ThreadMode. */
 export const sidebarNavigation = new WeakMap<Document, {

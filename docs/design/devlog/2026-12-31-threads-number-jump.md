@@ -17,15 +17,19 @@ GOAT 1 at `bd37d35b333b` indexes the ordered thread keys in `components/Sidebar.
 On `fix/threads-cmd-number-jump-8099`, `bcec51243f3` converts scoped IDs, routes search through the
 same action as Enter, and accepts digits from the preview and Threads panels. Visible Spaces keep
 the first slots. Review identified two collapsed-list cases. `749d35a74c5` uses the shared sort
-functions and keeps explicitly reopened threads above the settled shelf.
+functions and keeps explicitly reopened threads above the settled shelf. A second review of
+`7fc9c8644d1` found that a manually grouped child could take a root slot after hiding the sidebar.
+The regression reproduced with a reopened child above an older root. The shortcut now uses the
+sidebar's existing group fold, expansion state and page limits for related rows.
 
 ## Verification
 
 - Before the fix, three regression checks failed on production row keys and ordering. The review
   regression on `bcec51243f3` showed reversed same-ID pins and a missing reopened thread.
-- On `749d35a74c5`, focused Vitest runs passed 284 unit, 49 compiled and 42 browser cases.
+- After the group fix, focused Vitest runs passed 350 unit, 49 compiled and 80 browser cases.
+  A separate nested-group check matched the first 60 rows after Show more and the first three after collapse.
   The desktop input and menu suites passed 30 cases with `node --test`.
-- Web typecheck and entry bundle passed. The entry was 3,911,931 bytes raw and 1,205,726 gzip.
+- Web typecheck and entry bundle passed. The entry was 3,923,102 bytes raw and 1,209,312 gzip.
 - In the built web demo, Cmd+1–9 selected the expected row and timeline from both the composer
   and sidebar. Also checked the timeline, details popover, filtered and empty results, a remote row,
   collapsed sidebar, Bots and Settings. The narrow drawer and split Space were checked on `bcec51243f3`.

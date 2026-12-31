@@ -1,7 +1,7 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
-import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { sortActiveThreadsByOrderKey, sortByRankThenPrompt, sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
+import { groupSidebarCards, sidebarSortFields, sidebarSortKey } from "./sidebarJump.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { LOCAL_HOST_ENVIRONMENT_ID as GOAT2_LOCAL_ENV_ID, threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
@@ -824,15 +824,6 @@ export interface DeriveSidebarThreadIdsInput {
   readonly nowMs?: number | undefined;
 }
 
-function sidebarSortFields(card: ThreadCard) {
-  return {
-    id: card.id, machine: card.machine, environmentId: card.machine?.nodeId ?? GOAT2_LOCAL_ENV_ID,
-    createdAt: card.createdAt ?? card.lastActivityAt ?? card.updatedAt,
-    latestUserMessageAt: card.latestUserMessageAt ?? (card.createdAt ? null : card.updatedAt),
-    pinOrderKey: card.pinOrderKey, unsettledAt: card.unsettledAt,
-  };
-}
-
 /** Reconstruct visible order for navigation and digit shortcuts when the collapsed sidebar is unmounted. */
 export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): string[] {
   const nowMs = input.nowMs ?? Date.now();
@@ -842,7 +833,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   const scopedProjectIds = resolveScopedProjectIds(input.projects ?? [], scopeKeys, prefs);
   const foldOpen = input.foldOpen ?? false;
   const snoozedOpen = input.snoozedOpen ?? false;
-  const activeRootId = rootIdOf(input.activeThreadId, input.cards);
+  const activeId = rootIdOf(input.activeThreadId, input.cards);
 
   const hasLocalReadTracking =
     input.readMarks !== undefined &&
@@ -871,32 +862,30 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     roots.push(card);
   }
 
+  const ranked = new Map<ThreadCard, 0 | 1 | 2 | null>();
+  for (const card of roots) {
+    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
+    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
+    const isWorking = !isFenced && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
+    if (scopedProjectIds !== null && !hasAttention && !isWorking &&
+        (card.projectId === null || !scopedProjectIds.has(card.projectId))) continue;
+    const unread = hasLocalReadTracking && input.readMarks
+      ? isThreadUnread(card, input.activeThreadId, input.readMarks)
+      : card.unread === true;
+    ranked.set(card, hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null);
+  }
+
+  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs);
+  const activeRootId = groups?.activeRoot ?? activeId;
   const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];
   const active: ThreadCard[] = [];
   const snoozed: ThreadCard[] = [];
   const settled: ThreadCard[] = [];
 
-  for (const card of roots) {
-    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
-    const status = isFenced ? "failed" : card.status;
-    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
-    const isWorking = status === "running" || status === "queued" || status === "needs_you";
-    const isActiveWork = hasAttention || isWorking;
-
-    if (
-      scopedProjectIds !== null &&
-      !isActiveWork &&
-      (card.projectId === null || !scopedProjectIds.has(card.projectId))
-    ) {
-      continue;
-    }
-
-    const unread =
-      hasLocalReadTracking && input.readMarks
-        ? isThreadUnread(card, input.activeThreadId, input.readMarks)
-        : card.unread === true;
-    const ownRank: 0 | 1 | 2 | null = hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null;
+  for (const [card, rank] of ranked) {
+    if (groups?.grouped.has(card)) continue;
+    const ownRank = groups?.rank(card, rank) ?? rank;
     const isSnoozed = cardSnoozed(card, nowMs);
     if (isSnoozed) {
       if (snoozedOpen || threadKey(card.id, card.machine) === activeRootId) snoozed.push(card);
@@ -912,7 +901,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   }
 
   const sortedPins = sortPinnedThreadsByOrderKey(pinned.map(sidebarSortFields));
-  const sortedPriority = sortByRankThenPrompt(priority, row => row.rank, row => scopedThreadKey(scopeThreadRef(row.environmentId, row.id)));
+  const sortedPriority = sortByRankThenPrompt(priority, row => row.rank, sidebarSortKey);
   const sortedActive = sortActiveThreadsByOrderKey(active.map(sidebarSortFields));
 
   const visibleSnoozed = snoozed
@@ -930,5 +919,6 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
       (a.card.id < b.card.id ? -1 : a.card.id > b.card.id ? 1 : 0))
     .map(entry => entry.card);
 
-  return [...sortedPins, ...sortedPriority, ...sortedActive, ...visibleSettled, ...visibleSnoozed].map(card => threadKey(card.id, card.machine));
+  const rows = [...sortedPins, ...sortedPriority, ...sortedActive].map(row => row.card).concat(visibleSettled, visibleSnoozed);
+  return groups ? groups.order(rows) : rows.map(card => threadKey(card.id, card.machine));
 }
