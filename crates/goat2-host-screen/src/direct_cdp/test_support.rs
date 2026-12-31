@@ -195,6 +195,13 @@ pub(crate) async fn send_by(
     }
 }
 
+pub(crate) async fn answered(
+    port: &DirectCdpTabPort,
+    request: Value,
+) -> (Option<Value>, Option<Value>) {
+    ok_parts(send(port, request).await)
+}
+
 pub(crate) fn ok_parts(outcome: ScreenTabOutcome) -> (Option<Value>, Option<Value>) {
     match outcome {
         ScreenTabOutcome::Ok { tab_ref, value, .. } => (

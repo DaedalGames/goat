@@ -361,13 +361,11 @@ async fn a_real_page_keeps_its_emulation_when_its_session_is_attached_again() {
     let server = Server::start(html("<html><body>wide</body></html>")).await;
     let tab = open(&port, &server.url("/")).await;
     let emulation = json!({"viewport": {"width": 800, "height": 600}, "colorScheme": "dark"});
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "emulate", "tabRef": tab, "emulation": emulation}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "emulate", "tabRef": tab, "emulation": emulation}),
+    )
+    .await;
     let browser = port.running_browser().await.unwrap();
     let id = tab["tabId"].as_str().unwrap();
     let old = browser.with_tab(id, |t| t.session_id.clone()).unwrap();

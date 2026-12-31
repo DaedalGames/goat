@@ -116,8 +116,8 @@ export interface AttachedTabRuntime {
   pageOrigin: string | undefined;
   /** Since when what the browser says about the page may be told (wall clock). A person had the tab before, or may have. */
   messagesSince: number;
-  /** What was told of this document already. */
-  readonly messagesTold: Set<string>;
+  /** What was told of this document, and when last. */
+  readonly messagesTold: Map<string, number>;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -137,7 +137,7 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     isPageBlocked: false,
     pageOrigin: undefined,
     messagesSince: Infinity,
-    messagesTold: new Set(),
+    messagesTold: new Map(),
     wentThroughHistoryAt: null,
   };
 }

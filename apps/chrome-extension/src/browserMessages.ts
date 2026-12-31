@@ -9,8 +9,10 @@ import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
 
 /** A page can make a message as long as it likes. */
 const MAX_READ_UNITS = 8_192;
-/** Different ones told of one document. */
+/** Different ones told of one document. The others are only counted. */
 const MAX_TOLD = 100;
+/** The same one again this soon says nothing new. */
+const REPEAT_MS = 1_000;
 const CORS = /^Access to [\w ]+ at '([^']*)' (?:\(redirected from '[^']*'\) )?from origin '([^']*)' has been blocked by CORS policy: /u;
 const MIXED = /^Mixed Content: The page at '([^']*)' was loaded over HTTPS, but [\w ,-]+ '([^']*)'/u;
 const POLICY = /violates the following (report-only )?Content Security Policy directive(?::| because (?:neither )?'unsafe-eval'[^"]*)? ["']([a-z-]+)[ "';]/u;
@@ -42,16 +44,21 @@ function told(text: string, source: unknown, url: unknown): { readonly text: str
 /**
  * The entry for the host, or undefined for a message that stays here. Chrome repeats all it kept to a new session, and for
  * a page back from its cache, so only what is newer than the last one counts. One about a frame of another origin, or of
- * nobody known, goes without its text.
+ * nobody known, goes without its text. Nothing is told unless `mayTell`, and what is not told now is not told later.
  */
-export function browserMessage({ entry }: Record<string, unknown>, runtime: Pick<AttachedTabRuntime, "messagesSince" | "messagesTold" | "pageOrigin">): Record<string, unknown> | undefined {
+export function browserMessage({ entry }: Record<string, unknown>, runtime: Pick<AttachedTabRuntime, "messagesSince" | "messagesTold" | "pageOrigin">, mayTell: boolean): Record<string, unknown> | undefined {
   if (!isRecord(entry)) return undefined;
   const { level, source, text, timestamp, url } = entry;
   if (typeof text !== "string" || typeof timestamp !== "number" || !(timestamp > runtime.messagesSince)) return undefined;
   runtime.messagesSince = timestamp;
+  if (!mayTell) return undefined;
   if (typeof url === "string" && classifySensitivePageUrl(url) !== null) return undefined;
   const message = told(text.slice(0, MAX_READ_UNITS), source, url);
-  if (!message || runtime.messagesTold.has(message.text) || runtime.messagesTold.size >= MAX_TOLD) return undefined;
-  runtime.messagesTold.add(message.text);
-  return { entry: message.page !== undefined && message.page === runtime.pageOrigin ? { level, timestamp, text: message.text } : { timestamp } };
+  if (!message) return undefined;
+  const { messagesTold } = runtime;
+  const toldAt = messagesTold.get(message.text);
+  if (message.page === undefined || message.page !== runtime.pageOrigin || (toldAt === undefined && messagesTold.size >= MAX_TOLD)) return { entry: { timestamp } };
+  if (toldAt !== undefined && timestamp - toldAt < REPEAT_MS) return undefined;
+  messagesTold.set(message.text, timestamp);
+  return { entry: { level, timestamp, text: message.text } };
 }

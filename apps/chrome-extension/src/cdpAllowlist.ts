@@ -170,6 +170,7 @@ export function forwardedParams(
   state: TabDebuggerState,
 ): Record<string, unknown> | undefined {
   if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
-  const sent = method === "Log.entryAdded" ? runtime && browserMessage(params, runtime) : params;
-  return state !== "attached" || !runtime || runtime.sensitivePage !== null || runtime.isPageBlocked ? undefined : sent;
+  const isOpen = state === "attached" && runtime !== undefined && runtime.sensitivePage === null && !runtime.isPageBlocked;
+  if (method === "Log.entryAdded") return runtime && browserMessage(params, runtime, isOpen);
+  return isOpen ? params : undefined;
 }

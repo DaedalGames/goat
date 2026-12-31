@@ -491,8 +491,6 @@ describe("Dialogs and late commands of an attached tab", () => {
     expect(said("Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"script-src s3cr3t\".")).toEqual(entry("Content Security Policy script-src blocked something in the page."));
     expect(said(policy.replace("img-src", "s-cr-t"))).toBeUndefined();
     // Of a frame of another site only that there was something.
-    expect(said(policy, { url: "https://login.example.com/x" })).toBeUndefined();
-    goTo("/next");
     expect(said(policy, { url: "https://login.example.com/x" })).toEqual({ timestamp: time });
     for (const text of ['The specified value "s3cr3t" cannot be parsed.', "Blocked setting the 'session=s3cr3t' cookie from a '<meta>' tag", "Access to " + "a-".repeat(200_000)]) expect(said(text)).toBeUndefined();
     // Chrome repeats what it kept. What is from before the agent had the tab, or of a payment page, stays here.
@@ -504,12 +502,24 @@ describe("Dialogs and late commands of an attached tab", () => {
     time = h.clock.wallNow();
     expect(said(cors, { at: before })).toBeUndefined();
     expect(said(cors)).toBeDefined();
-    // Told once for each document, also when Chrome repeats it before a page comes back from the cache.
+    // The same again only after a while, and nothing that Chrome repeats before a page comes back from the cache.
     expect(said(cors)).toBeUndefined();
+    time += 1_000;
+    expect(said(cors)).toBeDefined();
     const shown = time;
     goTo("/next");
     expect(said(cors, { at: shown })).toBeUndefined();
-    expect(said(cors)).toBeDefined();
+    // One that was not shown does not stand in for the page's own.
+    expect(said(policy, { url: "https://cdn.example/app.js" })).toEqual({ timestamp: time });
+    expect(said(policy)).toBeDefined();
+    // A tab the agent opened tells what was before, unless somebody looked at it.
+    for (const [looked, isTold] of [[0, true], [1, false]] as const) {
+      await h.dbg.detachTab(10);
+      h.humanYield.frames.openedByAgent(10);
+      h.tabs.set(10, { ...makeTab(10, "https://app.example.com/"), active: false, lastAccessed: h.clock.wallNow() + looked });
+      await h.dbg.attachTab(10);
+      expect(said(cors, { at: 5 }) !== undefined).toBe(isTold);
+    }
     // The same when the tab was there before the agent took it.
     await h.dbg.detachTab(10);
     h.tabs.set(10, makeTab(10, "https://app.example.com/checkout"));

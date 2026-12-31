@@ -241,13 +241,11 @@ async fn a_dialog_that_opens_during_a_navigation_answers_it_at_once() {
     // Nothing is sent to a page that already waits on a dialog.
     let blocked = send(&port, json!({"op": "reload", "tabRef": tab})).await;
     assert_eq!(refusal(blocked), "dialog_open");
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "dialog", "tabRef": tab, "accept": true}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": true}),
+    )
+    .await;
     assert!(read_until(&port, &tab.unwrap(), "Loaded").await);
     port.shutdown().await;
 }
@@ -270,13 +268,11 @@ async fn a_persons_tab_keeps_its_beforeunload_question() {
     ok_parts(send(&port, json!({"op": "claim", "tabRef": tab})).await);
     let (_, seen) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
     assert_eq!(seen.unwrap()["dialog"]["type"], "beforeunload");
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "dialog", "tabRef": tab, "accept": false}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": false}),
+    )
+    .await;
     assert!(
         read_until(&port, &tab, "edited").await,
         "the page and its draft stayed"

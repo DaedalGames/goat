@@ -197,14 +197,17 @@ export class FrameWatch {
   private readonly popups = new Set<number>();
   private readonly idle = new Set<number>();
   private readonly turns = new Set<number>();
-  private readonly opened = new Set<number>();
+  private readonly opened = new Map<number, number>();
 
   constructor(deps: FrameWatchDeps) {
     this.deps = deps;
   }
 
-  isFirstTake(tabId: number): boolean {
-    return this.opened.delete(tabId);
+  /** Whether the agent takes a tab it opened for the first time, and nobody looked at it before. Asked once. */
+  isUntouched(tabId: number, tab: chrome.tabs.Tab | null): boolean {
+    const openedAt = this.opened.get(tabId);
+    this.opened.delete(tabId);
+    return openedAt !== undefined && tab?.active === false && tab.lastAccessed !== undefined && tab.lastAccessed <= openedAt;
   }
 
   setPopup(tabId: number, isPopup: boolean): void {
@@ -216,9 +219,9 @@ export class FrameWatch {
     return this.popups.has(tabId);
   }
 
-  /** The agent opened the tab, so until it takes it for the first time nobody else had it. */
+  /** The agent opened the tab in the background. */
   openedByAgent(tabId: number): void {
-    this.opened.add(tabId);
+    this.opened.set(tabId, this.deps.clock.wallNow());
   }
 
   /** The agent sends input that causes these events. null: any. */
@@ -281,6 +284,7 @@ export class FrameWatch {
     for (const tabId of tabIds) {
       this.idle.delete(tabId);
       this.turns.delete(tabId);
+      this.opened.delete(tabId);
     }
   }
 
@@ -345,7 +349,7 @@ export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promis
   const runtime = ctx.attachedTabs.get(tabId);
   // A page that was open before tells its address only when it navigates.
   if (tab?.url && runtime?.mainLoaderId === null) judgePage(runtime, tab.url, ctx.clock.wallNow());
-  if (frames.isFirstTake(tabId) && runtime?.sensitivePage === null && tab?.active === false) runtime.messagesSince = 0;
+  if (frames.isUntouched(tabId, tab) && runtime?.sensitivePage === null) runtime.messagesSince = 0;
   // What the browser itself says about the page, which cannot notice this. Chrome repeats what it kept.
   await api.sendCommand({ tabId }, "Log.enable").catch(() => {});
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
