@@ -2,6 +2,7 @@
 import { splitScopedKey, scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { cardSnoozed, cloudThreadKeyParts } from "@goat2/client";
 import { launchAncestorKeys, liftedPriorityRank, shownLaunchChildren } from "@goat2/client/runtime/state/launchFold";
+import { resolveThreadPriorityRank, type ThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import { cardShell } from "../sidebar/cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "../sidebar/launchFoldFamilies.ts";
 import { launchPages } from "../sidebar/launchGroupShowMore.ts";
@@ -95,8 +96,9 @@ const cardKey = (card: ThreadCard) => scopedThreadKey(scopeThreadRef(card.machin
 
 /** Use the sidebar's fold only for families. Unrelated cards need no shell decoding on a key press. */
 export function groupSidebarCards(
-  ranked: ReadonlyMap<ThreadCard, 0 | 1 | 2 | null>, cards: Readonly<Record<string, ThreadCard>>,
+  ranked: ReadonlyMap<ThreadCard, ThreadPriorityRank | null>, cards: Readonly<Record<string, ThreadCard>>,
   active: string | null, nowMs: number, localNodeId: string | null,
+  childAttention: ReadonlyMap<string, "approval" | "input">,
 ) {
   const related = new Set<ThreadCard>();
   for (const card of ranked.keys()) {
@@ -115,13 +117,21 @@ export function groupSidebarCards(
     }
   }
   if (!related.size) return null;
+  const ownRanks = new Map<ThreadCard, ThreadPriorityRank | null>();
+  const delegatedAttentionByKey = new Map<string, "approval" | "input">();
   const family = [...related].flatMap(card => {
-    const shell = cardShell(card, cards, localNodeId);
-    return shell ? [{ ...shell, card }] : [];
+    const unread = ranked.get(card) === 2;
+    const shell = cardShell(unread === Boolean(card.unread) ? card : { ...card, unread }, cards, localNodeId);
+    if (!shell) return [];
+    const attention = childAttention.get(threadKey(card.id, card.machine));
+    if (attention) delegatedAttentionByKey.set(cardKey(card), attention);
+    ownRanks.set(card, resolveThreadPriorityRank({ thread: shell, wokeAt: null, hasChildAttention: attention !== undefined }));
+    return [{ ...shell, card }];
   });
   const fold = foldLaunchedThreadsByFamily({
     visible: family.filter(row => ranked.has(row.card)), all: family, now: new Date(nowMs).toISOString(),
-    snoozed: row => cardSnoozed(row.card, nowMs), unseen: row => ranked.get(row.card) === 2,
+    delegatedAttentionByKey,
+    snoozed: row => cardSnoozed(row.card, nowMs), unseen: row => ownRanks.get(row.card) === 2,
   });
   const routeCard = active ? cards[active] : undefined;
   const route = routeCard ? cardKey(routeCard) : null;
@@ -151,7 +161,8 @@ export function groupSidebarCards(
   const root = ancestors.at(-1);
   return {
     grouped, order, activeRoot: root ? threadKeyFromSidebarRow(root) : active,
-    rank: (card: ThreadCard, own: 0 | 1 | 2 | null) => liftedPriorityRank(own, fold.liftByKey.get(cardKey(card))),
+    rank: (card: ThreadCard, own: ThreadPriorityRank | null) =>
+      liftedPriorityRank(ownRanks.has(card) ? ownRanks.get(card) ?? null : own, fold.liftByKey.get(cardKey(card))),
   };
 }
 

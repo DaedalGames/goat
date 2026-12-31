@@ -25,6 +25,9 @@ Review of `1e89245ee5a` exposed two more cases. A hidden worker could launch a c
 counted separately, and a missing remote launcher could be mistaken for a local one. Both failed
 in `ui-state/shortcuts.identity.test.ts`. The fix keeps the hidden owner chain available to the
 shared fold and passes the local node ID that the visible list uses.
+On `74ba2b4041c`, two assertions found an empty list while a delegated task was running or a
+folded descendant needed approval. The shortcut now includes background work in the parent's
+priority and passes child requests into the same fold as the visible sidebar.
 
 ## Verification
 

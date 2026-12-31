@@ -846,14 +846,15 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   const eligibleById = new Map(eligible.map((card) => [threadKey(card.id, card.machine), card] as const));
 
   // Track child attention (needsYou) rolled up to root ancestors, matching ThreadSidebarList's Priority lift.
-  const childAttentionRoots = new Set<string>();
+  const childAttentionRoots = new Map<string, "approval" | "input">();
   const roots: ThreadCard[] = [];
   for (const card of eligible) {
     const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
     if (card.parent !== null) {
       const ancestorId = rootIdOf(threadKey(card.id, card.machine), input.cards);
       if (!isFenced && card.needsYou !== null && ancestorId !== null && ancestorId !== threadKey(card.id, card.machine)) {
-        childAttentionRoots.add(ancestorId);
+        if (card.needsYou.kind === "approval" || !childAttentionRoots.has(ancestorId))
+          childAttentionRoots.set(ancestorId, card.needsYou.kind === "approval" ? "approval" : "input");
       }
       // Subagents never get top-level rows; launched workers fold under their parent when parent is eligible.
       if (!isLaunchedWorkerChild(card, input.cards) || eligibleById.has(threadKey(card.parent.threadId, card.machine))) {
@@ -876,7 +877,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     ranked.set(card, hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null);
   }
 
-  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null);
+  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null, childAttentionRoots);
   const activeRootId = groups?.activeRoot ?? activeId;
   const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];
@@ -886,7 +887,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
 
   for (const [card, rank] of ranked) {
     if (groups?.grouped.has(card)) continue;
-    const ownRank = groups?.rank(card, rank) ?? rank;
+    const ownRank = groups ? groups.rank(card, rank) : rank;
     const isSnoozed = cardSnoozed(card, nowMs);
     if (isSnoozed) {
       if (snoozedOpen || threadKey(card.id, card.machine) === activeRootId) snoozed.push(card);

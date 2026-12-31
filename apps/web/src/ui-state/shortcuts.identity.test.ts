@@ -17,6 +17,10 @@ it("keeps remote ancestor attention and shortcut identity separate from a local 
   const input = { activeThreadId: null, localNodeId: "here" };
   expect(deriveSidebarThreadIds({ ...input, cards })).toEqual([owner]);
   expect(deriveSidebarThreadIds({ ...input, cards: { ...cards, launched, missing } })).toEqual([owner, "missing"]);
+  const task = { ...make("task"), machine, status: "running" as const, launchedBy: { ...launch("parent", "here"), via: "delegate_task" as const } };
+  expect(deriveSidebarThreadIds({ ...input, cards: { parent: local, [threadKey(task.id, machine)]: task } })).toEqual(["parent"]);
+  const folded = { ...remote, launchedBy: launch("parent", "here") };
+  expect(deriveSidebarThreadIds({ ...input, cards: { ...cards, [owner]: folded } })).toEqual(["parent"]);
 });
 
 it("parses a settled row's sort time at most once while ordering shortcuts", () => {

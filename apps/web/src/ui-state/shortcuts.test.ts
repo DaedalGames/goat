@@ -793,13 +793,11 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
       grouped: makeCard("grouped", { organizedParentThreadId: "t2", settledOverride: "active", unsettledAt: "2026-12-01T11:00:00.000Z" }),
       t3: makeCard("t3", { settledOverride: "active" }), t4: makeCard("t4"),
     };
-    const commands: unknown[] = [];
     const patches: Array<Partial<UiState>> = [];
     const confirmFn = vi.fn(async () => false);
     const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: false };
     const deps = {
       ...dispatchDeps(ui, patch => patches.push(typeof patch === "function" ? patch(ui) : patch), cards),
-      client: { command: async (cmd: unknown) => { commands.push(cmd); return { ok: true, value: undefined }; } } as never,
       getThreadConfirmations: () => ({ confirmThreadUnpin: true, confirmThreadArchive: false, confirmThreadDelete: false }),
       confirmDialog: confirmFn,
     };
@@ -819,14 +817,12 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(jump(5)).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t4", nativeAgent: null });
 
-    // Cmd+Shift+P on pinned t1 with confirmThreadUnpin=true asks confirmation and aborts when declined.
     const unpinEvt = dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" });
     expect(dispatchDailyShortcut(unpinEvt, deps)).toBe(true);
     await Promise.resolve();
     expect(confirmFn).toHaveBeenCalledTimes(1);
-    expect(commands).toEqual([]);
+    expect(deps.client.command).not.toHaveBeenCalled();
 
-    // Cmd+U toggles Usage screen (works in composer/contenteditable, guarded in overlay/terminal).
     const usageEvt = dispatchableEvent("u", { metaKey: true, code: "KeyU" });
     expect(dispatchDailyShortcut(usageEvt, deps)).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "usage" });
