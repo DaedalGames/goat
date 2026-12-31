@@ -39,9 +39,7 @@ final class Build17ThreadDetailParityTests: XCTestCase {
               "summary": "Registry credentials",
               "secret": {
                 "kind": "login",
-                "label": "NPM Registry",
-                "reason": "Authenticate registry publish",
-                "placeholder": "Token",
+                "label": "NPM Registry", "reason": "Authenticate registry publish", "placeholder": "Token",
                 "siteOrigin": "https://registry.npmjs.org"
               },
               "at": "2026-12-21T10:00:01.000Z"
@@ -54,9 +52,7 @@ final class Build17ThreadDetailParityTests: XCTestCase {
               "summary": "SSH key",
               "secret": {
                 "kind": "value",
-                "label": "Deploy Key",
-                "reason": "Upload build",
-                "delivery": "file"
+                "label": "Deploy Key", "reason": "Upload build", "delivery": "file"
               },
               "at": "2026-12-21T10:00:01.500Z"
             },
@@ -70,8 +66,8 @@ final class Build17ThreadDetailParityTests: XCTestCase {
               "expiresAt": "2026-12-21T10:30:00.000Z",
               "handoff": {
                 "title": "Finish Face ID check",
-                "location": "GOAT Dev iPhone",
-                "target": { "kind": "phone", "deviceId": "UDID-123" }
+                "location": "GOAT Dev iPhone", "need": "two_factor",
+                "target": { "kind": "phone", "deviceId": "UDID-123", "tabId": "tab-1" }
               },
               "at": "2026-12-21T10:00:02.000Z"
             },
@@ -110,7 +106,8 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         XCTAssertEqual(handoffs.first?.title, "Finish Face ID check")
         XCTAssertEqual(handoffs.first?.location, "GOAT Dev iPhone")
         XCTAssertEqual(handoffs.first?.target, .phone)
-        XCTAssertEqual(handoffs.first?.targetMetaLabel, "Phone · Pending")
+        XCTAssertEqual(handoffs.first?.targetMetaLabel, "Verification code · Pending")
+        XCTAssertEqual(handoffs.first?.withState(.opened).tabID, "tab-1")
         XCTAssertEqual(handoffs.first?.expiresAt, "2026-12-21T10:30:00.000Z")
 
         XCTAssertEqual(recoveries.count, 1)

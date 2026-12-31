@@ -15,14 +15,16 @@ public struct RemoteBrowserScreenView: View {
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
+    private let handoff: RemoteBrowserHandoff?
     /// Closing a tab ends it on the computer, so the control asks first; this dialog does it.
     @State private var confirmsCloseTab = false
     @State private var showsTabsSheet = false
 
-    public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true) {
+    public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true, handoff: RemoteBrowserHandoff? = nil) {
         self.viewModel = viewModel
         self.onClose = onClose
         self.managesLifecycle = managesLifecycle
+        self.handoff = handoff
     }
 
     public var body: some View {
@@ -38,6 +40,7 @@ public struct RemoteBrowserScreenView: View {
                     onRequestCloseTab: { confirmsCloseTab = true }
                 )
             }
+            if let handoff { RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel) { onClose?() } }
         }
         .background(palette.sheet.color.ignoresSafeArea(edges: .bottom))
         .ownsKeyboard()

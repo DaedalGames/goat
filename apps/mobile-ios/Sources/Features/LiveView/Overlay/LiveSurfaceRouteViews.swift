@@ -72,6 +72,7 @@ struct LiveDevicePreviewRoute: View {
 /// The ThreadBrowserPreview route screen (Stack.tsx:916-923).
 struct LiveBrowserPreviewRoute: View {
     @State private var model: RemoteBrowserViewModel
+    @State private var handoff: RemoteBrowserHandoff?
     let onClose: () -> Void
 
     init(ref: GoatThreadRef, service: any RemoteBrowserServiceProtocol, focus: LivePreviewFocus?, onClose: @escaping () -> Void) {
@@ -79,6 +80,10 @@ struct LiveBrowserPreviewRoute: View {
         var surface = RemoteBrowserSurface.browser
         var page: String?
         if case .page(let url)? = focus { page = url }
+        if case .step(let step)? = focus {
+            tabId = step.tabID
+            _handoff = State(initialValue: step)
+        }
         if case .browser(let tab, let chosen)? = focus {
             tabId = tab
             surface = chosen
@@ -91,7 +96,7 @@ struct LiveBrowserPreviewRoute: View {
     }
 
     var body: some View {
-        RemoteBrowserScreenView(viewModel: model, onClose: onClose)
+        RemoteBrowserScreenView(viewModel: model, onClose: onClose, handoff: handoff)
             .liveSurfaceFullScreenChrome()
     }
 }
