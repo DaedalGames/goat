@@ -102,21 +102,24 @@ export function updateActionBadgeHelper(deps: Pick<BridgeStateDeps, "api" | "nat
   }
 }
 
-export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<BridgeUiSnapshot> {
-  const api = deps.api;
-  const identity = deps.getCachedIdentity() ?? (await deps.identityStore.loadOrCreate());
-  deps.setCachedIdentity(identity);
-
-  const trackedIds = new Set<number>([
+/** Every tab the agent has, or had until the person took it. */
+export function controlledTabIds(deps: Pick<BridgeStateDeps, "tabLifecycle" | "debuggerManager" | "humanYield">): Set<number> {
+  return new Set<number>([
     ...deps.tabLifecycle.getTrackedTabIds(),
     ...deps.debuggerManager.getAttachedTabIds(),
     ...deps.debuggerManager.getWithheldTabIds(),
     ...deps.debuggerManager.getUserCanceledTabIds(),
     ...deps.humanYield.getPausedTabIds(),
   ]);
+}
+
+export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<BridgeUiSnapshot> {
+  const api = deps.api;
+  const identity = deps.getCachedIdentity() ?? (await deps.identityStore.loadOrCreate());
+  deps.setCachedIdentity(identity);
 
   const controlledTabs: ControlledTabUiInfo[] = [];
-  for (const tabId of trackedIds) {
+  for (const tabId of controlledTabIds(deps)) {
     const tab = await api.tabs.get(tabId).catch(() => null);
     if (!tab) continue;
     const rawUrl = tab.url ?? tab.pendingUrl ?? "";

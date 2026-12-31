@@ -241,7 +241,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const openTab = vi.fn(async () => (humanYield.setAgentPause([]), { externalTabId: 7 }));
     const closeTab = vi.fn();
     const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab, closeTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
-    await expect(open()).rejects.toMatchObject({ code: "user_in_control", nothingSent: false });
+    await expect(open()).rejects.toMatchObject({ code: "open_tab_failed", nothingSent: false });
     expect(closeTab).toHaveBeenCalledWith(7, { unlessWatched: true });
     humanYield.handBack(8);
     expect([7, 8, 9].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false, true]);

@@ -112,7 +112,7 @@ function render(snapshot: BridgeUiSnapshot | null): void {
 
 function failureNotice(message: UiMessage): string {
   return message.type === "goat.ui.set_agent_paused" && message.paused
-    ? "The pause could not be saved. It may end when the browser restarts."
+    ? "GOAT is paused, but this could not be saved and may end by itself. Resume and pause again to save it."
     : "That did not work. Try again.";
 }
 
