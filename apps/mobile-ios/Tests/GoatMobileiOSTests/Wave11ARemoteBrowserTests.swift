@@ -101,10 +101,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
             containerWidth: container.width, containerHeight: container.height,
             mediaWidth: Double(frame.width), mediaHeight: Double(frame.height)
         ))
-        XCTAssertTrue(viewModel.handle(
-            .click(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, clickCount: 1),
-            containerSize: container
-        ))
+        XCTAssertTrue(viewModel.handle(.click(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, clickCount: 1), containerSize: container))
         try await waitForFixture("two inputs", service: service) { await service.recordedInputs().count == 2 }
         let viewportWidth = viewModel.control?.viewportWidth ?? frame.viewportWidth ?? frame.width
         let viewportHeight = viewModel.control?.viewportHeight ?? frame.viewportHeight ?? frame.height
@@ -258,10 +255,15 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertFalse(handoff.isDone, "The agent cannot go on while this phone holds the tab")
         XCTAssertEqual(viewModel.errorMessage, "Could not release control.")
         try await waitUntil("background reconcile") { viewModel.pendingReleaseCount == 0 }
-        await handoff.finish(in: viewModel)
-        XCTAssertTrue(handoff.isDone)
         let retaken = await viewModel.takeControl()
         XCTAssertTrue(retaken)
+        await service.setReleaseFailures(3)
+        viewModel.selectTab(viewModel.tabs[1].id)
+        await handoff.finish(in: viewModel)
+        XCTAssertFalse(handoff.isDone, "Nor while the release of the tab before is not confirmed")
+        try await waitUntil("second reconcile") { viewModel.pendingReleaseCount == 0 }
+        await handoff.finish(in: viewModel)
+        XCTAssertTrue(handoff.isDone)
     }
 
     // MARK: Navigation

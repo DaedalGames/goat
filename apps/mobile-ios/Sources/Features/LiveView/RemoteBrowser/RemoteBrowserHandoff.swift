@@ -3,7 +3,6 @@ import SwiftUI
 /// Where a step stands that only a person can do.
 struct RemoteBrowserStep: Equatable {
     var isOpen = false
-    var isCompleted = false
     /// The person has taken the step over, nothing is on its way, and the computer can hear that it is done.
     var canFinish = false
 }
@@ -16,8 +15,8 @@ public final class RemoteBrowserHandoff: Hashable {
     var errorMessage: String?
     /// The browser view is on screen, so it shows what goes wrong. The thread is under it.
     @ObservationIgnored var isShown = true
-    private var isSent = false
-    private var isAccepted = false
+    /// The computer accepted the completion from here. A step that ended in another way leaves the view open.
+    private(set) var isDone = false
     @ObservationIgnored private let readStep: @MainActor () -> RemoteBrowserStep
     /// Tells the agent to go on. Returns whether the computer accepted it. It gets this object, so that it does not keep it.
     @ObservationIgnored private let complete: @MainActor (RemoteBrowserHandoff) async -> Bool
@@ -33,25 +32,28 @@ public final class RemoteBrowserHandoff: Hashable {
 
     var step: RemoteBrowserStep { readStep() }
 
-    /// The step was completed from here. One that ended in another way leaves the view open.
-    var isDone: Bool { isAccepted || (isSent && step.isCompleted) }
-
     /// Gives back control first: the agent cannot use the tab while this phone controls it.
     func finish(in viewModel: RemoteBrowserViewModel) async {
         guard !isFinishing, step.canFinish else { return }
         isFinishing = true
+        viewModel.isHandingBack = true
         errorMessage = nil
-        defer { isFinishing = false }
+        defer {
+            viewModel.isHandingBack = false
+            isFinishing = false
+        }
         guard await viewModel.handBackControl() else {
-            // The controls above show an error of their own.
-            if viewModel.errorMessage == nil { errorMessage = RemoteBrowserL10n.string(.releaseFailed) }
+            // The controls above show an error of their own, and nothing reads it out.
+            if let message = viewModel.errorMessage {
+                AccessibilityNotification.Announcement(message).post()
+            } else {
+                errorMessage = RemoteBrowserL10n.string(.releaseFailed)
+            }
             return
         }
         // Someone can have answered it on another device in the meantime.
         guard step.canFinish else { return }
-        isSent = true
-        isAccepted = await complete(self)
-        isSent = false
+        isDone = await complete(self)
     }
 
     nonisolated public static func == (lhs: RemoteBrowserHandoff, rhs: RemoteBrowserHandoff) -> Bool { lhs === rhs }
@@ -59,11 +61,11 @@ public final class RemoteBrowserHandoff: Hashable {
 }
 
 extension RemoteBrowserViewModel {
-    /// Returns whether this phone holds no control any more. A request for control that is on its way counts, and so does an
-    /// earlier release that the computer has not confirmed.
+    /// Returns whether this phone holds no control any more.
     func handBackControl() async -> Bool {
-        guard isInControl || isControlBusy || activeLease != nil || !pendingReleases.isEmpty else { return true }
-        return await releaseControl()
+        if isInControl || isControlBusy || activeLease != nil { return await releaseControl() }
+        // Takes and releases run in turn, so this also waits for those that a change of the tab left behind.
+        return await enqueueControl { await self.reconcilePendingReleases() }
     }
 }
 
@@ -77,16 +79,21 @@ struct RemoteBrowserHandoffBar: View {
     /// The person has been on the tab of the step. Another one can come up when it closes, as after a sign-in.
     @State private var wasOnTab = false
 
+    private var showsTab: Bool {
+        viewModel.frameImage != nil && viewModel.unavailableReason == nil && (handoff.tabID == nil || viewModel.activeTabId == handoff.tabID)
+    }
+
     var body: some View {
         let step = handoff.step
         VStack(spacing: 8) {
+            // It stays also when the step is gone, for one that someone else has answered.
+            if let message = handoff.errorMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if step.isOpen {
-                if let message = handoff.errorMessage {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(palette.danger.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
                 GoatPrimaryButton(
                     RemoteBrowserL10n.string(.stepDone, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                     isFullWidth: true, isDisabled: handoff.isFinishing || !step.canFinish || !wasOnTab
@@ -97,8 +104,8 @@ struct RemoteBrowserHandoffBar: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, step.isOpen ? 10 : 0)
-        .onChange(of: viewModel.loadState == .live && (handoff.tabID == nil || viewModel.activeTabId == handoff.tabID), initial: true) { _, isOnTab in
+        .padding(.bottom, step.isOpen || handoff.errorMessage != nil ? 10 : 0)
+        .onChange(of: showsTab, initial: true) { _, isOnTab in
             if isOnTab { wasOnTab = true }
         }
         .onChange(of: handoff.isDone) { _, isDone in

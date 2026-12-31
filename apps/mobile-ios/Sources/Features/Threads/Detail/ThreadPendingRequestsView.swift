@@ -77,7 +77,7 @@ public struct ThreadPendingRequestsView: View {
             let handoff = RemoteBrowserHandoff(tabID: card.tabID) {
                 let now = viewModel.messages.lazy.compactMap(\.humanHandoff).last { $0.decisionID == id }
                 return RemoteBrowserStep(
-                    isOpen: now?.isPending == true, isCompleted: now?.state == .completed,
+                    isOpen: now?.isPending == true,
                     canFinish: now?.state == .opened && now?.canRespond == true && !viewModel.isDecisionBusy(id) && !viewModel.isMachineOffline
                 )
             } complete: { await answer(.complete, $0) }
