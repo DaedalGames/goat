@@ -82,6 +82,9 @@ pub(super) fn missing_engine(engine: &BrowserEngine) -> ScreenTabRefusalReason {
     }
 }
 
+/// The thread store refuses a longer reason than 512 characters.
+const MAX_REASON_CHARS: usize = 480;
+
 /// Why no single connected profile fits, with the ones to choose from.
 pub(super) fn unpinned_reason(
     reason: &ScreenTabRefusalReason,
@@ -92,7 +95,8 @@ pub(super) fn unpinned_reason(
         return "extension not connected".to_owned();
     }
     let labels = format_profile_labels(connected.iter().filter(|p| !aside || is_aside(p)));
-    format!("profile selection required: connected profiles are {labels}")
+    let reason = format!("profile selection required: connected profiles are {labels}");
+    reason.chars().take(MAX_REASON_CHARS).collect()
 }
 
 pub(super) fn consent_refusal() -> ScreenTabRefusalReason {

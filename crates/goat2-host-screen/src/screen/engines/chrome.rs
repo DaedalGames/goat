@@ -244,12 +244,22 @@ impl ChromeExtensionEngine {
             Ok(pair) => pair,
             Err(send) => return send,
         };
+        if !runtime.browser.has_room_for_tab(thread_key.as_str()) {
+            return refused_reason(ScreenTabRefusalReason::TabLimit);
+        }
+        // From here on a page may be open, so no answer may read as "nothing happened".
+        let maybe_opened = || {
+            TabSend::Answered(ScreenTabOutcome::Unknown {
+                reason: ScreenTabUnknownReason::LostChannel,
+            })
+        };
         let summary = match runtime
             .lifecycle
             .open_tab(thread_key.as_str(), url, deadline)
             .await
         {
             Ok(summary) => summary,
+            Err(LifecycleError::Protocol(_)) => return maybe_opened(),
             Err(err) => return map_lifecycle_error(err, true),
         };
         let post_policy = self
@@ -269,8 +279,18 @@ impl ChromeExtensionEngine {
                 .await;
             return refused_reason(ScreenTabRefusalReason::BlockedHost);
         }
-        self.register_and_reply(thread_key, &info, &runtime, summary, true)
-            .await
+        let external_tab_id = summary.external_tab_id;
+        let registered = self
+            .register_and_reply(thread_key, &info, &runtime, summary, true)
+            .await;
+        if matches!(registered, TabSend::Answered(ScreenTabOutcome::Ok { .. })) {
+            return registered;
+        }
+        let _ = runtime
+            .lifecycle
+            .close_tab(external_tab_id, Instant::now() + Duration::from_secs(2))
+            .await;
+        maybe_opened()
     }
 
     async fn handle_list_tabs(&self, profile: Option<&str>, deadline: Instant) -> TabSend {

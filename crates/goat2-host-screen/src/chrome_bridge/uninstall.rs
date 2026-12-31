@@ -152,7 +152,13 @@ pub fn remove(env: &InstallEnv) -> Removed {
         let detail = browsers(&targets);
         remove_file(path, detail, &mut out);
     }
+    let failed_before = out.failed.len();
     for path in wrapper {
+        // The data folder file comes last. It proves whose the programs are, so it stays while one of them does.
+        if path.ends_with(super::shim::WRAPPER_DATA_DIR_SIDECAR) && out.failed.len() > failed_before
+        {
+            continue;
+        }
         remove_file(path, "Chrome bridge program".into(), &mut out);
     }
     out
@@ -258,8 +264,14 @@ mod tests {
             // An update puts the new program in place, and one that cannot be copied keeps the old.
             register(&mine, BridgeChannel::Stable);
             std::fs::write(&mine.host_binary, "newer").unwrap();
+            let running = std::fs::File::open(&wrapper).unwrap();
             register(&mine, BridgeChannel::Stable);
             assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), "newer");
+            assert_eq!(
+                std::io::read_to_string(running).unwrap(),
+                "host",
+                "overwritten in place"
+            );
             std::fs::remove_file(&mine.host_binary).unwrap();
             register(&mine, BridgeChannel::Stable);
             assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), "newer");

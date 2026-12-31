@@ -214,8 +214,9 @@ async fn the_persons_browsers_are_skipped_without_consent() {
 #[tokio::test]
 async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
     let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
-    let (port, builtin) = routing_port(EngineSelection::Default, vec![chrome.clone()]);
-    port.set_chrome_authorizer(Arc::new(NoConsent));
+    let builtin = Arc::new(FakeBuiltin::default());
+    let externals: Vec<Arc<dyn ExternalTabEngine>> = vec![chrome.clone()];
+    let port = RoutingTabPort::new(builtin.clone(), externals, EngineSelection::Default, "mac");
     let requests = [
         ScreenTabRequest::OpenInEngine {
             url: ScreenRelayUrl::new("https://example.com/").unwrap(),

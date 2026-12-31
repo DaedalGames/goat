@@ -7,7 +7,7 @@
 
 use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState};
 
-/// The host switch naming the engine for agent tabs: `auto`, `aside`, `ego` or `builtin`.
+/// The host switch naming the engine for agent tabs: `auto`, `aside`, `chrome`, `ego` or `builtin`.
 /// Unset means [EngineSelection::Default].
 pub const ENGINE_ENV: &str = "GOAT2_BROWSER_ENGINE";
 
@@ -17,7 +17,7 @@ pub enum EngineSelection {
     /// Nothing chosen: GOAT browser serves every tab. This stays the default until Aside serves
     /// observe, click and type; [EngineSelection::Auto] is opt-in until then.
     Default,
-    /// The automatic order Aside, Ego, GOAT browser; local development pages use GOAT browser.
+    /// The automatic order Aside, Chrome, Ego, GOAT browser; local development pages use GOAT browser.
     Auto,
     /// The person named one engine. It wins over the local development rule; when it is not
     /// ready the tab opens in GOAT browser and the choice says so.

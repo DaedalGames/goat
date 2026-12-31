@@ -349,7 +349,10 @@ fn uninstall_inner(
         }
         if let Some(parent) = wrapper_path.parent() {
             let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
-            if sidecar.exists() {
+            // It proves whose the programs are, so it stays while one of them does.
+            let programs_left = wrapper_path.exists()
+                || !replaced_wrappers(&wrapper_path, &["old", "new"]).is_empty();
+            if sidecar.exists() && !programs_left {
                 let _ = std::fs::remove_file(sidecar);
             }
         }
@@ -620,14 +623,11 @@ fn install_wrapper(
 /// Puts `source` in place of a wrapper a browser may be running: Windows lets a running program be renamed, not
 /// overwritten or deleted. The new copy is complete before the old one moves, and a failed swap moves it back.
 fn replace_windows_wrapper(source: &Path, wrapper: &Path) -> std::io::Result<()> {
-    for old in replaced_wrappers(wrapper, &["old"]) {
-        // One that still runs stays until a later install.
-        let _ = std::fs::remove_file(old);
-    }
-    let now = super::broker::now_unix_ms();
+    // A number of its own per install, so that two at once never share a file.
+    let install = uuid::Uuid::new_v4().as_u128();
     let beside = |kind: &str| {
         let mut name = wrapper.as_os_str().to_owned();
-        name.push(format!(".{kind}-{now}"));
+        name.push(format!(".{kind}-{install}"));
         PathBuf::from(name)
     };
     let (new, old) = (beside("new"), beside("old"));
@@ -642,9 +642,16 @@ fn replace_windows_wrapper(source: &Path, wrapper: &Path) -> std::io::Result<()>
             }
         })
     });
-    // After a failed swap `old` may be the only wrapper left, so only the new copy goes.
-    let _ = std::fs::remove_file(if swapped.is_ok() { &old } else { &new });
-    swapped
+    if swapped.is_err() {
+        // `old` may be the only wrapper left, so only the new copy goes.
+        let _ = std::fs::remove_file(&new);
+        return swapped;
+    }
+    for old in replaced_wrappers(wrapper, &["old"]) {
+        // One that still runs stays until a later install.
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 /// The files [replace_windows_wrapper] left beside `wrapper`, named exactly `<wrapper>.<kind>-<digits>`.

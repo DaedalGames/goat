@@ -855,8 +855,11 @@ fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(&tmp)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     drop(file);
 
     #[cfg(unix)]

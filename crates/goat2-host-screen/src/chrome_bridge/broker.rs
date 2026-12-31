@@ -42,7 +42,7 @@ use grants::{
     update_attached_tabs,
 };
 #[path = "broker_selfheal.rs"]
-pub(super) mod selfheal;
+mod selfheal;
 mod types;
 pub use types::{
     ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason, ConnectedProfileInfo,

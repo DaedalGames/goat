@@ -108,7 +108,8 @@ pub(in crate::screen::engines) fn format_profile_labels<'a>(
 ) -> String {
     profiles
         .into_iter()
-        .map(|p| p.profile_label.as_str())
+        // A stored reason must not hold an address, and a label is free text.
+        .map(|p| p.profile_label.replace("://", ":"))
         .collect::<Vec<_>>()
         .join(", ")
 }

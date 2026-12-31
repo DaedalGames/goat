@@ -110,14 +110,16 @@ impl RoutingTabPort {
         // Aside and Chrome are the person's own browsers, whether the extension or a CLI drives them.
         let personal =
             |engine: &BrowserEngine| matches!(engine, BrowserEngine::Aside | BrowserEngine::Chrome);
-        let consent = plan
+        // Read again for each engine: a readiness check takes seconds, and both can change meanwhile.
+        let consent_now = |engine: &BrowserEngine| {
+            personal(engine)
+                .then(|| self.chrome_context(thread, None, ChromeAction::OpenTab))
+                .flatten()
+        };
+        let connected = plan
             .order
-            .iter()
-            .any(personal)
-            .then(|| self.chrome_context(thread, None, ChromeAction::OpenTab))
-            .flatten();
-        let connected = consent
-            .as_ref()
+            .first()
+            .and_then(consent_now)
             .and_then(|_| self.connected_profiles())
             .unwrap_or_default();
         plan.prefer_connected(
@@ -131,6 +133,8 @@ impl RoutingTabPort {
             }
             let (mut serving, mut sending) = (engine, request.clone());
             let mut profile = None;
+            let mut unpinned_chrome = false;
+            let consent = consent_now(engine);
             if personal(engine) {
                 if consent.is_none() {
                     if self.selection == EngineSelection::Explicit(BrowserEngine::Chrome) {
@@ -140,8 +144,10 @@ impl RoutingTabPort {
                     continue;
                 }
                 let aside = *engine == BrowserEngine::Aside;
-                match pinned_profile(&connected, aside, None, None) {
-                    Ok(None) => {}
+                let bridge = self.connected_profiles();
+                let connected = bridge.as_deref().unwrap_or_default();
+                match pinned_profile(connected, aside, None, None) {
+                    Ok(None) => unpinned_chrome = !aside && bridge.is_some(),
                     Ok(Some(key)) => {
                         serving = &BrowserEngine::Chrome;
                         profile = ScreenRelayShortText::new(key);
@@ -154,7 +160,7 @@ impl RoutingTabPort {
                         }
                     }
                     Err(reason) => {
-                        attempts.push(skip(engine, unpinned_reason(&reason, aside, &connected)));
+                        attempts.push(skip(engine, unpinned_reason(&reason, aside, connected)));
                         continue;
                     }
                 }
@@ -165,7 +171,7 @@ impl RoutingTabPort {
                     .send_with_upload_roots(thread, request.clone(), deadline, upload_roots)
                     .await;
                 attempts.push(attempt(engine, &sent));
-                return self.settle(thread, &plan, engine, previous, attempts, sent);
+                return self.settle(thread, &plan, (engine, engine), previous, attempts, sent);
             }
             let Some(external) = self.external(serving) else {
                 attempts.push(skip(engine, routing::NO_ADAPTER_REASON.to_owned()));
@@ -178,13 +184,18 @@ impl RoutingTabPort {
                 attempts.push(skip(engine, routing::diagnosis_reason(&diagnosis)));
                 continue;
             }
+            if unpinned_chrome {
+                // A browser that connected during the check was not chosen, so nothing opens in it.
+                attempts.push(skip(engine, "extension not connected".to_owned()));
+                continue;
+            }
             let sent = external.send(thread_key, sending, deadline).await;
             attempts.push(attempt(engine, &sent));
             if nothing_reached_a_page(&sent) {
                 continue;
             }
             // Opened, or possibly opened: the tab stays here and is never opened twice.
-            let sent = self.settle(thread, &plan, serving, previous, attempts, sent);
+            let sent = self.settle(thread, &plan, (engine, serving), previous, attempts, sent);
             self.bind_chrome(&sent, consent.filter(|_| personal(engine)));
             return sent;
         }
@@ -220,7 +231,8 @@ impl RoutingTabPort {
             None
         };
         let previous = self.previous_engine(thread_key);
-        let plan = requested_plan(&engine, routing::is_local_dev_url(url.as_str()));
+        let shown = self.shown_engine(&engine, profile.as_ref().map(|p| p.as_str()));
+        let plan = requested_plan(&shown, routing::is_local_dev_url(url.as_str()));
         if engine == BrowserEngine::Builtin {
             let sent = self
                 .builtin
@@ -232,14 +244,7 @@ impl RoutingTabPort {
                 )
                 .await;
             let attempts = vec![attempt(&BrowserEngine::Builtin, &sent)];
-            return self.settle(
-                thread,
-                &plan,
-                &BrowserEngine::Builtin,
-                previous,
-                attempts,
-                sent,
-            );
+            return self.settle(thread, &plan, (&engine, &engine), previous, attempts, sent);
         }
         // Strict per-call engine pinning (PRD Part 6 §7.4): an explicit `engine: "chrome"` call
         // NEVER silently falls back to `builtin`.
@@ -255,12 +260,12 @@ impl RoutingTabPort {
             .await;
         if diagnosis.state != EngineDiagnosisState::Ready {
             let attempts = vec![EngineAttempt {
-                engine: engine.clone(),
+                engine: shown.clone(),
                 ok: false,
                 reason: Some(routing::diagnosis_reason(&diagnosis)),
             }];
             let sent = refused(diagnosis_to_refusal(&diagnosis.state));
-            return self.settle(thread, &plan, &engine, previous, attempts, sent);
+            return self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         }
         let request = if engine == BrowserEngine::Aside {
             ScreenTabRequest::Open { url }
@@ -272,8 +277,8 @@ impl RoutingTabPort {
             }
         };
         let sent = external.send(thread_key, request, deadline).await;
-        let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
+        let attempts = vec![attempt(&shown, &sent)];
+        let sent = self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
@@ -295,6 +300,7 @@ impl RoutingTabPort {
         };
         let engine = engine.clone();
         let profile_str = profile.as_ref().map(|p| p.as_str().to_owned());
+        let shown = self.shown_engine(&engine, profile_str.as_deref());
         let chrome_auth = if engine == BrowserEngine::Chrome {
             match self.chrome_context(thread, profile_str.as_deref(), ChromeAction::ClaimTab) {
                 Some(ctx) => Some(ctx),
@@ -305,10 +311,10 @@ impl RoutingTabPort {
         };
         if engine == BrowserEngine::Builtin {
             let previous = self.previous_engine(thread_key);
-            let plan = requested_plan(&engine, false);
+            let plan = requested_plan(&shown, false);
             let sent = self.builtin.send(thread, request, deadline).await;
-            let attempts = vec![attempt(&engine, &sent)];
-            return self.settle(thread, &plan, &engine, previous, attempts, sent);
+            let attempts = vec![attempt(&shown, &sent)];
+            return self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         }
         let Some(external) = self.external(&engine) else {
             return refused(missing_engine(&engine));
@@ -318,10 +324,10 @@ impl RoutingTabPort {
             return refused(diagnosis_to_refusal(&diagnosis.state));
         }
         let previous = self.previous_engine(thread_key);
-        let plan = requested_plan(&engine, false);
+        let plan = requested_plan(&shown, false);
         let sent = external.send(thread_key, request, deadline).await;
-        let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
+        let attempts = vec![attempt(&shown, &sent)];
+        let sent = self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
@@ -347,14 +353,30 @@ impl RoutingTabPort {
         }];
         let plan = requested_plan(engine, false);
         let previous = self.previous_engine(thread_key);
-        self.settle(thread, &plan, engine, previous, attempts, sent)
+        self.settle(thread, &plan, (engine, engine), previous, attempts, sent)
     }
 
+    /// The browser people are told about: a connected Aside is served on the Chrome route.
+    fn shown_engine(&self, engine: &BrowserEngine, profile: Option<&str>) -> BrowserEngine {
+        let in_aside = *engine == BrowserEngine::Chrome
+            && self
+                .connected_profiles()
+                .unwrap_or_default()
+                .iter()
+                .any(|p| profile == Some(p.profile_key.as_str()) && is_aside(p));
+        if in_aside {
+            BrowserEngine::Aside
+        } else {
+            engine.clone()
+        }
+    }
+
+    /// Records the engine a call used: the one people see, and the one whose route the tab keeps.
     fn settle(
         &self,
         thread: &ThreadId,
         plan: &routing::EnginePlan,
-        engine: &BrowserEngine,
+        (shown, engine): (&BrowserEngine, &BrowserEngine),
         previous: Option<BrowserEngine>,
         attempts: Vec<EngineAttempt>,
         sent: TabSend,
@@ -367,17 +389,6 @@ impl RoutingTabPort {
                 tab_ref: Some(tab), ..
             }) => Some(tab.tab_id.as_str()),
             _ => None,
-        };
-        // A connected Aside is served on the Chrome route, and people are told which browser it is.
-        let in_aside = *engine == BrowserEngine::Chrome
-            && opened
-                .and_then(|id| self.external(engine)?.tab_profile(id))
-                .zip(self.connected_profiles())
-                .is_some_and(|(key, all)| all.iter().any(|p| p.profile_key == key && is_aside(p)));
-        let shown = if in_aside {
-            &BrowserEngine::Aside
-        } else {
-            engine
         };
         let choice = EngineChoice {
             device: self.device.clone(),

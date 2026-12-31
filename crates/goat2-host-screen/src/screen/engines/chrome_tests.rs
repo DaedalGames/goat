@@ -2,6 +2,7 @@
 //! Chrome engine pinning, multi-profile diagnosis, `listTabs`, `claimTab`, `notify_turn_ended`,
 //! and mid-session disconnect semantics.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -300,9 +301,16 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     }
 
     // Automatic routing prefers the connected Aside, keeps its tab on the consented Chrome route, and says Aside.
-    let auto = chrome_router_for(&broker, EngineSelection::Auto).0;
-    let _aside = serve_extension(aside, |_, _| {
-        Ok(extension_tab(8, "https://example.com/", true))
+    let (auto, auto_builtin) = chrome_router_for(&broker, EngineSelection::Auto);
+    let opened = Arc::new(std::sync::atomic::AtomicI64::new(8));
+    let numbered = opened.clone();
+    let _aside = serve_extension(aside, move |op, _| {
+        let id = if op == "open_tab" {
+            numbered.fetch_add(1, Ordering::SeqCst)
+        } else {
+            0
+        };
+        Ok(extension_tab(id, "https://example.com/", true))
     });
     let url = ScreenRelayUrl::new("https://example.com/").expect("url");
     let mark = auto.choice_mark();
@@ -331,6 +339,17 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         "{}",
         choice.reason
     );
+    // At the tab limit nothing is opened there, so the next engine may open the page.
+    for _ in 0..8 {
+        auto.send(
+            &thread,
+            ScreenTabRequest::Open { url: url.clone() },
+            deadline,
+        )
+        .await;
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 16, "a ninth tab was opened");
+    assert_eq!(auto_builtin.call_count(), 1);
     auto.set_chrome_authorizer(Arc::new(NoConsent));
     for request in [
         ScreenTabRequest::Status { tab_ref },
@@ -881,7 +900,11 @@ async fn a_chrome_tab_one_thread_drives_is_refused_to_another_until_its_turn_end
         match payload["externalTabId"].as_i64().expect("id") {
             // Tab 9 is gone: claiming it fails.
             9 => Err("tab_closed"),
-            id => Ok(extension_tab(id, "https://portal.test/user", false)),
+            // The host fills in what an extension leaves out.
+            id => Ok(json!({
+                "externalTabId": id, "windowId": 1, "url": "https://portal.test/user",
+                "title": "User Tab", "agentOwned": false
+            })),
         }
     });
     let engine = ChromeExtensionEngine::new("dev", Some(broker.handle()), None);
