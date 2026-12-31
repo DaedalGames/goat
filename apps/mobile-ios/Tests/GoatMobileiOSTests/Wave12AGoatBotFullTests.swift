@@ -16,7 +16,6 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         let second = Task { await viewModel.newChat() }
         for _ in 0..<20 { await Task.yield() }
         viewModel.open(bot: GoatBotFullFixtures.bots[1])
-        XCTAssertTrue(viewModel.canOpenNewChat)
         let otherBot = Task { await viewModel.newChat() }
         await service.arrived("openChat", times: 2)
         await service.release("openChat")

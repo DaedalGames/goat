@@ -146,8 +146,7 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
 
     /** Two taps before the screen is drawn again. */
     fun doubleClick(label: String) {
-        val tap = control(label).config[SemanticsActions.OnClick].action!!
-        repeat(2) { tap.invoke() }
+        control(label).config[SemanticsActions.OnClick].action!!.let { tap -> repeat(2) { tap.invoke() } }
         settle()
     }
 
