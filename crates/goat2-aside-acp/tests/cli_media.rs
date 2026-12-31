@@ -252,6 +252,7 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
         write(&internal, &format!("repl-display-{old}.png"), PNG);
     }
     let png = "printf '\\211PNG\\r\\n\\032\\nfirst' >";
+    let no_image = "sleep 0.2; printf password >";
     for (tool, path, make, images) in [
         ("repl", "repl-display-new.png", png, 1),
         ("bash", "repl-display-new.png", png, 0),
@@ -260,12 +261,7 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
         ("repl", "../.internal/repl-display-new.png", png, 0),
         ("repl", "repl-display-link.png", "ln -s \"$secret\"", 0),
         ("repl", "repl-display-hard.png", "ln \"$secret\"", 0),
-        (
-            "repl",
-            "repl-display-text.png",
-            "sleep 0.2; printf password >",
-            0,
-        ),
+        ("repl", "repl-display-text.png", no_image, 0),
         ("repl", "repl-display-old.png", ": ", 0),
     ] {
         let path = internal.join(path).display().to_string();
