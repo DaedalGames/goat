@@ -13,6 +13,9 @@ use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+#[path = "ops_logs_browser.rs"]
+mod browser_messages;
+pub(crate) use browser_messages::record as record_browser_message;
 #[path = "ops_logs_console.rs"]
 mod console;
 use console::Unjudged;
@@ -109,6 +112,8 @@ pub(crate) struct LogBuffer {
     dropped: u64,
     requests: TrackedRequests,
     console: console::Console,
+    /// The time of the newest message of the browser itself.
+    browser_seen_at: f64,
 }
 
 /// The method, URL and child frame of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one

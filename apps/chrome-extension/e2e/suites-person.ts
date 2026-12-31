@@ -266,10 +266,19 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     assert.equal(await read(harness, tabId, "location.pathname"), "/user-tab");
     const unknown = await harness.cdpCall(tabId, "Page.navigateToHistoryEntry", { entryId: 987_654 });
     assert.deepEqual([unknown.error?.code, unknown.error?.nothingSent], ["restricted_url", true]);
+
+    // The browser's own messages are read, without tokens and what a field held. The page's console stays closed.
+    await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.update(${tabId}, { url: "${fixtures.originA}/browser-messages" }).then(() => true)`);
+    await titled("done");
+    await ok("observe");
+    const logs = (await ok("logs"))["value"] as { readonly consoleUnavailable?: boolean; readonly entries: ReadonlyArray<{ readonly text: string }> };
+    const told = logs.entries.map((entry) => entry.text).join("\n");
+    assert.ok(logs.consoleUnavailable && /img-src 'none'/u.test(told) && /blocked by CORS policy/u.test(told) && !told.includes("s3cr3t"), JSON.stringify(logs));
+    assert.deepEqual((await ok("logs"))["value"], logs);
   } finally {
     await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
   }
-  return "sign-in page read and used without its secrets, moving password covered in a screenshot, click under the bar, hand-back, back and forward";
+  return "sign-in page read and used without its secrets, moving password covered in a screenshot, click under the bar, hand-back, back and forward, messages of the browser without tokens";
 }
 
 /** Questions the page asks, while other commands of the tab are waiting. */

@@ -4,6 +4,7 @@
 use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::process;
 use crate::screen::relay::TabSend;
+use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 use goat2_contracts::screen_relay::{ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRequest};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -137,7 +138,20 @@ impl Server {
 
 pub(crate) fn html(body: impl Into<String>) -> Route {
     let body = body.into();
-    Arc::new(move |_path| ("text/html".to_owned(), Vec::new(), body.clone()))
+    Arc::new(move |_path| html_reply(body.clone()))
+}
+
+pub(crate) fn html_reply(body: impl Into<String>) -> (String, Vec<(String, String)>, String) {
+    ("text/html".to_owned(), Vec::new(), body.into())
+}
+
+pub(crate) fn browser_policy(generation: u64, blocked: &[&str]) -> ScreenBrowserPolicy {
+    ScreenBrowserPolicy {
+        generation,
+        agent_access: true,
+        blocked_browser_hosts: blocked.iter().map(|host| (*host).to_owned()).collect(),
+        capture_redaction: None,
+    }
 }
 
 pub(crate) fn thread() -> ScreenRelayThreadKey {

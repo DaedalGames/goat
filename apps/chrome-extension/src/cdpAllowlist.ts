@@ -149,8 +149,37 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   if (typeof url === "string") runtime.sensitivePage = classifySensitivePageUrl(url);
 }
 
-/** A live frame shows whatever the person does, so none leaves once they have the tab. Log entries hold unmasked text. */
-export function mayForwardEvent(method: string, runtime: AttachedTabRuntime | undefined, state: TabDebuggerState): boolean {
-  if (method === "Log.entryAdded") return false;
-  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && runtime.sensitivePage === null && !runtime.isPageBlocked);
+/** Where the browser writes the whole text itself. Other messages can quote what a person typed ("The specified value ..."). */
+const PLAIN_LOG_SOURCES: ReadonlySet<unknown> = new Set(["security", "deprecation", "intervention"]);
+const CORS_MESSAGE = /^Access to [\w ]+ at '[^']*' from origin '[^']*' has been blocked by CORS policy: /u;
+
+/** Without what an address may carry besides its place: credentials, a query, a fragment, inline content. */
+function withoutAddressSecrets(text: string): string {
+  return text
+    .replace(/\b(?:data|blob|javascript):[^\s'"<>]*/giu, (address) => address.slice(0, address.indexOf(":") + 1))
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]*/giu, (address) => address.replace(/\/\/[^/?#]*@/u, "//"))
+    .replace(/[?#][^\s'"<>]+/gu, "");
+}
+
+/** A message of the browser itself, as far as it may leave the browser, or undefined. */
+function browserMessage({ entry }: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!isRecord(entry)) return undefined;
+  const { source, level, text, timestamp, url } = entry;
+  if (typeof text !== "string" || !(PLAIN_LOG_SOURCES.has(source) || (source === "javascript" && CORS_MESSAGE.test(text)))) return undefined;
+  return { entry: { source, level, timestamp, text: withoutAddressSecrets(text), ...(typeof url === "string" ? { url: withoutAddressSecrets(url) } : {}) } };
+}
+
+/**
+ * What the host gets of an event, or undefined. A live frame shows whatever the person does, and a message may tell of
+ * it, so neither leaves once they have the tab, nor from a sign-in or payment page.
+ */
+export function forwardedParams(
+  method: string,
+  params: Record<string, unknown>,
+  runtime: AttachedTabRuntime | undefined,
+  state: TabDebuggerState,
+): Record<string, unknown> | undefined {
+  if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
+  if (state !== "attached" || !runtime || runtime.sensitivePage !== null || runtime.isPageBlocked) return undefined;
+  return method === "Log.entryAdded" ? browserMessage(params) : params;
 }

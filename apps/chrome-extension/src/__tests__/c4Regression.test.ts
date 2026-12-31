@@ -452,27 +452,39 @@ describe("A tab that is lost again while it is being taken back, or found after 
 });
 
 describe("Dialogs and late commands of an attached tab", () => {
-  it("lets live frames out only while the agent has the tab on an ordinary page, and never a log entry", async () => {
+  it("lets live frames out only while the agent has the tab on an ordinary page, and messages of the browser without what they may quote", async () => {
     const h = makeDebuggerHarness();
     const passes = () => {
       h.events.length = 0;
-      for (const method of ["Page.screencastFrame", "Log.entryAdded"]) h.dbg.handleDebuggerEvent({ tabId: 10 }, method, {});
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.screencastFrame", {});
+      said("security", "Mixed Content");
       return h.events;
     };
+    const said = (source: string, text: string, url?: string) => {
+      h.frames.length = 0;
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Log.entryAdded", { entry: { source, level: "error", timestamp: 1, text, url, args: [{ value: "s3cr3t" }], stackTrace: {} } });
+      return h.frames[0]?.params["entry"];
+    };
+    const both = ["Page.screencastFrame", "Log.entryAdded"];
     const goTo = (path: string) => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com" + path } });
     expect(passes()).toEqual([]);
     await h.dbg.attachTab(10);
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
     goTo("/checkout");
     expect(passes()).toEqual([]);
     goTo("/cart");
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
     h.dbg.rehydrateWithheldTabs([10]);
     expect(passes()).toEqual([]);
     await h.dbg.detachTab(10);
     h.dbg.clearTab(10);
     await h.dbg.attachTab(10);
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
+    const cors = (from: string) => "Access to fetch at '" + from + "' from origin 'https://app.example.com' has been blocked by CORS policy: No header.";
+    expect(said("javascript", cors("https://me:s3cr3t@api.example/a?token=s3cr3t#s3cr3t"), "https://app.example.com/x?key=s3cr3t")).toEqual({ source: "javascript", level: "error", timestamp: 1, text: cors("https://api.example/a"), url: "https://app.example.com/x" });
+    expect(said("security", "Refused to load data:text/plain,s3cr3t, blob:https://a.example/s3cr3t and /a?b=s3cr3t.")).toMatchObject({ text: "Refused to load data: blob: and /a" });
+    // These quote what somebody typed, or what the page wrote.
+    for (const source of ["other", "rendering", "recommendation", "javascript", "network", "worker"]) expect(said(source, 'The specified value "s3cr3t" cannot be parsed.')).toBeUndefined();
     const taken = h.humanYield.triggerYield(10, "trusted_click");
     expect(passes()).toEqual([]);
     await taken;

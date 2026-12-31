@@ -14,21 +14,15 @@ use tokio::time::Instant;
 fn slow_site() -> Route {
     Arc::new(|path: &str| match path {
         // The document commits at once, but an image it asks for never answers: no load event.
-        "/slow" => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body><h1>Dashboard</h1><img src=\"/stuck.png\"></body></html>".to_owned(),
-        ),
+        "/slow" => {
+            html_reply("<html><body><h1>Dashboard</h1><img src=\"/stuck.png\"></body></html>")
+        }
         "/stuck.png" | "/never" => (
             "image/png".to_owned(),
             vec![(":hang".to_owned(), String::new())],
             String::new(),
         ),
-        _ => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body>Home</body></html>".to_owned(),
-        ),
+        _ => html_reply("<html><body>Home</body></html>"),
     })
 }
 

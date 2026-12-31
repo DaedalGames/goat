@@ -7,7 +7,6 @@ use crate::direct_cdp::port::{DirectCdpConfig, DirectCdpTabPort};
 use crate::direct_cdp::stability::reattach_session_once;
 use crate::direct_cdp::test_support::*;
 use async_trait::async_trait;
-use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 
 /// A browser that answers every call, creates pages that never attach, and may refuse one method.
 #[derive(Default)]
@@ -99,12 +98,7 @@ fn browser_on(cdp: &Arc<FakeCdp>) -> Arc<Browser> {
 async fn port_on(cdp: &Arc<FakeCdp>, per_thread: usize) -> DirectCdpTabPort {
     let mut config = DirectCdpConfig::for_host(None, None);
     config.max_tabs_per_thread = per_thread;
-    let policy = ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: Vec::new(),
-        capture_redaction: None,
-    };
+    let policy = browser_policy(1, &[]);
     DirectCdpTabPort::from_browser(browser_on(cdp), config, policy).await
 }
 

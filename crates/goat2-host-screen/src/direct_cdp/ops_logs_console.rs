@@ -270,10 +270,10 @@ pub(crate) fn is_available(handle: &TabHandle) -> bool {
 }
 
 /// Turns the console of the tab and its child frames on and waits, bounded, until what they logged
-/// earlier is in the ring. A page that waits on a dialog cannot answer.
+/// earlier is in the ring. A page that waits on a dialog cannot answer. An attached tab gives the browser's messages only.
 pub(crate) async fn enable(handle: &TabHandle) {
     if !is_available(handle) {
-        return;
+        return super::browser_messages::enable(handle).await;
     }
     let until = handle.deadline.min(Instant::now() + CONSOLE_ENABLE_BUDGET);
     // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.

@@ -276,13 +276,8 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(html("<html><body>ok</body></html>")).await;
     let tab = open(&port, &server.url("/")).await;
-    port.set_browser_policy(ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
-        capture_redaction: None,
-    })
-    .await;
+    port.set_browser_policy(browser_policy(1, &["127.0.0.1"]))
+        .await;
     assert_eq!(
         refusal(send(&port, json!({"op": "status", "tabRef": tab})).await),
         "tab_closed"
@@ -303,13 +298,7 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
         "blocked_host"
     );
     // An older generation never replaces a newer policy.
-    port.set_browser_policy(ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: Vec::new(),
-        capture_redaction: None,
-    })
-    .await;
+    port.set_browser_policy(browser_policy(1, &[])).await;
     assert!(!port.browser_policy().agent_access);
     port.shutdown().await;
 }
