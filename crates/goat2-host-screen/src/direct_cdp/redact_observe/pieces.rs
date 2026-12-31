@@ -164,6 +164,26 @@ fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
     whole.chain(starts).chain(ending).collect()
 }
 
+/// Whether what is hidden here is only taken for the credentials that follow "Basic". So are the names of plans and tabs in
+/// a row, once they are read without space: "Basic StandardPremium".
+fn is_after_basic(
+    whole: &str,
+    at: &Range<usize>,
+    redactor: Option<&DynamicSecretRedactor>,
+) -> bool {
+    let before = whole[..at.start].trim_end();
+    let word = before.len().checked_sub(5).and_then(|at| before.get(at..));
+    word.is_some_and(|word| word.eq_ignore_ascii_case("basic"))
+        && hidden_in(&whole[at.clone()], redactor).is_empty()
+}
+
+/// Whether a text is a word as a name has it: "Premium", "advanced". Credentials in pieces as long hardly ever are.
+fn is_word(text: &str) -> bool {
+    text.len() > 2
+        && text.bytes().skip(1).all(|b| b.is_ascii_lowercase())
+        && text.as_bytes()[0].is_ascii_alphabetic()
+}
+
 /// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
 fn counts_up(texts: &[(&str, u64)]) -> bool {
     let numbers = texts.iter().map(|text| text.0.trim().parse().ok());
@@ -277,19 +297,24 @@ pub(super) fn masked_texts(
             parts.retain(|part| part.start == 0 || from[part.start].0 < line);
             let mut spans = Vec::new();
             for (n, part) in parts.into_iter().enumerate() {
-                // Every rule shows in the first bytes, but for web tokens and for addresses with a password.
+                // Every rule shows in the first bytes, but for tokens in parts and for addresses with a password.
                 let near = whole.floor_char_boundary(part.end.min(part.start + 512));
                 let near = &whole[part.start..if n > 0 { near } else { part.end }];
                 left = left.saturating_sub(if n > 0 { near.len() } else { 0 });
                 let mut found = hidden_in(near, redactor);
                 if near.len() < part.len()
-                    && (unfinished(near, &found) || near.contains("eyJ") || near.contains("://"))
+                    && (unfinished(near, &found)
+                        || near.contains("eyJ")
+                        || near.contains("g2s1.")
+                        || near.contains("://"))
                 {
                     left = left.saturating_sub(part.len());
                     found = hidden_in(&whole[part.clone()], redactor);
                 }
                 if n > 0 && left == 0 {
-                    spans.push(part.start..whole.len());
+                    // A search that was still to come may start a little earlier.
+                    let start = whole.floor_char_boundary(part.start.saturating_sub(64));
+                    spans.push(start..whole.len());
                     break;
                 }
                 let found = found.into_iter();
@@ -303,13 +328,23 @@ pub(super) fn masked_texts(
             }
             reach = 256;
             for span in spans {
+                let names = is_after_basic(&whole, &span, redactor);
                 let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
                 let bytes: Vec<_> = bytes.collect();
                 let ends = bytes.first().zip(bytes.last());
                 if ends.is_none_or(|(first, last)| counts_up(&texts[first.0..=last.0])) {
                     continue;
                 }
-                for piece in bytes.chunk_by(|a, b| a.0 == b.0) {
+                let pieces: Vec<_> = bytes.chunk_by(|a, b| a.0 == b.0).collect();
+                let is_name = |piece: &&[&(usize, usize)]| {
+                    let (n, last) = *piece[piece.len() - 1];
+                    (n == pieces[0][0].0 || texts[n].1 > 1)
+                        && is_word(&texts[n].0[piece[0].1..=last])
+                };
+                if names && pieces.len() > 1 && pieces.iter().all(is_name) {
+                    continue;
+                }
+                for piece in pieces {
                     let (n, last) = *piece[piece.len() - 1];
                     let end = last + texts[n].0[last..].chars().next().map_or(0, char::len_utf8);
                     hidden.entry(places[n]).or_default().push(piece[0].1..end);

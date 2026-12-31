@@ -25,6 +25,7 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - The browser sends a character outside ASCII as six. A limit counted in characters let a page of Korean labels end the connection.
 - A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline. Fixing one name at a time missed others, so the script now takes everything it asks an element for from the prototype.
 - A rule can depend on what follows a secret. A key that is not masked before a letter was delivered when a link came right after it, so searches also end where a text ends.
+- Every new spacing also finds things that are no secret. A row of plan names, Basic, Standard and Premium, looked like the credentials of a Basic header. Test ordinary pages with each change as well.
 - Whatever is taken out after masking can put two pieces together again. A space now stands in its place.
 - Searching to the end of the text from every line made the cost grow with the square of the lines. A list of 2,500 single words used up the budget and was hidden. Rules show within a few hundred bytes, except for web tokens and addresses with a password, so only those are searched at full length.
 - A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
@@ -35,4 +36,7 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - Harmless text beside a secret can be hidden with it.
 - A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.
 - A private key without its END line whose lines are separate boxes is not recognised, nor is the body of one whose BEGIN line is itself broken.
+- A known password with several spaces is not recognised when some of its line breaks stand for a space and others for none.
+- A paragraph of about 4,000 letters that each have an element of their own is hidden and reported as cut.
+- An editable form with a field named like a DOM property can make a page refuse every read.
 - A word like Bearer that is broken over more than three lines is not recognised as the start of a token.
