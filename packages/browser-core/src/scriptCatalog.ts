@@ -1,7 +1,7 @@
 // The page scripts by id, for a host that names a script and an extension that runs its own copy of it.
 // No Node or bundler API here: whoever builds the catalog reads and hashes the files.
 
-/** Files of each script under page-scripts/. observe is a walk with two helper files in one scope around it. */
+/** Files of each script under page-scripts/. observe is a walk with its helper files in one scope around it. */
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   center_by_id: ["center_by_id.js"],
   clear_session_storage: ["clear_session_storage.js"],
@@ -10,7 +10,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   file_input_by_id: ["file_input_by_id.js"],
   fill_fields: ["fill_fields.js"],
   match_value_by_id: ["match_value_by_id.js"],
-  observe: ["parts/observe_fields.js", "parts/observe_names.js", "observe.js"],
+  observe: ["parts/observe_fields.js", "parts/observe_names.js", "parts/observe_read.js", "observe.js"],
   page_wait: ["page_wait.js"],
   page_witness: ["page_witness.js"],
   print_text: ["print_text.js"],
