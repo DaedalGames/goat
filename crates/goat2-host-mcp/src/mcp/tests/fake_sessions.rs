@@ -1002,7 +1002,7 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
-        if matches!(path, "secret.fetch" | "pen.create_phone_invite" | "control.run")
+        if matches!(path, "secret.fetch" | "pen.create_phone_invite")
             && let Some(result) = self.create_result.lock().unwrap().take()
         {
             return Some(result);

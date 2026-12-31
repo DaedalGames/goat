@@ -278,14 +278,10 @@ impl HostLogWriter {
         let redacted_category = crate::auth::client_tokens::redact_client_tokens(
             &goat2_secret_redaction::redact_text(category.as_ref()),
         );
-        let mut redacted_message = crate::auth::client_tokens::redact_client_tokens(
+        let redacted_message = crate::auth::client_tokens::redact_client_tokens(
             &goat2_secret_redaction::redact_text(message.as_ref()),
         );
-        let vault = goat2_contracts::redact_vault_call_text(&mut redacted_message)
-            || fields
-                .as_ref()
-                .is_some_and(|v| goat2_contracts::redact_vault_call_text(&mut v.to_string()));
-        let redacted_fields = fields.filter(|_| !vault).map(|mut value| {
+        let redacted_fields = fields.map(|mut value| {
             goat2_secret_redaction::redact_json_credentials(&mut value);
             crate::auth::client_tokens::redact_client_tokens_value(&mut value);
             value
@@ -295,11 +291,7 @@ impl HostLogWriter {
             at: now_rfc3339(),
             level,
             category: redacted_category,
-            message: if vault {
-                goat2_contracts::VAULT_STORE_REDACTED.into()
-            } else {
-                redacted_message
-            },
+            message: redacted_message,
             fields: redacted_fields,
         };
 
