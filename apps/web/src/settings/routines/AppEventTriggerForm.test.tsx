@@ -107,6 +107,11 @@ describe("buildAppEventSchedule", () => {
     const fileRule = valueFor("email", { config: {}, coalesceWindowSeconds: 45 });
     const saved: RoutineAppEventSchedule = { type: "app_event", provider: "email", connectionId: "email-1", eventType: "*", sameConversation: false, config: {} };
     expect(buildAppEventSchedule(fileRule, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 45 } });
+    for (const config of [{ subjectContains: "release" }, { requireVerifiedAuth: true }]) {
+      expect(buildAppEventSchedule({ ...fileRule, config }, saved)).toEqual({ ok: false, errorKey: "sendersRequired" });
+      const replacement = { ...fileRule, config, listText: { allowedSenders: "@example.com" } };
+      expect(buildAppEventSchedule(replacement, saved)).toMatchObject({ ok: true, schedule: { config: { ...config, allowedSenders: ["@example.com"] } } });
+    }
     expect(buildAppEventSchedule(fileRule, { ...saved, config: { allowedSenders: ["alice@example.com"] } })).toMatchObject({ ok: false, errorKey: "sendersRequired" });
     expect(buildAppEventSchedule(valueFor("email", { listText: { allowedSenders: " , " } }))).toEqual({ ok: false, errorKey: "sendersRequired" });
   });

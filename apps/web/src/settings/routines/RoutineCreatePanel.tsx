@@ -60,7 +60,7 @@ const REMOTE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixe
 
 interface RoutinePanelProps {
   readonly locale: WebLocale;
-  readonly copy: RoutinesCopy;
+  readonly copy?: RoutinesCopy;
   readonly bots?: readonly RoutineBotOption[];
   /** The bot chat the form starts bound to (opened from that bot's Home); no bot when omitted. */
   readonly initialBotThreadId?: string | null;
@@ -71,6 +71,7 @@ interface RoutinePanelProps {
   readonly hostClient?: HostClient | null;
   readonly remoteMachine?: MachineRef | null;
   readonly blocked?: string | null;
+  readonly onRetry?: (() => void) | undefined;
   readonly onCancel: () => void;
 }
 
@@ -79,58 +80,61 @@ interface EditProps {
   readonly onUpdate: RoutinesStorePort["updateRoutine"];
   readonly onSubmit?: never;
 }
+export type RoutineEditProps = RoutinePanelProps & EditProps;
 export type RoutineCreatePanelProps = RoutinePanelProps & (EditProps | {
   readonly editing?: never;
   readonly onUpdate?: never;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
 });
 
-export function routineEditProblem(editing: RoutineEntry, { routines, loadState }: RoutinesController): string | null {
-  if (loadState.kind === "loading") return webT("settings.routines.loadingLabel");
+export function routineEditStatus(editing: RoutineEntry, { routines, loadState, retry }: RoutinesController) {
+  if (loadState.kind === "loading") return { blocked: webT("settings.routines.loadingLabel") };
   const owner = editing.computer;
   const listed = routines.some((row) => row.id === editing.id &&
     (owner?.isLocal === false ? row.computer?.nodeId === owner.nodeId : row.computer?.isLocal !== false));
-  if (listed) return null;
+  if (listed) return {};
   const failed = loadState.kind === "ready"
     ? loadState.computers?.find((item) => item.computer.nodeId === owner?.nodeId)?.problem
     : loadState.message;
-  return failed || webT("settings.routines.error.updateFailed");
+  return { blocked: failed || webT("settings.routines.error.updateFailed"), onRetry: retry };
 }
 
-export function RoutineEditButton({ routine, disabled, onUpdate, children, ...panel }: Pick<RoutinePanelProps, "locale" | "remoteMachine"> & {
-  readonly routine: RoutineEntry;
-  readonly disabled: boolean;
-  readonly onUpdate: RoutinesStorePort["updateRoutine"];
-  readonly children: React.ReactNode;
-}) {
-  const [editing, setEditing] = useState<RoutineEntry | null>(null);
-  const client = useOptionalHostClient();
-  const [ownerBots, setOwnerBots] = useState<readonly RoutineBotOption[]>([]);
-  const openEditor = () => {
-    setEditing(routine);
-    if (!client) return;
-    if (panel.remoteMachine) void readRemoteRoutineBots(client, panel.remoteMachine).then(setOwnerBots);
-    else setOwnerBots(routineBotOptions(client.getSnapshot().state.bots));
+function useRoutineOptions(
+  hostClient: HostClient | null, remoteMachine: MachineRef | null | undefined, ownBots: readonly RoutineBotOption[] | undefined,
+  editing: boolean, showEvents: boolean,
+) {
+  const [ownerBots, setOwnerBots] = useState<readonly RoutineBotOption[]>(() =>
+    editing && !ownBots && !remoteMachine && hostClient ? routineBotOptions(hostClient.getSnapshot().state.bots) : []);
+  const [appEventCatalog, setAppEventCatalog] = useState<readonly AppEventCatalogItem[]>([]);
+  const [catalogState, setCatalogState] = useState<"loading" | "ready" | "disconnected" | "unavailable" | "error">("loading");
+  const catalogRequestRef = useRef(0);
+  const loadAppEventCatalog = async () => {
+    const request = ++catalogRequestRef.current;
+    setCatalogState("loading");
+    const result = await listAppEventCatalog(hostClient);
+    if (request !== catalogRequestRef.current) return;
+    if (result.ok) {
+      setAppEventCatalog(result.value);
+      setCatalogState("ready");
+    } else {
+      setCatalogState(result.kind);
+    }
   };
-  const label = t("settings.routines.editButton", undefined, panel.locale);
-  return (
-    <>
-      <button
-        type="button" aria-haspopup="dialog" data-routine-btn="secondary" disabled={disabled}
-        className="bh-section-icon-btn" aria-label={label + " · " + routine.title}
-        onClick={openEditor}
-      >
-        {children}
-      </button>
-      {editing && <RoutineCreatePanel {...panel} copy={getRoutinesCopy(panel.locale)} editing={editing}
-        bots={ownerBots} blocked={disabled ? webT("settings.routines.error.notConnected") : null}
-        onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
-    </>
-  );
+
+  // A kept form that waits on an app event opens with that choice made, so its events are read when the form appears.
+  const catalogAsked = useRef(false);
+  const readKeptCatalog = (form: HTMLFormElement | null) => {
+    if (form === null || catalogAsked.current) return;
+    catalogAsked.current = true;
+    if (remoteMachine && hostClient && !ownBots) void readRemoteRoutineBots(hostClient, remoteMachine).then(setOwnerBots);
+    if (showEvents) void loadAppEventCatalog();
+  };
+
+  return { ownerBots, appEventCatalog, catalogState, readKeptCatalog, loadAppEventCatalog };
 }
 
-export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBotThreadId = null, initialTemplate = null,
-  computers = [], hostClient: hostClientProp, remoteMachine, blocked, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bots: ownBots, initialBotThreadId = null, initialTemplate = null,
+  computers = [], hostClient: hostClientProp, remoteMachine, blocked, onRetry, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
@@ -154,11 +158,14 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   // The draft's computer is offline, too old or gone. It stays named and the form waits for another choice. A page that
   // knows only this computer lists none, and this computer's own draft goes on there.
   const goneComputer = computer === null && chosen !== null && !(chosen.isLocal && computers.length === 0) ? chosen : null;
-  const bots = computer?.bots ?? (goneComputer ? [] : ownBots);
   const remote = !!remoteMachine || (editing?.computer ?? chosen)?.isLocal === false;
   const scheduleTypes = remote ? REMOTE_SCHEDULE_TYPES : SCHEDULE_TYPES;
   const fixedTrigger = remote && editing && !scheduleTypes.includes(editing.schedule.type);
   const scheduleType = fixedTrigger || scheduleTypes.includes(keptScheduleType) ? keptScheduleType : "interval";
+  const { ownerBots, appEventCatalog, catalogState, readKeptCatalog, loadAppEventCatalog } = useRoutineOptions(
+    hostClient, remoteMachine, ownBots, !!editing, !fixedTrigger && scheduleType === "app_event",
+  );
+  const bots = computer?.bots ?? (goneComputer ? [] : ownBots ?? ownerBots);
   const setComputer = form.set("computer");
   const setBotThreadId = form.set("botThreadId");
   const setTitle = form.set("title");
@@ -180,9 +187,6 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
   const [webhookSecret, setWebhookSecret] = useState("");
   const [webhookSecretError, setWebhookSecretError] = useState<string | null>(null);
   const [webhookFilterError, setWebhookFilterError] = useState<string | null>(null);
-  const [appEventCatalog, setAppEventCatalog] = useState<readonly AppEventCatalogItem[]>([]);
-  const [catalogState, setCatalogState] = useState<"loading" | "ready" | "disconnected" | "unavailable" | "error">("loading");
-  const catalogRequestRef = useRef(0);
   const [gateError, setGateError] = useState<string | null>(null);
   const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
   const policies = allowedNotificationPolicies(botThreadId, editing?.freshSession && !editing.boundThreadId);
@@ -212,27 +216,6 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
     ? { ...appEventValue, connection: appEventCatalog.find((item) =>
       item.provider === previousEvent.provider && item.connectionId === previousEvent.connectionId) ?? null }
     : appEventValue;
-  const loadAppEventCatalog = async () => {
-    const request = ++catalogRequestRef.current;
-    setCatalogState("loading");
-    const result = await listAppEventCatalog(hostClient);
-    if (request !== catalogRequestRef.current) return;
-    if (result.ok) {
-      setAppEventCatalog(result.value);
-      setCatalogState("ready");
-    } else {
-      setCatalogState(result.kind);
-    }
-  };
-
-  // A kept form that waits on an app event opens with that choice made, so its events are read when the form appears.
-  const catalogAsked = useRef(false);
-  const readKeptCatalog = (form: HTMLFormElement | null) => {
-    if (form === null || catalogAsked.current) return;
-    catalogAsked.current = true;
-    if (!fixedTrigger && scheduleType === "app_event") void loadAppEventCatalog();
-  };
-
   const chooseScheduleType = (next: RoutineScheduleType) => {
     setScheduleType(next);
     setScheduleError(null);
@@ -725,7 +708,12 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
           disabled={submitting}
         />
 
-        {blocked ? <div role="status" style={text(12, MUTED)}><HostErrorText message={blocked} /></div> : null}
+        {blocked && (
+          <div role="status" style={{ ...text(12, MUTED), display: "flex", gap: 8, alignItems: "center" }}>
+            <HostErrorText message={blocked} />
+            {onRetry && <button type="button" onClick={onRetry} style={SECONDARY_BUTTON}>{copy.retryButton}</button>}
+          </div>
+        )}
         {formError ? (
           <div
             role="alert"

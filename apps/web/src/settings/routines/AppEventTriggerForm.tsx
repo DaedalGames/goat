@@ -84,14 +84,17 @@ export function buildAppEventSchedule(
     if (items.length) config[key] = items;
   }
   if (provider === "email") {
-    // Legacy email routines use a rule file until an inline sender list replaces it.
-    const fileRule = sameSource && !original.config.allowedSenders?.length && value.listText?.allowedSenders === undefined;
-    if (!config.allowedSenders && !fileRule) return { ok: false, errorKey: "sendersRequired" };
-    for (const key of ["recipientFilter", "subjectContains", "selfAddress"] as const) {
+    const ruleFields = ["recipientFilter", "subjectContains", "selfAddress"] as const;
+    for (const key of ruleFields) {
       const field = value.config[key]?.trim();
       if (field) config[key] = field;
     }
     if (value.config.requireVerifiedAuth) config.requireVerifiedAuth = true;
+    // Without inline senders the host reads the entire rule from disk, ignoring all other inline fields.
+    const keepFileRule = sameSource && !original.config.allowedSenders?.length && value.listText?.allowedSenders === undefined &&
+      ruleFields.every((key) => config[key] === original.config[key]) &&
+      Boolean(config.requireVerifiedAuth) === Boolean(original.config.requireVerifiedAuth);
+    if (!config.allowedSenders && !keepFileRule) return { ok: false, errorKey: "sendersRequired" };
   } else if (provider === "github") {
     config.transport = connection.transport;
   }

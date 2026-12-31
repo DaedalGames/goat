@@ -276,7 +276,7 @@ describe("Changes go to the computer that owns the routine", () => {
 
   it("keeps a draft through a fleet change and preserves typed filters on save", async () => {
     const fixed = [{ path: "body.retry", op: "equals", value: false }, { path: "body.count", op: "notEquals", value: 4 },
-      { path: "body.label", op: "in", value: ["a,b"] }];
+      { path: "body.label", op: "in", value: ["a,b"] }, { path: "body.release stage", op: "equals", value: "beta" }];
     const branch = { path: "body.branch", op: "equals", value: "main" };
     const schedule = { type: "webhook", filters: [...fixed, branch] };
     const page = await open({ tasks: computerTasks([task("hook", "Deploys", { schedule })]) });

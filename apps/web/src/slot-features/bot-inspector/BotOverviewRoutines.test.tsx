@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RoutineEditButton } from "../../settings/routines/RoutineCreatePanel.tsx";
+import { RoutineCreatePanel } from "../../settings/routines/RoutineCreatePanel.tsx";
 import { V1I18n } from "../../i18n.tsx";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import type { RoutineEntry, RoutinesListResult, RoutinesMutationResult, RoutinesStorePort } from "../../settings/routines/types.ts";
@@ -34,7 +34,7 @@ function render(store: RoutinesStorePort, { locale = "en", ...props }: RoutineOp
   const root = createRoot(host);
   const rerender = (next: Partial<BotOverviewRoutinesProps> = {}) => {
     const defaults: BotOverviewRoutinesProps = {
-      store, RoutineEdit: RoutineEditButton, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
+      store, RoutineEdit: RoutineCreatePanel, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
     };
     act(() => root.render(<V1I18n>{createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })}</V1I18n>));
   };
@@ -183,7 +183,8 @@ describe("BotOverviewRoutines", () => {
       saved = { ...saved, title: "Review" };
       return { ok: true as const, routine: saved };
     });
-    const { host, rerender } = await show({ ...fakeStore(async () => ({ ok: true, routines: [saved] })), updateRoutine });
+    const store = fakeStore(async () => ({ ok: true, routines: [saved], timeZone: "UTC" }));
+    const { host, rerender } = await show({ ...store, updateRoutine });
     const button = host.querySelector<HTMLButtonElement>('[data-routine-row] button[aria-haspopup="dialog"]');
     expect(button).toBeTruthy();
     await act(async () => button!.click());
@@ -196,8 +197,17 @@ describe("BotOverviewRoutines", () => {
     rerender({ connection: "offline" });
     await act(async () => input.form!.requestSubmit());
     expect(updateRoutine).not.toHaveBeenCalled();
+    store.listRoutines.mockResolvedValueOnce({ ok: false, kind: "error", message: "Reload failed" });
     rerender({ connection: "open" });
     await flush();
+    expect(input.isConnected).toBe(true);
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).not.toHaveBeenCalled();
+    store.listRoutines.mockResolvedValueOnce({ ok: true, routines: [routine("r1", oneTimeRoutine())], timeZone: "UTC" });
+    const retry = [...input.form!.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+    await act(async () => retry!.click());
+    expect(host.querySelector("[data-routines-completed]")).not.toBeNull();
+    expect(input.isConnected).toBe(true);
     expect(input.value).toBe("Review");
     await act(async () => input.form!.requestSubmit());
     expect(updateRoutine).toHaveBeenCalledWith("r1", { title: "Review" });

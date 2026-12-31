@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../../host/client.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 import { SettingsScopeSentence, useSettingsMachineScope } from "../settingsScope.tsx";
 import type { ResolvedSettingsMachineScope } from "../settingsScopeContext.ts";
 import { createComputersRoutinesStore, homeOutdatedText, readComputerRoutines } from "./computerRoutines.ts";

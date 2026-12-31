@@ -14,7 +14,7 @@ import { getRoutinesCopy } from "./routines/copy.ts";
 import { createHostRoutinesStore } from "./routines/hostAdapter.ts";
 import { GateScriptSection } from "./routines/GateScriptSection.tsx";
 import { botsForRoutine } from "./routines/routineForm.ts";
-import { RoutineCreatePanel, routineEditProblem } from "./routines/RoutineCreatePanel.tsx";
+import { RoutineCreatePanel, routineEditStatus } from "./routines/RoutineCreatePanel.tsx";
 import { RoutineCreationCard, type RoutineCreationCardProps } from "./routines/RoutineCreationCard.tsx";
 import {
   RoutinesGlobalSettingsMain,
@@ -271,7 +271,8 @@ function RoutinesSettingsView({
     <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
       {editing && (
         <RoutineCreatePanel locale={locale} copy={copy} editing={editing} bots={botsOf(editing)}
-          blocked={routineEditProblem(editing, controller)} onUpdate={handleUpdateRoutine} onCancel={() => setEditing(null)} />
+          {...routineEditStatus(editing, controller)}
+          onUpdate={handleUpdateRoutine} onCancel={() => setEditing(null)} />
       )}
       <div style={WIDE_PAGE_COLUMN}>
         {returnBanner ? (

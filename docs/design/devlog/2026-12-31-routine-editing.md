@@ -48,6 +48,15 @@ The editor retains non-representable filters unchanged and permits a file rule o
 Two additional failures covered offline saves in the bot inspector and sidecar or connector filters.
 After those fixes the three affected suites passed 61 tests. The permission and transport contracts are unchanged.
 
+Review of `266361205ca` reproduced a failed reconnect read that removed the bot editor and a
+file-backed email source accepting inline changes the host would ignore. The dialog now outlives
+list refreshes and completed rows, with retry and a check that the task still belongs to this bot.
+The email form requires senders to replace a file rule. The focused edit suites went from two
+failures to 61 passes, including a separate regression for webhook paths outside the text builder.
+The retained tests extend three suites for distinct UI entry points, trigger validation and host responses.
+At this revision Web UI testing also confirmed that interrupting the link disabled Save, reconnecting
+restored it with the draft intact and saving preserved the paused routine's original run.
+
 ## Native follow-up
 
 At the same base, scheduled tasks already edit through

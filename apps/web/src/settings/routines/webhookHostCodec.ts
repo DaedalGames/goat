@@ -9,6 +9,7 @@ import type { RoutineWebhookDedupe, RoutineWebhookSchedule } from "./types.ts";
 import {
   classifyWebhookDeliverySource,
   FILTER_LIST_ITEM_PATTERN,
+  FILTER_PATH_PATTERN,
   getWebhookPreset,
   inferWebhookPreset,
   type WebhookCapturedSample,
@@ -33,7 +34,8 @@ export function parseWebhookFilters(raw: unknown): readonly ScheduledTaskWebhook
 
 /** The text builder must never coerce a typed comparison or a negative existence test. */
 export function editableWebhookFilter(filter: ScheduledTaskWebhookFilter): filter is WebhookFilterValue {
-  const { op, value } = filter;
+  const { op, value, path } = filter;
+  if (!FILTER_PATH_PATTERN.test(path) || /\s/.test(path)) return false;
   if (op === "exists") return value === undefined;
   if (op === "in") return Array.isArray(value) && value.length > 0 &&
     value.every((item) => typeof item === "string" && FILTER_LIST_ITEM_PATTERN.test(item));

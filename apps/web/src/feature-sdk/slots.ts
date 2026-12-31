@@ -1,11 +1,11 @@
 // Keep app imports type-only so features can share slot definitions without bundling shell code.
-import type { ComponentProps, ComponentType, ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { HostFrame } from "@goat2/contracts-rs";
 import type { FeatureManifest, FeatureModule } from "@goat2/features";
 import type { TimelineRow } from "../components/chat/timelineRowContext.ts";
 import type { BotActivityBucket } from "../bot-home/botActivity.ts";
-import type { RoutineEditButton } from "../settings/routines/RoutineCreatePanel.tsx";
+import type { RoutineEditProps } from "../settings/routines/RoutineCreatePanel.tsx";
 import type { BotRowData } from "../host/store.ts";
 
 /** The bot inspector's tabs; the workspace keeps the open one per bot. */
@@ -32,7 +32,7 @@ export interface ThreadSidePanelSlotProps {
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
-  readonly RoutineEdit: ComponentType<ComponentProps<typeof RoutineEditButton>>;
+  readonly RoutineEdit: ComponentType<RoutineEditProps>;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
   /** The shell-owned, deferred App Connections entry for the inspector footer. */
