@@ -1170,7 +1170,9 @@ class AndroidTF5EWireAndWave11FTest {
                 "query_usage" -> JSONObject()
                     .put(
                         "usageLedger",
-                        JSONObject().put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L))),
+                        // A host always sends these four windows.
+                        JSONObject().put("today", JSONObject()).put("week7d", JSONObject()).put("month30d", JSONObject())
+                            .put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L))),
                     )
                     .put(
                         "usageLedgerScope",

@@ -464,12 +464,15 @@ val threadListRequiredUniFfiExports = listOf(
     "func_bot_visibility_running_coding_threads",
     "func_bots_fold_hold_note",
 )
+// The days and the chart series of Usage (usage_omitted_ffi). The rules are only in Rust.
+val usageSeriesRequiredUniFfiExports = listOf("func_usage_project_series_json", "func_usage_range_days")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports + composerContextRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports +
+    usageSeriesRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(
@@ -1066,6 +1069,8 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.AndroidTF5AWireAndCoreTest.p0_16_and_p1_20_phoneAlertPosterUsesAppSchemeRawThreadIdAndReadsThreadIdInOnAttention",
     "si.goat.mobile.AndroidTF5EWidgetRobolectricTest.s10_08_widgetUsesBuildConfigAppSchemeAndAllowsPreviewScheme",
     "si.goat.mobile.AndroidTF5EWireAndWave11FTest.p0_12_liveBoardWiresAllWireFramesDecodesPrincipalReceiptsActivePlanResyncAndMachine",
+    "si.goat.mobile.AndroidTF5EWireAndWave11FTest.p1_15_usageCatalogUsesHostEnvironmentIdForLocalNodeIdAndSelectsQuarter90dBucket",
+    "si.goat.mobile.AndroidTF5EWireAndWave11FTest.s2_01_s9_03_s9_07_s10_05_p1_15_liveCloudAndNewTaskCallsWireContracts",
     "si.goat.mobile.ApprovalFullTextSurfacesTest.aNotificationNeverAllowsALongCommand",
     "si.goat.mobile.Beta10RealPhoneFixesTest",
     "si.goat.mobile.Beta11PairingEnvHardeningTest.livePairingHost_allFivePreviouslyOmittedMethodsAreWiredEndToEnd",
@@ -1258,6 +1263,11 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.features.threads.list.ThreadsProjectViewTest",
     "si.goat.mobile.features.threads.list.ThreadsShelfTest",
     "si.goat.mobile.features.threads.list.ThreadsTerminalCloseTest",
+    "si.goat.mobile.features.usage.MainActivityWidgetPublishDebugTest.mainActivityPublishesWidgetSnapshotOnLaunchWithoutOpeningUsageScreen",
+    "si.goat.mobile.features.usage.SubscriptionUsageWidgetCoordinatorAndThemeTest.appScopePublisherPublishesConnectedPreviewAndUnpairedSnapshotsWithoutUsageScreen",
+    "si.goat.mobile.features.usage.SubscriptionUsageWidgetTest.buildSnapshotFiltersToCodexAndClaudeAndRedactsEmails",
+    "si.goat.mobile.features.usage.SubscriptionUsageWidgetTest.deepLinkSanitizerFailsClosedForUntrustedSchemesRoutesQueriesAndTraversal",
+    "si.goat.mobile.features.usage.SubscriptionUsageWidgetTest.robolectricRemoteViewsRendersLiveDangerUnpairedStaleAndColdStartIntent",
     "si.goat.mobile.features.usage.UsageChartMathTest.projectUsageSeriesExcludesIncompatibleAndNoDiagnosticsEnvs",
     "si.goat.mobile.features.usage.UsageTabsAndRangesTest",
     "si.goat.mobile.navigation.GoatDeepLinkTest",

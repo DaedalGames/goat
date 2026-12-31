@@ -59,7 +59,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
  * Focused regression and contract tests for Wave-Arch-Android-MIG11-18:
  * - Direct UniFFI handle bridges (MemoryStoreHandle,
  *   DiagnosticsCollectorHandle, NotificationCoordinatorHandle)
- * - Zero-reflection R8-safe Wave-2 adapters (ArtifactStoreHandle, UsageAndQueueOpsHandle,
+ * - Zero-reflection R8-safe Wave-2 adapters (ArtifactStoreHandle,
  *   ConversationFindHandle, wire_rich_ffi helpers)
  * - Build-7 P0 safeguards and PAR-14 notification quick-reply/privacy invariants.
  */
@@ -69,7 +69,6 @@ class WaveArchAndroidMig1118Test {
     fun setUp() {
         ArtifactInvalidationEpochStore.resetForTesting()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
@@ -77,7 +76,6 @@ class WaveArchAndroidMig1118Test {
     fun tearDown() {
         ArtifactInvalidationEpochStore.resetForTesting()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
