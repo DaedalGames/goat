@@ -264,9 +264,10 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     }
   });
 
-  it("puts an update off while a person has a tab, over a restart of the worker too", async () => {
+  it("puts an update off while a person has a tab or one may be attached, over a restart of the worker too", async () => {
     const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
     const reload = vi.fn();
+    let foundTargets = (_targets: []): void => {};
     const start = async () => {
       const api = bareBrowserApi("a".repeat(32));
       const updates: Array<() => void> = [];
@@ -274,6 +275,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
       const area = { get: async () => Object.fromEntries(session), set: async (items: object) => Object.entries(items).forEach(([key, value]) => session.set(key, value)) };
       const controller = new BridgeController({
         ...api,
+        debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
         runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
         storage: { ...api.storage, session: area },
         alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
@@ -292,6 +294,14 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await second.wake();
     expect(reload).not.toHaveBeenCalled();
     second.controller.humanYield.handBack(7);
+    await second.wake();
+    // Not before it is known which tabs the worker before this one left attached, nor while one is taken back.
+    expect(reload).not.toHaveBeenCalled();
+    const reattaching = vi.spyOn(second.controller.debuggerManager, "isReattaching").mockReturnValue(true);
+    foundTargets([]);
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    reattaching.mockRestore();
     await second.wake();
     expect(reload).toHaveBeenCalledOnce();
     second.controller.nativePort.disconnect();

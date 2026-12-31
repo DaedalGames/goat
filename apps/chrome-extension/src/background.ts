@@ -66,6 +66,8 @@ export class BridgeController {
   readonly nativePort: NativePortManager;
 
   private updatePending = false;
+  /** False until the tabs a worker before this one left attached have been looked through. */
+  private knowsAttachedTabs = false;
   private cachedIdentity: ProfileIdentity | null = null;
   private cachedFileSchemeAllowed = false;
   private started = false;
@@ -257,13 +259,17 @@ export class BridgeController {
     this.api.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
     void this.nativePort.connect();
 
-    if (this.capabilities.hasDebugger) {
-      void this.debuggerManager.reconcileOrphanAttachments(
-        this.tabLifecycle.getTrackedTabIds(),
-        () => this.nativePort.isAuthenticated(),
-        ORPHAN_RECONCILE_GRACE_MS,
-      );
-    }
+    const reconciled = this.capabilities.hasDebugger
+      ? this.debuggerManager.reconcileOrphanAttachments(
+          this.tabLifecycle.getTrackedTabIds(),
+          () => this.nativePort.isAuthenticated(),
+          ORPHAN_RECONCILE_GRACE_MS,
+        )
+      : Promise.resolve();
+    void reconciled.finally(() => {
+      this.knowsAttachedTabs = true;
+      this.maybeApplyDeferredUpdateReload();
+    });
 
     this.updateActionBadge();
   }
@@ -387,6 +393,8 @@ export class BridgeController {
   private maybeApplyDeferredUpdateReload(): boolean {
     if (!this.updatePending) return false;
     if (
+      !this.knowsAttachedTabs ||
+      this.debuggerManager.isReattaching() ||
       this.nativePort.getInFlightRpcCount() > 0 ||
       this.debuggerManager.getAttachedTabIds().length > 0 ||
       this.debuggerManager.getUserCanceledTabIds().length > 0 ||

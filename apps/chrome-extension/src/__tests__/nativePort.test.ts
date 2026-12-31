@@ -9,6 +9,7 @@ import {
   BoundedReqIdLru,
   HeartbeatMonitor,
   NativePortManager,
+  type NativePortHandlers,
   computeEffectiveBudgetMs,
 } from "../nativePort.ts";
 import {
@@ -92,20 +93,31 @@ class MockPort implements chrome.runtime.Port {
   };
 }
 
-async function performMockHandshake(port: MockPort, clock: FakeClock, authenticatedPromise: Promise<void>, behindOk: readonly unknown[] = []): Promise<void> {
-  await answerMockHandshake(port, clock, behindOk);
+function createManager(clock: FakeClock, identityStore: PersistentIdentityStore, ports: MockPort[], handlers: Partial<NativePortHandlers> = {}): NativePortManager {
+  const connectNative = (name: string): MockPort => {
+    const port = new MockPort(name);
+    ports.push(port);
+    return port;
+  };
+  return new NativePortManager(
+    { connectNative, getExtensionId: () => VALID_EXT_ID, getExtensionVersion: () => "0.1.0", getUserAgent: () => "Mozilla/5.0 Chrome/125.0.0.0 Safari/537.36", identityStore, clock },
+    { onLifecycleReq: async () => ({}), onCdpCall: async () => ({}), getAttachedTabIds: () => [], ...handlers },
+  );
+}
+
+async function performMockHandshake(port: MockPort, clock: FakeClock, authenticatedPromise: Promise<void>, behindOk: readonly unknown[] = [], epoch?: string): Promise<void> {
+  await answerMockHandshake(port, clock, behindOk, epoch);
   await authenticatedPromise;
 }
 
 /** The host's side up to auth.ok, with the frames it sends right behind that. */
-async function answerMockHandshake(port: MockPort, clock: FakeClock, behindOk: readonly unknown[] = []): Promise<void> {
+async function answerMockHandshake(port: MockPort, clock: FakeClock, behindOk: readonly unknown[] = [], epoch = "11223344556677889900aabbccddeeff"): Promise<void> {
   await port.waitForSentCount(1);
   const hello = port.sent[0];
   expect(isRecord(hello)).toBe(true);
   if (!isRecord(hello)) return;
   const instanceId = String(hello["instanceId"]);
   const clientNonce = String(hello["clientNonce"]);
-  const epoch = "11223344556677889900aabbccddeeff";
   const serverNonce = "srv_nonce_0123456789abcdef012345";
 
   const challenge: AuthChallengeFrame = {
@@ -214,28 +226,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       resolveAuthenticated = resolve;
     });
 
-    const mgr = new NativePortManager(
-      {
-        connectNative: (hostName) => {
-          const p = new MockPort(hostName);
-          ports.push(p);
-          return p;
-        },
-        getExtensionId: () => VALID_EXT_ID,
-        getExtensionVersion: () => "0.1.0",
-        getUserAgent: () => "Mozilla/5.0 Chrome/125.0.0.0 Safari/537.36",
-        identityStore,
-        clock,
-      },
-      {
-        onLifecycleReq: lifecycleSpy,
-        onCdpCall: async () => ({}),
-        getAttachedTabIds: () => [10],
-        onAuthenticated: () => {
-          resolveAuthenticated();
-        },
-      },
-    );
+    const mgr = createManager(clock, identityStore, ports, { onLifecycleReq: lifecycleSpy, onAuthenticated: () => resolveAuthenticated() });
 
     await mgr.connect();
     const port = ports[0];
@@ -319,17 +310,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const ports: MockPort[] = [];
     let authenticated: () => void = () => {};
     const whenAuthenticated = new Promise<void>((resolve) => (authenticated = resolve));
-    const mgr = new NativePortManager(
-      {
-        connectNative: (name) => ports[ports.push(new MockPort(name)) - 1]!,
-        getExtensionId: () => VALID_EXT_ID,
-        getExtensionVersion: () => "0.1.0",
-        getUserAgent: () => "Chrome/125.0.0.0",
-        identityStore,
-        clock,
-      },
-      { onLifecycleReq: async () => ({ tabs: [] }), onCdpCall: async () => ({}), getAttachedTabIds: () => [], onAuthenticated: () => authenticated() },
-    );
+    const mgr = createManager(clock, identityStore, ports, { onAuthenticated: () => authenticated() });
     const connectedPort = async (index: number) => {
       const port = ports[index]!;
       await port.waitForSentCount(1);
@@ -366,25 +347,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const identityStore = new PersistentIdentityStore(storage);
     const ports: MockPort[] = [];
 
-    const mgr = new NativePortManager(
-      {
-        connectNative: (hostName) => {
-          const p = new MockPort(hostName);
-          ports.push(p);
-          return p;
-        },
-        getExtensionId: () => VALID_EXT_ID,
-        getExtensionVersion: () => "0.1.0",
-        getUserAgent: () => "Chrome/125.0.0.0",
-        identityStore,
-        clock,
-      },
-      {
-        onLifecycleReq: async () => ({}),
-        onCdpCall: async () => ({}),
-        getAttachedTabIds: () => [],
-      },
-    );
+    const mgr = createManager(clock, identityStore, ports);
 
     await mgr.connect();
     ports[0]?.emitMessage({
@@ -411,26 +374,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       resolveDisconnected = resolve;
     });
 
-    const mgr = new NativePortManager(
-      {
-        connectNative: (hostName) => {
-          const p = new MockPort(hostName);
-          ports.push(p);
-          return p;
-        },
-        getExtensionId: () => VALID_EXT_ID,
-        getExtensionVersion: () => "0.1.0",
-        getUserAgent: () => "Chrome/125.0.0.0",
-        identityStore,
-        clock,
-      },
-      {
-        onLifecycleReq: async () => ({}),
-        onCdpCall: async () => ({}),
-        getAttachedTabIds: () => [],
-        onDisconnected: (reason) => resolveDisconnected(reason),
-      },
-    );
+    const mgr = createManager(clock, identityStore, ports, { onDisconnected: (reason) => resolveDisconnected(reason) });
 
     await mgr.connect();
     const port = ports[0];
@@ -485,6 +429,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const identityStore = new PersistentIdentityStore(storage);
     const disconnects: string[] = [];
     let authentications = 0;
+    const answers: Record<string, Array<Promise<unknown>>> = {};
     const ports: MockPort[] = [];
 
     let resolveAuthenticated: () => void = () => {};
@@ -492,33 +437,16 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       resolveAuthenticated = resolve;
     });
 
-    const mgr = new NativePortManager(
-      {
-        connectNative: (hostName) => {
-          const p = new MockPort(hostName);
-          ports.push(p);
-          return p;
-        },
-        getExtensionId: () => VALID_EXT_ID,
-        getExtensionVersion: () => "0.1.0",
-        getUserAgent: () => "Chrome/125.0.0.0",
-        identityStore,
-        clock,
+    const mgr = createManager(clock, identityStore, ports, {
+      onLifecycleReq: (req) => answers[req.reqId]?.shift() ?? Promise.resolve({}),
+      // Never resolves -> tests budget timeout enforcement
+      onCdpCall: async () => new Promise<unknown>(() => {}),
+      onAuthenticated: () => {
+        authentications += 1;
+        resolveAuthenticated();
       },
-      {
-        onLifecycleReq: async () => ({}),
-        onCdpCall: async () =>
-          new Promise<unknown>(() => {
-            // Never resolves -> tests budget timeout enforcement
-          }),
-        getAttachedTabIds: () => [],
-        onAuthenticated: () => {
-          authentications += 1;
-          resolveAuthenticated();
-        },
-        onDisconnected: (reason) => disconnects.push(reason),
-      },
-    );
+      onDisconnected: (reason) => disconnects.push(reason),
+    });
 
     // 1. Pre-auth chunk rejected fail-closed
     await mgr.connect();
@@ -617,5 +545,26 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     p4.emitMessage({ v: 1, t: "host_status", running: true });
     await p4.waitForSentCount(3);
     expect([disconnects, mgr.isAuthenticated(), p4.sent[2]]).toMatchObject([["host_stopped"], false, { t: "hello" }]);
+
+    // Every host counts its requests from one. The new one gets no answer the old one asked for, late or stored.
+    const ask = (reqId: string) => p4.emitMessage({ v: 1, t: "lifecycle.req", reqId, deadlineMs: clock.wallNow() + 5_000, budgetMs: 5_000, op: "list_tabs" });
+    const restart = async (epoch: string) => {
+      p4.sent.splice(0, p4.sent.findLastIndex((frame) => isRecord(frame) && frame["t"] === "hello"));
+      await performMockHandshake(p4, clock, new Promise((resolve) => { resolveAuthenticated = resolve; }), [], epoch);
+    };
+    await restart("a".repeat(32));
+    let finish = (_value: string): void => {};
+    answers["req_1"] = [Promise.resolve("stored"), Promise.resolve("new 1")];
+    answers["req_2"] = [new Promise((resolve) => { finish = resolve; }), Promise.resolve("new 2")];
+    for (const reqId of ["req_1", "req_2"]) ask(reqId);
+    await p4.waitForSentCount(3);
+    p4.emitMessage({ v: 1, t: "host_status", running: true });
+    await p4.waitForSentCount(4);
+    await restart("b".repeat(32));
+    finish("late");
+    for (const reqId of ["req_1", "req_2"]) ask(reqId);
+    await p4.waitForSentCount(4);
+    await clock.advanceAsync(0);
+    expect(p4.sent.slice(2)).toMatchObject([{ reqId: "req_1", value: "new 1" }, { reqId: "req_2", value: "new 2" }]);
   });
 });

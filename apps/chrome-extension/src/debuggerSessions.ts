@@ -296,13 +296,13 @@ export async function handleDebuggerDetachHelper(
   const tabId = source.tabId;
   if (tabId === undefined) return;
 
+  // The news that no tab is attached may apply an update, so each branch first records what puts that off.
   ctx.purgePerTabMaps(tabId);
-  // Before the news that no tab is attached, which may apply an update: a cancelled tab puts that off.
-  if (reason === "canceled_by_user") ctx.recordUserCancel(tabId);
-  ctx.notifyAttachedChanged();
 
   if (reason === "canceled_by_user") {
+    ctx.recordUserCancel(tabId);
     ctx.setTabState(tabId, "user_in_control");
+    ctx.notifyAttachedChanged();
     await ctx.humanYield.triggerYield(tabId, "canceled_by_user", { alreadyDetached: true });
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
@@ -311,6 +311,7 @@ export async function handleDebuggerDetachHelper(
   if (reason === "replaced_with_devtools") {
     ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "devtools_open");
+    ctx.notifyAttachedChanged();
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
   }
@@ -324,9 +325,12 @@ export async function handleDebuggerDetachHelper(
   const overtaken = ctx.reattachWaiters.get(tabId);
   if (overtaken) void waiterPromise.then(overtaken.resolve);
   ctx.reattachWaiters.set(tabId, waiter);
+  ctx.setTabState(tabId, "reattaching");
+  ctx.notifyAttachedChanged();
   const isOvertaken = (): boolean => ctx.reattachWaiters.get(tabId) !== waiter;
-  /** A newer loss, DevTools or a protected page decides about the tab now. */
-  const isSettled = (): boolean => isOvertaken() || ["devtools_open", "withheld"].includes(ctx.getTabState(tabId));
+  /** A newer loss, DevTools, a protected page or someone who let go of the tab decides about it now. */
+  const isSettled = (): boolean =>
+    isOvertaken() || ["devtools_open", "withheld", "detached_idle"].includes(ctx.getTabState(tabId));
 
   let reattached = false;
   let tabStillAlive = true;
@@ -357,13 +361,12 @@ export async function handleDebuggerDetachHelper(
       reattached = true;
       return;
     }
-    ctx.setTabState(tabId, "reattaching");
     for (const delayMs of REATTACH_BACKOFF_MS) {
       if (ctx.clock.monoNow() - reattachStart + delayMs > REATTACH_DEADLINE_MS) {
         break;
       }
       await ctx.sleepMs(delayMs);
-      if (isSettled()) return;
+      if (isOvertaken()) return;
       if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
         ctx.setTabState(tabId, "user_in_control");
         return;
@@ -409,10 +412,9 @@ export async function handleDebuggerDetachHelper(
     }
 
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
-    if (!isSettled() && !endedWith(finalTab)) {
-      ctx.setTabState(tabId, "detached_idle");
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    }
+    if (isOvertaken() || endedWith(finalTab) || isSettled()) return;
+    ctx.setTabState(tabId, "detached_idle");
+    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
   } finally {
     // Commands that wait for an overtaken attempt get the answer of the newer one.
     if (!isOvertaken()) {

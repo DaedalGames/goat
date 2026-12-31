@@ -572,15 +572,18 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     let superseded_val = next_request(&mut ext_a).await;
     assert_eq!(superseded_val["code"], "replaced_by_newer_connection");
 
-    // Input names the page the tab showed last. A frame's own session names none.
+    // Input and uploads name the page the tab showed last. A frame's own session names none.
     let frame = json!({"id": "main", "loaderId": "L1", "url": "https://a.test/"});
     let shown = json!({"v": 1, "t": "cdp.event", "tabId": 42, "method": "Page.frameNavigated", "params": {"frame": frame}});
     send_json(&mut ext_a2, &shown).await;
     while !matches!(events.recv().await, Ok(ChromeBridgeEvent::CdpEvent { .. })) {}
-    for (session, loader) in [(None, json!("L1")), (Some("oopif_1"), Value::Null)] {
+    for (session, method, loader) in [
+        (None, "Input.insertText", json!("L1")),
+        (Some("oopif_1"), "Input.insertText", Value::Null),
+        (None, "DOM.setFileInputFiles", json!("L1")),
+    ] {
         let soon = Instant::now() + Duration::from_secs(5);
-        let text = json!({"text": "a"});
-        let typing = handle.send_cdp_call(&key_a2, 42, session, "Input.insertText", text, soon);
+        let typing = handle.send_cdp_call(&key_a2, 42, session, method, json!({}), soon);
         let (typed, ()) = tokio::join!(typing, async {
             let request = next_request(&mut ext_a2).await;
             assert_eq!(request["loaderId"], loader);

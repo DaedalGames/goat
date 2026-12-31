@@ -161,10 +161,6 @@ export class BoundedReqIdLru {
     }
     this.entries.set(reqId, entry);
   }
-
-  clear(): void {
-    this.entries.clear();
-  }
 }
 
 export function computeEffectiveBudgetMs(budgetMs: number): number {
@@ -218,7 +214,8 @@ export class NativePortManager {
 
   private port: chrome.runtime.Port | null = null;
   private reassembler = new ChunkReassembler();
-  private readonly reqDedupe = new BoundedReqIdLru(REQ_ID_LRU_CAPACITY);
+  /** Of one host: another one starts its request ids over. */
+  private reqDedupe = new BoundedReqIdLru(REQ_ID_LRU_CAPACITY);
   private heartbeat: HeartbeatMonitor | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -665,6 +662,7 @@ export class NativePortManager {
 
       this.authenticated = true;
       this.clearHandshakeTimer();
+      if (okFrame.epoch !== this.epoch) this.reqDedupe = new BoundedReqIdLru(REQ_ID_LRU_CAPACITY);
       this.epoch = okFrame.epoch;
       this.profileKey = okFrame.profileKey;
       this.hostVersion = hs.hostVersion;
@@ -733,7 +731,8 @@ export class NativePortManager {
     const { reqId, deadlineMs, budgetMs } = msg;
     if (typeof reqId !== "string" || typeof deadlineMs !== "number" || typeof budgetMs !== "number") return;
 
-    const existing = this.reqDedupe.get(reqId);
+    const { reqDedupe } = this;
+    const existing = reqDedupe.get(reqId);
     if (existing !== undefined) {
       if (existing.state === "done" && existing.response) this.sendFrame(existing.response);
       return;
@@ -742,7 +741,7 @@ export class NativePortManager {
     const t = msg["t"] === "lifecycle.req" ? "lifecycle.res" : "cdp.res";
     const effectiveBudgetMs = computeEffectiveBudgetMs(budgetMs);
     let response: OutboundBridgeFrame;
-    this.reqDedupe.markInFlight(reqId);
+    reqDedupe.markInFlight(reqId);
     this.inFlightRpcCount += 1;
     try {
       if (effectiveBudgetMs <= 0) {
@@ -763,7 +762,9 @@ export class NativePortManager {
       this.inFlightRpcCount = Math.max(0, this.inFlightRpcCount - 1);
     }
 
-    this.reqDedupe.markDone(reqId, response);
+    // A new host would take an answer meant for the old one as its own.
+    if (reqDedupe !== this.reqDedupe) return;
+    reqDedupe.markDone(reqId, response);
     this.sendFrame(response);
   }
 

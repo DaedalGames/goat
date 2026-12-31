@@ -19,20 +19,22 @@ behind when a connection or the debugger is lost. Builds on [the method list](./
   code decides, as it does in Chrome, so AltGr and other keyboard layouts keep typing.
 - A host that goes away, also one that stops or restarts while the port stays open, closes the tab it was just opening. A
   tab the person went to stays.
-- An update waits for running commands, attached tabs, tabs being opened and tabs a person has. The wait survives a restart
-  of the worker.
+- An update waits for running commands, attached tabs, tabs being taken back or opened, and tabs a person has. The wait
+  survives a restart of the worker, and then also waits until the tabs left attached have been looked through.
+- Every host process numbers its requests from one. The answers the extension remembers belong to one host, and an answer
+  the old host asked for never reaches the new one.
 - Grouping and closing a tab is tried once more after 300 ms while a person drags it.
 - After two losses of the debugger within ten seconds a third one is not undone. The next command takes the tab back, also
   one that was waiting. The host is not told, because it would wait for a reattach that does not come. An attempt overtaken
   by a newer loss ends quietly. Before, it could record that the person had taken the tab.
-- Taking a tab back and a command never attach side by side: both wait for the same attempt. DevTools, a PDF or a browser
-  page ends the attempt.
-- A blocked frame inside a page holds live frames back until the page itself is replaced.
+- Taking a tab back and a command never attach side by side: both wait for the same attempt. DevTools, a PDF, a
+  browser page or letting go of the tab ends the attempt.
+- A blocked frame inside a page holds live frames back until the page itself is replaced or the tab is attached anew.
 
 ## Verification
-Built on `469ce335028d`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, and 15 of
-15 for the repairs after its review). Chrome for Testing 159 through the real broker: 9 of 9 suites. Exact commands are in
-the pull request.
+Built on `31e4a6814f`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of 15 at
+`37a671013e`, and 12 of 12 for the repairs after its review). Chrome for Testing 159 through the real broker: 9 of 9
+suites. Exact commands are in the pull request.
 - NOT RUN: a tab dragged by hand, and an update delivered by the Chrome Web Store. Both are covered with a faked Chrome only.
 - NOT RUN: Windows and Linux, and a Chrome signed in to a person's profile.
 
@@ -42,3 +44,5 @@ the pull request.
 2. The host does not name the actor yet, so the clipboard rule is off.
 3. A tab left paused holds an update back for as long as it stays paused.
 4. Chrome may show a prerendered page without a navigation event. Its document is then not noticed.
+5. A tab attached anew forgets that a frame inside its page was blocked. Before anything starts a screencast, the addresses
+   of the page's frames have to be checked again.

@@ -504,6 +504,13 @@ export async function executeSendCommandLocked(
     effect,
   );
 
+  const assertSamePage = (): void => {
+    if (ctx.attachedTabs.get(tabId) === runtime && !isForReplacedPage(runtime, method, params, loaderId)) return;
+    const message = "The page changed before the command could be sent. Observe it again.";
+    throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
+  };
+  // Before the page is told to expect the agent's press: one that never comes would hide a person's.
+  assertSamePage();
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
     await ctx.humanYield.openAgentInputWindow(tabId, method, params);
@@ -513,10 +520,7 @@ export async function executeSendCommandLocked(
     // Everything above may have waited for the page while the person took the tab.
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    if (ctx.attachedTabs.get(tabId) !== runtime || isForReplacedPage(runtime, method, params, loaderId)) {
-      const message = "The page changed before the command could be sent. Observe it again.";
-      throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
-    }
+    assertSamePage();
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;

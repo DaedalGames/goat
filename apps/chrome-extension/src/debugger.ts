@@ -1,7 +1,7 @@
 // Per-tab serialized chrome.debugger 1.3 manager, Chrome 125+ flat OOPIF sessions,
 // lazy attach + 30s idle detach + turn-end detach, onDetach FSM (COOP Reattaching <= 2s,
 // withheld PDF/internal ownership preservation, explicit user-cancel persistence),
-// extension origin barrier, vault permission gate, and non-focus-stealing tab activation.
+// extension origin barrier, and vault permission gate.
 
 import {
   attachTabLockedHelper,
@@ -123,6 +123,11 @@ export class DebuggerManager {
     return [...this.attachedTabs.keys()];
   }
 
+  /** Whether a tab that lost its debugger is being taken back. */
+  isReattaching(): boolean {
+    return this.reattachWaiters.size > 0;
+  }
+
   isAttached(tabId: number): boolean {
     return this.attachedTabs.has(tabId);
   }
@@ -227,7 +232,11 @@ export class DebuggerManager {
 
   private async detachLocked(tabId: number): Promise<void> {
     this.vaultGate?.revokeForTab(tabId);
-    if (!this.attachedTabs.has(tabId)) return;
+    if (!this.attachedTabs.has(tabId)) {
+      // Ends an attempt to take the tab back.
+      if (this.tabStates.get(tabId) === "reattaching") this.tabStates.set(tabId, "detached_idle");
+      return;
+    }
     if (this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
     this.purgePerTabMaps(tabId);
     if (this.tabStates.get(tabId) === "attached") {

@@ -46,7 +46,7 @@ function makeDebuggerHarness(options: {
   const tabs = options.tabs ?? new Map<number, chrome.tabs.Tab>([[10, makeTab(10, "https://app.example.com/")]]);
   const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
   const events: string[] = [];
-  const canceledWhenAttachedChanged: number[][] = [];
+  const whenAttachedChanged: Array<[canceled: number[], isReattaching: boolean]> = [];
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
   });
@@ -94,14 +94,14 @@ function makeDebuggerHarness(options: {
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
       emitTabRemoved: () => {},
-      onAttachedTabsChanged: () => canceledWhenAttachedChanged.push(dbg.getUserCanceledTabIds()),
+      onAttachedTabsChanged: () => whenAttachedChanged.push([dbg.getUserCanceledTabIds(), dbg.isReattaching()]),
       ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
     },
     clock,
     options.vaultGate,
   );
 
-  return { dbg, clock, tabs, sent, events, canceledWhenAttachedChanged, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
+  return { dbg, clock, tabs, sent, events, whenAttachedChanged, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
 }
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
@@ -184,9 +184,13 @@ describe("Input and pictures of the page the agent looked at", () => {
     await expect(send("Input.dispatchMouseEvent", press, "A")).resolves.toEqual({});
     goTo(h, "B");
     const sent = h.sent.length;
+    const opened = vi.spyOn(h.humanYield, "openAgentInputWindow");
     const stale = { code: "stale_generation", nothingSent: true };
     await expect(send("Input.dispatchMouseEvent", press, "A")).rejects.toMatchObject(stale);
     await expect(send("Input.insertText", { text: "a" }, "A")).rejects.toMatchObject(stale);
+    await expect(send("DOM.setFileInputFiles", { files: ["/a"], nodeId: 1 }, "A")).rejects.toMatchObject(stale);
+    // The page is told of no press that never comes: it would take a person's for it.
+    expect(opened).not.toHaveBeenCalled();
     expect(h.sent.slice(sent).filter(({ method, params }) => method === "Input.insertText" || params?.["button"] === "left")).toEqual([]);
     for (const loaderId of ["B", undefined]) await expect(send("Input.dispatchMouseEvent", press, loaderId)).resolves.toEqual({});
     await expect(send("Input.dispatchMouseEvent", { ...press, type: "mouseReleased" }, "A")).resolves.toEqual({});
@@ -329,6 +333,21 @@ describe("A tab that is lost again while it is being taken back, or found after 
     }
   });
 
+  it("does not take a tab back that was let go meanwhile", async () => {
+    for (const isAttaching of [false, true]) {
+      const h = makeHeld();
+      await h.dbg.attachTab(10);
+      h.attachSpy.mockClear();
+      const release = h.holdNext();
+      void h.lose();
+      await h.clock.advanceAsync(isAttaching ? 60 : 10);
+      await h.dbg.detachTab(10);
+      release();
+      await h.settle();
+      expect([h.attachSpy.mock.calls.length, h.dbg.isAttached(10), h.dbg.getTabState(10)]).toEqual([Number(isAttaching), false, "detached_idle"]);
+    }
+  });
+
   it("stops taking a tab back once DevTools opens or a protected page shows, and records a cancel before it is told", async () => {
     const h = makeHeld();
     await h.dbg.attachTab(10);
@@ -358,8 +377,11 @@ describe("A tab that is lost again while it is being taken back, or found after 
 
     const canceled = makeHeld();
     await canceled.dbg.attachTab(10);
+    void canceled.lose();
+    await canceled.settle();
     await canceled.lose("canceled_by_user");
-    expect(canceled.canceledWhenAttachedChanged).toEqual([[], [10]]);
+    // Attached, lost, attached again, cancelled: an update waits for the second and the last.
+    expect(canceled.whenAttachedChanged).toEqual([[[], false], [[], true], [[], true], [[10], false]]);
   });
 
   it("holds the live frames of a page the network guard blocked, and of a payment page found after a restart", async () => {
