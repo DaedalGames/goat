@@ -99,6 +99,9 @@ private fun parseLiveViewControlReply(
     ) to openedTabId
 }
 
+/** Pictures a second the full view asks for. Above 10 a host may follow the page's own screencast, which can bring WebP. */
+private const val FULL_VIEW_MAX_FPS = 60
+
 internal class LiveRemoteBrowserSource(
     private val coreClient: GoatCoreClient,
     private val threadServices: LiveWave11FThreadServices? = null,
@@ -302,12 +305,16 @@ internal class LiveRemoteBrowserSource(
         fun subscribeForTab(tabId: String?): Boolean {
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
             val tabSuffix = cleanTabId?.let { ":$it" }.orEmpty()
-            val scopeId = "preview:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}$tabSuffix"
+            // The full view and the thread's card can show one tab. Each has its own stream, at its own rate.
+            val isFullView = surface == RemoteBrowserSurface.BROWSER && viewModel.followsTabs
+            val stream = if (isFullView) "preview-full" else "preview"
+            val scopeId = "$stream:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}$tabSuffix"
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("surface", surfaceName)
                 cleanTabId?.let { put("tabId", it) }
                 target.machineRefJson?.let { put("machine", it) }
+                if (isFullView) put("frameCap", JSONObject().put("maxFps", FULL_VIEW_MAX_FPS))
             }
             val oldListener: AutoCloseable?
             val oldSubId: String?

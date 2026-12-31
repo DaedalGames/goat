@@ -38,7 +38,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,11 +128,15 @@ private fun RemoteBrowserPictureCard(
 ) {
     val colors = GoatTheme.colors
     var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(frame) {
-        val decoded = withContext(Dispatchers.Default) {
-            runCatching { BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)?.asImageBitmap() }.getOrNull()
+    val newest by rememberUpdatedState(frame)
+    LaunchedEffect(Unit) {
+        // Each picture is decoded to the end, then the newest one. Starting over with every frame would show none on a slow phone.
+        snapshotFlow { newest }.collect { next ->
+            val decoded = withContext(Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(next.bytes, 0, next.bytes.size)?.asImageBitmap() }.getOrNull()
+            }
+            if (decoded != null) bitmap = decoded
         }
-        if (decoded != null) bitmap = decoded
     }
     var layout by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableStateOf(RemoteBrowserViewportZoomState.IDENTITY) }
