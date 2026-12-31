@@ -33,7 +33,8 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - All parts go to one gateway, first to the frame with the number. When it is not clear that exactly one visible form takes
   this card, nothing is typed, the ref stays usable and the answer is card_form_unclear. That covers a second number field
   (also one of the page's own), fields without one for the number, a frame that is loading or does not answer within three
-  seconds, and a page whose only gateway frames are hidden or named for a gift, loyalty or voucher card.
+  seconds, and a page without a visible number field whose gateway frames are hidden or named for a gift, loyalty or
+  voucher card.
 - Five of the listed hosts were visible to agents. They are now on the shared list of hidden frames, so observations leave
   them out on both engines.
 
@@ -48,6 +49,8 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - A gift card field in a gateway frame is recognized by the page's names around it and the frame's address. One that
   neither of them names looks like a payment card field.
 - A panel collapsed inside a closed shadow root counts as open, because the browser does not tell scripts about it.
+- The look at what a person can see ignores clip-path, and it takes a frame below the fold for hidden when body, instead of
+  the document, is the scroll box. A number field of the page inside a same-origin frame is not counted as a second form.
 - After a card fill the focus stays in the gateway's field, so a key without a target goes there. Fields of the page itself
   behave the same way today.
 - Desktop does not fill gateway frames yet. That is the next change.

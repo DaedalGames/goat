@@ -29,11 +29,9 @@ const ASK_BUDGET: Duration = Duration::from_secs(3);
 const UNCLEAR: &str = "card_form_unclear";
 
 /// Which frame gets the number, from what each one asks for (None: it did not answer) and whether the page has a field
-/// for it. None: the page alone gets the card. A second form, a silent frame, or fields without one for the number
-/// could mean another form than the one the person looks at.
+/// for it. None: the page alone gets the card. A second form, a silent frame, or no field for the number at all could
+/// mean another form than the one the person looks at.
 fn choose(page: bool, asked: &[Option<Vec<String>>]) -> Result<Option<usize>, &'static str> {
-    let mut frames = asked.iter().flatten();
-    let some = frames.any(|parts| !parts.is_empty());
     let has_number = |parts: &Option<Vec<String>>| parts.iter().flatten().any(|p| p == "number");
     let numbers: Vec<usize> = (0..asked.len())
         .filter(|at| has_number(&asked[*at]))
@@ -42,16 +40,8 @@ fn choose(page: bool, asked: &[Option<Vec<String>>]) -> Result<Option<usize>, &'
         _ if asked.contains(&None) => Err(UNCLEAR),
         (false, [frame]) => Ok(Some(*frame)),
         (true, []) => Ok(None),
-        (false, []) if !some => Ok(None),
         _ => Err(UNCLEAR),
     }
-}
-
-#[derive(Default)]
-pub(super) struct Taken {
-    pub(super) fills: Vec<GatewayFill>,
-    /// The answer when nothing at all could be typed: the page has gateway frames, and none was usable.
-    pub(super) if_none: Option<&'static str>,
 }
 
 /// Moves the parts that gateway frames ask for out of values. All of them go to one gateway, the frame with the number
@@ -60,7 +50,7 @@ pub(super) async fn take_parts(
     handle: &TabHandle,
     on: &TabHandle,
     values: &mut FillValues,
-) -> Result<Taken, Value> {
+) -> Result<Vec<GatewayFill>, Value> {
     let card_origin = values.args["origin"]
         .as_str()
         .unwrap_or_default()
@@ -69,16 +59,8 @@ pub(super) async fn take_parts(
     if found.silent {
         return Err(refused(UNCLEAR));
     }
-    let if_none = match &found {
-        found if found.left_out => Some("top_origin_mismatch"),
-        found if found.unused || !found.shown.is_empty() => Some(UNCLEAR),
-        _ => None,
-    };
-    if found.shown.is_empty() {
-        return Ok(Taken {
-            fills: Vec::new(),
-            if_none,
-        });
+    if found.shown.is_empty() && !found.left_out && !found.unused {
+        return Ok(Vec::new());
     }
     let args_for = |gateway: &CardGateway| {
         let ancestors = vec![card_origin.as_str(); gateway.depth];
@@ -94,14 +76,22 @@ pub(super) async fn take_parts(
         let answer = answer.ok()?.ok()?;
         Some(serde_json::from_value(answer["filledFields"].clone()).unwrap_or_default())
     };
-    let own = json!({"kind": "card", "origin": card_origin, "id": values.args["id"]});
+    let own = json!({"kind": "card", "origin": card_origin, "wide": true});
     let page = ask(on, own).await.ok_or_else(|| refused(UNCLEAR))?;
+    let page = page.iter().any(|part| part == "number");
     let asked = join_all(found.shown.iter().map(|g| ask(&g.on, args_for(g)))).await;
-    let Some(chosen) = choose(page.iter().any(|p| p == "number"), &asked).map_err(refused)? else {
-        return Ok(Taken {
-            fills: Vec::new(),
-            if_none,
-        });
+    let nowhere = found.left_out && !page && asked.iter().flatten().all(Vec::is_empty);
+    let chosen = choose(page, &asked);
+    let Some(chosen) = chosen.map_err(|reason| {
+        refused(if nowhere {
+            "top_origin_mismatch"
+        } else {
+            reason
+        })
+    })?
+    else {
+        values.args["seen"] = json!(true);
+        return Ok(Vec::new());
     };
     let mut frames: Vec<_> = found.shown.into_iter().zip(asked).collect();
     let first = frames.remove(chosen);
@@ -125,7 +115,7 @@ pub(super) async fn take_parts(
         fills.push(GatewayFill { gateway, values });
     }
     values.args["rest"] = json!(true);
-    Ok(Taken { fills, if_none })
+    Ok(fills)
 }
 
 pub(super) fn has_parts(values: &FillValues) -> bool {
@@ -159,7 +149,8 @@ mod tests {
         for (page, frames, wanted) in [
             (false, vec![&none, &cvc, &number], Ok(Some(2))),
             (true, vec![&none, &cvc], Ok(None)),
-            (false, vec![&none], Ok(None)),
+            (false, vec![&none], Err(super::UNCLEAR)),
+            (false, vec![], Err(super::UNCLEAR)),
             (false, vec![&none, &cvc], Err(super::UNCLEAR)),
             (true, vec![&number], Err(super::UNCLEAR)),
             (false, vec![&number, &number], Err(super::UNCLEAR)),

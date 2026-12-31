@@ -127,7 +127,7 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         hidden("position:fixed;top:0;left:100%"),
         format!(r##"<div style="position:relative;overflow:auto;height:100px">{}</div>"##, hidden("position:absolute;left:-9999px")),
         format!(r##"<div><template shadowrootmode="open"><div style="height:0;overflow:hidden"><slot></slot></div></template>{other}</div>"##),
-        format!(r##"<div class="payment-method--giftcard">{other}</div>{gift}"##),
+        format!(r##"<form><input type="hidden" name="id"><div class="payment-method--giftcard">{other}</div></form>{gift}"##),
         // A dialog over the page is not cut by the box it was written in, and a voucher order still takes a card.
         r##"<div class="voucher-checkout" style="height:0;overflow:hidden"><div style="position:fixed;top:0">"##.to_owned(),
     ];
@@ -163,7 +163,13 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         (format!("{own}{number}{other}"), "card_form_unclear"),
         (format!("{field}{number}"), "card_form_unclear"),
         (format!("{both}{late}"), "card_form_unclear"),
-        (gift, "card_form_unclear"),
+        (format!("{own}{gift}"), "card_form_unclear"),
+        (format!("{own}{}", hidden("opacity:0")), "card_form_unclear"),
+        // The person's cursor is in another form than the page's own card.
+        (
+            format!("<form><input autofocus></form><form>{field}</form>{number}"),
+            "card_form_unclear",
+        ),
         (frame(members), "top_origin_mismatch"),
         (frame(moving), "top_origin_mismatch"),
     ] {

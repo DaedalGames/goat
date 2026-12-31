@@ -39,8 +39,8 @@ const FRAME_SHOWN_FN: &str = r#"function () {
   var address = new URL(this.src, this.baseURI);
   var answer = { src: address.href, shown: false, gift: new RegExp("[?&#](?:type|brand|component|variant)=" + kind, "i").test(address.search + address.hash) };
   function marked(el) {
-    var names = [el.id, el.getAttribute("name") || ""].concat((el.getAttribute("class") || "").split(/\s+/));
-    var text = [el.title, el.getAttribute("aria-label")].join(" ");
+    var names = [el.getAttribute("id") || "", el.getAttribute("name") || ""].concat((el.getAttribute("class") || "").split(/\s+/));
+    var text = [el.getAttribute("title"), el.getAttribute("aria-label")].join(" ");
     return names.some(function (each) { return name.test(each.replace(/([a-z])([A-Z])/g, "$1-$2")); }) ||
       (/gift|loyalty|voucher/i.test(text) && !/credit|debit|bank|payment/i.test(text));
   }
