@@ -3,7 +3,7 @@
 
 use super::DirectCdpTabPort;
 use super::ops_fill_tests::{
-    assert_fenced, assert_refused, evaluate, filled, in_child_frame, secure_site, site, typed_until,
+    assert_fenced, evaluate, filled, in_child_frame, secure_site, site, typed_until,
 };
 use super::test_support::*;
 use serde_json::{Value, json};
@@ -120,13 +120,16 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
     // A second number field nobody can see, or one for a gift card, comes first and gets nothing.
     let other = frame("eu.pay.gateway.localhost/number?other");
     let gift = frame("pay.gateway.localhost/number?type=giftcard");
+    let hidden = |style: &str| format!(r##"<div style="{style}">{other}</div>"##);
     let cases = [
-        format!(r##"<div style="opacity:0">{other}</div>"##),
-        format!(r##"<div style="height:0;overflow:auto">{other}</div>"##),
+        hidden("opacity:0"),
+        hidden("height:0;overflow:auto"),
+        hidden("position:fixed;top:0;left:100%"),
+        format!(r##"<div style="position:relative;overflow:auto">{}</div>"##, hidden("position:absolute;left:-9999px")),
         format!(r##"<div><template shadowrootmode="open"><div style="height:0;overflow:hidden"><slot></slot></div></template>{other}</div>"##),
         format!(r##"<div class="payment-method--giftcard">{other}</div>{gift}"##),
-        // A dialog over the page is not cut by the box it was written in, and a gift card order still takes a card.
-        r##"<div id="gift-card-order" style="height:0;overflow:hidden"><div style="position:fixed;top:0">"##.to_owned(),
+        // A dialog over the page is not cut by the box it was written in, and a voucher order still takes a card.
+        r##"<div class="voucher-checkout" style="height:0;overflow:hidden"><div style="position:fixed;top:0">"##.to_owned(),
     ];
     for (round, first) in cases.iter().enumerate() {
         let before = round * 4;
@@ -149,26 +152,27 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         close(&port, tab).await;
     }
 
-    // Without the number's own frame the number goes nowhere, least of all into the field nobody can see.
-    let tab = shop(&format!("{own}{rest}")).await;
-    let partial = json!(["partial", ["expMonth", "expYear", "cvc", "name"]]);
-    assert_eq!(filled(&port, fill(&tab)).await, partial);
-    let got = typed_until(&log, 23).await;
-    assert!(
-        got[20..].iter().all(|field| !field.contains(NUMBER)),
-        "{got:?}"
+    // Nothing is typed, and the ref stays usable, unless exactly one form clearly takes the card.
+    let field = r##"<input id="holder" autocomplete="cc-number"><script>track(holder)</script>"##;
+    let late = other.replace(
+        "<iframe",
+        r##"<p style="height:9000px"></p><iframe loading="lazy""##,
     );
-
-    // Two number fields, a gateway inside a frame of another host, and a frame that went to a gateway by itself.
     for (body, reason) in [
+        (format!("{own}{rest}"), "card_form_unclear"),
         (format!("{own}{number}{other}"), "card_form_unclear"),
+        (format!("{field}{number}"), "card_form_unclear"),
+        (format!("{both}{late}"), "card_form_unclear"),
+        (gift, "card_form_unclear"),
         (frame(members), "top_origin_mismatch"),
         (frame(moving), "top_origin_mismatch"),
     ] {
         let tab = shop(&body).await;
-        assert_refused(&port, fill(&tab), reason).await;
+        let answer = refusal(send(&port, fill(&tab)).await);
+        assert_eq!(answer, reason, "{body}");
         close(&port, tab).await;
     }
-    assert_eq!(typed_until(&log, 23).await.len(), 23);
+    let count = cases.len() * 4;
+    assert_eq!(typed_until(&log, count).await.len(), count);
     port.shutdown().await;
 }

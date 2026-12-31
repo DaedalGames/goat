@@ -27,13 +27,13 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - Cards have their own rule for payment gateways. A card stays bound to the page it was saved for. The fill finds the
   frames of 13 listed gateways itself (page-scripts/card_gateways.json, https on the usual port only). It asks each frame a
   person can see on the page, without any value, which parts it shows a field for, and sends it only those parts.
-- Every document around the frame must have the card's own https origin. A gateway the person blocked stays closed. If
-  nothing was filled and a gateway frame was left out for its surroundings, the answer is top_origin_mismatch.
-- The page itself must have put the gateway into the frame. A frame that went there by itself is left out, and so is one
-  that the page or the frame's address marks as a gift, loyalty or voucher card.
-- All parts go to one gateway. If two visible frames show a number field, the answer is card_form_unclear and the person
-  decides. If a visible gateway frame does not answer within three seconds, nothing is typed, the answer is expired and the
-  ref stays usable.
+- Every document around the frame must have the card's own https origin, and the page itself must have put the gateway into
+  the frame. Otherwise the frame is left out, and top_origin_mismatch is the answer when nothing was filled. A gateway the
+  person blocked stays closed.
+- All parts go to one gateway, first to the frame with the number. When it is not clear that exactly one visible form takes
+  this card, nothing is typed, the ref stays usable and the answer is card_form_unclear. That covers a second number field
+  (also one of the page's own), fields without one for the number, a frame that is loading or does not answer within three
+  seconds, and a page whose only gateway frames are hidden or named for a gift, loyalty or voucher card.
 - Five of the listed hosts were visible to agents. They are now on the shared list of hidden frames, so observations leave
   them out on both engines.
 
@@ -48,6 +48,8 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - A gift card field in a gateway frame is recognized by the page's names around it and the frame's address. One that
   neither of them names looks like a payment card field.
 - A panel collapsed inside a closed shadow root counts as open, because the browser does not tell scripts about it.
+- After a card fill the focus stays in the gateway's field, so a key without a target goes there. Fields of the page itself
+  behave the same way today.
 - Desktop does not fill gateway frames yet. That is the next change.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 

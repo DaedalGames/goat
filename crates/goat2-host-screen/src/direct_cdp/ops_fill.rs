@@ -699,13 +699,16 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             }
         }
     }
-    let (gateway_fills, gateway_left_out) = if op == "fill_card" && !is_child_frame {
-        match gateways::take_parts(handle, &mut values).await {
+    let gateways::Taken {
+        fills: gateway_fills,
+        if_none,
+    } = if op == "fill_card" && !is_child_frame {
+        match gateways::take_parts(handle, &on, &mut values).await {
             Ok(taken) => taken,
             Err(refusal) => return attach_refusal_diagnostics(refusal, None, &diag.build()),
         }
     } else {
-        (Vec::new(), false)
+        gateways::Taken::default()
     };
     for fill in &gateway_fills {
         let origin = &fill.gateway.origin;
@@ -803,11 +806,13 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         }
         answer = gateways::joined(&answers);
     }
-    if gateway_left_out && answer["delivery"] == "none" {
+    if let Some(reason) = if_none.filter(|_| answer["delivery"] == "none") {
         lift_fence();
-        let rejection = SubmissionRejectionReason::ChildFrameOrigin;
-        diag.record_rejection(SubmissionPhase::Submitting, rejection, None);
-        return attach_refusal_diagnostics(refused("top_origin_mismatch"), None, &diag.build());
+        if reason == "top_origin_mismatch" {
+            let rejection = SubmissionRejectionReason::ChildFrameOrigin;
+            diag.record_rejection(SubmissionPhase::Submitting, rejection, None);
+        }
+        return attach_refusal_diagnostics(refused(reason), None, &diag.build());
     }
     if typed_no_secret(op, &answer) {
         lift_fence();

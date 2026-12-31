@@ -222,7 +222,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The field is in a frame, and a page around it is of another site or not https. Do not repeat the fill: for a sign-in, open the frame's site in the tab itself. Otherwise ask the person with goat_handoff_create and a reason that names the frame's site."
         }
         "card_form_unclear" => {
-            "The page shows more than one payment form, in frames you cannot see. Do not repeat the fill: ask the person with goat_handoff_create to choose the form and enter the card."
+            "The page has a payment form in frames you cannot see, and it is not clear which form takes this card. If the page was still loading, wait and try once more. Otherwise ask the person with goat_handoff_create to enter the card."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."
