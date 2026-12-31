@@ -29,6 +29,15 @@ impl LoginChecks {
     }
 }
 
+/// The site of a page login that can be saved. A page without an origin of its own has none.
+fn page_site(login: &VaultPageLogin) -> Result<String, VaultError> {
+    validate_plaintext(&login.password)?;
+    if login.username.as_str().len() > MAX_MANAGED_SECRET_VALUE_BYTES {
+        return Err(VaultError::ValueTooLarge);
+    }
+    normalize_secret_origin(&login.origin).ok_or(VaultError::InvalidDomain)
+}
+
 impl ManagedSecretsVault {
     /// Saves a login, or gives the one with this site and user name a new password. Without `replace` another password
     /// stays, whatever [Self::check_login] said before: another window may have saved it since.
@@ -37,8 +46,7 @@ impl ManagedSecretsVault {
         login: VaultPageLogin,
         replace: bool,
     ) -> Result<VaultLoginSaved, VaultError> {
-        validate_plaintext(&login.password)?;
-        let site = saved_site(Some(&login.origin)).ok_or(VaultError::InvalidDomain)?;
+        let site = page_site(&login)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
             let held = self.core.hold()?;
@@ -86,7 +94,7 @@ impl ManagedSecretsVault {
 
     /// What [Self::save_login] would find.
     pub fn check_login(&self, login: &VaultPageLogin) -> Result<VaultLoginState, VaultError> {
-        let site = saved_site(Some(&login.origin)).ok_or(VaultError::InvalidDomain)?;
+        let site = page_site(login)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
             let held = self.core.hold()?;
@@ -102,7 +110,7 @@ impl ManagedSecretsVault {
         })
     }
 
-    /// The login with this site and user name, and whether it has this password. One that does not open may be it.
+    /// The login with this site and user name, and whether it has this password. A damaged one of this site may be it.
     fn find_login(
         &self,
         held: &Held<'_>,
@@ -119,7 +127,8 @@ impl ManagedSecretsVault {
                 Err(error) if saved_site(entry.domain.as_deref()).as_deref() == Some(site) => {
                     return Err(error);
                 }
-                Err(_) => continue,
+                Err(VaultError::Storage) => continue,
+                Err(error) => return Err(error),
             };
             if let VaultPayload::Login(saved) = &item.payload
                 && saved_site(item.domain.as_deref()).as_deref() == Some(site)
@@ -189,14 +198,58 @@ mod tests {
         assert_eq!(more, Err(VaultError::TryLater));
         let more = vault.save_login(page(site, "ann", "guess"), false);
         assert_eq!(more, Err(VaultError::TryLater));
-        let nowhere = vault.save_login(page("nowhere at all", "ann", "x"), true);
-        assert_eq!(nowhere, Err(VaultError::InvalidDomain));
+        for origin in ["null", "a.example", "http://a.example"] {
+            let nowhere = vault.save_login(page(origin, "ann", "x"), true);
+            assert_eq!(nowhere, Err(VaultError::InvalidDomain), "{origin}");
+        }
 
         let (checks, start) = (LoginChecks::default(), Instant::now());
         let after = |seconds| checks.take(start + Duration::from_secs(seconds));
         assert!((0..10).all(|_| after(0).is_ok()));
         assert_eq!((after(5), after(6)), (Err(VaultError::TryLater), Ok(())));
         assert_eq!(after(11), Err(VaultError::TryLater));
+    }
+
+    #[test]
+    fn two_windows_that_save_at_once_make_one_login_and_an_unreadable_vault_is_no_new_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || open_env_key(dir.path(), fixed_clock(1_764_637_200_000).0);
+        let site = "https://a.example";
+        let start = std::sync::Barrier::new(2);
+        let save = |password| {
+            let vault = open();
+            start.wait();
+            vault
+                .save_login(page(site, "ann", password), false)
+                .unwrap()
+        };
+        let both = std::thread::scope(|scope| {
+            let other = scope.spawn(|| save("one"));
+            [save("two"), other.join().unwrap()]
+        });
+        assert!(
+            both.contains(&Saved::Created) && both.contains(&Saved::Exists),
+            "{both:?}"
+        );
+        assert_eq!(open().list().unwrap().len(), 1);
+
+        // With another key nothing opens, and no site counts as new.
+        let key = crate::keyring::VaultBackend::EnvKey(HostSecret::new([8; 32]));
+        let clock = fixed_clock(1_764_637_200_000).0;
+        let unreadable = ManagedSecretsVault::open_with_backend(dir.path(), clock, key).unwrap();
+        for origin in [site, "https://b.example"] {
+            let state = unreadable.check_login(&page(origin, "ann", "one"));
+            assert_eq!(state, Err(VaultError::Unavailable), "{origin}");
+        }
+        // A damaged login may be the one of its site.
+        let record = managed_record(&open().list().unwrap()[0]).name;
+        let file = dir.path().join(format!("{record}.vault"));
+        let mut sealed = std::fs::read(&file).unwrap();
+        *sealed.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, sealed).unwrap();
+        let state = |origin| open().check_login(&page(origin, "ann", "one"));
+        assert_eq!(state(site), Err(VaultError::Storage));
+        assert_eq!(state("https://b.example"), Ok(State::New));
     }
 
     #[test]

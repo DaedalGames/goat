@@ -2350,8 +2350,8 @@ fn set_waits_for_a_handle_without_delete_sharing_to_close() {
     second.set("value", b"CANARY-new").unwrap();
     assert!(released.load(Ordering::SeqCst));
     releaser.join().unwrap();
-    let got = first.get("value").unwrap().as_deref();
-    assert_eq!(got, Some(&b"CANARY-new"[..]));
+    let got = first.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-new"[..]));
     assert_eq!(first.names().unwrap(), ["value"]);
 }
 
@@ -2370,8 +2370,8 @@ fn set_gives_up_on_a_handle_that_stays_open_and_keeps_the_old_value() {
     assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
     assert!(matches!(&error, StoreError::Persist(e) if e.raw_os_error() == Some(5)));
     drop(holder);
-    let got = store.get("value").unwrap().as_deref();
-    assert_eq!(got, Some(&b"CANARY-old"[..]));
+    let got = store.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 
@@ -2397,8 +2397,8 @@ fn opening_the_file_store_makes_existing_values_private_on_windows() {
     let store = FileSecretStore::open(&root).unwrap();
     assert!(is_private(&root).unwrap());
     assert!(is_private(&value).unwrap());
-    let got = store.get("old").unwrap().as_deref();
-    assert_eq!(got, Some(&b"CANARY-old"[..]));
+    let got = store.get("old").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
 }
 
 /// R-FP-5: `set_mode` (still called by the phone store) sets the owner-only ACL on Windows for an

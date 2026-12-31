@@ -6,6 +6,7 @@ use super::tests::{
     CANARY_INITIAL, CANARY_ROTATED, fixed_clock, no_file_holds, open_env_key, sealed_path, secret,
 };
 use super::*;
+use goat2_contracts::{VaultLoginSaved, VaultLoginState};
 
 fn item(name: &str, domain: Option<&str>, payload: VaultPayload) -> VaultItem {
     VaultItem {
@@ -883,6 +884,16 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
             vault.update_metadata(&raw.id, auto).err(),
         ];
         assert_eq!(refused, [Some(VaultError::Locked); 6]);
+        // A locked Vault says nothing about a page login, and asking uses up none of the ten tries.
+        let login = || {
+            serde_json::from_str(r#"{"origin":"https://a.example","username":"u","password":"p"}"#)
+                .unwrap()
+        };
+        for _ in 0..11 {
+            assert_eq!(vault.check_login(&login()), Ok(VaultLoginState::Locked));
+            let saved = vault.save_login(login(), true);
+            assert_eq!(saved, Ok(VaultLoginSaved::Locked));
+        }
     }
     let items = crate::saved_items::SavedItems::with_vault(opener.clone(), Arc::new(|_| true));
     let kind = goat2_contracts::SecretRequestKind::Secret;

@@ -113,8 +113,8 @@ pub enum VaultError {
     /// Until a person unlocks it.
     #[error("The Vault is locked.")]
     Locked,
-    /// Too soon after a wrong passphrase, or while another one is tried.
-    #[error("Wait a moment before you try another passphrase.")]
+    /// Too soon after a wrong passphrase, while another one is tried, or after many page logins.
+    #[error("Wait a moment before you try again.")]
     TryLater,
     /// The item's kind or its owner's choice rules this use out.
     #[error("This Vault item cannot be used that way.")]

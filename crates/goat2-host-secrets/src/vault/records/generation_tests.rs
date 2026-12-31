@@ -689,6 +689,11 @@ fn a_change_of_a_rule_that_did_not_finish_leaves_the_stricter_one() {
     stop_at("generation-written", 0);
     assert!(set_rule(&vault, &id, Rule::NeverShare).is_err());
     asks(&place, &vault, &id);
+    assert_eq!(
+        vault.history(Some(&id), None).unwrap().0.len(),
+        2,
+        "created and changed"
+    );
     let counter = place.counter();
     set_rule(&vault, &id, Rule::NeverShare).unwrap();
     assert_ne!(place.counter(), counter);

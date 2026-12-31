@@ -1627,7 +1627,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         account_verified: false,
     })));
     let own_phone_only = "machine_check secret_providers update_secret_metadata vault_totp_code \
-        hold_composer_secret list_vault_audit lock_vault scrub_thread_secret";
+        hold_composer_secret list_vault_audit lock_vault scrub_thread_secret create_vault_item change_vault_password";
     for kind in own_phone_only.split_whitespace() {
         let op = if kind == "machine_check" {
             "start"
@@ -1636,7 +1636,8 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         };
         let frame: ClientFrame = serde_json::from_value(json!({
             "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op },
-            "id": "sec_1", "patch": {}, "threadId": "t", "value": "v"
+            "id": "sec_1", "patch": {}, "threadId": "t", "value": "v", "password": "p",
+            "item": {"name": "n", "content": {"type": "api_key", "value": "v"}}
         }))
         .unwrap();
         assert!(!session.frame_allowed(&frame), "{kind}");
