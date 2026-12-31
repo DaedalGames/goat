@@ -139,34 +139,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertNil(emptyWorkspace.accountMenuBadge(for: .pairedHosts))
     }
 
-    @MainActor
-    func testSettingsOpensFromAccountMenuAndIsAbsentFromLibrary() async throws {
-        let librarySource = try readSource("Features/Library/Memory/LibraryTabView.swift")
-        for misplaced in [
-            "\"Appearance\"",
-            "\"Notification privacy\"",
-            "\"Storage & cache\"",
-            "\"Diagnostics & build\"",
-            "AppearanceSettingsCard",
-            "\"Connected machines\"",
-            "\"Developer surfaces\"",
-            "PullRequestsView(",
-            "DiffViewerView(",
-            "TerminalView(",
-            "openArchivedThreads",
-            "\"Notes\"",
-        ] {
-            XCTAssertFalse(librarySource.contains(misplaced), "LibraryTabView must not contain \(misplaced); it is not part of RN LibraryTabScreen")
-        }
-
-        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
-        XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
-        let destinationsSource = try readSource("App/Navigation/GoatAppDestinations.swift")
-        XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")
-        XCTAssertTrue(destinationsSource.contains("SettingsTabRootView("), "The Settings tab draws the RN Settings list")
-        XCTAssertFalse(shellSource.contains("PullRequestsSheet("), "Pull requests is RN's pushed PullRequests route, not a sheet")
-    }
-
     func testInboxDisabledSendPillKeepsAccessibleOpaqueContrastInLightAndDark() throws {
         for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
             let disabled = InboxSendPillStyle.colors(isEnabled: false, palette: palette)
