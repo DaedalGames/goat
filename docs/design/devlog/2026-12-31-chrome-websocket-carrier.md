@@ -35,12 +35,13 @@ Baseline `7e3afcad7e`, 2026-12-31. Read from the code unless marked otherwise.
 |---|---|---|
 | #8080 | settings, pairing code, CPace | landed in `3e27e091ce` |
 | #8095 | `goat2-chrome` client list on the Pen node | landed in `3e27e091ce` |
-| #8081, #8082 | encrypted session, listener and settings route | open |
-| #8098 | connection slots of their own for browsers | open. Until it lands, browsers and phones share the slots |
-| #8110, #8161 | extension carrier, then its way over Pen | open |
-| #8132, #8162 | host side of Pen, then ending an access and account deletion | open |
-| `feat/browser-w5b-7-pairing-settings` | settings card | this change |
-| `feat/browser-w5b-8-extension-form` | pairing form of the extension | with this change |
+| #8081, #8082 | encrypted session, listener and settings route | landed in `0bcbb62fd1` |
+| #8098 | connection slots of their own for browsers | landed in `0bcbb62fd1` |
+| #8110 | extension carrier | landed in `0bcbb62fd1` |
+| #8161 | the extension's way over Pen | open |
+| #8132, #8162 | host side of Pen, then ending an access and account deletion | landed in `0bcbb62fd1` |
+| #8166 | settings card | this change |
+| #8167 | pairing form of the extension | with this change |
 
 ## Verification Proofs
 
