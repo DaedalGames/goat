@@ -82,12 +82,11 @@ impl CdpTransport for Chrome {
     async fn close(&self) {}
 }
 
-/// A frame Chrome numbers as of its start `run` and took from the page `age` ago.
-fn send_frame(browser: &Arc<Browser>, (run, age): (i64, Duration), size: (u32, u32), seed: u32) {
-    let drawn_at = cast::now_micros() as f64 / 1_000_000.0 - age.as_secs_f64();
+/// A frame Chrome numbers as of its start `run` and times at `at` microseconds.
+fn send_frame(browser: &Arc<Browser>, (run, at): (i64, u64), size: (u32, u32), seed: u32) {
     let params = json!({
         "data": picture(ImageFormat::Jpeg, (144, 90), seed), "sessionId": run,
-        "metadata": {"deviceWidth": size.0, "deviceHeight": size.1, "timestamp": drawn_at},
+        "metadata": {"deviceWidth": size.0, "deviceHeight": size.1, "timestamp": at as f64 / 1_000_000.0},
     });
     let event = CdpEvent::new(
         Some("page".to_owned()),
@@ -102,8 +101,6 @@ async fn next(feed: &mut CastFeed) -> Option<Arc<CastPicture>> {
     changed.ok().filter(|lives| *lives)?;
     feed.picture()
 }
-
-const NOW: Duration = Duration::ZERO;
 
 #[tokio::test]
 async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
@@ -148,20 +145,20 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     let mut feed = cast::open(&browser, &tab_ref, 1440).expect("a cast");
     let first = feed.look_again();
     started(1).await.unwrap();
-    send_frame(&browser, (1, NOW), page, 0);
+    send_frame(&browser, (1, cast::now_micros()), page, 0);
     assert_eq!(next(&mut feed).await.expect("a picture").look, first);
 
     // The gate moved: what was drawn before stays unseen. Chrome numbers a frame when it is encoded, so a slow
-    // one of the older start can carry the new number, and come after the first of the new start.
-    let before = Duration::from_secs(1);
+    // one of the older start can carry the new number, and it times a frame a little ahead.
+    let asked = cast::now_micros();
     let second = feed.look_again();
     started(2).await.unwrap();
-    for run in [1, 2] {
-        send_frame(&browser, (run, before), page, 3);
+    for (run, lead) in [(1, 0), (2, 0), (2, 10_000), (2, 30_000)] {
+        send_frame(&browser, (run, asked + lead), page, 3);
         assert!(next(&mut feed).await.is_none(), "drawn before the look");
     }
-    send_frame(&browser, (2, NOW), page, 5);
-    send_frame(&browser, (2, before), page, 3);
+    send_frame(&browser, (2, cast::now_micros()), page, 5);
+    send_frame(&browser, (2, asked), page, 3);
     let shown = next(&mut feed).await.expect("a picture");
     assert_eq!(
         (shown.look, shown.image.base64.clone()),
@@ -172,15 +169,15 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     browser.with_tab(&id, |tab| {
         tab.live.held_until = cast::now_micros() + 60_000_000
     });
-    send_frame(&browser, (2, NOW), page, 11);
+    send_frame(&browser, (2, cast::now_micros()), page, 11);
     assert!(next(&mut feed).await.expect("a picture").held);
 
     // Chrome on macOS can forget the size it was given: not shown, and the cast ends when that lasts.
     for _ in 0..2 {
-        send_frame(&browser, (2, NOW), (1200, 800), 9);
+        send_frame(&browser, (2, cast::now_micros()), (1200, 800), 9);
         assert!(next(&mut feed).await.is_none());
     }
-    send_frame(&browser, (2, NOW), (1200, 800), 9);
+    send_frame(&browser, (2, cast::now_micros()), (1200, 800), 9);
     assert!(!feed.changed().await, "the cast ended");
 
     // Another session took the tab over: what runs on the old one is over too.

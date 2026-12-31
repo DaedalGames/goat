@@ -10,8 +10,9 @@ call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second,
 - Nobody watching stops the screencast. The upstream project withholds the acknowledgements instead. Stopping sends
   just as little and leaves no old picture for whoever comes back.
 - A viewer that asks for a new look gets only pictures taken after that. Chrome's own number of a frame cannot tell:
-  it is read when the frame is encoded, so a slow frame of an older start carries the new number. The time Chrome took
-  the frame from the page tells, against the moment the older screencast was confirmed stopped.
+  it is read when the frame is encoded, so a slow frame of an older start carries the new number. Its time can, with
+  care: it is when Chrome expects to show the frame, up to a display interval ahead. So a new start waits 60 ms after
+  the stop is confirmed, and frames timed less than 50 ms after the stop are not shown.
 - A viewer opts in with `frameCap.maxFps` above 10. Every other viewer keeps the polled JPEG.
 - Chrome 160 refuses a second start, so every restart stops first.
 

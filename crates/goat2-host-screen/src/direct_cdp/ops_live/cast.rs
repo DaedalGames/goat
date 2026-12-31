@@ -24,6 +24,8 @@ const ACK_DELAY: Duration = Duration::from_millis(33);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 /// Pictures of a wrong size for longer than this end the cast.
 const STRAYS_LAST: Duration = Duration::from_secs(1);
+/// Chrome times a frame by when it expects to show it, a little ahead of when it took it from the page.
+pub(crate) const DISPLAY_LEAD: Duration = Duration::from_millis(50);
 const CALL_BUDGET: Duration = Duration::from_secs(1);
 const JPEG_QUALITY: u8 = 65;
 const MAX_HEIGHT: u32 = 4_096;
@@ -282,8 +284,9 @@ impl CastTask {
             return false;
         }
         self.call("Page.stopScreencast", json!({})).await;
-        // Chrome times a frame as it takes it from the page: none of the screencast that ended is this late.
-        self.drawn_since = now_micros();
+        // No frame of the screencast that ended is timed this late, and every one of the next is.
+        self.drawn_since = now_micros() + DISPLAY_LEAD.as_micros() as u64;
+        tokio::time::sleep(DISPLAY_LEAD + DISPLAY_LEAD / 5).await;
         let start = json!({
             "format": "jpeg", "quality": JPEG_QUALITY, "maxWidth": self.width, "maxHeight": MAX_HEIGHT,
         });
@@ -326,7 +329,7 @@ impl CastTask {
         self.acks.push_back((now + ACK_DELAY, number));
         if drawn_at < self.drawn_since {
             // Older than what was asked for or shown. A clock that was set back ends the cast.
-            return now_micros() >= self.drawn_since;
+            return now_micros() + DISPLAY_LEAD.as_micros() as u64 >= self.drawn_since;
         }
         self.drawn_since = drawn_at;
         if size != tab.size {

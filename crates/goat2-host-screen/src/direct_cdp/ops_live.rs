@@ -44,7 +44,7 @@ const EDITABLE_AT_POINT_FN: &str = "(function (x, y) { var element = document.el
 pub(crate) struct LiveState {
     /// The person holds the tab: agent ops wait.
     pub(crate) active: bool,
-    /// When the last person gave the tab back ([cast::now_micros]).
+    /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
     pressed_keys: BTreeMap<String, (String, String)>,
@@ -437,7 +437,7 @@ async fn release_control(handle: &TabHandle) -> Value {
     }
     handle.with_tab(|t| {
         t.live.active = false;
-        t.live.held_until = cast::now_micros();
+        t.live.held_until = cast::now_micros() + cast::DISPLAY_LEAD.as_micros() as u64;
         t.controller = Controller::Human;
         t.needs_fresh_observe = true;
         t.surface_generation = t.surface_generation.saturating_add(1);
