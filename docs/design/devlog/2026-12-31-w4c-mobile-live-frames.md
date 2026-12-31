@@ -63,6 +63,12 @@ design audit made that blocking, and rightly: it is the same stale picture that 
 outside the lock, and whether its stream is still the current one is checked under the same lock that ends a stream. The test plays late
 events of the old stream before the next one has its first picture and after. On `4c1725d40a` the old picture shows again.
 
+Round 6 at `2228c985e0`: NO-GO for one finding. A picture passed the check of its tab, the person picked another tab, and then the picture was
+shown under the new one. The view model now checks the tab in the same step that publishes the picture. The test picks a tab at that point,
+and fails on `2228c985e0`. Fixed with it, from the minor findings: a picture of an ended stream that is still being decoded no longer shows in
+the next stream, a view whose machine is away always says so, and one that has closed no longer changes the state of the next. These three have
+no test of their own.
+
 ## Verification Proofs
 
 Linux x86_64.

@@ -612,7 +612,9 @@ class Beta9LibArtPrsLiveFixesTest {
         }
 
         val browserSource = liveWave11FServices(fakeClient).remoteBrowserSource!!
-        val vm = RemoteBrowserViewModel(browserSource.client, RemoteBrowserControlState("hub-1::thr-1", RemoteBrowserSurface.BROWSER, "tab-1", RemoteBrowserController.NONE, false))
+        var onClock = {}
+        val control = RemoteBrowserControlState("hub-1::thr-1", RemoteBrowserSurface.BROWSER, "tab-1", RemoteBrowserController.NONE, false)
+        val vm = RemoteBrowserViewModel(browserSource.client, control, nowMs = { onClock(); 0L })
         val handle = browserSource.connect("hub-1::thr-1", vm)
         assertEquals(listOf("sub-1"), subscribedIds)
 
@@ -654,6 +656,10 @@ class Beta9LibArtPrsLiveFixesTest {
             listeners.getValue("sub-3")(unavailable("disconnected"))
             runCurrent()
             assertEquals(mapOf("sub-5" to "tab-2"), running)
+            // Or while a picture of this one is on its way into the view.
+            onClock = { onClock = {}; vm.selectTab("tab-1") }
+            listeners.getValue("sub-5")(frame(10L))
+            assertEquals("tab-1" to null, vm.uiState.value.run { selectedTabId to frame })
         } finally {
             handle.close()
         }

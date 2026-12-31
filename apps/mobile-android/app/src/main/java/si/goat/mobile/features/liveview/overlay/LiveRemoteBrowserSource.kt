@@ -308,7 +308,6 @@ internal class LiveRemoteBrowserSource(
         var currentSubId: String? = null
         var frameListener: AutoCloseable? = null
         var subscribedTab: String? = null
-        var wantedTab = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
         /** Counts the streams, and moves on when one ends. What an older one still brings must not touch the view any more. */
         var generation = 0L
         /** The stream ended with its socket, or its machine went away. */
@@ -318,9 +317,9 @@ internal class LiveRemoteBrowserSource(
         val wake = Channel<Unit>(Channel.CONFLATED)
         val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
         fun streamTab(tabId: String?): String? = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
+        fun wantedTab(): String? = streamTab(viewModel.uiState.value.selectedTabId)
 
-        /** Returns whether there was a stream. */
-        fun endStream(isClosing: Boolean = false): Boolean {
+        fun endStream(isClosing: Boolean = false) {
             val (listener, subId) = synchronized(subscriptionLock) {
                 if (isClosing) closed = true
                 generation += 1
@@ -328,7 +327,6 @@ internal class LiveRemoteBrowserSource(
             }
             listener?.close()
             subId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
-            return subId != null
         }
 
         /** Only one call at a time: first the opening of the view, then [keepStream]. */
@@ -362,8 +360,7 @@ internal class LiveRemoteBrowserSource(
                 /** Under one lock with the end of the stream, so a picture that was still being read cannot come after it. */
                 fun show(frame: RemoteBrowserFrame) = synchronized(subscriptionLock) {
                     // The person can have chosen another tab whose own stream has not started yet.
-                    val selected = viewModel.uiState.value.selectedTabId
-                    if (generation == ownGeneration && (cleanTabId == null || selected == null || selected == cleanTabId)) viewModel.onFrame(frame)
+                    if (generation == ownGeneration) viewModel.onFrame(frame) { streamTab(it) == cleanTabId }
                 }
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
@@ -415,6 +412,7 @@ internal class LiveRemoteBrowserSource(
                                 bytes = bytes,
                                 capturedAtMs = capturedAt,
                                 cursor = cursor,
+                                stream = ownGeneration,
                             ),
                         )
                     }
@@ -454,12 +452,13 @@ internal class LiveRemoteBrowserSource(
          */
         suspend fun keepStream() {
             while (true) {
-                val (tab, hasStream) = synchronized(subscriptionLock) {
-                    val tab = streamTab(viewModel.uiState.value.selectedTabId ?: wantedTab)
-                    tab to (currentSubId != null && !isCut && subscribedTab == tab)
-                }
+                val tab = wantedTab()
+                val hasStream = synchronized(subscriptionLock) { currentSubId != null && !isCut && subscribedTab == tab }
                 if (isAway()) {
-                    if (endStream()) viewModel.onDisconnected()
+                    endStream()
+                    synchronized(subscriptionLock) {
+                        if (!closed && viewModel.uiState.value.streamUnavailableReason != "disconnected") viewModel.onDisconnected()
+                    }
                 } else if (hasStream) {
                     wake.receive()
                     continue
@@ -514,7 +513,7 @@ internal class LiveRemoteBrowserSource(
             viewModel.onTabs(known + listOfNotNull(uncertain?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }), ownersReady = true)
         }
 
-        if (!subscribeForTab(streamTab(wantedTab))) viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
+        if (!subscribeForTab(wantedTab())) viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
         connScope.launch { keepStream() }
         connScope.launch { coreClient.workspace.collect { wake.trySend(Unit) } }
         threadServices?.takeIf { viewModel.followsTabs }?.let { services ->
@@ -534,10 +533,7 @@ internal class LiveRemoteBrowserSource(
                 viewModel.uiState
                     .map { it.selectedTabId }
                     .distinctUntilChanged()
-                    .collect { nextTab ->
-                        synchronized(subscriptionLock) { wantedTab = nextTab }
-                        wake.trySend(Unit)
-                    }
+                    .collect { wake.trySend(Unit) }
             }
         }
         return AutoCloseable {

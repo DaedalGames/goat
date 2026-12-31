@@ -112,13 +112,15 @@ class RemoteBrowserViewModel(
         super.onCleared()
     }
 
-    fun onFrame(frame: RemoteBrowserFrame) {
+    /** [isFor] says whether the frame belongs to the tab that is selected at the moment it is shown. */
+    fun onFrame(frame: RemoteBrowserFrame, isFor: (selectedTabId: String?) -> Boolean = { true }) {
+        if (!isFor(_uiState.value.selectedTabId)) return
         when (frame) {
             is RemoteBrowserFrame.Unavailable -> {
                 disconnected = frame.reason == "disconnected"
                 if (_uiState.value.liveAccess == RemoteBrowserLiveAccess.OFF) return
                 withLiveStoreSession { liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.PAUSED) }
-                _uiState.update { it.copy(frame = null, streamUnavailableReason = frame.reason) }
+                _uiState.update { if (isFor(it.selectedTabId)) it.copy(frame = null, streamUnavailableReason = frame.reason) else it }
             }
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
@@ -132,7 +134,7 @@ class RemoteBrowserViewModel(
                         RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
                     )
                 }
-                _uiState.update { it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false) }
+                _uiState.update { if (isFor(it.selectedTabId)) it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false) else it }
             }
         }
     }

@@ -93,10 +93,10 @@ internal fun RemoteBrowserStage(
         contentAlignment = Alignment.Center,
     ) {
         if (hasLivePicture) {
-            // Another tab starts anew, so a picture that is still being decoded does not show in it.
-            key(state.selectedTabId) {
+            // Another tab or stream starts anew, so a picture of the one before that is still being decoded does not show in it.
+            key(state.selectedTabId, frame!!.stream) {
                 RemoteBrowserPictureCard(
-                    frame = frame!!,
+                    frame = frame,
                     surface = state.control.surface,
                     showsCursor = state.showsCursor,
                     canInteract = state.canInteract,
