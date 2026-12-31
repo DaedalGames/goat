@@ -48,7 +48,7 @@ const __splitSelector = (selector) => {
       parts[last] += ch + (selector[at + 1] ?? '');
       at += 1;
     } else if (quote === '' && ch === '>' && selector[at + 1] === '>') {
-      if (selector[at + 2] === '>') throw __locatorProblem('locator does not take >>>; >> already looks inside open shadow roots');
+      if (selector[at + 2] === '>') throw __locatorProblem('locator does not take >>>; for an element in an open shadow root use its own selector alone, or its number from observe()');
       parts.push('');
       at += 1;
     } else {
