@@ -585,7 +585,7 @@ const show = (ahead, who = '') => {
   clock.textContent = node.data = who + new Date(Date.now() + ahead).toTimeString().slice(0, 8);
 };
 show(0); setInterval(() => { show(0); dispatchEvent(new Event('tick')); }, 1000);
-const afterTick = (change) => new Promise((done) => addEventListener('tick', () => setTimeout(() => done(change())), { once: true }));
+const afterTick = (change) => new Promise((done) => addEventListener('tick', () => queueMicrotask(() => done(change())), { once: true }));
 const later = (text) => text.replace(/[0-9](?= )/, (s) => +s + 1);
 const nextEntry = () => document.querySelectorAll('b').forEach((b) => { b.textContent = later(b.textContent); });
 const hurry = async () => { for (const s of [1, 2, 3, 4, 5]) { show(s * 1000); await 0; } };
