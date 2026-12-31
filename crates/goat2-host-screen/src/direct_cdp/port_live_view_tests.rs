@@ -242,6 +242,7 @@ async fn a_cast_moves_evenly_and_ends_with_its_last_viewer() {
         "one width at a time"
     );
     let look = feed.look_again();
+    next(&mut feed, soon).await.expect("a first picture");
     let from = Instant::now();
     for _ in 0..30 {
         next(&mut feed, soon).await.expect("the page moves");

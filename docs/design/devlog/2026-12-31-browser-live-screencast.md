@@ -29,8 +29,9 @@ call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second,
 Observed on Linux with Chromium 160, page of 1440x900:
 
 - Raw protocol: 45 to 60 pictures a second moving, 57 to 60 on scroll, about 25 with an acknowledgement after 100 ms.
-- `a_cast_moves_evenly_and_ends_with_its_last_viewer` in an unoptimized test build: 54 to 58 a second. It passed 30 of 30
-  runs with every core busy. The rate is printed there, never asserted: a loaded machine draws fewer pictures.
-- The test of older frames fails when the check of their number is taken out.
+- `a_cast_moves_evenly_and_ends_with_its_last_viewer` in an unoptimized test build, counted from the first picture: 44, 46,
+  47, 56 and 57 a second, on a machine with a load of 20 on 16 cores. The rate is printed there, never asserted.
+- The cast tests passed 50 of 50 runs with every core kept busy.
+- The test of older frames fails without the 50 ms margin, and without the check of a frame's time.
 
 NOT RUN: any of this on macOS or Windows. The wrong page size of Chrome on macOS is covered by a scripted browser only.
