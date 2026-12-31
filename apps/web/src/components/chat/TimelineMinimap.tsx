@@ -16,6 +16,7 @@ import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useAlwaysShowMessageMinimap } from "~/hooks/useAppearancePrefs";
 import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -42,6 +43,14 @@ export interface MinimapPositionSource {
 }
 const noPositionSubscription = () => () => {};
 
+function minimapVisibility(alwaysShow: boolean, hasPersistentGutter: boolean, hitStripWidth: number) {
+  if (alwaysShow && hitStripWidth > 0) return "opacity-100";
+  return cn(
+    "opacity-0 transition-opacity duration-150 [&:hover]:opacity-100 focus-within:opacity-100",
+    !hasPersistentGutter && "hidden [@media(pointer:fine)]:block",
+  );
+}
+
 export function TimelineMinimap({
   hasPersistentGutter,
   hitStripWidth,
@@ -66,6 +75,7 @@ export function TimelineMinimap({
   onSelect: (item: TimelineMinimapItem) => void;
 }) {
   const t = useWebT();
+  const [alwaysShow] = useAlwaysShowMessageMinimap();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const wheelTargetRef = (node: HTMLDivElement | null) => {
     if (!node) return;
@@ -179,9 +189,7 @@ export function TimelineMinimap({
     <div
       className={cn(
         "group/minimap pointer-events-none absolute inset-y-0 left-0 z-40 w-18",
-        hasPersistentGutter
-          ? "opacity-100"
-          : "hidden opacity-0 transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100 [@media(pointer:fine)]:block",
+        minimapVisibility(alwaysShow, hasPersistentGutter, hitStripWidth),
       )}
       data-testid="timeline-minimap"
       data-persistent-gutter={hasPersistentGutter ? "true" : "false"}
@@ -217,7 +225,7 @@ export function TimelineMinimap({
           />
           <button
             aria-label={t("threadView.jumpTo", { text: activeItem?.userText ?? t("threadView.userMessage") })}
-            className="absolute inset-y-0 left-0 w-full cursor-pointer bg-transparent before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className="absolute inset-y-0 left-0 w-full cursor-pointer bg-transparent [&:not(:hover,:focus)]:overflow-x-clip before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
             onBlur={() => setActiveIndex(null)}
             onClick={(event) => {
               const nextIndex = resolveActiveIndexFromPointer(event);

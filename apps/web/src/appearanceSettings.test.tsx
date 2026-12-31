@@ -265,7 +265,7 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
-  it("renders verbatim Typography section alongside high contrast, reduced motion, and desktop material disclosure", async () => {
+  it("applies typography, contrast, minimap and motion preferences and discloses desktop materials", async () => {
     installMatchMediaMock(false);
     const container = await renderAppearanceScreen();
 
@@ -320,24 +320,24 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.style.getPropertyValue("--font-size-code")).toBe("15px");
     expect(document.documentElement.style.getPropertyValue("--diffs-font-size")).toBe("15px");
 
-    // Toggle High contrast.
-    const contrastSwitch = container.querySelector<HTMLElement>('[aria-label="High contrast"]')!;
-    await act(async () => {
-      contrastSwitch.click();
-    });
+    const toggle = (label: string) => container.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)!;
+    await act(async () => toggle("High contrast").click());
     expect(document.documentElement.getAttribute("data-high-contrast")).toBe("true");
 
-    // Toggle Reduce motion.
-    const motionSwitch = container.querySelector<HTMLElement>('[aria-label="Reduce motion"]')!;
-    await act(async () => {
-      motionSwitch.click();
-    });
+    const minimap = toggle("Always show message minimap");
+    expect(minimap?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => minimap.click());
+    expect(minimap.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("goat2:always-show-message-minimap")).toBe("true");
+    await act(async () => minimap.click());
+    expect(minimap.getAttribute("aria-checked")).toBe("false");
+
+    const motionSwitch = toggle("Reduce motion");
+    await act(async () => motionSwitch.click());
     expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
     expect(localStorage.getItem(REDUCED_MOTION_STORAGE_KEY)).toBe("true");
 
-    await act(async () => {
-      motionSwitch.click();
-    });
+    await act(async () => motionSwitch.click());
     expect(document.documentElement.hasAttribute("data-reduced-motion")).toBe(false);
     expect(localStorage.getItem(REDUCED_MOTION_STORAGE_KEY)).toBeNull();
   });
