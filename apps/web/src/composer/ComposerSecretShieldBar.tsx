@@ -65,11 +65,12 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
         <span>{t(shield.purpose === "paste" ? "composer.shield.pasteTitle" : "composer.shield.sendTitle")}</span>
       </p>
       <ul className="flex flex-col gap-1.5">
-        {shield.keys.map((key) => (
+        {shield.keys.map((key, index) => (
           <li key={key.name} className="flex min-w-0 items-center gap-2">
             {naming ? (
               <Input
                 name={key.name}
+                autoFocus={index === 0}
                 size="sm"
                 defaultValue={key.name}
                 aria-label={t("composer.secretNameLabel")}

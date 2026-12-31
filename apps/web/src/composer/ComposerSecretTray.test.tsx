@@ -137,6 +137,7 @@ describe("a pasted key", () => {
     await view.transfer("paste", "use " + OTHER_KEY + " and " + KEY);
     await choose("save");
     const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    expect(document.activeElement).toBe(names[0]);
     names[0]!.value = "FIRST";
     names[1]!.value = "DEPLOY";
     await choose("save");
