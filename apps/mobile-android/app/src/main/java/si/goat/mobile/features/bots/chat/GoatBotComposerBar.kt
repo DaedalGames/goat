@@ -88,6 +88,7 @@ import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
 import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -259,7 +260,7 @@ private fun GoatBotComposerBarContent(
 
     val lineFit = rememberComposerLineFit()
     val mentionLabels = rememberMentionLabels()
-    val expanded = slice.attachments.isNotEmpty() || slice.quote != null || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
+    val expanded = slice.hasExtras || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
     val selectedModel = slice.selectedModel
     val availableModels = slice.availableModels
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
@@ -308,7 +309,7 @@ private fun GoatBotComposerBarContent(
                 onClear = triggers.onClearTargetBot,
             )
         }
-        val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
+        val hasDraft = slice.preparingAttachments || slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
         val onPasteImages = ingestPastedUris.takeIf {
@@ -422,13 +423,23 @@ private fun GoatBotComposerBarContent(
                     Spacer(Modifier.width(14.dp))
                 }
             },
-            accessory = if (slice.attachments.isEmpty() && slice.quote == null) {
+            accessory = if (!slice.hasExtras) {
                 null
             } else {
                 {
                     Column {
                         slice.quote?.let { quote ->
                             ComposerQuote(quote, onRemove = if (slice.isSending || slice.editsQueued) null else ({ viewModel.setQuote(null) }))
+                        }
+                        if (slice.preparingAttachments) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GoatSpinner(Modifier.size(16.dp), color = colors.foregroundMuted, strokeWidth = 2.dp)
+                                Text(stringResource(R.string.bot_preparing_attachment), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            }
                         }
                         if (slice.attachments.isNotEmpty()) GoatBotAttachmentStrip(
                             attachments = slice.attachments, onRemove = viewModel::removeAttachment, canRemove = !slice.isSending,

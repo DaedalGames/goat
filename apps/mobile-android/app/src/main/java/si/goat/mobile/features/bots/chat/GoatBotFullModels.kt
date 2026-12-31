@@ -262,7 +262,7 @@ sealed interface GoatBotEntry {
 sealed interface GoatBotChatRow {
     val key: String
 
-    data class DayStamp(override val key: String, val label: String) : GoatBotChatRow
+    data class DayStamp(override val key: String, val label: String, @get:androidx.annotation.StringRes val relativeDay: Int?) : GoatBotChatRow
 
     data class Item(
         val entry: GoatBotEntry,
@@ -310,10 +310,7 @@ object GoatBotTimeline {
         ordered.forEachIndexed { index, entry ->
             val (stamp, first) = breaks[index]
             if (stamp) {
-                rows += GoatBotChatRow.DayStamp(
-                    key = "day:${localDay(entry.createdAtMillis, zone)}:${entry.id}",
-                    label = stampLabel(entry.createdAtMillis, nowMillis, zone, locale),
-                )
+                rows += dayStamp(entry, nowMillis, zone, locale)
             }
             val last = index == ordered.lastIndex || breaks[index + 1].second
             rows += GoatBotChatRow.Item(
@@ -330,28 +327,26 @@ object GoatBotTimeline {
         return rows
     }
 
-    fun dayLabel(atMillis: Long, nowMillis: Long, zone: ZoneId, locale: Locale): String {
-        val at = zoned(atMillis, zone)
+    private fun dayStamp(entry: GoatBotEntry, nowMillis: Long, zone: ZoneId, locale: Locale): GoatBotChatRow.DayStamp {
+        val at = zoned(entry.createdAtMillis, zone)
         val now = zoned(nowMillis, zone)
         val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate()).toInt()
-        return when (days) {
-            0 -> "Today"
-            1 -> "Yesterday"
-            in 2..6 -> DateTimeFormatter.ofPattern("EEEE", locale).format(at)
+        val relativeDay = when (days) {
+            0 -> R.string.common_today
+            1 -> R.string.common_yesterday
+            else -> null
+        }
+        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).format(at)
+        val label = when (days) {
+            0, 1 -> time
+            in 2..6 -> "${DateTimeFormatter.ofPattern("EEEE", locale).format(at)} $time"
             else -> {
                 val pattern = if (at.year != now.year) "EEE, MMM d, yyyy" else "EEE, MMM d"
-                DateTimeFormatter.ofPattern(pattern, locale).format(at)
+                val day = DateTimeFormatter.ofPattern(pattern, locale).format(at)
+                if (locale.language == "en") "$day at $time" else "$day $time"
             }
         }
-    }
-
-    fun stampLabel(atMillis: Long, nowMillis: Long, zone: ZoneId, locale: Locale): String {
-        val at = zoned(atMillis, zone)
-        val now = zoned(nowMillis, zone)
-        val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate()).toInt()
-        val day = dayLabel(atMillis, nowMillis, zone, locale)
-        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).format(at)
-        return if (days in 0..6) "$day $time" else "$day at $time"
+        return GoatBotChatRow.DayStamp("day:${localDay(entry.createdAtMillis, zone)}:${entry.id}", label, relativeDay)
     }
 
     private fun zoned(atMillis: Long, zone: ZoneId) = Instant.ofEpochMilli(atMillis).atZone(zone)

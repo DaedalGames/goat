@@ -168,6 +168,7 @@ internal data class GoatBotComposerRenderSlice(
     val sendGeneration: Int,
     val attachments: List<GoatBotDraftAttachment>,
     val canSend: Boolean,
+    val preparingAttachments: Boolean,
     val attachmentsSupported: Boolean,
     val attachmentRelayUnavailable: Boolean,
     val maxUploadBytes: Long?,
@@ -195,7 +196,7 @@ internal data class GoatBotComposerRenderSlice(
     val draftKey: String? = null,
 ) {
     /** The draft is more than its words, so a "yes" in it never answers an open request. */
-    val hasExtras: Boolean get() = attachments.isNotEmpty() || quote != null
+    val hasExtras: Boolean get() = preparingAttachments || attachments.isNotEmpty() || quote != null
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
 
@@ -215,6 +216,7 @@ internal fun buildGoatBotComposerRenderSlice(
         target = state.composerTarget?.takeIf { it.botId != snapshot?.botId && state.editingQueuedId == null },
         sendGeneration = state.sendGeneration,
         attachments = state.attachments,
+        preparingAttachments = state.preparingAttachments,
         canSend = snapshot?.isOnline == true,
         attachmentsSupported = snapshot?.attachmentsSupported == true,
         attachmentRelayUnavailable = snapshot?.attachmentRelayUnavailable == true,

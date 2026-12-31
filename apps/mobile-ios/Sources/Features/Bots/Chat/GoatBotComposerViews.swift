@@ -41,6 +41,8 @@ struct GoatBotComposerBar: View {
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
+    @State private var photoGeneration = 0
+    @State private var fileGeneration = 0
     @State private var measuredFieldHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
     /// Records the next dictation of this composer. `voice` is the one to show.
@@ -68,7 +70,7 @@ struct GoatBotComposerBar: View {
     private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.dictationOwnerKey) ?? nextVoice }
     private var isInCall: Bool { voiceRootHostID != nil && ThreadLiveVoiceSessionStore.shared.isSessionActive }
 
-    private var showsAttachmentStrip: Bool { !viewModel.attachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty }
+    private var showsAttachmentStrip: Bool { viewModel.attachmentSlotsInUse > 0 }
 
     private var layoutMode: GoatBotComposerLayoutMode {
         GoatBotComposerLayoutMode.resolve(
@@ -186,7 +188,16 @@ struct GoatBotComposerBar: View {
                 if let quote = viewModel.shownComposerQuote {
                     GoatComposerQuoteView(quote: quote, onClose: viewModel.queuedEdit == nil ? { viewModel.removeComposerQuote() } : nil)
                 }
-                if hasAttachments {
+                if viewModel.attachmentsBeingPrepared > viewModel.pendingAttachmentImports.count {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(GoatBotChatCopy.preparingAttachment).font(.caption)
+                    }
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
+                    .padding(.top, 8)
+                }
+                if !viewModel.attachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty {
                     GoatBotAttachmentStrip(
                         attachments: viewModel.attachments, imports: viewModel.pendingAttachmentImports, staticLayout: staticLayout,
                         onRemove: { viewModel.removeAttachment(id: $0) }, onCancelImport: { viewModel.unsentFiles.imports.cancel($0) },
@@ -218,14 +229,14 @@ struct GoatBotComposerBar: View {
         .padding(.bottom, 8)
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): viewModel.stageFiles(urls)
+            case .success(let urls): viewModel.stageFiles(urls, expectedGeneration: fileGeneration)
             case .failure: break
             }
         }
         #if os(iOS)
         .sheet(isPresented: $showsPhotos) {
             ComposerPhotoLibraryPicker(
-                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse),
+                selectionLimit: max(1, viewModel.attachmentHome(of: photoGeneration).map { viewModel.unsentFiles.remainingSlots(in: $0) } ?? 0),
                 includesVideos: Self.allowsVideoSelection(for: viewModel)
             ) { results in
                 importPicked(results) { ComposerAttachmentPickers.pickedFile($0.itemProvider) }
@@ -373,12 +384,17 @@ struct GoatBotComposerBar: View {
     private func perform(_ item: GoatBotComposerMenuItem) {
         switch item {
         case .photoLibrary:
+            photoGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
             Task { @MainActor in
                 await Task.yield()
                 showsPhotos = true
             }
         case .takePhoto: openCamera()
-        case .chooseFiles: showsFiles = true
+        case .chooseFiles:
+            fileGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
+            showsFiles = true
         case .newRoutine: viewModel.newRoutine()
         case .resetSession: Task { await viewModel.resetSession() }
         case .resetBotMemory: viewModel.requestResetBotMemory()
@@ -389,6 +405,7 @@ struct GoatBotComposerBar: View {
         #if os(iOS)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             cameraGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
             showsCamera = true
         } else {
             viewModel.reportAttachmentFailure(
@@ -401,7 +418,7 @@ struct GoatBotComposerBar: View {
 
     /// Called before the picker closes, so Send already waits when the composer can be tapped again.
     private func importPicked<Pick>(_ picks: [Pick], as file: (Pick) -> ComposerPickedFile) {
-        viewModel.importPickedFiles(picks.prefix(max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse)).map(file))
+        viewModel.importPickedFiles(picks.map(file), expectedGeneration: photoGeneration)
     }
 
     /// Opens the model and effort picker. The same button as in a thread's composer.

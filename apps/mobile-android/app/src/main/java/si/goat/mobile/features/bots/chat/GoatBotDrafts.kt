@@ -295,7 +295,7 @@ internal fun GoatBotFullSnapshot.canSubmitDraft(text: String, files: Int): Boole
 /** The state after the person typed [text]. Nothing else on screen depends on it, so the rows are not built again. */
 internal fun GoatBotFullUiState.typed(text: String): GoatBotFullUiState {
     if (composerText == text) return this
-    val hasDraft = text.isNotBlank() || attachments.isNotEmpty()
+    val hasDraft = preparingAttachments || text.isNotBlank() || attachments.isNotEmpty()
     return copy(
         composerText = text,
         canSubmit = !preparingAttachments && snapshot?.canSubmitDraft(text, attachments.size) == true,

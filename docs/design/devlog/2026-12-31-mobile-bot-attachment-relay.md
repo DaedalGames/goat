@@ -32,6 +32,10 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   visible computer and raw thread through the send coroutine and checks them before signing and dispatch.
   On iOS, the editor now reserves slots on the original chat before clipboard encoding. The completion
   consumes its own reservation, so removing the computer also cancels that paste.
+- The review on `7216cc2070f1` confirmed the two earlier races were closed. We also addressed its two
+  follow-ups. The iOS file, library and camera pickers hold the chat from launch, and a removed pairing
+  invalidates image work that was already running. Both apps show when a paste is being prepared.
+  Android uses the common relative dates so a Korean chat shows 어제 and 오늘.
 
 ## Verification
 
@@ -43,7 +47,7 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   confirmed the populated menu and one pasted image on Android and the pasted image on iOS in both themes.
 - The Rust test runner reported 10 passes for `cargo test --locked -p goat2-host --test remote_attachments_pen2`
   and two for `cargo test --locked -p goat2-host-ws --lib` filtered to the phone owner and scope checks
-  on `fdf5020d2775`. Rust inputs are unchanged.
+  on `fdf5020d2775` and `3e62812936c6`. This change adds no Rust code.
 - On the disconnect correction, the Android relay regression and paired offline control passed in separate
   Gradle invocations. Together their test fixtures had conflicted over a process-wide vault. A SwiftPM probe
   also verified that a staged photo survives an owner transition and can be sent after recovery.
@@ -56,6 +60,10 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   or thread changed. Both passed with the fix, alongside the routing and removal tests. A SwiftPM probe
   delayed the bot editor callback across a tab change. It failed on that revision and passed with the
   fix, including the send guard and the attachment returning only to the original tab.
+- At `7216cc2070f1`, 51 focused Android checks and 18 SwiftPM checks passed. The generic iOS Simulator
+  build also passed. Two further SwiftPM probes then reproduced a file and photo arriving in the new
+  tab and a photo over 10 MiB reappearing after removing its computer. Both passed with the correction.
+  Two more Android probes reproduced a missing progress label and an English date in the Korean chat.
 - Final head, native captures and Stage 1 checks are recorded on the PR.
 
 NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.

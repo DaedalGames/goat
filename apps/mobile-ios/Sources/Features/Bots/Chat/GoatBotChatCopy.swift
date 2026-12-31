@@ -101,6 +101,18 @@ public enum GoatBotChatCopy {
                      ru: "Откроется, когда из этого чата снова можно будет отправлять сообщения.",
                      zh: "此聊天恢复发送消息后即可打开。")
     }
+    static var preparingAttachment: String {
+        BotL10n.text(GoatL10n.activeLocale,
+                     en: "Preparing attachment…",
+                     de: "Anhang wird vorbereitet…",
+                     es: "Preparando archivo adjunto…",
+                     fr: "Préparation de la pièce jointe…",
+                     ja: "添付ファイルを準備中…",
+                     ko: "첨부 파일 준비 중…",
+                     ptBR: "Preparando anexo…",
+                     ru: "Подготовка вложения…",
+                     zh: "正在准备附件…")
+    }
     static var attachmentRelayUnavailable: String {
         BotL10n.text(GoatL10n.activeLocale,
                      en: "The bot’s computer isn’t ready to receive files. Try again or connect to it directly.",

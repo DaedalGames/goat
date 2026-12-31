@@ -616,7 +616,7 @@ internal fun renderGoatBotUiState(
             findMatches.any { it.entryId == prev.entryId && it.occurrence == prev.occurrence }
         } ?: findMatches.getOrNull(selectedFind)
     }
-    val hasDraft = state.composerText.isNotBlank() || state.attachments.isNotEmpty()
+    val hasDraft = state.preparingAttachments || state.composerText.isNotBlank() || state.attachments.isNotEmpty()
     val hasActiveRun = !snap?.activeRunId.isNullOrBlank()
     val chatReady = snap?.isOnline == true &&
         snap.refusedBy == null &&
