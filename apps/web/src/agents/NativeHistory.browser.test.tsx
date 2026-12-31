@@ -41,14 +41,9 @@ async function fixture(fullView = false) {
   if (!fullView) {
     await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
     // The details card opens inline beside a wide thread (37d850fe); toggling it then would close it.
-    const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
-    if (details() === null) host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
-    const previous = await vi.waitFor(() => {
-      const button = details()?.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')
-      expect(button).toBeTruthy()
-      return button!
-    })
-    previous.click()
+    if (!document.querySelector('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]'))
+      await userEvent.click(page.getByRole('button', { name: 'Toggle thread details panel' }))
+    await userEvent.click(page.getByRole('button', { name: 'Open Previous agents in right panel' }))
   }
   await vi.waitFor(() => expect(requests).toHaveLength(1))
   const answer = (index: number, start: number, end: number, hasMore: boolean) => deliver({ type: 'page', reqId: requests[index]!.reqId, threadId: id, lines: records.slice(start - 1, end), hasMore })
@@ -109,9 +104,14 @@ it('recovers more than 256 native agents through the visible panel without loadi
   } finally { f.cleanup() }
 })
 
-it('stops paging when the Agents tab closes and ignores a late page', async () => {
+it.each([false, true])('stops paging on close and ignores late results (retried: %s)', async retried => {
   const f = await fixture()
   try {
+    if (retried) {
+      f.fail(0)
+      await userEvent.click(page.getByRole('button', { name: 'Retry history' }))
+      await vi.waitFor(() => expect(f.requests).toHaveLength(2))
+    }
     const closeBtn = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>('[aria-label="Close Agents 256"]')
       expect(button).toBeTruthy()
@@ -119,27 +119,9 @@ it('stops paging when the Agents tab closes and ignores a late page', async () =
     })
     await userEvent.click(closeBtn)
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).toBeNull())
-    f.answer(0, 101, 300, true)
+    f.answer(retried ? 1 : 0, 101, 300, true)
     await Promise.resolve(); await Promise.resolve()
     expect(f.client.getSnapshot().state.threads['t-reviewer']?.caughtUp).toBe(true)
-    expect(f.requests).toHaveLength(1)
-  } finally { f.cleanup() }
-})
-
-it('cancels a retried page when the Agents tab closes', async () => {
-  const f = await fixture()
-  try {
-    f.fail(0)
-    await userEvent.click(await page.getByRole('button', { name: 'Retry history' }))
-    await vi.waitFor(() => expect(f.requests).toHaveLength(2))
-    const closeBtn = await vi.waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>('[aria-label="Close Agents 256"]')
-      expect(button).toBeTruthy()
-      return button!
-    })
-    await userEvent.click(closeBtn)
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).toBeNull())
-    f.answer(1, 101, 300, true)
-    await vi.waitFor(() => expect(f.requests).toHaveLength(2))
+    expect(f.requests).toHaveLength(retried ? 2 : 1)
   } finally { f.cleanup() }
 })
