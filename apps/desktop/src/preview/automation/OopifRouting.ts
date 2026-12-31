@@ -601,10 +601,10 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       return await work();
     } finally {
       const left = (stitching.get(tabId) ?? 1) - 1;
+      stitching.delete(tabId);
       if (left > 0) stitching.set(tabId, left);
-      else stitching.delete(tabId);
       // Also a frame that went to a sign-in or payment page after an observe listed it.
-      for (const target of leaseByTab.get(tabId)?.lease.targets() ?? []) if (left <= 0 && isPrivateFrame(target.url)) detachSession(tabId, target.sessionId);
+      else for (const target of leaseByTab.get(tabId)?.lease.targets() ?? []) if (isPrivateFrame(target.url)) detachSession(tabId, target.sessionId);
     }
   };
 
