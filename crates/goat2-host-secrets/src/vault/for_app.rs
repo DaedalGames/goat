@@ -70,9 +70,19 @@ fn find<'a>(entries: &'a [ManagedSecretEntry], key: &str) -> Option<&'a ManagedS
 }
 
 impl ManagedSecretsVault {
-    /// The value of the entry with this id or name for one use by an app. What decides comes from the record that was
-    /// opened, not from the list.
+    /// The value of the entry with this id or name for one use by an app, once the use stands in the history. What decides
+    /// comes from the record that was opened, not from the list.
     pub fn resolve_for_app(&self, key: &str, usage: AppUse<'_>) -> Result<AppValue, AppValueError> {
+        let value = self.read_for_app(key, usage)?;
+        let origin = match usage {
+            AppUse::Bearer(origin) => origin,
+            AppUse::Program | AppUse::Signature => None,
+        };
+        self.record_app_use(&value.entry, origin)?;
+        Ok(value)
+    }
+
+    fn read_for_app(&self, key: &str, usage: AppUse<'_>) -> Result<AppValue, AppValueError> {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
         let entry = find(&index.entries, key).ok_or(AppValueError::NotFound)?;
@@ -85,8 +95,8 @@ impl ManagedSecretsVault {
                 _ => return Err(AppValueError::OtherKind),
             };
             match item.access {
-                VaultAgentAccessPolicy::AutoUse => {}
-                VaultAgentAccessPolicy::NeverShare => return Err(AppValueError::NeverShared),
+                None | Some(VaultAgentAccessPolicy::AutoUse) => {}
+                Some(VaultAgentAccessPolicy::NeverShare) => return Err(AppValueError::NeverShared),
                 _ => return Err(AppValueError::NeedsApproval),
             }
             let mut sites = item.allowed_hosts().to_vec();

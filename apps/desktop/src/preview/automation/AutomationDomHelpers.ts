@@ -14,7 +14,8 @@ import {
   type EditableInputKind,
   type FileUploadStatus,
 } from "./FileChooserAndInputs.ts";
-import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
+import { createFieldWrites, mapSessionError, RELEASE_OBJECT } from "./AutomationDomFormActions.ts";
+
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -22,7 +23,8 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
-  readonly chooserSessionId?: () => string | undefined;
+  /** withFrames opens frames no observation shows, a payment gateway's, while work runs. */
+  readonly chooserSessionId?: () => string | undefined; readonly withFrames?: import("./AutomationCardGateways.ts").WithFrames;
   readonly sendMain?: DebuggerSend;
   /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
   readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };
@@ -120,11 +122,6 @@ function classifyFetchError(message: string, crossOrigin: boolean): "cors" | "cs
   return "network";
 }
 
-function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" | null {
-  if (session.isDestroyed()) return null;
-  return session.isDevToolsOpened() ? "devtools_open" : "unavailable";
-}
-
 async function resolveNodeOrActiveObject(
   found: LiveSession,
   backendNodeId: number | undefined,
@@ -140,11 +137,6 @@ async function resolveNodeOrActiveObject(
   })) as { result?: { objectId?: string } };
   return evaluated.result?.objectId ?? null;
 }
-
-const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Promise<void> => {
-  if (!objectId) return;
-  await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
-};
 
 export interface DomFetchOk {
   readonly kind: "ok";
@@ -230,92 +222,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       try { return await setSpecializedInputViaCdp(found, backendNodeId, value); } catch { return mapSessionError(found); }
     },
 
-    async selectOption(
-      tabId: string,
-      backendNodeId: number,
-      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string },
-    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
-      const found = await sessionFor(tabId, opts.frameId);
-      if (found === null || typeof found === "string") return found;
-      let objectId: string | null = null;
-      try {
-        const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
-        if (described.node?.nodeName?.toUpperCase() !== "SELECT") return "field_mismatch";
-        const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
-        objectId = resolved.object?.objectId ?? null;
-        if (!objectId) return "unavailable";
-        const fn = `function(targetValue, targetLabel, targetValues) {${OWNER_REALM_VALUE_SOURCE}
-          if (!this || this.tagName !== "SELECT") return "mismatch";
-          if (this.disabled) return "mismatch";
-          const isOptDisabled = (opt) => Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup")?.disabled));
-          const options = Array.from(this.options || []);
-          const matchesWanted = (opt, wanted) => {
-            if (opt.value === wanted) return true;
-            const lbl = (opt.label || opt.textContent || "").trim();
-            return lbl === wanted;
-          };
-          // The option is marked after the value: two options may share one value, and the value picks the first.
-          const choose = (opt) => {
-            const previous = goatWriteValue(this, opt.value);
-            opt.selected = true;
-            goatNotifyValue(this, previous);
-          };
-          if (Array.isArray(targetValues)) {
-            if (targetValues.length === 0) return "not_found";
-            if (targetValues.length > 1 && !this.multiple) return "not_multiple";
-            const matched = [];
-            for (const wanted of targetValues) {
-              const foundOpt = options.find((opt) => matchesWanted(opt, wanted));
-              if (!foundOpt) return "not_found";
-              if (isOptDisabled(foundOpt)) return "mismatch";
-              matched.push(foundOpt);
-            }
-            if (this.multiple) {
-              const previous = this.value;
-              const matchedSet = new Set(matched);
-              for (const opt of options) opt.selected = matchedSet.has(opt);
-              goatNotifyValue(this, previous);
-            } else {
-              choose(matched[0]);
-            }
-            return "ok";
-          }
-          const match = options.find((opt) => {
-            if (targetValue !== null && opt.value === targetValue) return true;
-            if (targetLabel !== null) {
-              const label = (opt.label || opt.textContent || "").trim();
-              if (label === targetLabel) return true;
-            }
-            return false;
-          });
-          if (!match) return "not_found";
-          if (isOptDisabled(match)) return "mismatch";
-          choose(match);
-          return "ok";
-        }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [
-            { value: opts.value ?? null },
-            { value: opts.label ?? null },
-            { value: opts.values ? [...opts.values] : null },
-          ],
-          returnByValue: true,
-        })) as { exceptionDetails?: unknown; result?: { value?: unknown } };
-        // The script can throw after the option was set (a page hook on the control).
-        if (response.exceptionDetails !== undefined) return "unknown_after_effect";
-        const outcome = response.result?.value;
-        if (outcome === "ok") return "ok";
-        if (outcome === "mismatch") return "field_mismatch";
-        if (outcome === "not_found" || outcome === "not_multiple") return "params_not_allowed";
-        return "unavailable";
-      } catch {
-        return mapSessionError(found);
-      } finally {
-        await RELEASE_OBJECT(found, objectId);
-      }
-    },
+    ...createFieldWrites(sessionFor),
 
     async selectTextInNode(
       tabId: string,

@@ -37,7 +37,7 @@ fn an_app_gets_only_what_fits_its_use() {
         let item = VaultItem {
             name,
             domain,
-            access,
+            access: Some(access),
             payload,
         };
         let saved = vault.create_item(SecretScope::Global, None, item);
@@ -87,6 +87,27 @@ fn an_app_gets_only_what_fits_its_use() {
         let resolved = vault.resolve_for_app(entry, usage);
         assert_eq!(resolved.err(), refused, "{entry} {usage:?}");
     }
+    // Each use stands in the history with where the value went, and no refused one does.
+    let history = vault.history(None, None).unwrap().0;
+    let used = history
+        .iter()
+        .filter(|line| line.action == VaultAuditAction::Filled);
+    let used: Vec<_> = used
+        .map(|line| (line.item_id.as_deref().unwrap(), line.origin.as_deref()))
+        .collect();
+    let files = "https://files.example";
+    let expected = [
+        (plain.as_str(), Some("https://b.example")),
+        (&plain, Some("http://127.0.0.1:4000")),
+        (&plain, None),
+        (&plain, None),
+        (&bound, Some(SITE)),
+        (&bound, None),
+        (&bound, None),
+        (&auto, Some(SITE)),
+        (&auto, Some(files)),
+    ];
+    assert!(used.iter().rev().eq(&expected), "{used:?}");
 
     // The list says otherwise, as after an edit by hand. The sealed rule and the sealed site count.
     let path = dir.path().join(INDEX_FILENAME);
