@@ -324,7 +324,7 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   function dispatchDeps(ui: UiState, setUi: DailyShortcutDispatchDeps["setUi"], cards: Record<string, ThreadCard> = {}) {
     return {
       state: { ui, rows: [], main: null, bot: null, cards, projects: [] },
-      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+      client: { command: vi.fn<DailyShortcutDispatchDeps["client"]["command"]>() },
       setUi,
       toggleSidebar: vi.fn(),
       lookup: liveDailyShortcutLookup,
