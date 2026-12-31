@@ -176,4 +176,12 @@ class FormsAskBeforeClosingTest {
         val viewModel = issues()
         page { IssueCreateScreen(viewModel, "goat", onNavigateBack = { closed += 1 }, onCreated = { _, _ -> }) }.assertClosesOnBack()
     }
+
+    /** Done is the only way out of this sheet. */
+    @Test
+    @Config(qualifiers = "en-w360dp-h280dp-mdpi")
+    fun aWebhookSecretKeepsAWholeDoneButtonInASmallWindow() {
+        val ui = page { si.goat.mobile.features.settings.scheduledtasks.WebhookSecretOnceSheet("whsec_" + "a1b2c3d4".repeat(8), onClose = { closed += 1 }) }
+        assertTrue("Done is ${ui.heightOf("Done")}dp high", ui.heightOf("Done") >= 48)
+    }
 }
