@@ -206,89 +206,26 @@ Code commit `88b15662f7556c8b78e16ab853f6fb2fd429ef63`, compared with goat2 at
 - Left for a following change: a hold for Desktop tabs borrowed from a person, and a card for the first refusal in Code Mode.
 - NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
 
-### Second review on 2026-12-31
+### Later reviews and the scope of this change
 
-The review of `d6610746a94b4d49eee0200ca22eb1b260b5642d` failed with two blocking findings. Both were right. The fixes are in
-`9df2cf5d955708c111408f45ae01375f613bf0ef`, and `1bd88c7f4caec9a8e94582232b43da4b9ac07fec` only shortens tests.
+The reviews of `d6610746a9`, `f29e807741`, `34c8fed977` and `2aa88f540e` each failed. The first of them found a gap in the check
+behind Done, which is fixed here. The reviews after it raised nothing more against the card, Done, who may choose it or the
+wake. Their blocking findings were all in a wider guard that keeps every call of an op on the page that was checked. The
+coordinator moved that guard to a change of its own.
 
-- The page is read once more between the document check and the input, so another document could still get an untargeted
-  key. The document an op was admitted for now travels with it to `direct_cdp/ops_input/dispatch.rs`, and the first input goes
-  out only while the tab still shows it. The answer is `unpainted_tab` with nothing sent. Paste and set value keep an unknown
-  outcome, because they may have changed the page before. Later inputs of an op are not compared, because the first one may
-  bring up another page.
-- A timed click that waits for its element while a new page loads is refused now. Before, it could land on a page that was
-  not checked for a CAPTCHA. The agent looks again and repeats it.
-- The ref of a tab stays the same when it shows another page. Done now keeps the document and surface generation of the page
-  that was read and compares both after the read and in the actor. A changed page asks the person to choose Done again.
-- The read for Done no longer clears the note that the agent still has to look at the page itself. The stricter checks for a
-  person's control apply to that read only, and an ordinary observation behaves as it did before this change.
+- The ref of a tab stays the same when it shows another page. Done keeps the document and surface generation of the page that was
+  read and compares both after the read and in the actor. A changed page asks the person to choose Done again.
+- The read for Done does not clear the note that the agent still has to look at the page itself. An ordinary observation behaves as
+  it did before this change.
 - A tab that took the place of a held one gets a card only when a CAPTCHA was seen in it.
-- Limit: the Desktop engine does not report a page generation with its answer. A page that changes there in the moment
-  between the read and the actor is not noticed. The look before the agent's next action still finds a CAPTCHA.
-- Proof: each of these fixes was taken out in turn and its test failed, in
-  `a_document_that_takes_over_before_the_first_input_gets_none`,
-  `captcha_done_rechecks_attached_chrome_after_the_read` and
-  `captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs`. The matching change in
-  `direct_cdp/port.rs` has no test of its own.
-- Library suites: host-core 854 passed and three ignored, host-mcp-dispatch 962 passed and one ignored, host-ws 854 passed and
-  one ignored. Screen passed 1,423 with one ignored and three failures, the two known ones and
-  `closed_shadow_controls_take_select_select_text_and_checked`. That test passes alone and fails now and then when many browsers
-  run. With only the direct_cdp tests it failed in two of three runs on the reviewed version and in two of two on this one.
-- Net changes are +587 production lines, −2 test lines and −1 line in host-core. The production count is above the advisory 500.
-- NOT RUN again: the Desktop and browser-core suites, because no TypeScript or page script changed after they ran.
-
-### Third review on 2026-12-31
-
-The review of `f29e807741789924c6eda3e255043a7946e29845` failed. It confirmed the check behind Done and found that the guard for a
-changed page covered inputs only. The code below replaces that guard and the two notes on it above. Code and tests are at
-`4ae697a71c15479f4ed813670260f0fe52a91175`.
-
-- The guard now sits in `crates/goat2-host-screen/src/direct_cdp/tab.rs`, where every browser call of an op passes. From the
-  moment an op was admitted until its first input, no call reaches another document. This includes scripts that select, set or
-  paste, scrolling, and upload, which was not covered before.
-- An input whose browser session is gone is not sent again to the new session. The outcome is unknown and the agent looks again.
-- Nothing sent is claimed only for a click, hover, key, text or scroll without an element, because these only read before their
-  input. Any other op may have scrolled the page or moved the focus, so its outcome stays unknown.
-- An upload button is no longer clicked when its page navigated just before. The answer is `field_mismatch`.
-- Evaluate is not covered, because its script may run for as long as the page takes to change. The limit about a challenge that
-  appears between the look and the action still holds for it.
-- Left for the following change: on Desktop the read for Done still counts as the look the agent owes. For Chrome the host keeps
-  that note, and the extension is told of a look. The look for a CAPTCHA before each action does not depend on either.
-- Proof: `a_document_that_takes_over_before_an_op_acts_gets_nothing` runs nine cases and accepts no call at all after the page
-  changed. It fails without the guard and without the upload admission. `an_input_is_not_sent_again_to_a_new_session` fails when
-  the second send is back.
-- Library suites: host-core 854 passed and three ignored, host-mcp-dispatch 961 passed and one ignored, host-ws 854 passed and
-  one ignored. Screen passed 1,424 with one ignored and failed the two known cases and the closed-shadow case that fails now and
-  then. The run before it passed that case and had only the two known failures.
-- Two handoff tests became one that runs the same three cases.
-- Net changes are +596 production lines, −16 test lines and −1 line in host-core. The production count is above the advisory 500.
-
-### Fourth review on 2026-12-31
-
-The review of `34c8fed9777242db08f3a91b35d85611719882c7` failed with two gaps in the new guard. The fix is
-`b171c1e22b99b64a6c4461de6625214f54577407`.
-
-- A tab that got a new browser session keeps its document number. Only its surface generation moves, so a scroll whose first read
-  lost the session could still go to the recovered tab. The guard compares both numbers now, taken at the start of the op.
-- An event could bring up another page between the comparison and the moment the call was queued. Both now happen under the state
-  lock, like the parts of an upload.
-- Proof: `an_input_does_not_follow_the_tab_to_a_new_session` fails when the lock is released before the call is queued, and when the
-  second send is back. The page is compared in two places. With the document number alone in one of them the other still stops
-  the scroll. With it in both the scroll is sent and the test fails.
-- The exact refusal and the check that no input was sent are back in `a_document_that_takes_over_before_an_op_acts_gets_nothing`.
-- Not changed: the parts of one upload compare the page once for each batch. They go to an object of the original document, so they
-  cannot reach another one.
-- Library suites: the same results as after the third review. Screen passed 1,424 with one ignored and failed the two known cases
-  and the closed-shadow case that fails now and then.
-- Net changes are +610 production lines, −3 test lines and −1 line in host-core. The production count is above the advisory 500.
-
-#### On goat2 at `29d3ebe39d765ead5e026620988d20cc54be5696`
-
-Merged as `e0ba69cfd5f7beff92c69fe798f0c36e2a287b6f` without conflicts. Both sides had changed `core/actor/resolve.rs`,
-`core/commands/execute_4_5.rs` and `ws/connection.rs`.
-
-- goat2 now remembers which answers are the owner's own words. It does so before the proof of Done is taken out of the answer, so
-  Done does not count as such words. After a CAPTCHA the agent may therefore be asked for an app approval again.
-- The new GOAT Apps code has no way to answer a card.
-- Library suites on the merge: host-core 854 passed and three ignored, host-mcp-dispatch 962 passed and one ignored, host-ws 859
-  passed and one ignored. Screen passed 1,429 with one ignored and the same three failures as above.
+- Known limit, as in goat2 before: a page can still change between the document check and the input, because the page is read once
+  more in between. The next change closes it.
+- Limit: the Desktop engine does not report a page generation with its answer. A page that changes there in the moment between the
+  read and the actor is not noticed. There the read for Done also counts as the look the agent owes. The Chrome extension is told of
+  a look as well, while the host keeps its own note. The look for a CAPTCHA before each action does not depend on any of these.
+- Done does not count as the owner's own words, which goat2 now remembers for answers. After a CAPTCHA the agent may be asked for an
+  app approval again.
+- Proof: the page comparison, the kept note and the rule for a replaced tab were each taken out, and
+  `captcha_done_rechecks_attached_chrome_after_the_read` or
+  `captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs` failed. The matching line in `direct_cdp/port.rs`
+  has no test of its own.

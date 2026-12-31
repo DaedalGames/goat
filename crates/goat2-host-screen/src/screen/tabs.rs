@@ -30,7 +30,6 @@ mod annotate;
 mod args;
 pub mod auth_diagnostics;
 mod auth_wall;
-
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;
 mod binding;
@@ -46,6 +45,7 @@ mod leapfrog_args;
 mod method;
 mod observation;
 mod observe_budget;
+mod pace;
 mod ref_guard;
 mod relay_send;
 mod reply;
@@ -165,11 +165,15 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
+    if let Some(refusal) = pace::before(method, frame, ctx.deadline) {
+        return (refusal, false);
+    }
     let step = dispatch_step(port, ctx, method, frame, tabs, images, delivery);
     let result = ACTING
         .scope(auth_wall::challenge_blocks(method), step)
         .await;
     delivery.mutation.answered(method, frame, &result.0);
+    pace::after(method, frame, result.1, ctx.deadline).await;
     result
 }
 
