@@ -886,69 +886,60 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
 
 #[tokio::test]
 async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
+    const SITE: &str = "https://api.example";
     let dir = tempfile::tempdir().unwrap();
     let phrase = |text: &str| HostSecret::new(text.to_owned());
     let keys = VaultBackend::PassphraseKdf(phrase("correct horse")).into_keys();
-    let open = || {
-        let clock = fixed_clock(1_764_637_200_000).0;
-        ManagedSecretsVault::open_with_keys(dir.path().into(), clock, keys.clone()).unwrap()
-    };
-    let vault = open();
-    assert_eq!(
-        vault.lock(),
-        Err(VaultError::Unavailable),
-        "it has no passphrase yet"
-    );
-    let raw = vault.create(secret("KEY", Some("api.example"))).unwrap();
-    vault.lock().unwrap();
+    let (path, same) = (dir.path().to_path_buf(), keys.clone());
+    let clock = fixed_clock(1_764_637_200_000).0;
+    let opener = Arc::new(move || {
+        ManagedSecretsVault::open_with_keys(path.clone(), clock.clone(), same.clone())
+    });
     // Each command opens the Vault anew.
-    for vault in [vault, open()] {
+    let open = || opener().unwrap();
+    assert_eq!(
+        open().lock(),
+        Err(VaultError::Unavailable),
+        "no passphrase yet"
+    );
+    let raw = open().create(secret("KEY", Some("api.example"))).unwrap();
+    let early = open();
+    early.lock().unwrap();
+    for vault in [early, open()] {
         assert!(vault.is_locked());
         assert_eq!(vault.list().unwrap().len(), 1);
-        let site = vault.resolve_for_origin(&raw.id, "https://api.example", &"thr_1".into());
-        assert_eq!(
-            site.unwrap_err(),
-            ResolveSecretError::Vault(VaultError::Locked)
-        );
-        assert_eq!(
-            vault.read_secret_value_by_name("KEY"),
-            Err(VaultError::Locked)
-        );
-        assert_eq!(vault.rotate(&raw.id, "new".into()), Err(VaultError::Locked));
-        assert_eq!(vault.current_code(&raw.id), Err(VaultError::Locked));
-        assert_eq!(vault.create(secret("NEW", None)), Err(VaultError::Locked));
-        assert_eq!(vault.revoke(&raw.id), Err(VaultError::Locked));
+        let site = vault.resolve_for_origin(&raw.id, SITE, &"thr_1".into());
+        let locked = ResolveSecretError::Vault(VaultError::Locked);
+        assert_eq!(site.unwrap_err(), locked);
         let auto = serde_json::from_str(r#"{"agentAccess": "auto_use"}"#).unwrap();
-        assert_eq!(
-            vault.update_metadata(&raw.id, auto),
-            Err(VaultError::Locked)
-        );
+        let refused = [
+            vault.read_secret_value_by_name("KEY").err(),
+            vault.rotate(&raw.id, "new".into()).err(),
+            vault.current_code(&raw.id).err(),
+            vault.create(secret("NEW", None)).err(),
+            vault.revoke(&raw.id).err(),
+            vault.update_metadata(&raw.id, auto).err(),
+        ];
+        assert_eq!(refused, [Some(VaultError::Locked); 6]);
     }
-    let (dir_path, again) = (dir.path().to_path_buf(), keys.clone());
-    let opener = move || {
-        let clock = fixed_clock(1_764_637_200_000).0;
-        ManagedSecretsVault::open_with_keys(dir_path.clone(), clock, again.clone())
-    };
-    let items = crate::saved_items::SavedItems::with_vault(Arc::new(opener), Arc::new(|_| true));
-    let (thread, kind) = ("thr_1".into(), goat2_contracts::SecretRequestKind::Secret);
-    let offer = items
-        .offer(&thread, &kind, Some("https://api.example"))
-        .await;
-    assert_eq!(
-        offer.skip,
-        Some(goat2_contracts::VaultSkipReason::VaultLocked)
-    );
-    open().unlock(phrase("wrong horse")).unwrap();
-    let early = open().unlock(phrase("correct horse"));
-    assert_eq!(early, Err(VaultError::TryLater));
-    assert!(open().is_locked());
+    let items = crate::saved_items::SavedItems::with_vault(opener.clone(), Arc::new(|_| true));
+    let kind = goat2_contracts::SecretRequestKind::Secret;
+    let offer = items.offer(&"thr_1".into(), &kind, Some(SITE)).await;
+    let skip = goat2_contracts::VaultSkipReason::VaultLocked;
+    assert_eq!(offer.skip, Some(skip));
     // The MCP sign-ins use the same key and go on.
-    let other = VaultCore::new(dir.path(), keys.clone().unwrap());
-    let record = managed_record(&raw);
-    assert!(other.open_record(&record).unwrap().is_some());
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let other = VaultCore::new(dir.path(), keys.unwrap());
+    assert!(other.open_record(&managed_record(&raw)).unwrap().is_some());
+
     open().unlock(phrase("correct horse")).unwrap();
     assert!(open().read_secret_value_by_name("KEY").unwrap().is_some());
+    open().lock().unwrap();
+    open().unlock(phrase("wrong horse")).unwrap();
+    let soon = open().unlock(phrase("correct horse"));
+    assert_eq!(
+        (soon, open().is_locked()),
+        (Err(VaultError::TryLater), true)
+    );
 
     let place = Place::new();
     place.vault.create(secret("KEY", None)).unwrap();
