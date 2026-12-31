@@ -188,6 +188,35 @@ fn restart_persistence_across_new_store_instances() {
     assert_eq!(grant.mode, ClientTokenMode::Auto);
     assert!(store2.verify(&revoked.token).is_none());
     assert_eq!(store2.list().unwrap().len(), 1);
+
+    // Aside's connection is saved as a token that an older GOAT, which does not know its kind, gives nothing.
+    let aside = CreateClientTokenRequest {
+        label: "Aside".to_owned(),
+        mode: Some(ClientTokenMode::AsideConnection),
+        scopes: None,
+        ttl_secs: None,
+    };
+    let aside = store2.create(aside).unwrap();
+    let grant = store1.verify(&aside.token).unwrap();
+    assert!(grant.is_aside_connection() && grant.scopes.is_empty());
+    let saved = std::fs::read_to_string(store2.tokens_path()).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let last = file["tokens"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["mode"], &last["scopes"]),
+        (&"read-only".into(), &serde_json::json!([]))
+    );
+    // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
+    let newer = saved.replace("aside-connection", "made-later");
+    std::fs::write(store2.tokens_path(), newer).unwrap();
+    assert!(store2.verify(&aside.token).is_none());
+    assert_eq!(store2.list().unwrap()[0].mode, ClientTokenMode::Unknown);
+    assert!(store2.revoke(&active.summary.id).unwrap());
+    assert!(
+        std::fs::read_to_string(store2.tokens_path())
+            .unwrap()
+            .contains("made-later")
+    );
 }
 
 #[test]

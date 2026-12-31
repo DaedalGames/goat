@@ -14,6 +14,7 @@ mod rig;
 mod turns;
 
 use goat2_contracts::{ClientFrame, ContentStreamKind, InputMode, ItemId, ThreadId};
+use goat2_engine_api::goat_turn::new_goat_turn;
 use goat2_host::api::{AsideTurnMatch, McpGrant, McpHost, WsHost};
 use goat2_host::auth::{
     ClientTokenGrant, ClientTokenMode, SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_READ,
@@ -33,30 +34,11 @@ fn grant_of(surface: &McpSurface, client: &ClientTokenGrant, goat_turn: &str) ->
 async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    let saved_value = || {
-        rig.host
-            .provider_registry()
-            .instance("aside")
-            .unwrap()
-            .config
-            .get("shareActiveThreadMcp")
-            .cloned()
-    };
-    assert_eq!(saved_value(), None, "key starts unset");
+    assert_eq!(rig.shares(), None, "key starts unset");
 
     // What Settings shows before the key is ever saved.
     let _list = rig.host.watch_providers();
-    let shown = |on: bool| {
-        let entry = rig
-            .host
-            .current_providers()
-            .and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
-        entry.is_some_and(|entry| {
-            let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
-            (entry.share_active_thread_mcp, named) == (on, on)
-        })
-    };
-    eventually("unset is shown as on", || shown(true)).await;
+    rig.shown(true).await;
 
     // Default-on issues a goatTurn id and lets calls carrying that goatTurn act as the thread.
     let worker = rig.worker("default-on").await;
@@ -66,8 +48,8 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
 
     // Turning off via Settings persists "false", stops sharing immediately, and new turns get no goatTurn.
     rig.share(Some("false")).await;
-    assert_eq!(saved_value().as_deref(), Some("false"));
-    eventually("false is shown as off", || shown(false)).await;
+    assert_eq!(rig.shares().as_deref(), Some("false"));
+    rig.shown(false).await;
     rig.is_outside_with(&token, Some(&id), &[], "saved as false")
         .await;
     let second = rig.start("aside", "saved-off").await;
@@ -77,8 +59,8 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
 
     // Turning back on via Settings persists "true" and re-enables sharing for calls carrying goatTurn.
     rig.share(Some("true")).await;
-    assert_eq!(saved_value().as_deref(), Some("true"));
-    eventually("true is shown as on", || shown(true)).await;
+    assert_eq!(rig.shares().as_deref(), Some("true"));
+    rig.shown(true).await;
     rig.reports(&token, &id, "re-enabled").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("re-enabled"));
     rig.finish(&second).await;
@@ -89,16 +71,7 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
 async fn default_on_without_goat_turn_stays_outside_client() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    assert_eq!(
-        rig.host
-            .provider_registry()
-            .instance("aside")
-            .unwrap()
-            .config
-            .get("shareActiveThreadMcp"),
-        None,
-        "key starts unset (default-on)"
-    );
+    assert_eq!(rig.shares(), None, "key starts unset (default-on)");
 
     let worker = rig.worker("default-on-no-id").await;
     let id = rig.goat_turn(&worker);
@@ -117,26 +90,7 @@ async fn default_on_without_goat_turn_stays_outside_client() {
 async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    let saved_value = || {
-        rig.host
-            .provider_registry()
-            .instance("aside")
-            .unwrap()
-            .config
-            .get("shareActiveThreadMcp")
-            .cloned()
-    };
     let _list = rig.host.watch_providers();
-    let shown = |on: bool| {
-        let entry = rig
-            .host
-            .current_providers()
-            .and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
-        entry.is_some_and(|entry| {
-            let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
-            (entry.share_active_thread_mcp, named) == (on, on)
-        })
-    };
 
     let worker = rig.worker("legacy-null").await;
     let id = rig.goat_turn(&worker);
@@ -145,8 +99,8 @@ async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
 
     // Older Web/Home clients (e.g. v0.1.2-nightly.20261229.1) send null when toggling off.
     rig.share(None).await;
-    assert_eq!(saved_value().as_deref(), Some("false"));
-    eventually("legacy null is shown as off", || shown(false)).await;
+    assert_eq!(rig.shares().as_deref(), Some("false"));
+    rig.shown(false).await;
     rig.is_outside_with(&token, Some(&id), &[], "legacy null toggle-off")
         .await;
     let while_off = rig.start("aside", "after-legacy-null").await;
@@ -154,8 +108,8 @@ async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
 
     // Turning back on with "true" re-enables sharing.
     rig.share(Some("true")).await;
-    assert_eq!(saved_value().as_deref(), Some("true"));
-    eventually("re-enabled after legacy null", || shown(true)).await;
+    assert_eq!(rig.shares().as_deref(), Some("true"));
+    rig.shown(true).await;
     rig.reports(&token, &id, "after-re-enable").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("after-re-enable"));
     rig.finish(&while_off).await;
@@ -282,6 +236,87 @@ async fn an_aside_conversation_outside_goat_never_gets_the_grant_of_a_running_tu
     let worker = rig.worker("inside").await;
     rig.is_outside(&token, "one turn runs").await;
     assert_eq!(rig.reported(&worker), None);
+}
+
+/// Alone it only lists the tools. With the id of a running turn it is that thread, as a full token is.
+#[tokio::test]
+async fn asides_own_connection_does_nothing_without_a_running_turn() {
+    let rig = Rig::new().await;
+    let (token, token_id) = rig.token(ClientTokenMode::AsideConnection, None);
+    let thread = rig.start("aside", "own").await;
+    let id = rig.goat_turn(&thread);
+    assert!(rig.connect(&token, "aside-browser").await.is_some());
+    // The argument is listed on every connection of this kind.
+    let tools = rig.tools(&token, None).await;
+    let has = |tool: &Value| tool["inputSchema"]["properties"]["goatTurn"].is_object();
+    assert!(tools.len() == 4 && tools.iter().all(has), "{tools:?}");
+    for (method, params) in [
+        ("resources/list", json!({})),
+        ("resources/read", json!({ "uri": "goat://mcp/events" })),
+        ("resources/templates/list", json!({})),
+        ("subscriptions/listen", json!({})),
+        ("tasks/list", json!({})),
+        ("made/up", json!({})),
+    ] {
+        let (_, refused) = rig.rpc(&token, method, params, &[]).await;
+        assert_eq!(refused["error"]["code"], -32601, "{method}: {refused}");
+    }
+    for (path, args) in [
+        ("surface.describe", json!({})),
+        ("host.status", json!({})),
+        ("thread.list", json!({})),
+        ("thread.read", json!({ "threadId": thread })),
+        ("docs.search", json!({ "query": "a" })),
+        ("code.run", json!({ "code": "return 1" })),
+        ("no.such.tool", json!({})),
+    ] {
+        let refused = rig.call(&token, path, args).await;
+        assert_eq!(
+            refused["error"]["reason"], "goat_turn_invalid",
+            "{path}: {refused}"
+        );
+    }
+    let describe = rig.tool(&token, "goat_describe", json!({}), &[]).await;
+    assert_eq!(describe.value["error"]["reason"], "goat_turn_invalid");
+    rig.is_no_turn(&token, json!(new_goat_turn()), "guessed")
+        .await;
+    for (name, value) in [
+        ("origin", "http://127.0.0.1:5173"),
+        ("host", "goat.example.com"),
+        ("x-forwarded-for", "203.0.113.9"),
+    ] {
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let sent = rig.http.post(&rig.url).bearer_auth(&token).json(&ping);
+        let refused = sent.header(name, value).send().await.unwrap();
+        assert_eq!(refused.status().as_u16(), 403, "{name}");
+    }
+
+    let code = json!({ "code": "return (await goat.call('thread.list', {})).threads.length" });
+    rig.ok_in(&token, &id, "code.run", code).await;
+    let task = json!({ "task": "look", "clientRequestId": "own",
+        "target": { "providerInstanceId": "codex", "model": "test-model" } });
+    let child = rig.ok_in(&token, &id, "task.create", task).await;
+    let child = ThreadId::from(child["value"]["childThreadId"].as_str().unwrap());
+    let parent = rig.host.store().card(&child).unwrap().parent;
+    assert_eq!(parent.expect("a child").thread_id, thread);
+    rig.share(Some("false")).await;
+    rig.is_no_turn(&token, json!(id), "sharing is off").await;
+    rig.share(Some("true")).await;
+
+    // A write that was let in is checked again when it commits.
+    let surface = McpSurface(rig.host.clone());
+    let client = rig.host.client_tokens().verify(&token).unwrap();
+    let caller = surface.caller(&grant_of(&surface, &client, &id)).await;
+    let caller = caller.unwrap();
+    let commit = async || {
+        let fence = rig.host.fence(&caller);
+        let scope = goat2_host::auth::ACTIVE_ASIDE_TOKEN.scope(Some(token_id.clone()), fence);
+        scope.await.is_ok()
+    };
+    assert!(commit().await);
+    assert!(rig.host.client_tokens().revoke(&token_id).unwrap());
+    assert!(!commit().await, "the token was revoked meanwhile");
+    rig.finish(&thread).await;
 }
 
 /// A code cell holds its grant for longer than one request.
