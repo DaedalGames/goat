@@ -279,3 +279,41 @@ use {dispatch::parse_modifiers, tokio::time::Instant};
 #[cfg(test)]
 #[path = "ops_input_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn keyboard_and_click_wait_for_the_named_control() {
+    use super::test_support::*;
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(r#"<!doctype html><body style="margin:0">
+        <button id="behind">Behind</button><div role="dialog" style="position:fixed;inset:0 0 auto;height:45px">Sign in</div>
+        <div style="margin-top:80px"><input id="other" oninput="out.textContent='wrong'">
+        <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input oninput="out.textContent+=this.value"></span></div>
+        <p id="out">got:</p><div style="position:relative;margin-top:150vh"><button id="late">Ready</button>
+        <div id="cover" style="position:absolute;inset:0">Loading</div></div>
+        <script>addEventListener('scroll', () => requestAnimationFrame(() => cover.remove()), {once:true})</script>"#)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let act = async |op: &str, selector: &str| {
+        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":"a", "text":"x", "timeoutMs":1000});
+        port.dispatch_for_test(
+            thread().as_str(),
+            op,
+            selector,
+            args.as_object().unwrap(),
+            soon(),
+        )
+        .await
+    };
+    for op in ["type_text", "press_key"] {
+        assert_eq!(
+            act(op, "#redirect").await,
+            refused("focus_mismatch"),
+            "{op}"
+        );
+        assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
+    }
+    assert!(read_until(&port, &tab, "got:x").await);
+    assert_eq!(act("click", "#behind").await, refused("occluded"));
+    assert_eq!(act("click", "#late").await["kind"], "ok");
+    port.shutdown().await;
+}
