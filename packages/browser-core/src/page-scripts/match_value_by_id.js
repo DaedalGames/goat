@@ -78,7 +78,7 @@
   if (tag === "SELECT") {
     for (var k = 0; k < el.options.length; k += 1) {
       var option = el.options[k];
-      if (option.selected && (option.value === args.value || (option.label || option.textContent || "").trim() === args.value)) return dotted(option) ? "differs" : "match";
+      if (option.selected && (option.value === args.value || (option.label || option.textContent || "").trim() === args.value)) return dotted(option) || holdsDots(option) ? "differs" : "match";
     }
     return "differs";
   }

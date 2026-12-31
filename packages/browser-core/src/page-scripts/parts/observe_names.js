@@ -57,6 +57,16 @@
   function drawnWords(words, el, part) {
     return words.trim() && isDotted(frame.win.getComputedStyle(el, part || null)) ? "••••••••" : words;
   }
+  // A name joins its texts without a space, and a secret of a few letters is only known where it stands alone. The host
+  // looks at each short text between two marks and takes the marks out (keep_short_texts_apart in redact_observe.rs).
+  var MARK = "\uFDD0";
+  function marked(words) {
+    var short = words.trim();
+    return short && short.length < 4 ? words.replace(short, function () { return MARK + short + MARK; }) : words;
+  }
+  function unmarked(text) {
+    return text.split(MARK).join("");
+  }
   function rawText(node) {
     return squash(node.textContent);
   }
@@ -81,7 +91,7 @@
     function add(node, shown, depth) {
       for (var child = firstChildOf(node); child && room > 0; child = nextSiblingOf(child)) {
         if (nodeTypeOf(child) === 3) {
-          var piece = shown ? shownWords(child) : "";
+          var piece = shown ? marked(shownWords(child)) : "";
           pieces.push(piece);
           room -= piece.length;
           continue;

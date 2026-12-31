@@ -540,12 +540,12 @@ async fn options_only_use_the_text_budget_that_is_left() {
 async fn text_drawn_as_dots_is_never_read() {
     let body = r#"<style>.d,.q::details-content{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
 <button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
-<h2>Code <x-s>zq</x-s><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
+<h2>Code <x-s>zq</x-s><style> </style><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
 <select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
-<table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
+<select><option>x<b class=d>zq7part</b></option></select><table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
 const g = document.body.appendChild(document.createElement("iframe")).contentDocument, k = g.body.appendChild(g.createElement("x-s"));
-k.textContent = "zq7inner"; for (const h of [...document.querySelectorAll("x-s"), k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
+k.textContent = "zq7inner"; for (const h of [...document.querySelectorAll("x-s"), k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot><slot name=x>-</slot></b><slot name=y>\\n</slot><style>.e{-webkit-text-security:disc}</style>";
 c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>";
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };

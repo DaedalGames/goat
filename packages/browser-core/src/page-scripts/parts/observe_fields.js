@@ -116,6 +116,10 @@
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
   function optionLabel(option) {
+    // An option can hold elements, and some of them can be dots.
+    for (var child = attributeOf(option, "label") ? null : firstChildOf(option); child; child = nextSiblingOf(child)) {
+      if (nodeTypeOf(child) === 1) return unmarked(visibleText(option));
+    }
     return drawnWords(option.label || option.textContent || "", option).trim();
   }
   var MAX_OPTIONS = 50;

@@ -686,7 +686,6 @@ fn dotted_in_closed_slots(snapshot: &Value, frame: Option<&str>) -> Option<HashS
         if closed.is_empty() {
             continue;
         }
-        let mut short = Vec::new();
         let boxes = layout["nodeIndex"].as_array().into_iter().flatten();
         for (at, node) in boxes.enumerate() {
             let Some(node) = index(node).filter(|node| nodes["nodeType"][*node] == 3) else {
@@ -703,108 +702,13 @@ fn dotted_in_closed_slots(snapshot: &Value, frame: Option<&str>) -> Option<HashS
             let mut around = std::iter::successors(slot, parent).take(MAX_DEPTH);
             if around.any(|node| closed.contains_key(&node)) {
                 words.insert(text.to_owned());
-                if text.len() < 4 {
-                    short.push(node);
-                }
                 if words.len() > most {
                     return None;
                 }
             }
         }
-        if !short.is_empty() {
-            words.extend(words_around(document, strings, &closed, &short));
-        }
     }
-    (words.len() <= most).then_some(words)
-}
-
-/// A short word is only hidden where it stands alone, and a name joins the texts of an element without a space: a code with
-/// each digit in a slot of its own reads whole. These are the words that the short ones are part of, in every element
-/// around them, with at most SIDE characters on each side.
-fn words_around(
-    document: &Value,
-    strings: &[Value],
-    closed: &HashMap<usize, i64>,
-    short: &[usize],
-) -> Vec<String> {
-    const SIDE: usize = 64;
-    let (nodes, layout) = (&document["nodes"], &document["layout"]);
-    let parent = |node: &usize| usize::try_from(nodes["parentIndex"][*node].as_i64()?).ok();
-    let text = |node: usize| snapshot_str(strings, nodes["nodeValue"][node].as_i64());
-    let boxes = layout["nodeIndex"].as_array().into_iter().flatten();
-    let boxes = boxes.zip(layout["styles"].as_array().into_iter().flatten());
-    let drawn: HashSet<u64> = boxes
-        .filter(|(_, styles)| snapshot_str(strings, styles[0].as_i64()) == "visible")
-        .filter_map(|(node, _)| node.as_u64())
-        .collect();
-    // The page script sees what a host puts in the slots of a closed root, and nothing the root holds itself.
-    let own = |node: &usize| {
-        let mut around = std::iter::successors(parent(node), parent).take(MAX_DEPTH);
-        around
-            .find(|node| closed.contains_key(node))
-            .is_none_or(|node| snapshot_str(strings, nodes["nodeName"][node].as_i64()) == "SLOT")
-    };
-    let kinds = nodes["nodeType"].as_array().map_or(&[][..], Vec::as_slice);
-    // The last node in each element. Nodes come in the order of the document.
-    let mut ends: Vec<usize> = (0..kinds.len()).collect();
-    for node in (0..kinds.len()).rev() {
-        if let Some(up) = parent(&node).filter(|up| *up < node) {
-            ends[up] = ends[up].max(ends[node]);
-        }
-    }
-    let shows = |node: &usize| drawn.contains(&(*node as u64)) || text(*node).trim().is_empty();
-    let texts: Vec<usize> = (0..kinds.len())
-        .filter(|node| kinds[*node] == 3 && shows(node) && own(node))
-        .collect();
-    let mut words = Vec::new();
-    for node in short {
-        let Ok(at) = texts.binary_search(node) else {
-            continue;
-        };
-        let (mut before, mut after) = (String::new(), String::new());
-        let (mut first, mut next) = (at, at + 1);
-        let mut left = !text(*node).starts_with(char::is_whitespace);
-        let mut right = !text(*node).ends_with(char::is_whitespace);
-        for around in std::iter::successors(parent(node), parent).take(MAX_DEPTH) {
-            let had = before.len() + after.len();
-            // Written backwards.
-            while left && first > 0 && texts[first - 1] > around {
-                first -= 1;
-                let part = text(texts[first]).chars().rev();
-                left = join_word(&mut before, part, SIDE);
-            }
-            while right && next < texts.len() && texts[next] <= ends[around] {
-                right = join_word(&mut after, text(texts[next]).chars(), SIDE);
-                next += 1;
-            }
-            if before.len() + after.len() > had {
-                let before = before.chars().rev();
-                words.push(
-                    before
-                        .chain(text(*node).trim().chars())
-                        .chain(after.chars())
-                        .collect(),
-                );
-            }
-            if !left && !right {
-                break;
-            }
-        }
-    }
-    words
-}
-
-/// Adds part to word up to its first space. Whether the word can go on after it.
-fn join_word(word: &mut String, part: impl Iterator<Item = char>, most: usize) -> bool {
-    let mut room = most.saturating_sub(word.chars().count());
-    for letter in part {
-        if letter.is_whitespace() || room == 0 {
-            return false;
-        }
-        word.push(letter);
-        room -= 1;
-    }
-    true
+    Some(words)
 }
 
 /// [dotted_in_closed_slots] of the document as it is now, or None when it cannot be read.

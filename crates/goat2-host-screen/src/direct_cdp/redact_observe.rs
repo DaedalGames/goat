@@ -232,6 +232,34 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
     }
 }
 
+/// The page script puts this around each short text of a name, which joins its texts without a space (observe_names.js).
+const MARK: char = '\u{fdd0}';
+
+impl ObserveLimits {
+    /// Hides each short text that is a secret by itself and takes the marks out. Joined to others it would not be found: a code
+    /// with each digit in a slot of its own reads whole in its heading.
+    pub(crate) fn keep_short_texts_apart(raw: &mut Value, secrets: &DynamicSecrets) {
+        let short = secrets.sensitive_values.iter().map(|value| value.trim());
+        let short: HashSet<&str> = short.filter(|value| value.len() < 4).collect();
+        for element in raw["elements"].as_array_mut().into_iter().flatten() {
+            for key in ["name", "text"] {
+                let Some(text) = element[key].as_str().filter(|text| text.contains(MARK)) else {
+                    continue;
+                };
+                let mut joined = String::with_capacity(text.len());
+                for part in text.split(MARK) {
+                    if !part.is_empty() && short.contains(part.trim()) {
+                        joined.push('•');
+                    } else {
+                        joined.push_str(part);
+                    }
+                }
+                element[key] = json!(joined);
+            }
+        }
+    }
+}
+
 const MAX_OPTIONS: usize = 50;
 const MAX_OPTION_CHARS: usize = 100;
 const MAX_OPTIONS_TEXT: usize = 20_000;

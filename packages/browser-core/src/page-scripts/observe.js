@@ -383,14 +383,14 @@
           } else {
             var name = nameOf(current, tag, role);
             if (name) entry.name = name;
-            if (ownText && ownText !== name) entry.text = ownText;
+            if (ownText && ownText !== unmarked(name)) entry.text = ownText;
             if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
           }
 
           if (reading) readField(entry);
           if (push(entry)) {
             nextParentId = backendNodeId;
-            if (entry.name) namesById.set(backendNodeId, entry.name);
+            if (entry.name) namesById.set(backendNodeId, unmarked(entry.name));
           }
         }
       }
