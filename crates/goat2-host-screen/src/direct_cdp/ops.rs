@@ -108,14 +108,22 @@ pub(crate) async fn dispatch(
             | "paste"
     );
     // Before the address is checked, which may be another one after the wait.
-    if is_input && let Err(refusal) = super::paint_guard::wait_first_paint(handle).await {
-        return refusal;
-    }
+    let waited = if is_input {
+        match super::paint_guard::wait_first_paint(handle).await {
+            Ok(document) => Some(document),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        None
+    };
     let page = if is_input || op == "upload" {
         handle.with_tab(|t| t.page())
     } else {
         None
     };
+    if waited.is_some() && page.map(|page| page.0) != waited {
+        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+    }
     let grant_context = if !matches!(
         op,
         "close" | "claim" | "keep" | "human_take_control" | "human_release_control" | "navigate"
