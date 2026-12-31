@@ -124,6 +124,10 @@ interface StepState {
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
 
+/** null is not a number of steps. */
+const parseDragSteps = (raw: unknown): number | null | undefined =>
+  raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_DRAG_POINTS) ? raw : null;
+
 async function resolveTargetPoint(
   port: AutomationPort,
   lease: CdpLease,
@@ -675,9 +679,7 @@ export async function serveExtendedTabOp(input: {
     }
     case "drag": {
       const rawPath = request["path"];
-      const rawSteps = request["steps"];
-      const countable = typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS;
-      const requestedSteps = countable || rawSteps === undefined ? rawSteps : null;
+      const requestedSteps = parseDragSteps(request["steps"]);
       if (requestedSteps === null) return refused("params_not_allowed");
       const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
       if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
