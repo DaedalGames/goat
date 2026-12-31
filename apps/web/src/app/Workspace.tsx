@@ -351,7 +351,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         title={title}
         actions={mergedActions}
       />
-      {ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null) ? <WorkspaceStatusBannerFallback /> : null}
+      <WorkspaceStatusBannerFallback mode={ui.mode} hasBot={bot !== null} />
       </>
     );
   };

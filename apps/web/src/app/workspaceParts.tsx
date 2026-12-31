@@ -90,7 +90,11 @@ const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", b
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
 /** Screens without a chat reserve a row below the top bar. Keep its tallest height during reconnect to avoid jumps. */
-export function WorkspaceStatusBannerFallback() {
+export function WorkspaceStatusBannerFallback({ mode, hasBot }: { mode: string; hasBot: boolean }) {
+  return mode === "threads" || (mode === "bots" && hasBot) ? null : <WorkspaceStatusBanners />;
+}
+
+function WorkspaceStatusBanners() {
   const client = useClient();
   const locale = useWebLocale();
   const navigate = useNavigate();
