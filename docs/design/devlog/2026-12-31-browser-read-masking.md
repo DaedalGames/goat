@@ -31,6 +31,14 @@ A text that is too long is masked further than it is shown, so that masked secre
 
 Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
 
+## Text drawn as dots, and options
+
+- The direct engine delivered text that a page draws as dots outside a field, also inside names. The page script now replaces it where a text enters. A text in the slot of a closed root looks plain to the script, so its words are taken from the browser snapshot and masked everywhere, as a known field value is. A wait on page text asks the snapshot before it says the text is there, because a right guess would otherwise be confirmed.
+- A list shows at most 50 options, numbered as selecting by index counts them. Hidden ones are left out and still counted. The chosen one keeps a place.
+- There is no hash of the options that are not shown. It would tell whether a guess at a hidden label is right. The row says how many more there are.
+- Options use only what the texts of a page leave of the text budget, and a page read has none. In a first version a table with a country list in each row lost a third of its text.
+- The rule for a password in an address did not match after a digit or a plus sign. Any character but a letter may now stand before the address.
+
 ## Lessons
 
 - Most independent reviews failed the version they read, each on a real leak or an unbounded cost.
@@ -48,6 +56,7 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 
 ## Known limits
 
+- A rule that needs a name and its value does not see them when they are two options of a list.
 - Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
 - Harmless text beside a secret can be hidden with it.
 - A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.

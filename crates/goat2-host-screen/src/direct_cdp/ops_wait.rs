@@ -255,7 +255,7 @@ async fn value_met(
     let (Some(wanted), Some(observation)) = (&condition.value, observation) else {
         return true;
     };
-    let known = super::ops::known_secrets(handle)
+    let known = super::ops::known_and_seen_secrets(handle)
         .await
         .map(|k| k.secret_values());
     if value_is_secret(wanted, known.as_deref()) {
@@ -318,7 +318,7 @@ async fn page_text_in_view(
     needle: &str,
 ) -> Option<bool> {
     let observation = observation?;
-    let known = super::ops::known_secrets(handle)
+    let known = super::ops::known_and_seen_secrets(handle)
         .await
         .map(|k| k.secret_values());
     if text_overlaps_secret(needle, known.as_deref()) {
@@ -631,7 +631,17 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             if !met {
                 break;
             }
-            if text_fenced(super::ops::known_secrets(handle).await) {
+            // The page script cannot tell that a closed root draws a text as dots.
+            let mut known = super::ops::known_secrets(handle).await;
+            if args.text.is_some() {
+                let closed = super::pierce::closed_shadow_observe_elements(handle, &status.url);
+                let dotted = closed.await.ok().map(|closed| closed.secrets);
+                known = known.zip(dotted).map(|(mut known, dotted)| {
+                    known.sensitive_values.extend(dotted);
+                    known
+                });
+            }
+            if text_fenced(known) {
                 failures = MAX_IN_PAGE_FAILURES + 1;
                 break;
             }

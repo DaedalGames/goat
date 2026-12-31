@@ -8,9 +8,9 @@ fn list(values: &Value) -> &[Value] {
     values.as_array().unwrap()
 }
 
-/// Elements, and the row each reads as.
-fn row_cases() -> Value {
-    json!([
+/// Elements with ids from 1 on, and the row each reads as.
+fn row_cases() -> Vec<(Value, String)> {
+    let cases = json!([
         [{"role": "checkbox", "name": "Terms", "states": ["checked"], "field": {"kind": "checkbox", "filled": true}},
             "checkbox [checked] \"Terms\""],
         [{"role": "radio", "name": "Red", "field": {"kind": "radio", "filled": true}}, "radio \"Red\""],
@@ -35,17 +35,24 @@ fn row_cases() -> Value {
         [{"role": "canvas", "name": "Chart", "bounds": {"width": 300.5, "height": 149.4}, "states": ["pointer"]}, "canvas [size=301x149] [pointer] \"Chart\""],
         [{"role": "canvas", "bounds": {"width": -5.0, "height": 10}}, "canvas"],
         [{"role": "canvas", "bounds": {"width": 5}}, "canvas"],
+        [{"role": "canvas", "bounds": {"width": 0, "height": 10}, "field": {"selected": ["", "a"]}}, "canvas selected=\", a\""],
         [{}, "generic"],
-    ])
+    ]);
+    let numbered = (1..).zip(list(&cases)).map(|(id, case)| {
+        let mut element = case[0].clone();
+        element["backendNodeId"] = json!(id);
+        (element, case[1].as_str().unwrap().to_owned())
+    });
+    numbered.collect()
 }
 
 #[test]
 fn every_row_says_what_its_element_is_in_one_order() {
     let mut shared = String::from("kept");
-    for case in list(&row_cases()) {
+    for (element, row) in row_cases() {
         let start = shared.len();
-        render_element_body(&mut shared, &case[0]);
-        assert_eq!(&shared[start..], case[1], "{}", case[0]);
+        render_element_body(&mut shared, &element);
+        assert_eq!(&shared[start..], row, "{element}");
     }
     assert!(shared.starts_with("kept"), "rows are only appended");
 }
@@ -78,18 +85,9 @@ fn assert_starts(built: &BuiltObservation, start: &str) {
 
 #[test]
 fn full_and_diff_snapshots_keep_their_text_with_one_shared_buffer() {
-    let cases = row_cases();
-    let ids = (1..).zip(list(&cases));
-    let numbered = ids
-        .clone()
-        .map(|(id, case)| format!("[{id}] {}", case[1].as_str().unwrap()));
+    let (elements, rows): (Vec<Value>, Vec<String>) = row_cases().into_iter().unzip();
+    let numbered = (1..).zip(rows).map(|(id, row)| format!("[{id}] {row}"));
     let numbered: Vec<String> = numbered.collect();
-    let elements = ids.map(|(id, case)| {
-        let mut element = case[0].clone();
-        element["backendNodeId"] = json!(id);
-        element
-    });
-    let elements: Vec<Value> = elements.collect();
     let first = page_text(&page(json!(elements)), None);
     assert_eq!(text_of(&first), numbered.join("\n"));
     let ranges = first.rows.iter().cloned();
@@ -100,13 +98,10 @@ fn full_and_diff_snapshots_keep_their_text_with_one_shared_buffer() {
     let mut next = elements.clone();
     next[0]["name"] = json!("Renamed \"now\"");
     next.remove(1);
-    let mut added = json!({"role": "button", "name": "New"});
-    added["backendNodeId"] = json!(90_000);
-    next.push(added.clone());
+    next.push(json!({"role": "button", "name": "New", "backendNodeId": 90_000}));
     let next = page(json!(next));
     let second = page_text(&next, Some(&first.snapshot));
-    let mode = &second.shown["mode"];
-    assert_eq!(mode, "diff", "{}", second.shown["resetReason"]);
+    assert_eq!(second.shown["mode"], "diff", "{}", second.shown);
     let renamed = numbered[0].replace("\"Terms\"", "\"Renamed \\\"now\\\"\"");
     let new = format!("[{}] button \"New\"", elements.len() + 1);
     let diff = format!("~ {renamed}\n+ {new}\n- {}", numbered[1]);

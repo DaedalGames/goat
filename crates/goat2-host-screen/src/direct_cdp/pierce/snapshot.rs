@@ -625,6 +625,44 @@ pub(crate) fn parse_closed_shadow_snapshot(
     })
 }
 
+/// The words of texts that show as dots although their element is not drawn that way: the page script cannot see the slot
+/// of a closed root they are in. Every document of the snapshot is searched.
+fn texts_dotted_by_a_slot(snapshot: &Value) -> Vec<String> {
+    let strings = snapshot["strings"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let is_dots = |text: &str| {
+        !text.trim().is_empty()
+            && text
+                .chars()
+                .all(|c| "•●◦■∙".contains(c) || c.is_whitespace())
+    };
+    let documents = snapshot["documents"].as_array().into_iter().flatten();
+    let texts = documents.flat_map(|document| {
+        let (nodes, layout) = (&document["nodes"], &document["layout"]);
+        let boxes = layout["nodeIndex"].as_array().into_iter().flatten();
+        let places: HashMap<u64, usize> = boxes
+            .enumerate()
+            .filter_map(|(at, node)| Some((node.as_u64()?, at)))
+            .collect();
+        let of = |value: &Value| snapshot_str(strings, value.as_i64()).to_owned();
+        let hidden = places.iter().filter_map(|(node, at)| {
+            let node = usize::try_from(*node).ok()?;
+            let words = of(&nodes["nodeValue"][node]);
+            let shown = of(&layout["text"][*at]);
+            if nodes["nodeType"][node] != 3 || !is_dots(&shown) || is_dots(&words) {
+                return None;
+            }
+            let parent = places.get(&nodes["parentIndex"][node].as_u64()?);
+            let style = parent.map(|at| of(&layout["styles"][*at][2]));
+            let dotted = style.is_some_and(|style| !style.is_empty() && style != "none");
+            (!dotted && !words.trim().is_empty()).then(|| words.trim().to_owned())
+        });
+        hidden.collect::<Vec<_>>()
+    });
+    texts.collect()
+}
+
 /// Raw CDP closed shadow DOM observation for `direct_cdp` via `DOMSnapshot.captureSnapshot`:
 /// - Reads main frame document (`documents[0]`) ONLY (never pierces same-process iframes).
 /// - On sensitive/fenced/blocked/opaque origins: emits one `omitted: "closed_shadow"` per closed
@@ -635,21 +673,20 @@ pub(crate) async fn closed_shadow_observe_elements(
     handle: &TabHandle,
     url: &str,
 ) -> Result<ClosedShadowObserveResult, OpError> {
-    let snapshot = handle
-        .cdp(
-            "DOMSnapshot.captureSnapshot",
-            json!({
-                "computedStyles": CLOSED_SNAPSHOT_STYLES,
-                "includeDOMRects": true,
-            }),
-        )
-        .await?;
+    let styles = json!({"computedStyles": CLOSED_SNAPSHOT_STYLES, "includeDOMRects": true});
+    let snapshot = handle.cdp("DOMSnapshot.captureSnapshot", styles).await?;
+    let dotted = texts_dotted_by_a_slot(&snapshot);
     if !has_closed_root(&snapshot) {
-        return Ok(ClosedShadowObserveResult::default());
+        return Ok(ClosedShadowObserveResult {
+            secrets: dotted,
+            ..Default::default()
+        });
     }
     let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await?;
     let scale = snapshot_scale(&metrics).ok_or(OpError::Failed)?;
     let policy = (handle.browser.policy)();
-    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, scale)
-        .map_err(|()| OpError::Failed)
+    let closed = parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, scale);
+    let mut closed = closed.map_err(|()| OpError::Failed)?;
+    closed.secrets.extend(dotted);
+    Ok(closed)
 }

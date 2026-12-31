@@ -301,13 +301,43 @@ pub(crate) fn redact_cross_frame_fragments(
             }
             for (m_start, _) in joined.match_indices(needle) {
                 let m_end = m_start + needle.len();
-                for &(r_start, r_end, elem_idx, slot) in &ranges {
-                    if r_start < m_end && r_end > m_start {
-                        flagged.insert((elem_idx, slot));
-                    }
+                let first = ranges.partition_point(|range| range.1 <= m_start);
+                let hit = ranges[first..].iter().take_while(|range| range.0 < m_end);
+                flagged.extend(hit.map(|range| (range.2, range.3)));
+            }
+        }
+    }
+    // Each label of a list can be the one next to what stands before or after the list.
+    let runs: Vec<_> = segments.chunk_by(|a, b| a.0 == b.0).collect();
+    let lists = |run: &[(usize, FieldSlot, String)]| run.iter().any(|part| is_label(&part.1));
+    for pair in runs
+        .windows(2)
+        .filter(|pair| lists(pair[0]) || lists(pair[1]))
+    {
+        for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
+            for (at, _) in needle.char_indices().skip(1) {
+                let (start, end) = (needle[..at].trim_end(), needle[at..].trim_start());
+                let before: Vec<_> = pair[0].iter().filter(|p| p.2.ends_with(start)).collect();
+                if before.is_empty() || start.is_empty() || end.is_empty() {
+                    continue;
+                }
+                let after: Vec<_> = pair[1].iter().filter(|p| p.2.starts_with(end)).collect();
+                if !after.is_empty() {
+                    flagged.extend(before.into_iter().chain(after).map(|part| (part.0, part.1)));
                 }
             }
         }
+    }
+    // A chosen label is listed too.
+    for run in runs.iter().filter(|run| lists(run)) {
+        let labels = || run.iter().filter(|part| is_label(&part.1));
+        let hidden = labels().filter(|part| flagged.contains(&(part.0, part.1)));
+        let hidden: HashSet<&str> = hidden.map(|part| part.2.as_str()).collect();
+        flagged.extend(
+            labels()
+                .filter(|p| hidden.contains(p.2.as_str()))
+                .map(|p| (p.0, p.1)),
+        );
     }
 
     if flagged.is_empty() {

@@ -52,7 +52,10 @@
     var words = node.nodeValue || "";
     var around = flatParent(node);
     var drawn = around && nodeTypeOf(around) === 1 ? around : around && around.host;
-    return words.trim() && drawn && isDotted(frame.win.getComputedStyle(drawn)) ? "••••••••" : words;
+    return drawn ? drawnWords(words, drawn, tagOf(drawn) === "DETAILS" ? "::details-content" : null) : words;
+  }
+  function drawnWords(words, el, part) {
+    return words.trim() && isDotted(frame.win.getComputedStyle(el, part || null)) ? "••••••••" : words;
   }
   function rawText(node) {
     return squash(node.textContent);
@@ -165,7 +168,7 @@
   // The name of an element that is no field.
   function nameOf(el, tag, role) {
     var name = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
-    if (!name && tag === "IMG") name = (attributeOf(el, "alt") || "").trim();
+    if (!name && tag === "IMG") name = drawnWords(attributeOf(el, "alt") || "", el).trim();
     if (!name && (role === "button" || role === "link" || role === "heading")) {
       name = visibleText(el) || (shadowRootOf(el) ? visibleText(shadowRootOf(el)) : "");
     }

@@ -167,16 +167,15 @@ impl ObserveLimits {
                     for label in labels.into_iter().flatten() {
                         clip(label, limits.max_name_chars);
                     }
-                    let options = field.get_mut("options").and_then(Value::as_array_mut);
-                    for option in options.into_iter().flatten() {
-                        clip(&mut option["label"], MAX_OPTION_CHARS);
-                    }
                 }
                 whole += usize::from(!spent.get());
             }
         }
         if let Some(message) = observation.pointer_mut("/dialog/message") {
             clip(message, limits.max_run_chars);
+        }
+        if let Some(elements) = observation["elements"].as_array_mut() {
+            whole = whole.min(fit_options(elements, budget));
         }
         if extra > 0 {
             truncated = true;
@@ -235,6 +234,40 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
 
 const MAX_OPTIONS: usize = 50;
 const MAX_OPTION_CHARS: usize = 100;
+const MAX_OPTIONS_TEXT: usize = 20_000;
+
+/// Keeps the options that fit in what the texts of a page left of the budget, and counts the others. Returns how many of
+/// the first elements kept all of theirs.
+fn fit_options(elements: &mut [Value], budget: usize) -> usize {
+    let mut left = budget.min(MAX_OPTIONS_TEXT);
+    let mut whole = elements.len();
+    for (at, element) in elements.iter_mut().enumerate() {
+        let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(Value::Array(mut options)) = field.remove("options") else {
+            continue;
+        };
+        let listed = options.len();
+        options.retain(|option| {
+            let size = option["label"].as_str().map_or(0, str::len) + 10;
+            let fits = size <= left;
+            left = if fits { left - size } else { 0 };
+            fits
+        });
+        if options.len() < listed {
+            whole = whole.min(at);
+            let more = field.get("moreOptions").and_then(Value::as_u64);
+            let more = more.unwrap_or(0) + (listed - options.len()) as u64;
+            field.insert("moreOptions".into(), json!(more));
+        }
+        if !options.is_empty() {
+            field.insert("options".into(), json!(options));
+        }
+    }
+    whole
+}
+
 const STATES: &str = "active checked mixed disabled expanded collapsed pressed selected focused pointer \
     occluded offscreen readonly required invalid modal";
 const KINDS: &str = "text password email number tel url search date textarea contenteditable select checkbox \
@@ -452,7 +485,8 @@ pub(crate) fn finalize_observation(
             if let Some(options) = f.get("options").and_then(Value::as_array) {
                 let options = options.iter().take(MAX_OPTIONS).filter_map(|option| {
                     let label = clean(option["label"].as_str()?, redactor, false);
-                    let label = clamp(label, MAX_OPTION_CHARS, &mut budget, &mut truncated);
+                    let mut room = MAX_OPTION_CHARS;
+                    let label = clamp(label, MAX_OPTION_CHARS, &mut room, &mut false);
                     let mut listed = json!({"index": option["index"].as_u64()?, "label": label});
                     if option["disabled"] == true {
                         listed["disabled"] = json!(true);
@@ -471,6 +505,7 @@ pub(crate) fn finalize_observation(
         }
         elements.push(v);
     }
+    fit_options(&mut elements, budget);
     if let Some(redactor) = redactor {
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");

@@ -115,6 +115,9 @@
     if (tag !== "INPUT") return "contenteditable";
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
+  function optionLabel(option) {
+    return drawnWords(option.label || option.textContent || "", option).trim();
+  }
   var MAX_OPTIONS = 50;
   // An option as it is listed, by its place in el.options, which selecting by index counts in too, or null when hidden.
   function listedOption(option, index) {
@@ -124,7 +127,7 @@
       return isDisplayed(part, frame.win.getComputedStyle(part));
     }
     if (!shows(option) || (grouped && !shows(group))) return null;
-    var listed = { index: index, label: (option.label || option.textContent || "").trim() };
+    var listed = { index: index, label: optionLabel(option) };
     if (option.disabled || (grouped && group.disabled)) listed.disabled = true;
     return listed;
   }
@@ -150,7 +153,7 @@
   // What is chosen in a control that takes no typed text, or null.
   function chosenState(el, tag, type) {
     if (tag === "SELECT") {
-      var labels = Array.from(el.selectedOptions || [], function (o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
+      var labels = Array.from(el.selectedOptions || [], optionLabel).filter(Boolean);
       return { filled: labels.length > 0, selected: labels };
     }
     if (tag !== "INPUT") return null;
@@ -182,7 +185,6 @@
     if (el.required === true || attributeOf(el, "aria-required") === "true") state.required = true;
     if (chosen.checked !== undefined) state.checked = chosen.checked;
     if (chosen.selected !== undefined) state.selected = chosen.selected;
-    if (tag === "SELECT" && !sensitive) listOptions(el, state);
     var isNumber = state.kind === "number" || state.kind === "range";
     if (!sensitive && isNumber && value.length > 0 && !containsLuhnCardNumber(value)) state.value = value;
     return { field: state, sensitive: sensitive };

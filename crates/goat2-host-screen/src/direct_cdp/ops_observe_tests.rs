@@ -463,13 +463,12 @@ async fn a_field_is_one_element_whatever_it_holds() {
 async fn a_select_lists_its_options_by_their_index() {
     let body = r#"<input type=password value=zebrafish><select aria-label=Color><option hidden>None</option><option>Red</option>
 <optgroup label=x disabled><option>Blue</option></optgroup><option>zebra</option><option>fish</option></select><select aria-label=Long id=l></select>
-<b>zebra</b><select><option>One</option></select><b>fish</b><select aria-label=password><option>zq1</option></select>
+<b>zebra</b><select><option>One</option></select><b>fish</b><p>x</p><b>zebra</b><select><option>Pick<option>fish</select><p>x</p>
+<select><option>zebra<option>x</select><select><option>fish<option>x</select><select aria-label=password><option>zq1</option></select>
 <select aria-label=Huge id=h></select><script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70));
 h.innerHTML = "<option hidden>".repeat(40000) + "<option selected>End"; h.options[0].hidden = false;
 h.options[0].label = "password=" + "zq2 ".repeat(9) + "Bearer zq3opaqueToken1234 ".repeat(60)</script>"#;
-    let Some(seen) = seen(body).await else {
-        return;
-    };
+    let Some(seen) = seen(body).await else { return };
     let color = &named(&seen, "Color")["field"];
     let masked = "[REDACTED]";
     let listed = json!([{"index": 1, "label": "Red"}, {"index": 2, "label": "Blue", "disabled": true},
@@ -485,22 +484,70 @@ h.options[0].label = "password=" + "zq2 ".repeat(9) + "Bearer zq3opaqueToken1234
     assert_absent(&seen, "zebra|fish|zq1|zq3");
 }
 
+/// The options of a list never take the place of what the page says.
+#[tokio::test]
+async fn options_only_use_the_text_budget_that_is_left() {
+    let options: String = (0..52).map(|n| format!("<option>Country {n}")).collect();
+    let row = format!("<tr><td>User<td><select>{options}</select><td>Active");
+    let body = format!("<main><table>{}</table></main>", row.repeat(400));
+    let Some(page) = page(body).await else { return };
+    let read = page.read("text").await;
+    let limits = json!({"limits": {"totalChars": 5000}});
+    let (few, all) = (page.observe_with(limits).await, page.observe().await);
+    page.port.shutdown().await;
+    assert_eq!(read.matches("Active").count(), 400);
+    for (seen, whole) in [(&few, false), (&all, true)] {
+        let texts = elements(seen).iter().filter(|e| e["text"] == "Active");
+        assert_eq!(
+            (texts.count() == 400, seen["truncated"] == false),
+            (whole, whole)
+        );
+    }
+    let lists = || elements(&all).iter().filter(|e| e["role"] == "combobox");
+    assert_eq!(
+        lists().next().unwrap()["field"]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        50
+    );
+    let last = &lists().next_back().unwrap()["field"];
+    assert_eq!(
+        (&last["options"], &last["moreOptions"]),
+        (&Value::Null, &json!(52))
+    );
+}
+
 /// What a page draws as dots is dots in an observation and in a read, outside of fields too.
 #[tokio::test]
 async fn text_drawn_as_dots_is_never_read() {
-    let body = r#"<style>.d{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
+    let body = r#"<style>.d,.q::details-content{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
 <button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
+<x-s id=s>zq6xs</x-s><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
+<select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
 <table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
+for (const h of [s, n]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
 c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>"</script>"#;
-    let Some(page) = page(body).await else {
-        return;
-    };
+    let Some(page) = page(body).await else { return };
+    // Neither of these tells whether a guess is right, before or after an observation.
+    for _ in 0..2 {
+        for condition in [
+            json!({"text": "zq6xs"}),
+            json!({"value": "zq6xs", "target": {"kind": "selector", "selector": "#s"}}),
+        ] {
+            let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 600});
+            let answer = page.op(wait).await;
+            assert_ne!(answer["met"], true, "{condition}: {answer}");
+        }
+        page.observe().await;
+    }
+    assert!(page.query(json!({"text": "zq6x"})).await.is_empty());
     let seen = page.observe().await.to_string();
     let read = page.read("text").await;
     page.port.shutdown().await;
     for said in [&seen, &read] {
-        assert!(!said.contains("zq7"), "{said}");
+        assert!(!said.contains("zq7") && !said.contains("zq6"), "{said}");
         assert!(
             said.contains("Pin") && said.contains("Shown") && said.contains('•'),
             "{said}"
