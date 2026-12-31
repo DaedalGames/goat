@@ -103,7 +103,7 @@ after it. Prompt history kept every sent message in browser storage, also after 
 - A second way to send, such as to the main thread, replaces the first one while the message waits.
 - Sending to the main thread looks at that thread again after the choice. When it takes no message by then, the side chat says why.
 - A private key is replaced from its first line to its END line, whatever stands before the lines, for example in a diff or a comment.
-  Without an END line it goes on as long as the lines have key text. Its time grows with the length of the text only.
+  Without an END line it goes on as long as the lines have key text.
 - A saved key gets a site, prefilled when its shape names one provider. The host stores a host name or an https origin with a port.
 - Names are limited to letters, digits, dots, dashes and underscores, so that `vault:NAME` ends where the name ends.
 - Keys are looked for in the text as it is and without the characters that have no width. Both results are merged at their real places.
@@ -143,8 +143,8 @@ line, "Send redacted" also took away the sentences between them.
 - The hook asks whether the text can be sent at the click, while the bar waits and right before sending, so the bar never does what the
   button beside it cannot. The bar goes when anything changes the text.
 - The name of a handoff branch is not made from a text that may hold a key.
-- A board member can run on another machine than the board. A key is saved where the card of that member says it runs. Without a card
-  nothing can be saved or held.
+- A board member can run on another machine than the board. A key is saved where the card of that member says it runs. Without a
+  card, with two, or when only a card beside a board of another machine is known, nothing can be saved or held.
 - Without an END line, up to three other lines in a row can stand between the lines of a key. Lines such as `Comment:` do not count.
 - A key ends at the END line of a private key. A certificate beside it does not end it.
 - Words between a mentioned BEGIN and END line stay, unless something among them looks like a key: a run of sixteen or a line of one
@@ -156,6 +156,9 @@ line, "Send redacted" also took away the sentences between them.
   a certificate with more text on its line.
 - Without an END line, a long path or hash soon after a mentioned BEGIN line is replaced too.
 - A private key saved from a diff or a comment keeps the marks before its lines, so it does not work as a key.
+- Two private keys of different length side by side: the longer one can keep lines.
+- The shared rule for whole private keys takes very long for a BEGIN line with some thirty short `Comment:` lines and no END line.
+  It is older than this work and belongs to the redaction package.
 - A BEGIN line with unusual spaces is not found. The shared rule looks for ordinary ones.
 - A cloud agent reads no Vault, but the handoff offers Save, as an open cloud session does.
 

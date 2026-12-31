@@ -26,12 +26,14 @@ export type SecretDestination = string | MachineRef | null | undefined;
 /** A thread of a list. Some lists name the machine in the id already. */
 export const destinationOfThread = (threadId: string, machine: MachineRef | null | undefined): string => (threadKeyParts(threadId) ? threadId : threadKey(threadId, machine));
 
-/** The store key of a board member, who can run on another machine than its board. Null when no card tells where. */
+/**
+ * The store key of a board member, who can run on another machine than its board. Null when the cards do not tell where:
+ * another machine lists only some of its threads, and a thread that moved can have a card on two.
+ */
 export function keyOfMember(cards: Readonly<Record<string, { readonly id: string } | undefined>>, threadId: string, board: MachineRef | null | undefined): string | null {
-  const beside = threadKey(threadId, board);
-  if (cards[beside]) return beside;
-  const keys = Object.keys(cards).filter((key) => cards[key]?.id === threadId);
-  return keys.length === 1 ? (keys[0] ?? null) : null;
+  const [key, ...others] = Object.keys(cards).filter((candidate) => cards[candidate]?.id === threadId);
+  if (key === undefined || others.length > 0) return null;
+  return board && key !== threadKey(threadId, board) ? null : key;
 }
 
 /** A machine that nobody knows. Nothing can be saved or held there. */

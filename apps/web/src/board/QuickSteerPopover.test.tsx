@@ -111,8 +111,11 @@ describe("QuickSteerPopover", () => {
     expect(host.querySelector("form [data-composer-secret-shield]")).toBeNull();
     expect([save().textContent?.includes("Studio"), save().disabled, host.querySelector('[data-shield-action="hold"]')]).toEqual([true, false, null]);
     // Without its card nobody knows where it runs, so nothing is saved or held.
-    act(() => { cards = {}; for (const listener of listeners) listener(); });
-    expect([save().disabled, host.textContent?.includes("studio.local"), host.querySelector('[data-shield-action="hold"]')]).toEqual([true, true, null]);
+    // The same with a second card of that thread, which a move can leave behind.
+    for (const next of [{ ...cards, "t-worker": { id: "t-worker" } }, {}]) {
+      act(() => { cards = next; for (const listener of listeners) listener(); });
+      expect([save().disabled, host.textContent?.includes("studio.local"), host.querySelector('[data-shield-action="hold"]')]).toEqual([true, true, null]);
+    }
     await click('[data-shield-action="redact"]');
     expect(posts()).toEqual(["use [REDACTED:github-token]"]);
     stop();
