@@ -10,7 +10,7 @@ import { useDictationShortcut } from "./useDictationShortcut.ts";
 it("commits the syllable being composed, then inserts the transcript after it", async () => {
   writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcut: "f4" });
   const editor = createRef<ComposerEditorHandle>();
-  const start = vi.fn();
+  const start = vi.fn(), committed = vi.fn();
   function Composer() {
     const root = useRef<HTMLSpanElement>(null);
     useDictationShortcut({ rootRef: root, disabled: false, phase: "idle", start, stop: () => editor.current?.insertTextAtCursor("말하기") });
@@ -19,11 +19,9 @@ it("commits the syllable being composed, then inserts the transcript after it", 
       <span ref={root}><button type="button" data-composer-voice-button="" data-voice-state="ready">Voice</button></span>
     </form></V1Boundary>;
   }
-  const host = document.createElement("div");
-  document.body.append(host);
+  const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const composing: boolean[] = [];
-  const committed = vi.fn();
   host.addEventListener("keydown", (event) => composing.push(event.isComposing), true);
   host.addEventListener("compositionend", committed);
   onTestFinished(() => { root.unmount(); host.remove(); localStorage.clear(); });
