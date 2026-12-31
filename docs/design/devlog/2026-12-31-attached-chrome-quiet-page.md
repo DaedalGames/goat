@@ -21,11 +21,14 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
 ## Verification
 In Chrome for Testing 159 the page's `prepareStackTrace` ran twice for one failed expression before, and once after. The
 click under the bar is part of suite 8.
-- NOT RUN: Windows and Linux.
+- NOT RUN: Windows, Linux, and a real Chrome older than 148. That a new session gets a new world there comes from reading
+  Chromium's source, and removing the bar of an earlier session is tested with a fake page only.
 
 ## Open gaps
-- A page that replaces `Error` itself, or `Object.getOwnPropertyDescriptor`, can still make a failed expression look as if it
-  never ran. A page could mislead the old check as well.
+- A page can still make a failed expression look as if it never ran: by replacing `Error` or
+  `Object.getOwnPropertyDescriptor`, by hiding the frames only while the expression runs, or by throwing a SyntaxError whose
+  `stack` it changed. A page could mislead the old check as well.
+- Before Chrome 148, a bar left by an earlier session stays if the person takes the tab before the new bar is up.
 - Before Chrome 148, the mark that a person used a released tab is lost, because the new session cannot read it.
 - The page can still find an element it did not make beside its body, and the expression's own error still reaches it.
 - While a hit test runs, for a few milliseconds, a person's click on the bar goes to the page. It counts as a takeover.

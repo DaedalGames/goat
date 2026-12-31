@@ -147,6 +147,9 @@ async fn evaluate_failures_are_named_on_a_real_page() {
     evaluate("const y = ;").await;
     let asked = evaluate("asked").await;
     assert_eq!(asked["value"]["result"], json!(1), "{asked}");
+    // A library that puts back what was there before leaves the name behind, and the frames are shown again.
+    evaluate("Error.prepareStackTrace = undefined").await;
+    assert_eq!(evaluate("const y = ;").await["kind"], "refused");
     // The answer is the same while the console is on.
     ok_parts(send(&port, json!({"op": "reload", "tabRef": tab})).await);
     ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);

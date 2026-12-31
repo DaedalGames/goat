@@ -4,8 +4,11 @@
 import { isRecord } from "./protocol.ts";
 
 export const OVERLAY_AUTO_FADE_MS = 120_000;
-/** The bar GOAT put on the page. An element of the page with that id answers to the name as well, but is no own property. */
-export const OWN_BAR = '(Object.hasOwn(globalThis, "__goat2OverlayHost") ? globalThis.__goat2OverlayHost : undefined)';
+/** What GOAT keeps in its own world. An element of the page with that id answers to the name as well, but is no own property. */
+const own = (name: string): string => `(Object.hasOwn(globalThis, "${name}") ? globalThis.${name} : undefined)`;
+/** The bar GOAT put on the page, and the sheet that hides it or lets input through. */
+export const OWN_BAR = own("__goat2OverlayHost");
+const OWN_MODE = own("__goat2OverlayMode");
 const REMOVE_BAR = `${OWN_BAR}?.remove();`;
 export const ISOLATED_WORLD_NAME = "goat2-isolated";
 
@@ -31,7 +34,7 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
     host.style.display = "block";
     host.style.opacity = "1";
     // Before Chrome 148 a new debugger session has a world of its own, which does not know the bar of the one before.
-    for (const el of [...rootEl.children]) if (el.localName === "div" && !el.firstChild && el.style.cssText === host.style.cssText) el.remove();
+    for (const el of [...rootEl.children]) if (el.localName === "div" && !el.firstChild && el.style?.cssText === host.style.cssText) el.remove();
     const shadow = host.attachShadow({ mode: "closed" });
     // Changes to this sheet are no page mutations, so a screenshot's before and after checks still agree.
     const mode = new CSSStyleSheet();
@@ -122,7 +125,7 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
 
 export function buildOverlayVisibilityScript(hidden: boolean): string {
   return `(() => {
-    globalThis.__goat2OverlayMode?.replaceSync(${JSON.stringify(hidden ? ":host { display: none !important; }" : "")});
+    ${OWN_MODE}?.replaceSync(${JSON.stringify(hidden ? ":host { display: none !important; }" : "")});
     return { hidden: ${hidden ? "true" : "false"} };
   })()`;
 }
@@ -163,5 +166,5 @@ export function buildOverlayPassScript(point: Point | null): string {
 }
 
 /** Lets everything through the bar, until the next line undoes it. */
-export const OVERLAY_ASIDE_SCRIPT = 'globalThis.__goat2OverlayMode?.replaceSync(":host { pointer-events: none !important; }");';
-export const OVERLAY_RESTORE_SCRIPT = `globalThis.__goat2OverlayMode?.replaceSync("");`;
+export const OVERLAY_ASIDE_SCRIPT = `${OWN_MODE}?.replaceSync(":host { pointer-events: none !important; }");`;
+export const OVERLAY_RESTORE_SCRIPT = `${OWN_MODE}?.replaceSync("");`;

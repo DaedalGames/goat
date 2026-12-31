@@ -221,6 +221,8 @@ describe("Input and pictures of the page the agent looked at", () => {
   it("moves the control bar aside for as long as a hit test runs, and for no other script", async () => {
     const h = makeDebuggerHarness({ isWatched: true, sendCommandImpl: async (_target, method, params) => (params?.["awaitPromise"] === true ? new Promise(() => {}) : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } }) });
     await h.dbg.attachTab(10);
+    // Right after a navigation, too, when the bar is only being put up.
+    h.humanYield.resetOverlayForNavigation(10);
     for (const effect of ["read", "hit_test"] as const) {
       const before = h.sent.length;
       await h.dbg.sendCommand(10, "Runtime.callFunctionOn", { functionDeclaration: "f" }, undefined, undefined, { effect });

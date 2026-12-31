@@ -8,19 +8,11 @@ import { FakeClock, makeDebuggerHarness } from "./testHelpers.ts";
 
 describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/Trusted-Types safe overlay", () => {
   it("blocks commands with user_in_control after yield, then blocks mutations with stale_generation after Hand back until observe()", async () => {
-    const clock = new FakeClock();
     const yields: HumanYieldFrame[] = [];
     const resumes: HumanResumeFrame[] = [];
     const detachSpy = vi.fn(async (_tabId: number) => {});
 
-    const mgr = new HumanYieldManager(
-      {
-        emitYield: (f) => yields.push(f),
-        emitResume: (f) => resumes.push(f),
-        detachTabOnYield: detachSpy,
-      },
-      clock,
-    );
+    const mgr = new HumanYieldManager({ emitYield: (f) => yields.push(f), emitResume: (f) => resumes.push(f), detachTabOnYield: detachSpy }, new FakeClock());
 
     // Initially allowed
     expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).not.toThrow();
@@ -134,10 +126,10 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     const document = { createElement: element, documentElement: { children, appendChild: (child: object) => children.push(child) } };
     const world = () => vm.createContext({ document, CSSStyleSheet: class { replaceSync(): void {} }, setTimeout: () => 1, clearTimeout: () => {} });
     const [first, second] = [world(), world()];
-    const page = [element("body"), element("div")];
+    const page = [element("body"), element("div"), { localName: "div" }];
     children.push(...page);
     for (const each of [first, first, second]) vm.runInContext(buildOverlayInstallScript(), each);
-    expect(children).toHaveLength(3);
+    expect(children).toHaveLength(4);
     vm.runInContext(buildOverlayRemoveScript(), second);
     expect(children).toEqual(page);
   });
