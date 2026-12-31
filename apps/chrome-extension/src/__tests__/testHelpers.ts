@@ -3,7 +3,7 @@
 import { vi } from "vitest";
 import type { KeyValueStorage } from "../auth.ts";
 import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
-import { DownloadGuardManager, type FilenameListener } from "../downloads.ts";
+import { DownloadGuardManager, type DownloadChangedListener, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
 import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
@@ -237,25 +237,35 @@ export function makeDebuggerHarness(options: {
 }
 
 /** A download guard with the listeners Chrome would call. download() reports one from its start to the question where it goes. */
-export function makeDownloadGuard() {
+export function makeDownloadGuard(hasPermission = true) {
   const clock = new FakeClock();
   const events: DownloadEventFrame[] = [];
-  const listeners: { filename: FilenameListener | null; created: ((item: chrome.downloads.DownloadItem) => void) | null } = { filename: null, created: null };
+  const filenameListeners = new Set<FilenameListener>();
+  const changedListeners = new Set<DownloadChangedListener>();
+  const createdListeners = new Set<(item: chrome.downloads.DownloadItem) => void>();
+  const spies = {
+    cancelSpy: vi.fn(async (_id: number) => {}),
+    notifySpy: vi.fn((_title: string, _message: string) => {}),
+    addFilenameSpy: vi.fn((fn: FilenameListener) => void filenameListeners.add(fn)),
+    removeFilenameSpy: vi.fn((fn: FilenameListener) => void filenameListeners.delete(fn)),
+  };
   const mgr = new DownloadGuardManager({
-    hasDownloadsPermission: async () => true,
-    hasNotificationsPermission: async () => false,
-    cancelDownload: async () => {},
-    addDeterminingFilenameListener: (fn) => { listeners.filename = fn; },
-    removeDeterminingFilenameListener: () => { listeners.filename = null; },
-    addChangedListener: () => {},
-    removeChangedListener: () => {},
-    addCreatedListener: (fn) => { listeners.created = fn; },
-    removeCreatedListener: () => { listeners.created = null; },
+    hasDownloadsPermission: async () => hasPermission,
+    hasNotificationsPermission: async () => true,
+    cancelDownload: spies.cancelSpy,
+    addDeterminingFilenameListener: spies.addFilenameSpy,
+    removeDeterminingFilenameListener: spies.removeFilenameSpy,
+    addChangedListener: (fn) => changedListeners.add(fn),
+    removeChangedListener: (fn) => changedListeners.delete(fn),
+    addCreatedListener: (fn) => createdListeners.add(fn),
+    removeCreatedListener: (fn) => createdListeners.delete(fn),
+    notifyBlocked: spies.notifySpy,
   }, (event) => events.push(event), clock);
   const suggested: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
+  const begun = (id: number, url: string, filename: string) => createdListeners.forEach((heard) => heard({ id, url, filename }));
   const download = (id: number, url: string, filename: string, mime?: string, atFirst = filename) => {
-    listeners.created?.({ id, url, filename: atFirst });
-    listeners.filename?.({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion));
+    begun(id, url, atFirst);
+    filenameListeners.forEach((ask) => ask({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion)));
   };
-  return { mgr, clock, events, listeners, suggested, download };
+  return { mgr, clock, events, filenameListeners, changedListeners, suggested, begun, download, ...spies };
 }

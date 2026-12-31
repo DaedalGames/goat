@@ -43,7 +43,7 @@ describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld
 describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
   it("correlates Page.downloadWillBegin with chrome.downloads.onCreated in FIFO order and expires after 5 s", async () => {
     expect(DOWNLOAD_CORRELATION_WINDOW_MS).toBe(5_000);
-    const { mgr, clock, events, listeners, suggested, download } = makeDownloadGuard();
+    const { mgr, clock, events, begun, suggested, download } = makeDownloadGuard();
     const begin = (tabId: number, guid: string, url: string, suggestedFilename: string) => mgr.recordCdpDownloadWillBegin({ tabId, guid, url, suggestedFilename });
     await mgr.armDownloadGuard(10, "tab-ten", 30_000);
     clock.advance(50);
@@ -71,7 +71,7 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     // Entry older than 5,000 ms expires and does NOT correlate
     begin(10, "g-expired", "https://app.example/stale.csv", "stale.csv");
     clock.advance(5_001);
-    listeners.created?.({ id: 103, url: "https://app.example/stale.csv", filename: "stale.csv" });
+    begun(103, "https://app.example/stale.csv", "stale.csv");
     expect(mgr.getCorrelatedTabForDownload(103)).toBeUndefined();
   });
 });

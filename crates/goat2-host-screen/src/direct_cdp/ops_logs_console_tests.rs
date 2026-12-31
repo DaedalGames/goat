@@ -18,12 +18,38 @@ async fn logs(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> 
         .unwrap()
 }
 
-/// The first read of a page that ran for a while without anyone reading its console.
-async fn first_read(body: &'static str) -> Option<Value> {
+/// A page that has done what it does.
+async fn opened(
+    body: &'static str,
+) -> Option<(crate::direct_cdp::port::DirectCdpTabPort, Server, Value)> {
     let port = port_or_skip()?;
     let server = Server::start(html(body)).await;
     let tab = open(&port, &server.url("/")).await;
     assert!(read_until(&port, &tab, "page done").await);
+    Some((port, server, tab))
+}
+
+/// The lines shown of a page that logged this many. The others are withheld and counted, and no secret is shown.
+fn shown_of(all: u64, read: &Value, what: &str) -> Vec<String> {
+    assert!(
+        !read.to_string().contains("hunter2secret"),
+        "{what}: {read}"
+    );
+    let shown = texts(read);
+    let withheld = read["dropped"].as_u64().unwrap();
+    assert_eq!(shown.len() as u64 + withheld, all, "{what}: {read}");
+    shown
+}
+
+async fn click(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) {
+    let target = json!({"kind": "selector", "selector": "#b"});
+    let request = json!({"op": "click", "tabRef": tab, "target": target});
+    ok_parts(send(port, request).await);
+}
+
+/// The first read of a page that ran for a while without anyone reading its console.
+async fn first_read(body: &'static str) -> Option<Value> {
+    let (port, _server, tab) = opened(body).await?;
     let read = logs(&port, &tab).await;
     port.shutdown().await;
     Some(read)
@@ -31,14 +57,11 @@ async fn first_read(body: &'static str) -> Option<Value> {
 
 #[tokio::test]
 async fn the_first_read_holds_what_the_page_logged_earlier_once() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    assert!(read_until(&port, &tab, "page done").await);
+    let page = r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    let Some((port, _server, tab)) = opened(page).await else {
+        return;
+    };
     let read_at = chrono::Utc::now().timestamp_millis();
     let first = logs(&port, &tab).await;
     assert_eq!(
@@ -165,14 +188,8 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
             let Some(read) = read_around_frame(&format!("{gone}{frame}"), "").await else {
                 return;
             };
-            assert!(
-                !read.to_string().contains("hunter2secret"),
-                "{frame}: {read}"
-            );
-            let shown = texts(&read);
             // Masked. A machine that is too loaded to keep up withholds lines instead, and counts them.
-            let withheld = read["dropped"].as_u64().unwrap();
-            assert_eq!(shown.len() as u64 + withheld, 3, "{frame}: {read}");
+            shown_of(3, &read, &frame);
         }
     }
 }
@@ -275,13 +292,7 @@ async fn a_value_a_frame_held_before_the_page_had_a_history_stays_masked() {
         assert!(read_until(&port, &tab, "page done").await, "{what}");
         let read = logs(&port, &tab).await;
         port.shutdown().await;
-        assert!(
-            !read.to_string().contains("hunter2secret"),
-            "{what}: {read}"
-        );
-        let shown = texts(&read);
-        let withheld = read["dropped"].as_u64().unwrap();
-        assert_eq!(shown.len() as u64 + withheld, 1, "{what}: {read}");
+        shown_of(1, &read, what);
     }
 }
 
@@ -296,13 +307,7 @@ async fn what_the_page_logs_while_a_frame_changes_its_document_is_shown() {
         let Some(read) = read_around_frame("f.src = '/plain'", during).await else {
             return;
         };
-        let shown = texts(&read);
-        assert_eq!(
-            shown.len() as u64 + read["dropped"].as_u64().unwrap(),
-            3,
-            "{read}"
-        );
-        if shown == ["before", "during", "after"] {
+        if shown_of(3, &read, during) == ["before", "during", "after"] {
             return;
         }
         last = read;
@@ -352,11 +357,9 @@ async fn what_a_removed_frame_could_not_keep_up_with_is_withheld() {
     let Some(read) = read_around_frame(frame, "").await else {
         return;
     };
-    assert!(!read.to_string().contains("hunter2secret"), "{read}");
-    let dropped = read["dropped"].as_u64().unwrap();
-    assert!(dropped > 0, "{read}");
-    assert_eq!(texts(&read).len() as u64 + dropped, 22, "{read}");
-    assert_eq!(texts(&read).last().unwrap(), "after", "{read}");
+    let shown = shown_of(22, &read, frame);
+    assert!(shown.len() < 22, "{read}");
+    assert_eq!(shown.last().unwrap(), "after", "{read}");
 }
 
 /// When the history is late to notice the new document, the value is gone, so the line is withheld and counted.
@@ -368,14 +371,9 @@ async fn what_a_frame_logged_before_its_document_was_noticed_is_withheld() {
         let Some(read) = read_around_frame(&format!("f.src = '{path}'"), no_timers).await else {
             return;
         };
-        let shown = texts(&read);
+        let shown = shown_of(3, &read, path);
         assert!(
             !shown.iter().any(|t| t.starts_with("got:")),
-            "{path}: {read}"
-        );
-        assert_eq!(
-            shown.len() as u64 + read["dropped"].as_u64().unwrap(),
-            3,
             "{path}: {read}"
         );
     }
@@ -385,22 +383,15 @@ async fn what_a_frame_logged_before_its_document_was_noticed_is_withheld() {
 /// misses values, and the lines from before it caught up are withheld.
 #[tokio::test]
 async fn a_history_that_cannot_keep_up_withholds_what_it_missed() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><p id=p></p><input id=f type=password><div id=d></div><script>
+    let page = r#"<body><p id=p></p><input id=f type=password><div id=d></div><script>
         d.innerHTML = "<div contenteditable>text</div>".repeat(20000); let n = 0;
         const t = setInterval(() => { f.value = "hunter2secret" + n; console.log("got:" + f.value); f.dispatchEvent(new Event("input", {bubbles: true}));
-          f.value = ""; if (++n === 60) { clearInterval(t); p.textContent = "page done"; } }, 5)</script>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    assert!(read_until(&port, &tab, "page done").await);
+          f.value = ""; if (++n === 60) { clearInterval(t); p.textContent = "page done"; } }, 5)</script>"#;
+    let Some((port, _server, tab)) = opened(page).await else {
+        return;
+    };
     let read = logs(&port, &tab).await;
-    let shown = texts(&read);
-    assert!(!shown.iter().any(|t| t.contains("hunter2secret")), "{read}");
-    let dropped = read["dropped"].as_u64().unwrap();
-    assert!(dropped > 0, "{read}");
-    assert_eq!(shown.len() as u64 + dropped, 60);
+    assert!(shown_of(60, &read, "heavy page").len() < 60, "{read}");
     port.shutdown().await;
 }
 
@@ -467,13 +458,11 @@ async fn what_a_closed_frame_logged_stays_closed_after_the_frame_is_gone() {
 
 #[tokio::test]
 async fn analyze_counts_errors_from_before_it_was_asked() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><p>page done</p><script>console.error("one"); console.error("two")</script>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    assert!(read_until(&port, &tab, "page done").await);
+    let page =
+        r#"<body><p>page done</p><script>console.error("one"); console.error("two")</script>"#;
+    let Some((port, _server, tab)) = opened(page).await else {
+        return;
+    };
     let analysis = ok_parts(send(&port, json!({"op": "analyze", "tabRef": tab})).await);
     let analysis = analysis.1.unwrap();
     assert!(
@@ -497,13 +486,7 @@ async fn a_frame_added_after_the_first_read_logs_too() {
     .await;
     let tab = open(&port, &server.url("/")).await;
     assert!(texts(&logs(&port, &tab).await).is_empty());
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
-        )
-        .await,
-    );
+    click(&port, &tab).await;
     assert!(
         eventually(|| async { texts(&logs(&port, &tab).await).contains(&"frame line".to_owned()) })
             .await
@@ -514,24 +497,17 @@ async fn a_frame_added_after_the_first_read_logs_too() {
 /// Another site would see the console too. It is off there until someone reads it, and then nothing is missing or doubled.
 #[tokio::test]
 async fn the_console_goes_off_on_another_site_and_stays_on_the_same_one() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><p>page done</p><script>console.log("early " + location.pathname + location.hostname)</script>"#,
-    ))
-    .await;
-    let here = server.url("/");
-    let tab = open(&port, &here).await;
+    let page =
+        r#"<body><p>page done</p><script>console.log("early " + location.pathname)</script>"#;
+    let Some((port, server, tab)) = opened(page).await else {
+        return;
+    };
+    let other = server.url("/other").replace("127.0.0.1", "localhost");
     logs(&port, &tab).await;
     let browser = port.running_browser().await.unwrap();
     let id = tab["tabId"].as_str().unwrap();
     let held = || browser.with_tab(id, |t| t.logs.entries.len()).unwrap();
-    for (url, is_on) in [
-        (server.url("/next"), true),
-        (
-            server.url("/other").replace("127.0.0.1", "localhost"),
-            false,
-        ),
-    ] {
+    for (url, is_on) in [(server.url("/next"), true), (other, false)] {
         ok_parts(send(&port, json!({"op": "navigate", "tabRef": tab, "url": url})).await);
         assert!(read_until(&port, &tab, "page done").await);
         let before = held();
@@ -540,16 +516,8 @@ async fn the_console_goes_off_on_another_site_and_stays_on_the_same_one() {
         assert_eq!(held() > before, is_on, "{url}");
     }
     let read = texts(&logs(&port, &tab).await);
-    assert_eq!(
-        read,
-        [
-            "early /127.0.0.1",
-            "early /next127.0.0.1",
-            "unasked",
-            "early /otherlocalhost",
-            "unasked"
-        ]
-    );
+    let expected = "early /,early /next,unasked,early /other,unasked";
+    assert_eq!(read.join(","), expected);
     assert_eq!(texts(&logs(&port, &tab).await), read);
     port.shutdown().await;
 }
@@ -572,36 +540,24 @@ async fn reattach(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value)
 
 #[tokio::test]
 async fn a_reattached_session_repeats_nothing_and_keeps_listening() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><button id=b onclick="console.log('clicked')">page done</button><script>console.log("early")</script>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    assert!(read_until(&port, &tab, "page done").await);
+    let page = r#"<body><button id=b onclick="console.log('clicked')">page done</button><script>console.log("early")</script>"#;
+    let Some((port, _server, tab)) = opened(page).await else {
+        return;
+    };
     assert_eq!(texts(&logs(&port, &tab).await), ["early"]);
     reattach(&port, &tab).await;
     ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
-        )
-        .await,
-    );
+    click(&port, &tab).await;
     assert!(eventually(|| async { texts(&logs(&port, &tab).await) == ["early", "clicked"] }).await);
     port.shutdown().await;
 }
 
 #[tokio::test]
 async fn lines_older_than_the_history_are_withheld_and_counted() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
-        r#"<body><input type=password><p>page done</p><script>console.log("unknown secret"); setTimeout(() => console.error("later"), 1500)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    assert!(read_until(&port, &tab, "page done").await);
+    let page = r#"<body><input type=password><p>page done</p><script>console.log("unknown secret"); setTimeout(() => console.error("later"), 1500)</script>"#; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    let Some((port, _server, tab)) = opened(page).await else {
+        return;
+    };
     // A document whose history did not start with it, as when the script could not be registered.
     let browser = port.running_browser().await.unwrap();
     let id = tab["tabId"].as_str().unwrap().to_owned();
