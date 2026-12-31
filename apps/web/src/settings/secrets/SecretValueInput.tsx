@@ -44,7 +44,7 @@ export function SecretValueInput({ inputRef, guard, disabled, id, name, placehol
         onCopy={(event) => event.preventDefault()}
         onCut={(event) => event.preventDefault()}
         onInput={onInput}
-        style={{ ...INPUT_STYLE, flex: "1 1 200px", minWidth: 0 }}
+        style={{ ...INPUT_STYLE, flex: rowId === undefined ? "1 1 200px" : "1 1 240px", minWidth: 0 }}
       />
       <button
         type="button"
