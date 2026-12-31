@@ -68,9 +68,9 @@ const READ = "# Title\nHello bold and [a link](/x), tail\nnext\n- One\n  3. Deep
 const PIECES = `<!doctype html><input type=password value=zebrafish><p>see <b>zebra</b><span role=navigation>x </span><b>fish</b></p><p>Card 4111 1111<a href=/b> 1111 1111</a></p>
 <p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>1<b>password=${"Zk9q".repeat(125)}Zk</b><i>.Zk9qZk9qZk9q</i></p>
 <p>${"line<br>".repeat(12)}<b>Bearer</b><br><i style="display:inline-block">opaque</i><i style="display:inline-block">TokenValue12345678</i></p><p>Bearer<br> op<br> aq<br>ue<b>TokenValue12345678</b></p>
-<table><tr><th>a<th>b<tr><td><div>Bearer</div><div>opaqueTokenValue12345678</div><td>z</table><pre>Cookie: <b>sid=</b>abc123<i>defgh</i></pre><ol><li value=4111111111111111>x</ol>
 <p>Use <a href=/k>Bearer</a> opaqueTokenValue12345 and password=hunter2value</p><p>Card 4111&nbsp;1111
   1111 1111</p><p>token eyJhbGciOiJSUzI1NiJ9.eyJ${"QUJD<br>".repeat(20)}.c2lnbmF0dXJlMTIzNDU2</p><p>x=<b>Coo</b>kie: sid=abc123defgh</p>
+<table><tr><th>a<th>b<tr><td><div>Bearer</div><div>opaqueTokenValue12345678</div><td>z</table><pre>Cookie: <b>sid=</b>abc123<i>defgh</i></pre><ol><li value=4111111111111111>x</ol>
 <p id=days></p><p>Basic<br>Standard<br>Premium</p><script>for (let i = 1; i < 32; i++) days.append(Object.assign(document.createElement("b"), { textContent: i }), " ")</script>`;
 
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
