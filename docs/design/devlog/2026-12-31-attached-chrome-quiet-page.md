@@ -17,13 +17,14 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
   used to throw an error of its own to find out, which runs a page's `Error.prepareStackTrace`. Now it only reads how the
   two settings are defined, and Chrome stops the script if it would change anything.
 - `analyze` says `consoleUnavailable` for an attached tab, as `logs` does. Its count of console errors was always 0 there.
-- An attached tab now shows what the browser itself writes about the page (`Log.enable`): content policy, mixed content,
-  CORS, deprecations and interventions. A page cannot notice that. The page's own console stays closed, so
-  `consoleUnavailable` stays, and `analyze` counts only the browser's errors.
-- The extension sends a message only when the browser wrote its whole text. Others can quote a field ("The specified value
-  ..."), and no history tells which values to mask in an attached tab. Addresses lose credentials, query and fragment.
-  Nothing leaves a sign-in or payment address, or a tab the person has. The host keeps messages of the page's own origin and
-  counts the others as dropped, because a message does not name its frame.
+- An attached tab now shows what the browser itself says about the page (`Log.enable`): content policy, CORS and mixed
+  content. A page cannot notice that. The page's own console stays closed, so `consoleUnavailable` stays, and `analyze`
+  counts only the browser's errors.
+- The extension tells these in its own words, from a directive's name and the hosts of the addresses. Cleaning the browser's
+  text was tried and given up after a review: a message can hold a blocked cookie, a typed address, inline code or a nonce.
+- Chrome repeats old messages to every new session. Those from before the agent had the tab, or of a payment or consent page,
+  stay in the browser. A tab taken while it already shows such a page is recognised now, also for live frames.
+- The host keeps messages of the page's own origin and counts the others as dropped. A message does not name its frame.
 - `logs` and `analyze` turn on the page's console in GOAT's own browser and on Desktop, and a page can notice that. It used
   to stay on for every site the tab showed later. Now it goes off when the tab shows another origin, and on again when someone
   reads there. Chrome keeps the messages of the current page, so that read still holds what the page logged before.

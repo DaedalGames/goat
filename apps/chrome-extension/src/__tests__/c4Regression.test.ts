@@ -452,17 +452,17 @@ describe("A tab that is lost again while it is being taken back, or found after 
 });
 
 describe("Dialogs and late commands of an attached tab", () => {
-  it("lets live frames out only while the agent has the tab on an ordinary page, and messages of the browser without what they may quote", async () => {
+  it("lets live frames out only while the agent has the tab on an ordinary page, and what the browser says in our own words", async () => {
     const h = makeDebuggerHarness();
     const passes = () => {
       h.events.length = 0;
       h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.screencastFrame", {});
-      said("security", "Mixed Content");
+      said("Mixed Content: The page at 'https://app.example.com/' was loaded over HTTPS, but requested an insecure image 'http://a.example/'.");
       return h.events;
     };
-    const said = (source: string, text: string, url?: string) => {
+    const said = (text: string, { at = h.clock.wallNow(), url = "https://app.example.com/x?key=s3cr3t" } = {}) => {
       h.frames.length = 0;
-      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Log.entryAdded", { entry: { source, level: "error", timestamp: 1, text, url, args: [{ value: "s3cr3t" }], stackTrace: {} } });
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Log.entryAdded", { entry: { source: "security", level: "error", timestamp: at, text, url, args: [{ value: "s3cr3t" }] } });
       return h.frames[0]?.params["entry"];
     };
     const both = ["Page.screencastFrame", "Log.entryAdded"];
@@ -480,11 +480,27 @@ describe("Dialogs and late commands of an attached tab", () => {
     h.dbg.clearTab(10);
     await h.dbg.attachTab(10);
     expect(passes()).toEqual(both);
-    const cors = (from: string) => "Access to fetch at '" + from + "' from origin 'https://app.example.com' has been blocked by CORS policy: No header.";
-    expect(said("javascript", cors("https://me:s3cr3t@api.example/a?token=s3cr3t#s3cr3t"), "https://app.example.com/x?key=s3cr3t")).toEqual({ source: "javascript", level: "error", timestamp: 1, text: cors("https://api.example/a"), url: "https://app.example.com/x" });
-    expect(said("security", "Refused to load data:text/plain,s3cr3t, blob:https://a.example/s3cr3t and /a?b=s3cr3t.")).toMatchObject({ text: "Refused to load data: blob: and /a" });
-    // These quote what somebody typed, or what the page wrote.
-    for (const source of ["other", "rendering", "recommendation", "javascript", "network", "worker"]) expect(said(source, 'The specified value "s3cr3t" cannot be parsed.')).toBeUndefined();
+    const entry = (text: string) => ({ level: "error", timestamp: h.clock.wallNow(), url: "https://app.example.com", text });
+    const cors = "Access to fetch at 'https://me:s3cr3t@api.example/s3cr3t?token=s3cr3t' (redirected from 'https://app.example.com/s3cr3t') from origin 'https://app.example.com' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.";
+    const policy = "Loading the image 'https://img.example/s3cr3t' violates the following Content Security Policy directive: \"img-src 'nonce-s3cr3t'\". The action has been blocked.";
+    expect(said(cors)).toEqual(entry("CORS blocked a request to api.example. The answer has no Access-Control-Allow-Origin header."));
+    expect(said(policy)).toEqual(entry("Content Security Policy img-src blocked img.example."));
+    expect(said(policy.replace("img-src", "s-cr-t"))).toBeUndefined();
+    for (const text of ['The specified value "s3cr3t" cannot be parsed.', "Blocked setting the 'session=s3cr3t' cookie from a '<meta>' tag", "Access to " + "a-".repeat(200_000)]) expect(said(text)).toBeUndefined();
+    // Chrome repeats what it kept. What is from before the agent had the tab, or of a payment page, stays here.
+    expect(said(cors, { url: "https://app.example.com/pay" })).toBeUndefined();
+    goTo("/checkout");
+    const before = h.clock.wallNow();
+    await h.clock.advanceAsync(5);
+    goTo("/cart");
+    expect(said(cors, { at: before })).toBeUndefined();
+    expect(said(cors)).toBeDefined();
+    // The same when the tab was there before the agent took it.
+    await h.dbg.detachTab(10);
+    h.tabs.set(10, makeTab(10, "https://app.example.com/checkout"));
+    await h.dbg.attachTab(10);
+    expect(passes()).toEqual([]);
+    goTo("/cart");
     const taken = h.humanYield.triggerYield(10, "trusted_click");
     expect(passes()).toEqual([]);
     await taken;

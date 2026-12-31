@@ -112,8 +112,6 @@ pub(crate) struct LogBuffer {
     dropped: u64,
     requests: TrackedRequests,
     console: console::Console,
-    /// The time of the newest message of the browser itself.
-    browser_seen_at: f64,
 }
 
 /// The method, URL and child frame of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one

@@ -273,7 +273,8 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     await ok("observe");
     const logs = (await ok("logs"))["value"] as { readonly consoleUnavailable?: boolean; readonly entries: ReadonlyArray<{ readonly text: string }> };
     const told = logs.entries.map((entry) => entry.text).join("\n");
-    assert.ok(logs.consoleUnavailable && /img-src 'none'/u.test(told) && /blocked by CORS policy/u.test(told) && !told.includes("s3cr3t"), JSON.stringify(logs));
+    const shown = ["Content Security Policy img-src blocked " + new URL(fixtures.originA).host + ".", "CORS blocked a request to localhost:" + fixtures.portB + ". The answer has no Access-Control-Allow-Origin header."];
+    assert.ok(logs.consoleUnavailable && shown.every((text) => told.includes(text)) && !told.includes("s3cr3t"), JSON.stringify(logs));
     assert.deepEqual((await ok("logs"))["value"], logs);
   } finally {
     await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});

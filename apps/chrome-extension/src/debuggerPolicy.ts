@@ -112,6 +112,8 @@ export interface AttachedTabRuntime {
   /** The page is a payment or authorization page, or one the network guard blocked: live frames of it stay here. */
   sensitivePage: SensitivePageKind | null;
   isPageBlocked: boolean;
+  /** Since when what the browser says about the page may be told (wall clock). A person had the tab before, or may have. */
+  messagesSince: number;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -129,6 +131,7 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     navigations: 0,
     sensitivePage: null,
     isPageBlocked: false,
+    messagesSince: Infinity,
     wentThroughHistoryAt: null,
   };
 }

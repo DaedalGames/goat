@@ -1,6 +1,7 @@
 // How GOAT notices that a person takes over: the scripts that watch a page, the frames inside it, what happened while the
 // tab was released, and what outlives an update of the extension.
 
+import { judgePage } from "./cdpAllowlist.ts";
 import { ISOLATED_WORLD_NAME, OWN_BAR } from "./controlBar.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { AttachedTabRuntime, DebuggerChromeApi } from "./debuggerPolicy.ts";
@@ -308,7 +309,7 @@ export async function evaluateInFrame(api: DebuggerChromeApi, tabId: number, fra
   return api.sendCommand(target, "Runtime.evaluate", { contextId, expression, awaitPromise, returnByValue: true });
 }
 
-type WatchContext = Pick<SessionHelperContext, "api" | "attachedTabs" | "humanYield">;
+type WatchContext = Pick<SessionHelperContext, "clock" | "api" | "attachedTabs" | "humanYield">;
 
 const sessionsOf = (ctx: WatchContext, tabId: number): readonly (string | undefined)[] => [undefined, ...(ctx.attachedTabs.get(tabId)?.childSessions.keys() ?? [])];
 
@@ -331,6 +332,9 @@ export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promis
   const { api, humanYield } = ctx;
   const { frames } = humanYield;
   const tab = await api.getTab(tabId).catch(() => null);
+  // A page that was open before tells its address only when it navigates.
+  const runtime = ctx.attachedTabs.get(tabId);
+  if (tab?.url && runtime?.mainLoaderId === null) judgePage(runtime, tab.url, ctx.clock.wallNow());
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
   frames.setPopup(tabId, win?.type === "popup");
   if (frames.isReleasedIdle(tabId)) {

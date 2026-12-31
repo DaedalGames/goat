@@ -2,6 +2,7 @@
 // The broker checks the same list of names (crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs).
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
+import { browserMessage } from "./browserMessages.ts";
 import type { CommandExecContext } from "./debuggerCommandExec.ts";
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
@@ -130,8 +131,15 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
   }
 }
 
+/** The address of the tab's page is known. What the browser says counts from then on, or from the end of a sensitive page. */
+export function judgePage(runtime: AttachedTabRuntime, url: string, now: number): void {
+  const kind = classifySensitivePageUrl(url);
+  if (kind === null && (runtime.sensitivePage !== null || runtime.messagesSince === Infinity)) runtime.messagesSince = now;
+  runtime.sensitivePage = kind;
+}
+
 /** Follows the main frame: its document, and whether live frames of it are held back. */
-export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
+export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean, now: number): void {
   // A page can show another view without loading. A frame that moves to another process sends the last two, and its own
   // navigation may come before anyone listens.
   const isMove = method === "Page.frameNavigated" || method === "Page.navigatedWithinDocument" || method === "Target.attachedToTarget" || (method === "Page.frameDetached" && params["reason"] === "swap");
@@ -146,27 +154,7 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   }
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
-  if (typeof url === "string") runtime.sensitivePage = classifySensitivePageUrl(url);
-}
-
-/** Where the browser writes the whole text itself. Other messages can quote what a person typed ("The specified value ..."). */
-const PLAIN_LOG_SOURCES: ReadonlySet<unknown> = new Set(["security", "deprecation", "intervention"]);
-const CORS_MESSAGE = /^Access to [\w ]+ at '[^']*' from origin '[^']*' has been blocked by CORS policy: /u;
-
-/** Without what an address may carry besides its place: credentials, a query, a fragment, inline content. */
-function withoutAddressSecrets(text: string): string {
-  return text
-    .replace(/\b(?:data|blob|javascript):[^\s'"<>]*/giu, (address) => address.slice(0, address.indexOf(":") + 1))
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]*/giu, (address) => address.replace(/\/\/[^/?#]*@/u, "//"))
-    .replace(/[?#][^\s'"<>]+/gu, "");
-}
-
-/** A message of the browser itself, as far as it may leave the browser, or undefined. */
-function browserMessage({ entry }: Record<string, unknown>): Record<string, unknown> | undefined {
-  if (!isRecord(entry)) return undefined;
-  const { source, level, text, timestamp, url } = entry;
-  if (typeof text !== "string" || !(PLAIN_LOG_SOURCES.has(source) || (source === "javascript" && CORS_MESSAGE.test(text)))) return undefined;
-  return { entry: { source, level, timestamp, text: withoutAddressSecrets(text), ...(typeof url === "string" ? { url: withoutAddressSecrets(url) } : {}) } };
+  if (typeof url === "string") judgePage(runtime, url, now);
 }
 
 /**
@@ -181,5 +169,5 @@ export function forwardedParams(
 ): Record<string, unknown> | undefined {
   if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
   if (state !== "attached" || !runtime || runtime.sensitivePage !== null || runtime.isPageBlocked) return undefined;
-  return method === "Log.entryAdded" ? browserMessage(params) : params;
+  return method === "Log.entryAdded" ? browserMessage(params, runtime.messagesSince) : params;
 }

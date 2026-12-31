@@ -470,7 +470,7 @@ export function handleDebuggerEventHelper(
     }
   } else {
     const isBlocked = ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true;
-    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked);
+    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked, ctx.clock.wallNow());
     if (isBlocked) return;
     if (
       method === "Network.responseReceived" &&

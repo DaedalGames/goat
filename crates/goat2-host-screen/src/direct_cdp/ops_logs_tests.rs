@@ -358,25 +358,20 @@ async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     let analysis = super::ops_network::run(&fixture.handle, "analyze", &request).await;
     assert_eq!(analysis["value"]["consoleUnavailable"], true, "{analysis}");
     assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
-    // What the browser itself says about the page is there, once, and nothing about a frame of another site.
+    // What the browser itself says about the page is there, and nothing about a frame of another site.
     assert_eq!(fixture.transport.sent("Log.enable"), 2);
-    let (own, other) = ("https://app.example/x", "https://login.example/x");
-    let cors = |from: &str| format!("Access to fetch at '{own}' from origin '{from}' has been");
-    let old = || "[Deprecation] Old.".to_owned();
-    for (at, level, text, url) in [
-        (5.0, "error", cors(own), other),
-        (6.0, "warning", old(), own),
-        (6.0, "warning", old(), own),
-        (7.0, "error", cors(other), own),
-        (8.0, "error", old(), other),
-        (9.0, "error", old(), ""),
+    for (level, url) in [
+        ("error", json!("https://app.example")),
+        ("warning", json!("https://app.example")),
+        ("error", json!("https://login.example")),
+        ("error", Value::Null),
     ] {
-        let told = json!({"entry": {"timestamp": at, "level": level, "text": text, "url": url}});
+        let told = json!({"entry": {"timestamp": 5, "level": level, "text": "Told.", "url": url}});
         let record = |t: &mut _| super::ops_logs::record_browser_message(t, &told);
         fixture.handle.with_tab(record);
     }
     let logs = super::ops_logs::run(&fixture.handle, &request).await["value"].clone();
     let kinds: Vec<_> = entries(&logs).iter().map(|e| e["kind"].clone()).collect();
     assert_eq!(kinds, ["console.error", "console.warn"], "{logs}");
-    assert_eq!(logs["dropped"], 3);
+    assert_eq!(logs["dropped"], 2);
 }
