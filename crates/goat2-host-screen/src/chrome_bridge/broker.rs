@@ -366,10 +366,8 @@ async fn a_command_waits_for_room_and_goes_out_whole() {
         call.await && QUEUED.with(Cell::get)
     });
     assert!(sent.await);
-    assert_eq!(
-        [out_rx.recv().await, out_rx.recv().await],
-        [Some(vec![1]), Some(vec![2])]
-    );
+    assert_eq!(out_rx.recv().await, Some(vec![1]));
+    assert_eq!(out_rx.recv().await, Some(vec![2]));
 }
 
 /// Owned broker instance running the IPC accept loop in a background task.

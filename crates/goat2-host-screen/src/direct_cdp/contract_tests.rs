@@ -77,6 +77,7 @@ impl CdpTransport for Scripted {
                 true => json!({"result": {"value": false}}),
                 false => json!({"result": {"value": {"values": [], "complete": true}}}),
             },
+            "DOMSnapshot.captureSnapshot" => json!({"strings": [], "documents": []}),
             _ => json!({}),
         })
     }
@@ -169,12 +170,11 @@ fn extension_refusal(message: &str) -> CdpError {
 async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     let threw = json!({"kind": "unknown", "reason": "evaluation_failed"});
     let syntax = json!({"className": "SyntaxError"});
-    let frames = json!({"callFrames": [{"functionName": "parse"}]});
     // The frames as the description of an error shows them while the console is off.
     let shown = json!({"className": "SyntaxError", "description": "SyntaxError: bad\n    at <anonymous>:1:7"});
     let uncaught = |exception: &Value| json!({"text": "Uncaught", "exception": exception});
     let mut ran = uncaught(&syntax);
-    ran["stackTrace"] = frames;
+    ran["stackTrace"] = json!({"callFrames": [{"functionName": "parse"}]});
     let promise = json!({"text": "Uncaught (in promise)", "exception": syntax});
     for (details, expected) in [
         (uncaught(&syntax), refusal("evaluation_failed")),
@@ -204,9 +204,8 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
         }
     }
     // The extension transport reports no stack, so nothing there proves the expression never ran.
-    let thrown = uncaught(&syntax);
-    let thrown = Ok(json!({"result": {}, "exceptionDetails": thrown}));
-    let mut extension = Fixture::answering("Runtime.evaluate", thrown).await;
+    let thrown = json!({"result": {}, "exceptionDetails": uncaught(&syntax)});
+    let mut extension = Fixture::answering("Runtime.evaluate", Ok(thrown)).await;
     extension.handle.external_tab_id = Some(42);
     let evaluate = async |f: &Fixture| f.op("evaluate", json!({"expression": "go()"})).await;
     assert_eq!(evaluate(&extension).await, threw);
@@ -235,26 +234,26 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
     }
 }
 
-/// An op waits for the page more than once before it acts. Another document that takes over meanwhile gets nothing at all.
+/// An op waits for the page more than once before it acts, and its input for room in the queue to Chrome. Another
+/// document that takes over meanwhile gets nothing at all.
 #[tokio::test]
 async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
     use super::scripts::{CHALLENGE_PROBE_FN, PAGE_WITNESS_FN};
     let key = json!({"key": "Enter", "modifiers": ["shift"]});
     let point = json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}});
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = root.canonicalize().unwrap();
+    let root = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
     let element = json!({"target": {"kind": "ref", "elementRef": {"backendNodeId": 7}}, "text": "a", "label": "a", "files": [root.join("Cargo.toml")]});
-    for (read, op, args, reason) in [
+    let named = [
         (CHALLENGE_PROBE_FN, "press_key", &key, "unpainted_tab"),
         (CHALLENGE_PROBE_FN, "upload", &element, "unpainted_tab"),
         (PAGE_WITNESS_FN, "press_key", &key, "unpainted_tab"),
         (PAGE_WITNESS_FN, "click", &point, "unpainted_tab"),
-        (PAGE_WITNESS_FN, "select", &element, ""),
-        (PAGE_WITNESS_FN, "select_text", &element, ""),
-        (PAGE_WITNESS_FN, "set_value", &element, ""),
-        (PAGE_WITNESS_FN, "paste", &element, ""),
-        (PAGE_WITNESS_FN, "upload", &element, ""),
-    ] {
+        ("", "press_key", &key, "unpainted_tab"),
+    ];
+    // What these answer depends on where they stop.
+    let others = ["select", "select_text", "set_value", "paste", "upload"];
+    let others = others.map(|op| (PAGE_WITNESS_FN, op, &element, ""));
+    for (read, op, args, reason) in named.into_iter().chain(others) {
         let fixture = Fixture::new(move |browser, _, params| {
             if params["functionDeclaration"] == read {
                 browser.with_tab("tab-1", |t| t.invalidate_document());
@@ -263,15 +262,21 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
             None
         })
         .await;
-        let outcome = fixture.op_with(op, args.clone(), &[root.clone()]).await;
+        let page = async {
+            if read.is_empty() {
+                fixture.transport.waits.notified().await;
+                fixture.handle.with_tab(|t| t.invalidate_document());
+            }
+        };
+        let roots = [root.clone()];
+        // Polled in this order, so the page changes before a waiting input is tried again.
+        let ((), outcome) = futures_util::join!(page, fixture.op_with(op, args.clone(), &roots));
         assert!(outcome == refusal(reason) || reason.is_empty(), "{outcome}");
         assert_ne!(outcome["kind"], "ok", "{op}");
         assert_eq!(fixture.transport.inputs(), 0, "{op}");
-        let calls = fixture.transport.calls.lock().unwrap();
-        let after = calls
-            .iter()
-            .skip_while(|c| c.1["functionDeclaration"] != read);
-        assert_eq!(after.count(), 1, "{op}: only the look itself");
+        let all = fixture.transport.calls.lock().unwrap();
+        let look = all.iter().position(|c| c.1["functionDeclaration"] == read);
+        assert_eq!(look, (!read.is_empty()).then(|| all.len() - 1), "{op}");
     }
 }
 
@@ -293,30 +298,9 @@ async fn an_input_does_not_follow_the_tab_to_a_new_session() {
             _ => None,
         })
         .await;
-        let args = json!({"key": "Enter", "deltaY": 9});
-        assert_eq!(fixture.op(op, args).await["reason"], reason, "{op}");
+        let outcome = fixture.op(op, json!({"key": "Enter", "deltaY": 9}));
+        assert_eq!(outcome.await["reason"], reason, "{op}");
         assert_eq!(fixture.transport.inputs(), sent, "{op}");
-    }
-}
-
-/// An input may wait until Chrome has room for it. The page is compared again before it goes out.
-#[tokio::test]
-async fn an_input_that_waited_for_room_does_not_reach_another_page() {
-    for (takes_over, expected, sent) in [(false, "ok", 2), (true, "unpainted_tab", 0)] {
-        let fixture = Fixture::new(|_, _, _| None).await;
-        let page = async {
-            fixture.transport.waits.notified().await;
-            if takes_over {
-                fixture.handle.with_tab(|t| t.invalidate_document());
-            }
-            std::future::pending::<()>().await;
-        };
-        let pressed = tokio::select! { biased;
-            () = page => unreachable!(),
-            pressed = fixture.op("press_key", json!({"key": "Enter"})) => pressed,
-        };
-        assert_eq!(pressed.get("reason").unwrap_or(&pressed["kind"]), expected);
-        assert_eq!(fixture.transport.inputs(), sent);
     }
 }
 
@@ -353,16 +337,15 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
     assert_eq!(clicked["kind"], "ok", "{clicked}");
     let mut pressed = fixture.transport.sent("Input.dispatchMouseEvent");
     pressed.retain(|p| p["type"] == "mousePressed");
-    assert_eq!(pressed.len(), 1);
-    assert_eq!([&pressed[0]["x"], &pressed[0]["y"]], [20.0, 10.0]);
+    let at: Vec<_> = pressed.iter().map(|p| json!([p["x"], p["y"]])).collect();
+    assert_eq!(at, [json!([20.0, 10.0])]);
 }
 
 /// Clearing a field releases both keys it presses, and shortcuts carry their editing command.
 #[tokio::test]
 async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
     let fixture = Fixture::new(|_, _, _| None).await;
-    let target = json!({"kind": "point", "point": {"x": 5, "y": 5}});
-    let request = json!({"target": target, "text": ""});
+    let request = json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}, "text": ""});
     let cleared = fixture.op("set_value", request).await;
     assert_eq!(cleared["kind"], "ok", "{cleared}");
     let key_events = |f: &Fixture| f.transport.sent("Input.dispatchKeyEvent").into_iter();
@@ -429,29 +412,26 @@ async fn uploads_without_file_access_go_in_parts() {
                 continue; // Its object goes with the document.
             }
             let fixture = Fixture::new(move |browser, method, params| {
-                let emit = |method: &str, params| emit(browser, method, params);
                 let take = |browser: &Browser| browser.with_tab("tab-1", |t| t.mark_user_in_control("trusted_click"));
                 Some(Ok(match method {
                     "DOM.describeNode" => json!({"node": {"nodeName": tag, "attributes": ["type", kind]}}),
                     "DOM.getContentQuads" => json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}),
                     "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
-                        emit("Page.fileChooserOpened", json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"}));
+                        emit(browser, "Page.fileChooserOpened", json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"}));
                         json!({})
                     }
                     "DOM.setFileInputFiles" if event == "lost by path" => return Some(Err(CdpError::Closed)),
                     "DOM.setFileInputFiles" => return Some(Err(extension_refusal("file_access_not_enabled: Chrome denied local file access"))),
                     "DOM.resolveNode" => {
                         match event {
-                            "navigated" => emit("Page.frameNavigated", json!({"frame": {"id": "main-frame-1", "loaderId": "next", "url": "https://app.example/"}})),
+                            "navigated" => emit(browser, "Page.frameNavigated", json!({"frame": {"id": "main-frame-1", "loaderId": "next", "url": "https://app.example/"}})),
                             "taken before" => drop(take(browser)),
                             _ => {}
                         }
                         json!({"object": {"objectId": "input"}})
                     }
                     "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::FILE_INPUT_BY_ID_FN => {
-                        if event == "taken before" {
-                            take(browser);
-                        }
+                        let _ = (event == "taken before").then(|| take(browser));
                         json!({"result": {"subtype": "node", "objectId": "input"}})
                     }
                     "Runtime.callFunctionOn" if params["objectId"] == "input" => {
@@ -460,7 +440,7 @@ async fn uploads_without_file_access_go_in_parts() {
                         let later = browser.clone();
                         match event {
                             "taken" => drop(tokio::spawn(async move { take(&later) })),
-                            "dialog" => drop(tokio::spawn(async move { self::emit(&later, "Page.javascriptDialogOpening", json!({"type": "prompt", "message": "Name?", "url": "https://app.example/"})) })),
+                            "dialog" => drop(tokio::spawn(async move { emit(&later, "Page.javascriptDialogOpening", json!({"type": "prompt", "message": "Name?", "url": "https://app.example/"})) })),
                             "lost" => return Some(Err(CdpError::Closed)),
                             _ if event.contains(':') => return Some(Err(extension_refusal(event))),
                             "changed" => return Some(Ok(json!({"result": {"value": "field_mismatch"}}))),
@@ -485,15 +465,16 @@ async fn uploads_without_file_access_go_in_parts() {
             parts.retain(|call| call["objectId"] == "input");
             assert_eq!(parts.len(), sent, "{event} {size} {tag} {id}");
             let calls = fixture.transport.calls.lock().unwrap();
-            let mut held = calls.iter().filter(|call| call.1["objectId"] == "input");
-            let last = held.next_back();
+            let last = calls.iter().rfind(|c| c.1["objectId"] == "input");
             assert!(last.is_none_or(|call| call.0 == "Runtime.releaseObject"));
             let mut received = Vec::new();
             for (seq, call) in parts.iter().enumerate() {
                 let part = &call["arguments"][0]["value"];
                 let first = (seq == 0).then_some(json!(["a.txt", "text/plain"]));
-                let named = part.get("fileName");
-                assert_eq!(named.map(|name| json!([name, part["mimeType"]])), first);
+                let named = part
+                    .get("fileName")
+                    .map(|name| json!([name, part["mimeType"]]));
+                assert_eq!(named, first);
                 let upload = &parts[0]["arguments"][0]["value"]["uploadId"];
                 assert_eq!((&part["seq"], &part["uploadId"]), (&json!(seq), upload));
                 let chunk = part["chunkBase64"].as_str().unwrap();
@@ -518,8 +499,8 @@ async fn fetch_checks_the_host_policy_before_the_page_runs() {
 /// something may have come of it.
 #[tokio::test]
 async fn an_open_names_a_page_that_did_not_load() {
-    let lost = json!({"kind": "unknown", "reason": "lost_channel"});
-    let failed = json!({"kind": "unknown", "reason": "navigation_failed"});
+    let unknown = |reason| json!({"kind": "unknown", "reason": reason});
+    let (lost, failed) = (unknown("lost_channel"), unknown("navigation_failed"));
     let url = "http://127.0.0.1:43123/app";
     let blocked = refusal("params_not_allowed");
     for (error, download, expected) in [
@@ -554,8 +535,11 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
     let (code, message) = (-32602, "No dialog is showing".to_owned());
     let fixture = Fixture::answering(ANSWER, Err(CdpError::Protocol { code, message })).await;
     let shown = json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"});
-    let browser = &fixture.handle.browser;
-    emit(browser, "Page.javascriptDialogOpening", shown);
+    emit(
+        &fixture.handle.browser,
+        "Page.javascriptDialogOpening",
+        shown,
+    );
     let open = || fixture.handle.with_tab(|tab| tab.dialog.is_some()).unwrap();
     assert!(open());
     let answered = fixture.op("dialog", request).await;
@@ -604,8 +588,9 @@ async fn cookies_are_judged_by_name_and_value() {
     let cookies = cookies
         .split(' ')
         .map(|cookie| cookie.split_once('=').unwrap());
-    let cookies = cookies.map(|(name, value)| json!({"name": name, "value": value}));
-    let cookies: Vec<Value> = cookies.collect();
+    let cookies: Vec<Value> = cookies
+        .map(|(name, value)| json!({"name": name, "value": value}))
+        .collect();
     let fixture = Fixture::new(move |_, method, _| match method {
         "Storage.getCookies" => Some(Ok(json!({"cookies": cookies}))),
         "Runtime.evaluate" => Some(Ok(json!({"result": {"value": page}}))),
@@ -624,8 +609,7 @@ async fn cookies_are_judged_by_name_and_value() {
 
 #[tokio::test]
 async fn captcha_done_rechecks_attached_chrome_after_the_read() {
-    use super::ops::observe_tests::{Fixture, page_answer, runs, scripted};
-    use super::{events::handle_transport_event, scripts, tab::Controller};
+    use super::{ops::observe_tests::page_answer, tab::Controller};
     use crate::screen::{engines::*, handoff_lease::*, relay::*};
     use crate::screen::{headless_browser::FallbackTabPort, live_frames::BrowserLiveFramesHub};
     use goat2_contracts::{BrowserEngine::*, screen_relay::*, *};
@@ -639,8 +623,7 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
             Some("work".into())
         }
         async fn diagnose(&self) -> EngineDiagnosis {
-            let ready =
-                json!({"engine": self.0, "device": "test", "state": "ready", "checkedAt": ""});
+            let ready = json!({"engine": self.0, "device": "", "state": "ready", "checkedAt": ""});
             serde_json::from_value(ready).unwrap()
         }
         async fn send(
@@ -659,13 +642,8 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
             TabSend::Answered(serde_json::from_value(value).unwrap())
         }
     }
-    let url = "https://example.org/";
-    let answer = move |method: &str, params: &Value| {
-        let clear = runs(params, scripts::CHALLENGE_PROBE_FN);
-        let clear = clear.then(|| Ok(json!({"result":{"value":false}})));
-        clear.or_else(|| page_answer(method, params, url, &json!([])))
-    };
-    let fx = Arc::new(scripted(url, answer).await);
+    let fx = Fixture::new(|_, m, p| page_answer(m, p, "https://app.example/", &json!([])));
+    let fx = Arc::new(fx.await);
     let handle = &fx.handle;
     let relay = Arc::new(TabRelay::new());
     relay.set_environment("env".into());
@@ -679,16 +657,11 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     let tab: ScreenTabRef = serde_json::from_value(tab.unwrap()).unwrap();
     let builtin = Arc::new(FallbackTabPort::new(relay.clone(), None));
     let frames = BrowserLiveFramesHub::from_tabs(builtin.clone());
-    let router = |engine| {
-        let chrome: Arc<dyn ExternalTabEngine> = Arc::new(Engine(engine, fx.clone()));
-        let port =
-            RoutingTabPort::new(builtin.clone(), vec![chrome], EngineSelection::Auto, "test");
+    let claim = async |engine: BrowserEngine| {
+        let cli: Arc<dyn ExternalTabEngine> = Arc::new(Engine(engine.clone(), fx.clone()));
+        let port = RoutingTabPort::new(builtin.clone(), vec![cli], EngineSelection::Auto, "test");
         let port = Arc::new(port);
         port.set_chrome_authorizer(Arc::new(chrome_authorizer::TestChromeAuthorizer));
-        port
-    };
-    let claim = async |engine: BrowserEngine| {
-        let port = router(engine.clone());
         let req = json!({"op":"claim_external_tab","engine":engine,"tabId":"7","profile":"work"});
         let req = serde_json::from_value(req).unwrap();
         let claimed = port.send(&thread, req, handle.deadline).await;
@@ -714,7 +687,7 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     assert!(check(&pass.proof()).is_err());
     drop(pass);
     let pass = done().await.unwrap();
-    let on = |event| handle_transport_event(&fx.browser, event);
+    let on = |event| super::events::handle_transport_event(&handle.browser, event);
     on(TransportEvent::HumanYield {
         external_tab_id: 7,
         reason: "human".into(),
