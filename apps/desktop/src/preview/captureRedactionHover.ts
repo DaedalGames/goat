@@ -10,7 +10,8 @@ interface RecordingPage {
 // Runs in Chromium's isolated world. A hover selector can change the content of
 // an unrelated element, even in another tree via :host or a custom property.
 export function captureRedactionHover(page: RecordingPage) {
-  const groups = new WeakMap<Text, { block: Node | null; size: number }>();
+  type Run = { block: Node | null; texts: Text[] };
+  const groups = new WeakMap<Text, Run>();
   const generatedHosts = new Set<Element>();
   let previous: Node[] = [], animating = new Set<Element>();
   // Exhaustion covers the frame until the host can perform its full check.
@@ -29,7 +30,7 @@ export function captureRedactionHover(page: RecordingPage) {
   }
 
   function inspectText(root: Node) {
-    const runs: Array<{ block: Node | null; texts: Text[] }> = [];
+    const runs: Run[] = [];
     const hidden: Text[] = [];
     for (const text of page.textNodes(root, visit)) {
       const block = page.blockContainerOf(text);
@@ -38,20 +39,17 @@ export function captureRedactionHover(page: RecordingPage) {
       if (tail?.block === block) tail.texts.push(text);
       else runs.push({ block, texts: [text] });
     }
-    // Removing an intervening label can join fragments that never moved.
+    // Two runs can exchange fragments without changing their block or length.
     for (const { block, texts } of runs) {
-      const changed = texts.some(text => {
-        const before = groups.get(text);
-        return before && (before.block !== block || before.size !== texts.length);
-      });
-      if (changed) for (const text of texts) if (text.data.trim()) page.maskText(text);
+      const known = texts.find(text => groups.has(text));
+      const before = known && groups.get(known);
+      if (!before) continue;
+      if (before.block === block && before.texts.length === texts.length && texts.every((text, i) => before.texts[i] === text)) continue;
+      for (const text of texts) if (text.data.trim()) page.maskText(text);
     }
     // A scan that ran out of budget must leave the previous grouping for recovery to check.
     runs.push({ block: null, texts: hidden });
-    for (const { block, texts } of runs) {
-      const group = { block, size: texts.length };
-      for (const text of texts) groups.set(text, group);
-    }
+    for (const run of runs) for (const text of run.texts) groups.set(text, run);
   }
 
   // An animated custom property can first produce content on a descendant,
