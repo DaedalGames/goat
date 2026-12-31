@@ -13,13 +13,15 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
   for secret fields under a click skipped it.
 - A hit test needs the bar out of the way. The extension moves it aside in its own world, runs the host's script unchanged and
   puts it back. Before, a style for the bar's id did that, and a page could give the id to an element that covers a button.
-- After a failed `evaluate` in GOAT's own browser, the host has to know whether errors on the page show stack frames. It used to throw an error of
-  its own to find out, which runs a page's `Error.prepareStackTrace`. Now it only reads how the two settings are
-  defined, which runs nothing of the page's, and Chrome stops the script if it would change anything.
+- After a failed `evaluate` in GOAT's own browser, the host has to know whether errors on the page show stack frames. It
+  used to throw an error of its own to find out, which runs a page's `Error.prepareStackTrace`. Now it only reads how the
+  two settings are defined, and Chrome stops the script if it would change anything.
 - `analyze` says `consoleUnavailable` for an attached tab, as `logs` does. Its count of console errors was always 0 there.
 - `logs` and `analyze` turn on the page's console in GOAT's own browser and on Desktop, and a page can notice that. It used
   to stay on for every site the tab showed later. Now it goes off when the tab shows another origin, and on again when someone
   reads there. Chrome keeps the messages of the current page, so that read still holds what the page logged before.
+- While the console is off, GOAT does not hear which frame a script belongs to. What it knew is forgotten, and script events
+  that still arrive are ignored. Otherwise a request of a sign-in frame could be shown as the page's own.
 
 ## Verification
 In Chrome for Testing 159 the page's `prepareStackTrace` ran twice for one failed expression before, and once after. The
@@ -29,11 +31,13 @@ click under the bar is part of suite 8.
 
 ## Open gaps
 - The console goes off once the new page has begun, so a script that runs first thing there can still notice it.
-- What a page logs is lost if the tab leaves it for another site before anyone reads. Before, a tab whose logs had been read
-  once kept such lines.
-- A page can still make a failed expression look as if it never ran: by replacing `Error` or
-  `Object.getOwnPropertyDescriptor`, by hiding the frames only while the expression runs, or by throwing a SyntaxError whose
-  `stack` it changed. A page could mislead the old check as well.
+- After the tab went to another site, what a page logs is lost if the tab leaves that page before anyone reads. Before, a tab
+  whose logs had been read once kept such lines.
+- On Desktop a screen recording hears of a new shadow root at once while the console is on. After it went off, the regular
+  scan finds the shadow root, as on a tab whose console nobody ever read. Its fields are covered either way.
+- A page can still make a failed expression look as if it never ran: by replacing `Error` or the functions of `Object` GOAT
+  asks with, by a proxy in the prototypes of `Error`, by hiding the frames only while the expression runs, or by throwing a
+  SyntaxError whose `stack` it changed. A page could mislead the old check as well.
 - Before Chrome 148, a bar left by an earlier session stays if the person takes the tab before the new bar is up.
 - Before Chrome 148, the mark that a person used a released tab is lost, because the new session cannot read it.
 - The page can still find an element it did not make beside its body, and the expression's own error still reaches it.

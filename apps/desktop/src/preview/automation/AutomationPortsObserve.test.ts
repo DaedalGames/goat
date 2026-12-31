@@ -60,6 +60,16 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   assert.equal(JSON.stringify(await again).split("early b").length, 2);
   assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);
 
+  // DevTools held the debugger meanwhile: the console comes back on the same site only.
+  for (const [site, isBack] of [["b", true], ["c", false]] as const) {
+    h.detach();
+    h.setSendResult({ frameTree: { frame: { id: "main", url: "https://" + site + ".test/" } } });
+    const asked = switches().length;
+    h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState) });
+    await flush();
+    assert.equal(switches().length > asked, isBack, site);
+  }
+  h.setSendResult({});
   h.detach();
   assert.equal(h.listenerCount(), 0);
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), webContentsId: 77 });
