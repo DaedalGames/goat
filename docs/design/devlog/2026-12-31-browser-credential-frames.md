@@ -24,8 +24,12 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - A lost context after the call started counts as an unknown outcome. The tab stays fenced until it closes.
 - The fill arguments, the fill memory, the secrets seen on a tab and the redactor's forms are cleared when dropped.
 
-- Cards follow the same frame rule for now, so a card field in a frame of another site is refused too. Payment gateway
-  frames get their own rule in the next change.
+- Cards have their own rule for payment gateways. A card stays bound to the page it was saved for. The fill finds the
+  frames of 13 listed gateways itself (page-scripts/card_gateways.json, https on the usual port only) and keeps them hidden
+  from the agent. It asks each frame, without any value, which parts it shows a field for, and sends it only those parts.
+  Every document around the frame must have the card's own https origin. A gateway the person blocked stays closed.
+- If the page and its gateways take nothing and a gateway frame was left out for its surroundings, the answer is
+  top_origin_mismatch.
 
 ## Limits
 
@@ -35,8 +39,7 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - Desktop reads the public suffix list through a yes or no check, so it puts city.kobe.jp and kobe.jp into one site. Rust
   keeps such exception names apart. No two exceptions in the list share a parent, so no two customers are merged.
 - Desktop has no site for https subdomains of localhost and refuses their frames. Rust fills them.
-- Lists of known secret values that the wait and frame log checks build for one call are not cleared yet, nor are values
-  under four characters that the print check leaves out.
+- Desktop does not fill gateway frames yet. That is the next change.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 
 ## Checks
