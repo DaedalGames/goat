@@ -89,6 +89,7 @@ import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconne
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 import { BotChatRoute, GoatAppsRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { onOpenGoatAppsHub } from "../goat-apps/navigation.ts";
+import { useRailAppsModel } from "../goat-apps/railApps.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -377,8 +378,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order);
-  const defaultOrder = workspaceRailOrder(ui.railBots);
+  const railApps = useRailAppsModel(ui, setUi);
+  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order, railApps.pinnedIds);
+  const defaultOrder = workspaceRailOrder(ui.railBots, [], railApps.pinnedIds);
   const knownIcons = new Set(defaultOrder);
   const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
   const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
@@ -404,6 +406,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     ...railExtraRows.map((r) => botRailIcon(r.botId)),
     THREADS_RAIL_ICON,
     ...shownRailDestinations.map((item) => item.id),
+    ...railApps.pinnedIconIds,
   ]);
   const railSlotIndex = new Map<string, number>();
   for (const id of railOrder) {
@@ -449,6 +452,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           railBots={ui.railBots}
           onPinBot={(id) => setUi((s) => addToRail(s, id))}
           onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
+          {...railApps.popoverProps}
           destinations={railMoreDestinations}
           onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
           onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
@@ -469,6 +473,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>,
     );
   }
+  railApps.addRailIcons(railIcons, railSlot);
   railIcons.set(
     ACCOUNT_RAIL_ICON,
     <RailAccountMenu

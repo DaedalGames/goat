@@ -343,6 +343,15 @@ export interface RailMoreBotEntry {
   readonly role: string;
   readonly face: ReactNode;
 }
+export interface RailMoreAppEntry {
+  readonly appId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly level: 1 | 2;
+  readonly defaultSlot: "right_dock" | "tab";
+  readonly active: boolean;
+  readonly icon: ReactNode;
+}
 export interface RailMoreDestinationEntry {
   readonly id: Goat2RailDestinationId;
   readonly label: string;
@@ -357,6 +366,12 @@ export declare const RailMorePopover: ComponentType<{
   readonly railBots: ReadonlyArray<string>;
   readonly onPinBot: (botId: string) => void;
   readonly onUnpinBot: (botId: string) => void;
+  readonly apps?: ReadonlyArray<RailMoreAppEntry> | undefined;
+  readonly railApps?: ReadonlyArray<string> | undefined;
+  readonly onPinApp?: ((appId: string) => void) | undefined;
+  readonly onUnpinApp?: ((appId: string) => void) | undefined;
+  readonly onOpenApp?: ((appId: string, slot: "right_dock" | "tab") => void) | undefined;
+  readonly onBrowseApps?: (() => void) | undefined;
   readonly destinations: ReadonlyArray<RailMoreDestinationEntry>;
   readonly onToggleDestination: (id: Goat2RailDestinationId, shown: boolean) => void;
   readonly onMoveDestination: (id: Goat2RailDestinationId, delta: -1 | 1) => void;

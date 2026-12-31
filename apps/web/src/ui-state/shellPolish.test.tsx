@@ -12,13 +12,16 @@ import {
   useThreadSidebarWidth,
 } from "../surfaces.ts";
 import {
+  addAppToRail,
   addToRail,
   moveRailItem,
+  removeAppFromRail,
   removeFromRail,
   resetRailPrefs,
   setRailItemShown,
   UiStore,
 } from "./uiState.ts";
+import { appRailIcon, botRailIcon, moveWorkspaceRailIcon, workspaceRailOrder } from "./workspaceRailOrder.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
 import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
 import { ThreadFrame } from "../threads/ThreadFrame.tsx";
@@ -463,11 +466,38 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     expect(store.get().railBots).toEqual(["reviewer"]);
     store.set((s) => removeFromRail(s, "reviewer"));
     expect(store.get().railBots).toEqual([]);
+
+    // Unrestricted GOAT App pin/unpin + unified vertical rail ordering (no artificial cap, preserved across built-in moves)
+    const manyApps = ["goat-canvas", "goat-hwp", "goat-slides", "openpeach", "custom-a", "custom-b"];
+    for (const id of manyApps) store.set((s) => addAppToRail(s, id));
+    expect(store.get().railApps).toEqual(manyApps);
+    const initialOrder = workspaceRailOrder(store.get().railBots, store.get().railPrefs?.order, store.get().railApps);
+    expect(initialOrder).toContain(appRailIcon("goat-canvas"));
+    expect(initialOrder).toContain(appRailIcon("custom-b"));
+
+    // Freely reorder a pinned app above built-in destinations and beside bots
+    store.set((s) => addToRail(s, "reviewer"));
+    store.set((s) => moveWorkspaceRailIcon(s, appRailIcon("goat-canvas"), botRailIcon("reviewer")));
+    const afterAppMove = workspaceRailOrder(store.get().railBots, store.get().railPrefs?.order, store.get().railApps);
+    expect(afterAppMove.indexOf(appRailIcon("goat-canvas"))).toBeLessThan(afterAppMove.indexOf(botRailIcon("reviewer")));
+
+    // Moving a built-in destination must preserve dynamic rail:app:* positions
+    store.set((s) => moveRailItem(s, "usage", -1));
+    const afterBuiltinMove = workspaceRailOrder(store.get().railBots, store.get().railPrefs?.order, store.get().railApps);
+    expect(afterBuiltinMove.indexOf(appRailIcon("goat-canvas"))).toBeLessThan(afterBuiltinMove.indexOf(botRailIcon("reviewer")));
+    expect(afterBuiltinMove).toContain(appRailIcon("custom-b"));
+
+    store.set((s) => removeAppFromRail(s, "custom-b"));
+    expect(store.get().railApps).not.toContain("custom-b");
   });
 
   it("portals RailMorePopover to the shared popup root, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", async () => {
     const onPinBot = vi.fn();
     const onUnpinBot = vi.fn();
+    const onPinApp = vi.fn();
+    const onUnpinApp = vi.fn();
+    const onOpenApp = vi.fn();
+    const onBrowseApps = vi.fn();
     const onToggleDestination = vi.fn();
     const onMoveDestination = vi.fn();
     const onResetDestinations = vi.fn();
@@ -498,6 +528,15 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
               railBots: ["reviewer"],
               onPinBot,
               onUnpinBot,
+              apps: [
+                { appId: "goat-canvas", name: "GOAT Canvas", description: "Visual canvas", level: 1, defaultSlot: "right_dock", active: true, icon: createElement("span") },
+                { appId: "goat-hwp", name: "GOAT HWP", description: "HWP editor", level: 1, defaultSlot: "tab", active: false, icon: createElement("span") },
+              ],
+              railApps: ["goat-canvas"],
+              onPinApp,
+              onUnpinApp,
+              onOpenApp,
+              onBrowseApps,
               destinations: [
                 { id: "memory", label: "Memory", shown: true, live: true, icon: createElement("span"), onOpen: () => {} },
                 { id: "decisions", label: "Inbox", shown: false, live: true, badgeCount: 3, icon: createElement("span"), onOpen: onOpenInbox },
@@ -548,7 +587,8 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     });
     expect(usageJump.style.backgroundColor).toBe(bgBefore);
 
-    // Section 2: Main bot is locked; Reviewer unpins; Ops pins.
+    // Section 2: Main bot is locked; Reviewer unpins; Ops pins. Vertical stacked layout has NO tabs.
+    expect(document.body.querySelector('[role="tablist"]')).toBeNull();
     const mainBtn = document.body.querySelector<HTMLButtonElement>('[data-rail-option="main"]');
     expect(mainBtn?.disabled).toBe(true);
     expect(mainBtn?.textContent).toContain("Always on rail");
@@ -559,6 +599,22 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
 
     act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-option="ops"]')!.click());
     expect(onPinBot).toHaveBeenCalledWith("ops");
+
+    // Section 3: Apps on rail (+/- pin and launch into configured slot)
+    expect(document.body.querySelector('[data-rail-section="apps"]')).not.toBeNull();
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-app-pin="goat-canvas"]')!.click());
+    expect(onUnpinApp).toHaveBeenCalledWith("goat-canvas");
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-app-pin="goat-hwp"]')!.click());
+    expect(onPinApp).toHaveBeenCalledWith("goat-hwp");
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-app-launch="goat-hwp"]')!.click());
+    expect(onOpenApp).toHaveBeenCalledWith("goat-hwp", "tab");
+    expect(document.body.querySelector("[data-rail-more-popover]")).toBeNull();
+
+    // Re-open to test Customize Rail and Browse Apps
+    act(() => trigger.click());
+    act(() => document.body.querySelector<HTMLButtonElement>("[data-rail-browse-apps]")!.click());
+    expect(onBrowseApps).toHaveBeenCalledTimes(1);
+    act(() => trigger.click());
 
     // Section 3: Toggle switch, Up/Down reorder, Reset to defaults.
     const inboxSwitch = document.body.querySelector<HTMLButtonElement>('[data-rail-toggle="decisions"]');
