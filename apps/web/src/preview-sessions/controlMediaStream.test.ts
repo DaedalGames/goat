@@ -77,13 +77,10 @@ class FakeWebSocket {
 describe("createControlMediaStreamClient", () => {
   it("parses 17-byte binary frames, refreshes ticket on pre-open 401/1006, and wipes+stops on 4401", async () => {
     FakeWebSocket.instances = [];
-    let mintCalls = 0;
-    const fetchFn = vi.fn(async () => {
-      mintCalls += 1;
-      if (mintCalls === 1) return new Response("truncated");
-      if (mintCalls === 2) return Response.json({});
-      return Response.json({ ticket: `ticket-${mintCalls - 2}`, sessionId: `cms_${mintCalls - 2}` });
-    }) as unknown as typeof fetch;
+    let minted = 0;
+    const fetchFn = vi.fn(async () => Response.json({ ticket: `ticket-${++minted}`, sessionId: `cms_${minted}` }))
+      .mockResolvedValueOnce(new Response("truncated"))
+      .mockResolvedValueOnce(Response.json({}));
 
     const scheduled: Array<() => void> = [];
     const onFrame = vi.fn();
@@ -134,14 +131,8 @@ describe("createControlMediaStreamClient", () => {
     expect(onViewport).toHaveBeenCalledWith(1440, 900);
 
     const frameBuf = encodeControlMediaFrame({
-      surface: "desktop",
-      codec: "jpeg",
-      flags: CONTROL_MEDIA_FLAG_KEYFRAME,
-      seq: 7,
-      width: 800,
-      height: 600,
-      timestampDeltaMs: 120,
-      cadenceStage: 0,
+      surface: "desktop", codec: "jpeg", flags: CONTROL_MEDIA_FLAG_KEYFRAME, seq: 7,
+      width: 800, height: 600, timestampDeltaMs: 120, cadenceStage: 0,
       payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
     });
     ws1?.emit("message", { data: frameBuf.buffer });
@@ -166,16 +157,11 @@ describe("createControlMediaStreamClient", () => {
 
     // Private wipe signal invokes onPrivateWipe without calling onFrame.
     const wipeBuf = encodeControlMediaFrame({
-      surface: "desktop",
-      codec: "signal",
-      flags: CONTROL_MEDIA_FLAG_PRIVATE_WIPE,
-      seq: 8,
-      width: 0,
-      height: 0,
-      timestampDeltaMs: 0,
-      cadenceStage: 0,
+      surface: "desktop", codec: "signal", flags: CONTROL_MEDIA_FLAG_PRIVATE_WIPE, seq: 8,
+      width: 0, height: 0, timestampDeltaMs: 0, cadenceStage: 0,
     });
     ws2?.emit("message", { data: wipeBuf.buffer });
+    expect(onFrame).toHaveBeenCalledTimes(1);
     expect(onPrivateWipe).toHaveBeenCalledTimes(1);
 
     // Forced close 4401 immediately wipes, invokes onRevoked, and does NOT schedule reconnect.
