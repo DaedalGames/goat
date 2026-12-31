@@ -209,8 +209,7 @@ export function handleChildTargetAttachedHelper(
   runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
   const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
   void ctx.api.sendCommand(childTarget, "Page.enable").catch(() => {});
-  // After a release the marks its listeners left are read first.
-  if (!ctx.humanYield.frames.isReleasedIdle(runtime.tabId)) void watchFrames(ctx, runtime.tabId, childSessionId);
+  void watchFrames(ctx, runtime.tabId, childSessionId);
   void ctx.api
     .sendCommand(childTarget, "Network.enable", {
       maxTotalBufferSize: 0,

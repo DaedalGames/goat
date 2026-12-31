@@ -1,108 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildPanelFallbackApi } from "../backgroundAdapters.ts";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
+import { IDLE_DETACH_MS } from "../debugger.ts";
 import { DownloadGuardManager, type DownloadsChromeApi } from "../downloads.ts";
 import {
   injectableHideForeignExtensionIframes,
   injectableRestoreForeignExtensionIframes,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
-import { HumanYieldManager } from "../humanYield.ts";
 import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
-import { UrlGuard } from "../urlGuard.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
-const OWN_EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
-
-function makeTab(id: number, url: string, pendingUrl?: string): chrome.tabs.Tab {
-  return {
-    id,
-    windowId: 1,
-    url,
-    ...(pendingUrl !== undefined ? { pendingUrl } : {}),
-    title: `Tab ${id}`,
-    active: true,
-    pinned: false,
-    incognito: false,
-    discarded: false,
-  };
-}
-
-function makeDebuggerHarness(options: {
-  readonly tabs?: Map<number, chrome.tabs.Tab>;
-  readonly targets?: ChromeDebuggerTargetInfo[];
-  readonly drivenTabs?: Set<number>;
-  readonly vaultGate?: VaultPermissionGate;
-  readonly attachImpl?: () => Promise<void>;
-  readonly mitigateImpl?: (tabId: number) => Promise<number>;
-  readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly onCdpNetworkInspect?: () => boolean;
-  readonly sendCommandImpl?: (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-} = {}) {
-  const clock = new FakeClock();
-  const urlGuard = new UrlGuard();
-  const tabs = options.tabs ?? new Map<number, chrome.tabs.Tab>([[10, makeTab(10, "https://app.example.com/")]]);
-  const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
-  const events: string[] = [];
-  const whenAttachedChanged: Array<[canceled: number[], isReattaching: boolean]> = [];
-  const attachSpy = vi.fn(async () => {
-    if (options.attachImpl) await options.attachImpl();
-  });
-  const detachSpy = vi.fn(async () => {});
-  const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
-
-  const api: DebuggerChromeApi = {
-    attach: attachSpy,
-    detach: detachSpy,
-    sendCommand: vi.fn(async (target, method, params) => {
-      sent.push({ target, method, ...(params !== undefined ? { params } : {}) });
-      if (options.sendCommandImpl) return options.sendCommandImpl(target, method, params);
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-      if (method === "Runtime.evaluate") return { result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } };
-      return {};
-    }),
-    getTargets: async () => options.targets ?? [],
-    getTab: async (id) => tabs.get(id) ?? null,
-    getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-    isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => OWN_EXT_ID,
-    ...(options.drivenTabs ? { isDrivenTab: (id: number) => options.drivenTabs?.has(id) === true } : {}),
-    ...(options.mitigateImpl ? { mitigateForeignExtensionIframes: options.mitigateImpl } : {}),
-    ...(restoreSpy ? { restoreForeignExtensionIframes: restoreSpy } : {}),
-  };
-
-  let dbg: DebuggerManager;
-  const humanYield = new HumanYieldManager(
-    {
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async (id) => {
-        await dbg.detachTab(id);
-      },
-    },
-    clock,
-  );
-  dbg = new DebuggerManager(
-    api,
-    urlGuard,
-    humanYield,
-    {
-      emitCdpEvent: ({ method }) => events.push(method),
-      emitCdpDetach: () => {},
-      emitHumanYield: () => {},
-      emitTabRemoved: () => {},
-      onAttachedTabsChanged: () => whenAttachedChanged.push([dbg.getUserCanceledTabIds(), dbg.isReattaching()]),
-      ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
-    },
-    clock,
-    options.vaultGate,
-  );
-
-  return { dbg, clock, tabs, sent, events, whenAttachedChanged, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
-}
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
   it("blocks dangerous Target.* commands, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
@@ -244,6 +153,19 @@ describe("Input and pictures of the page the agent looked at", () => {
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
     expect(looks() - before).toBe(3);
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "user_in_control" });
+    // The same while the page is looked at, where the look fails too.
+    h.humanYield.handBack(10);
+    h.dbg.grantUserReconsent(10);
+    h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
+    await h.dbg.attachTab(10);
+    // Typing into a frame of another site, while the page around it becomes a payment page.
+    emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })();
+    goTo(h, "E");
+    during = emit("Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/checkout" });
+    await expect(h.dbg.sendCommand(10, "Input.insertText", { text: "a" }, "s")).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+    goTo(h, "F");
+    during = () => { void h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user"); throw new Error("Debugger is not attached"); };
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "user_in_control" });
   });
 
   it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {
@@ -263,6 +185,14 @@ describe("Input and pictures of the page the agent looked at", () => {
     during = () => {};
     await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).resolves.toMatchObject({ data: "png" });
     expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    // Nor one from while a person takes the tab, and none is taken once they have it.
+    during = () => void h.humanYield.triggerYield(10, "take_over_button");
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "user_in_control" });
+    h.humanYield.handBack(10);
+    vi.spyOn(h.humanYield, "setOverlayHiddenForScreenshot").mockImplementationOnce(async () => during());
+    const sent = h.sent.length;
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "user_in_control" });
+    expect(h.sent.slice(sent).some(({ method }) => method === "Page.captureScreenshot")).toBe(false);
   });
 
   it("keeps the agent off the clipboard and middle clicks, and a person or an older host free", async () => {
@@ -311,6 +241,73 @@ describe("Input and pictures of the page the agent looked at", () => {
     await h.dbg.sendCommand(10, "Page.getLayoutMetrics");
     await h.clock.advanceAsync(10_000);
     await lose();
+    expect(h.dbg.isAttached(10)).toBe(true);
+  });
+});
+
+describe("A person who takes over where the page does not show it", () => {
+  /** A page with a frame, and one of another site: what waits in each, and where a person acted while nobody listened. */
+  const makeFramed = (windowType?: "popup") => {
+    const waiting = new Map<number, { readonly script: string; readonly answer: (type: string) => void }>();
+    const acted = new Set<number>();
+    const worlds: Record<string, number> = { main: 1, sub: 2, other: 3, empty: 4, late: 5 };
+    const h = makeDebuggerHarness({
+      isWatched: true,
+      ...(windowType ? { windowType } : {}),
+      sendCommandImpl: async (target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: target.sessionId ? { frame: { id: target.sessionId } } : { frame: { id: "main" }, childFrames: [{ frame: { id: "sub" } }] } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: worlds[String(params?.["frameId"])] };
+        if (method === "Target.setAutoAttach" && !target.sessionId) h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", { sessionId: "other", targetInfo: { targetId: "other", type: "iframe", url: "https://b.test/" } });
+        if (method !== "Runtime.evaluate") return {};
+        const [world, script] = [Number(params?.["contextId"]), String(params?.["expression"])];
+        if (params?.["awaitPromise"]) return new Promise((resolve) => waiting.set(world, { script, answer: (type) => resolve({ result: { value: world === 1 ? { reason: type } : type } }) }));
+        return { result: { value: script.includes("PersonActed === true") ? acted.has(world) : { pageKind: null, targetKind: null, hasSecretInputs: false } } };
+      },
+    });
+    return { ...h, waiting, acted };
+  };
+
+  it("gives the tab to a person who acts in a frame of the page, of another site, an empty one or one that moves away, and tells the agent's press apart", async () => {
+    for (const world of [2, 3, 4, 5]) {
+      const h = makeFramed(world === 4 ? "popup" : undefined);
+      await h.dbg.attachTab(10);
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameAttached", { frameId: "empty", parentFrameId: "main" });
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", { sessionId: "late", targetInfo: { targetId: "late", type: "iframe", url: "https://c.test/" } });
+      await h.clock.advanceAsync(0);
+      expect([...h.waiting.values()].map(({ script }) => script.includes("wheel"))).toEqual(Array(5).fill(world === 4));
+      await h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left" });
+      h.waiting.get(world)?.answer("pointerdown");
+      await h.clock.advanceAsync(0);
+      expect(h.humanYield.isPaused(10)).toBe(false);
+      h.waiting.get(world)?.answer("pointerdown");
+      await h.clock.advanceAsync(1_000);
+      expect([h.humanYield.getPauseState(10)?.reason, h.dbg.isAttached(10)], String(world)).toEqual(["trusted_click", false]);
+    }
+  });
+
+  it("gives them the tab they used while it was released in the middle of a turn, and not once the turn is over", async () => {
+    for (const [world, isTurnOver] of [[1, false], [2, false], [3, false], [0, false], [1, true]] as const) {
+      const h = makeFramed();
+      await h.dbg.attachTab(10);
+      await h.clock.advanceAsync(IDLE_DETACH_MS + 1_000);
+      expect(h.dbg.isAttached(10)).toBe(false);
+      h.acted.add(world);
+      if (isTurnOver) await h.dbg.notifyTurnEnded([10]);
+      const isTheirs = world !== 0 && !isTurnOver;
+      const command = h.dbg.sendCommand(10, "Page.getLayoutMetrics");
+      if (isTheirs) await expect(command, String(world)).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+      else await command;
+      await h.clock.advanceAsync(1_000);
+      expect([h.humanYield.isPaused(10), h.dbg.isAttached(10)], String(world)).toEqual([isTheirs, !isTheirs]);
+    }
+  });
+
+  it("lets go of a tab that Chrome attached only after the computer slept", async () => {
+    const h = makeDebuggerHarness();
+    h.attachSpy.mockImplementationOnce(async () => h.clock.jumpWall(60_000));
+    await expect(h.dbg.sendCommand(10, "Page.getLayoutMetrics")).rejects.toMatchObject({ code: "attach_failed", nothingSent: true });
+    expect([h.detachSpy.mock.calls.length, h.dbg.isAttached(10)]).toEqual([1, false]);
+    await h.dbg.sendCommand(10, "Page.getLayoutMetrics");
     expect(h.dbg.isAttached(10)).toBe(true);
   });
 });

@@ -207,6 +207,8 @@ async function probeAdoptedTabBrowserProcess(
   }
 }
 
+const sensitivePageOf = (tab: chrome.tabs.Tab) => classifySensitivePageUrl(tab.url) ?? classifySensitivePageUrl(tab.pendingUrl);
+
 export async function reconcileOrphanAttachmentsHelper(
   ctx: SessionHelperContext,
   trackedTabIds: ReadonlySet<number>,
@@ -233,7 +235,7 @@ export async function reconcileOrphanAttachmentsHelper(
     if (ctx.attachedTabs.has(tabId)) return false;
     const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
     // A screencast can outlive the worker that started it.
-    runtime.sensitivePage = classifySensitivePageUrl(tab.url) ?? classifySensitivePageUrl(tab.pendingUrl);
+    runtime.sensitivePage = sensitivePageOf(tab);
     const epoch = ctx.bumpTabEpoch(tabId);
     ctx.attachedTabs.set(tabId, runtime);
     ctx.setTabState(tabId, "attached");

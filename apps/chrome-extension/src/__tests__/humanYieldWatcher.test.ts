@@ -1,19 +1,21 @@
 // Runs the scripts humanYield.ts puts into a page: what counts as the person taking over, and what is only the agent's
 // own input arriving.
 import * as vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_INPUT_ECHO_MS,
   AGENT_INPUT_GRACE_MS,
+  FrameWatch,
   buildAgentInputWindowScript,
   buildTrustedInputWatcherScript,
   expectedInputEchoes,
 } from "../takeoverGuards.ts";
+import { FakeClock } from "./testHelpers.ts";
 
 type Listener = (event: Record<string, unknown>) => void;
 
 /** A page with the watcher running, and a clock the test moves. */
-function watchedPage() {
+function watchedPage(isPopup = false) {
   const listeners = new Map<string, Set<Listener>>();
   let now = 10_000;
   const context = vm.createContext({
@@ -26,7 +28,7 @@ function watchedPage() {
     performance: { now: () => now },
   });
   const reasons: string[] = [];
-  const watch = () => void (vm.runInContext(buildTrustedInputWatcherScript(), context) as Promise<{ reason: string | null }>).then(({ reason }) => reason !== null && reasons.push(reason));
+  const watch = () => void (vm.runInContext(buildTrustedInputWatcherScript(isPopup), context) as Promise<{ reason: string | null }>).then(({ reason }) => reason !== null && reasons.push(reason));
   watch();
   const input = (active: boolean, method?: string, params?: Record<string, unknown>) =>
     vm.runInContext(buildAgentInputWindowScript(active, method === undefined ? undefined : expectedInputEchoes(method, params)), context);
@@ -41,6 +43,7 @@ function watchedPage() {
       input(false);
     },
     window: input,
+    run: (script: string) => vm.runInContext(script, context) as unknown,
     fire: (type: string, event: Record<string, unknown> = {}) => {
       for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, isTrusted: true, ...event });
     },
@@ -68,6 +71,38 @@ describe("the person taking over", () => {
     page.fire("pointerdown", { clientX: 5, clientY: 5 });
     expect(await page.yielded()).toEqual(["trusted_click"]);
     expect(page.watched()).toEqual([]);
+  });
+
+  it("is scrolling too in a popup window, but not the agent's, and leaves a mark for when nobody listens", async () => {
+    const page = watchedPage(true);
+    page.agent("Input.dispatchMouseEvent", { type: "mouseWheel", x: 5, y: 5, deltaY: 50 }, () => page.fire("wheel", { clientX: 5, clientY: 5 }));
+    expect([await page.yielded(), page.run("globalThis.__goat2PersonActed")]).toEqual([[], false]);
+    page.fire("wheel", { clientX: 5, clientY: 5 });
+    expect([await page.yielded(), page.run("globalThis.__goat2PersonActed")]).toEqual([["trusted_click"], true]);
+    page.reattach();
+    expect(page.run("globalThis.__goat2PersonActed")).toBe(false);
+  });
+
+  it("is noticed inside a frame, where the page does not see it", async () => {
+    const [page, clock] = [watchedPage(), new FakeClock()];
+    const onPerson = vi.fn();
+    const frames = new FrameWatch({ clock, onPerson, evaluate: async (_tabId, script) => ({ result: { value: await page.run(script) } }) });
+    const acts = async (type: string, event = {}) => { page.fire(type, event); await page.yielded(); return onPerson.mock.calls.length; };
+    void frames.watch(10, { frameId: "sub" });
+    expect(await acts("pointerdown", { isTrusted: false })).toBe(0);
+    // The agent's press and gesture, then a press of the person right behind it.
+    for (const [method, params] of [["Input.dispatchMouseEvent", press(1, 1)], ["Input.synthesizeTapGesture", {}]] as const) {
+      frames.agentStarts(10, expectedInputEchoes(method, params));
+      expect(await acts("pointerdown")).toBe(0);
+      frames.agentEnds(10);
+      clock.advance(AGENT_INPUT_GRACE_MS);
+    }
+    expect(await acts("keydown")).toBe(1);
+    // Heard once, and no more after the tab is let go.
+    expect(await acts("keydown")).toBe(1);
+    void frames.watch(10, { frameId: "sub" });
+    frames.stop(10);
+    expect(await acts("keydown")).toBe(1);
   });
 
   it("is not the agent's press after the debugger came back to the same page", async () => {
