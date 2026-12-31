@@ -174,6 +174,21 @@ describe('projectAgents', () => {
     expect(project(current, oldRunning, { epoch: 'e', items: { live } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'new-item', runId: 'new-run' })
     expect(project(current, oldRunning, { epoch: 'e', items: { live: { ...live, runId: 'stale' } } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'old-item', runId: 'old-run' })
   })
+  it('keeps the newest call and its running details while a reused task is ending', () => {
+    const s = state()
+    const later = '2026-11-30T00:00:02Z'
+    const prior = { driver: 'codex', taskId: 's', kind: 'subagent', status: 'running', runId: 'old', itemId: 'i', startedAt: at, updatedAt: at } as const
+    const current = { ...prior, runId: 'r', startedAt: later, updatedAt: later, progress: 'working' }
+    const running = item('p', 'r', 'i', later, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 's',
+      providerInstanceId: 'p', childThreadId: null, prompt: 'current', model: 'm', parentItemId: 'parent', status: 'running', result: null })
+    s.threads.p.endingWork = [prior]
+    for (const items of [[], [current], [current, { ...prior, runId: 'r', itemId: 'earlier' }]]) {
+      s.threads.p.liveWork = { revision: 1, total: items.length, items }
+      expect(project(s, snapshot([]), { epoch: 'e', items: { i: running } }).entries).toMatchObject([
+        { runId: 'r', itemId: 'i', task: 'current', model: 'm', parentItemId: 'parent', canStop: true, summary: items.length ? 'working' : null },
+      ])
+    }
+  })
   it('prefers newer completed log entries over recovered records', () => {
     const s = state()
     const finished = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: 'done' }), status: 'completed' as const }

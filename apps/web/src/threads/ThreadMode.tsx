@@ -318,7 +318,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const nativeKey = nativePlace?.key ?? null;
   const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
     total: projection.counts.total,
-    complete: projection.complete,
+    complete: !projection.nativeHistoryPending,
     nativeAgent: nativeKey === null ? undefined : findAgentEntry(projection.entries, nativeKey),
   }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
   const nativeAgent = panelAgents.nativeAgent?.origin === "provider_native" ? panelAgents.nativeAgent : undefined;

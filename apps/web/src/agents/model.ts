@@ -17,6 +17,7 @@ export interface AgentEntry {
   itemAliases?: readonly string[]
   runId: string | null
   driver: string | null
+  registryDriver?: Extract<LiveWorkItem['driver'], object>
   subagentId: string | null
   title: string | null
   task: string | null
@@ -60,6 +61,7 @@ export interface NativeAgentRecord {
   runId?: string | null
   ordinal?: number | null
   driver: string
+  registryDriver?: Extract<LiveWorkItem['driver'], object>
   subagentId: string
   childThreadId: string | null
   status: string
@@ -80,14 +82,17 @@ export const nativeRunKey = (driver: string | null, runId: string | null | undef
   JSON.stringify([driver, runId, id])
 
 /** The store resolves the ACP slug against the thread's engine at the time of the item. */
-export function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[]) {
-  if (item.driver !== 'acpRegistry' || !summaries) return item.driver
-  const candidates = summaries.filter(a => typeof a.driver === 'object' && a.subagentId === item.subagentId)
+export function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[], live?: readonly LiveWorkItem[]) {
+  if (item.driver !== 'acpRegistry') return item.driver
+  const candidates = (summaries ?? []).filter(a => typeof a.driver === 'object' && a.subagentId === item.subagentId)
   const anchor = candidates.find(a => a.firstSeq === seq || a.lastSeq === seq)
   if (anchor) return liveWorkDriver(anchor)
   const owners = candidates.filter(a => a.runId === item.runId && (!seq || (a.firstSeq < seq && seq < a.lastSeq)))
   const [owner, ambiguous] = owners
-  return owner && !ambiguous ? liveWorkDriver(owner) : item.driver
+  if (owner && !ambiguous) return liveWorkDriver(owner)
+  const [call, other] = (live ?? []).filter(work => typeof work.driver === 'object' && work.taskId === item.subagentId &&
+    work.runId === item.runId && work.itemId === item.id)
+  return call && !other ? liveWorkDriver(call) : item.driver
 }
 
 /** First item is thread-wide for request matching. Graph edges only use items of the selected run. */
@@ -120,6 +125,7 @@ export interface AgentProjection {
   entries: readonly AgentEntry[]
   counts: { total: number; running: number; needsYou: number; failed: number; done: number }
   loading: boolean
+  nativeHistoryPending?: boolean
   stale: boolean
   complete: boolean
   nativeAgentsTruncated: boolean

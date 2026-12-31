@@ -76,6 +76,17 @@ describe('live work in the agents list', () => {
     expect(projection.entries.find(entry => entry.isWorkflow)?.task).toBeNull()
   })
 
+  it('matches an unnamed live attempt and a stored workflow member without counting either twice', () => {
+    const agents = workflow.agents.map(agent => agent.index === 1 ? { index: 1, state: 'running', label: 'b', phaseIndex: 0 } : agent)
+    const items = [work('wf', { kind: 'workflow', workflow: { ...workflow, agents } }), work('wf:agent:1:2', { parentTaskId: 'wf', tokens: 54 })]
+    const member = item('p', 'r1', 'c', at(2), { type: 'subagent', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', subagentId: 'a-0', prompt: 'a', result: 'Done', childThreadId: null })
+    const lines = [line(2, at(2), { type: 'item.completed', runId: 'r1', engineLocator: null, item: member })]
+    const projected = project({ lines, liveWork: { revision: 1, total: 2, items } })
+    expect(projected.counts.total).toBe(5)
+    expect(projected.entries.find(e => e.title === 'b')).toMatchObject({ tokens: 54, subagentId: 'wf:agent:1:2' })
+    expect(project({ liveWork: { ...liveWork, total: 65 } })).toMatchObject({ complete: false, nativeHistoryPending: false })
+  })
+
   it('steps through the agents of one workflow in start order', () => {
     const { entries } = project({ liveWork })
     const agent = entries.find(entry => entry.title === 'b')!

@@ -31,6 +31,7 @@ function workflowEntry(
     key, origin: "provider_native", parentThreadId: threadId, childThreadId: null, itemId: null,
     runId: work?.runId ?? parent.runId ?? null, driver: parent.driver, subagentId: work?.taskId ?? agent?.agentId ?? null,
     title: agent?.label ?? work?.title ?? null, task: [parent.workflow?.workflowName, phase].filter(Boolean).join(" · ") || null,
+    ...(typeof work?.driver === "object" ? { registryDriver: work.driver } : {}),
     providerInstanceId, model: agent?.model ?? null, effort: null, lifecycle, needsYou: false,
     ...(lifecycle === "running" && work?.status === "waiting" ? { waiting: true as const } : {}),
     createdAt: time(work?.startedAt), updatedAt, summary: work?.progress ?? null, canOpen: false,
@@ -50,7 +51,16 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
   const scope = (record: NativeAgentRecord, id: string) => nativeRunKey(record.driver, record.runId, id);
   for (const record of records) {
     if (record.workflow) workflows.set(scope(record, record.subagentId), record);
-    else if (record.live && !record.ending) byTask.set(scope(record, record.subagentId), record);
+    else if (!record.ending) byTask.set(scope(record, record.subagentId), record);
+  }
+  const unnamed = new Map<string, NativeAgentRecord>();
+  for (const record of byTask.values()) {
+    if (!record.live || !record.parentTaskId || record.driver !== "claudeAgent") continue;
+    const parent = workflows.get(scope(record, record.parentTaskId));
+    const prefix = parent?.workflow?.taskId + ":agent:";
+    if (!parent || !record.subagentId.startsWith(prefix)) continue;
+    const [index, attempt] = record.subagentId.slice(prefix.length).split(":");
+    if (index && attempt && /^\d+$/.test(attempt)) unnamed.set(scope(record, prefix + index), record);
   }
   const entries: AgentEntry[] = [];
   let partial = false;
@@ -61,7 +71,8 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
     if (run.counts.total > parent.workflow.agents.length) partial = true;
     for (const phase of run.phases) {
       for (const agent of [...phase.agents].sort((a, b) => a.index - b.index)) {
-        const candidate = agent.agentId === null ? undefined : byTask.get(scope(parent, agent.agentId));
+        const candidate = agent.agentId === null ? unnamed.get(scope(parent, `${parent.workflow.taskId}:agent:${agent.index}`))
+          : byTask.get(scope(parent, agent.agentId));
         const member = candidate?.parentTaskId && candidate.parentTaskId !== parent.subagentId ? undefined : candidate;
         if (member) represented.add(member);
         entries.push(workflowEntry(threadId, providerInstanceId, parent, workflowAgentKey(threadId, parent.driver, parent.subagentId, agent.index), agent, phase.title, member?.live));
@@ -71,7 +82,7 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
   // Agents that run and did not fit into the snapshot's list.
   for (const member of byTask.values()) {
     const workflow = member.parentTaskId && workflows.get(scope(member, member.parentTaskId));
-    if (!workflow || represented.has(member)) continue;
+    if (!workflow || !member.live || represented.has(member)) continue;
     represented.add(member);
     // The live list still names it for a moment after its workflow ended.
     if (over.has(workflow)) continue;
@@ -82,8 +93,13 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
 
 /** The entry under `key`. A running agent the snapshot had left out goes by the engine's id until the snapshot lists it. */
 export function findAgentEntry(entries: ReadonlyArray<AgentEntry>, key: string): AgentEntry | undefined {
-  return entries.find((entry) => entry.key === key) ??
+  const exact = entries.find((entry) => entry.key === key) ??
     entries.find((entry) => entry.workflowKey !== undefined && entry.driver !== null && entry.subagentId !== null && nativeAgentKey(entry.parentThreadId, entry.driver, entry.subagentId) === key);
+  if (exact || !key.includes(":acpRegistry:")) return exact;
+  // Timeline items identify a registry provider by slug. Never pick one of two possible registries.
+  const matches = entries.filter(entry => entry.registryDriver &&
+    entry.key.replace(`native:${entry.parentThreadId}:${entry.driver}:`, `native:${entry.parentThreadId}:acpRegistry:`) === key);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** The agents of the same workflow, in start order: what the drawer steps through. */

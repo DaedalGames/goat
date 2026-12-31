@@ -4,7 +4,7 @@ import type { HostSnapshot } from "@goat2/client";
 import { liveWorkDriver } from '@goat2/client/ending-work'
 import type { ThreadView } from '../host/store.ts'
 import { nativeRecordKey, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
-import { readLocalNodeId } from '../state/fleetSnapshot.ts'
+import { readLocalNodeId, watchFleetSnapshot } from '../state/fleetSnapshot.ts'
 import { projectAgents } from './project.ts'
 
 export interface RecoveryGeneration { epoch: string; generation: number }
@@ -49,7 +49,7 @@ export interface NativeHistoryRange {
 // A full summary has neither the workflow body nor intermediate item ids. Recover only
 // the span of missing native events, including gaps inside a folded transcript.
 export function nativeHistoryRange(view: ThreadView): NativeHistoryRange | null {
-  const end = (view.cursor?.seq ?? 0) + 1
+  const end = Math.max(view.cursor?.seq ?? 0, view.lines.at(-1)?.seq ?? 0) + 1
   const start = view.lines[0]?.seq ?? end
   const required = new Map<number, string>()
   const contiguous = end - start === view.lines.length
@@ -71,7 +71,9 @@ export function nativeHistoryRange(view: ThreadView): NativeHistoryRange | null 
 }
 
 function hasNewMissingItems(view: ThreadView, before: ThreadView | undefined, recovered: RecoveredNativeSnapshot | null) {
-  if (view.nativeAgents === before?.nativeAgents || !view.nativeAgents?.length || (!before && !recovered)) return false
+  if (!view.nativeAgents?.length || (!before && !recovered)) return false
+  if (view.nativeAgents === before?.nativeAgents && view.lines[0]?.seq === before?.lines[0]?.seq &&
+    view.lines.length >= (before?.lines.length ?? 0) && view.cursor?.seq === before?.cursor?.seq) return false
   const missing = nativeHistoryRange(view)?.required
   if (!missing?.size) return false
   const previous = before && nativeHistoryRange(before)?.required
@@ -89,6 +91,7 @@ function nativeSnapshot(epoch: string, view: ThreadView | undefined): RecoveredN
     const driver = liveWorkDriver(agent)
     const nativeKey = nativeRecordKey(driver, agent.subagentId)
     entries.set(nativeKey, { epoch, nativeKey, itemId: agent.itemId ?? '',
+      ...(typeof agent.driver === 'object' ? { registryDriver: agent.driver } : {}),
       firstItemId: agent.firstItemId ?? undefined, itemAliases: [], ordinal: agent.itemOrdinal ?? null,
       runId: agent.runId, driver, subagentId: agent.subagentId, childThreadId: agent.childThreadId ?? null,
       status: agent.status, title: agent.title ?? null, task: agent.task ?? null, provider: null, model: agent.model ?? null,
@@ -288,7 +291,15 @@ export class AgentProjectionStore {
     if (wasIdle) {
       this.onActive?.()
       this.latest = this.client.getSnapshot()
-      this.unsubscribe = this.client.subscribe(this.updateLatest)
+      const releaseClient = this.client.subscribe(this.updateLatest)
+      let localNodeId = readLocalNodeId(this.client)
+      const releaseFleet = watchFleetSnapshot(this.client)(() => {
+        const next = readLocalNodeId(this.client)
+        if (next === localNodeId) return
+        localNodeId = next
+        this.schedule()
+      })
+      this.unsubscribe = () => { releaseClient(); releaseFleet() }
       this.publish(true)
     }
     let subscribed = true
