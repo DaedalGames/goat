@@ -234,8 +234,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     port.emitMessage(listTabs(clock, "req_tight", 800));
     await clock.advanceAsync(0);
     expect(lifecycleSpy).not.toHaveBeenCalled();
-    const tightRes = port.sent[port.sent.length - 1];
-    expect(tightRes).toMatchObject({
+    expect(port.sent.at(-1)).toMatchObject({
       t: "lifecycle.res",
       reqId: "req_tight",
       ok: false,
@@ -440,15 +439,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     expect(mgr.isAuthenticated()).toBe(true);
 
     const beforeCdpSent = p4.sent.length;
-    p4.emitMessage({
-      v: 1,
-      t: "cdp.call",
-      reqId: "req_hang_cdp",
-      deadlineMs: clock.wallNow() + 3_000,
-      budgetMs: 3_000,
-      tabId: 10,
-      method: "DOM.getDocument",
-    });
+    p4.emitMessage({ ...listTabs(clock, "req_hang_cdp", 3_000), t: "cdp.call", tabId: 10, method: "DOM.getDocument" });
     await clock.advanceAsync(2_050);
     expect(p4.sent.length).toBeGreaterThan(beforeCdpSent);
     expect(p4.sent[p4.sent.length - 1]).toMatchObject({
