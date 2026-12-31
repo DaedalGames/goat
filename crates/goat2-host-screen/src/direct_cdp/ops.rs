@@ -304,14 +304,20 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
     if all.len() >= walk_cap && !frames.any(withheld) {
         return edge;
     }
-    // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // A frame was cut and then lost its withheld parts, or its texts were too long: which one is not known, so each gives
+    // up its end. No secret is as long as the texts behind what stays.
+    let mut seen: HashMap<&str, (usize, usize)> = HashMap::new();
     let at_the_end = all.iter().rev().filter(|el| {
-        let count = seen
+        let (count, chars) = seen
             .entry(el["frameId"].as_str().unwrap_or(""))
             .or_default();
+        let near = *count < CONTEXT_ELEMENTS && *chars < 65_536;
         *count += 1;
-        *count <= CONTEXT_ELEMENTS
+        *chars += ["text", "name"]
+            .map(|key| el[key].as_str().map_or(0, str::len))
+            .iter()
+            .sum::<usize>();
+        near
     });
     edge.extend(at_the_end.filter_map(id_of));
     edge

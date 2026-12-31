@@ -6,8 +6,11 @@
   var flowIds = 0;
   // What stood between two texts of a line: 1 for space the page has, 2 for the edge of a box, 0 for nothing.
   var gap = 0;
-  // More than any read delivers. It bounds what the host has to search.
-  var charsLeft = 3000000;
+  // Space right after a line break shows nowhere.
+  var broke = false;
+  var sentLink;
+  // Bounds the answer, as it is sent: the browser connection ends at 64 MiB, and a read is searched for secrets whole.
+  var charsLeft = reading ? 3000000 : 20000000;
   var textCut = false;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
@@ -81,7 +84,8 @@
     var before = flow;
     function step() {
       if (breaks) lineNow += 1;
-      gap = breaks ? 0 : gap || (style.display.indexOf("inline-") === 0 ? 2 : 0);
+      broke = broke || breaks;
+      gap = gap || (style.display.indexOf("inline-") === 0 ? 2 : 0);
     }
     step();
     flow = next;
@@ -91,19 +95,22 @@
     };
   }
   function flowRecord() {
-    return Object.assign({}, flow, { block: lineNow, gap: gap || undefined, cells: undefined, count: undefined });
+    return Object.assign({}, flow, { block: lineNow, gap: gap || undefined, href: undefined, cells: undefined, count: undefined });
   }
   // The new element for a text node, or null when it says nothing. Each comes alone and whole: only the host may join
   // or cut texts, once it has searched them for secrets.
   function readPiece(raw) {
     if (flow.hidden || !raw) return null;
     if (!flow.pre && !raw.trim()) {
-      gap = 1;
+      if (!broke) gap = 1;
       return null;
     }
     var piece = { role: "text", text: raw, flow: flowRecord() };
     gap = 0;
-    if (flow.href) piece.href = flow.href;
+    broke = false;
+    // The host gives it to the other texts of the link.
+    if (flow.href && flow.link !== sentLink) piece.href = flow.href;
+    sentLink = flow.link;
     if (flow.level) piece.level = flow.level;
     if (raw.trim()) said += 1;
     return piece;
@@ -111,7 +118,9 @@
   function readField(entry) {
     entry.flow = flowRecord();
     gap = 0;
+    broke = false;
     said += 1;
   }
   // A page can name a form's field childNodes, and the form answers with that.
   var nativeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, "childNodes").get;
+  var nativeShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;

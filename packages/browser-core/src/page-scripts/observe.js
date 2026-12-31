@@ -213,21 +213,26 @@
       return null;
     }
 
+    function push(entry) {
+      charsLeft -= JSON.stringify(entry).length;
+      var fits = elements.length < maxElements && charsLeft >= 0;
+      if (fits) elements.push(entry);
+      else omittedCap += 1;
+      return fits;
+    }
     function addText(node, parentId, raw) {
       // A log can be one text. A read delivers less than half of this, and so never the place where it is cut.
-      textCut = textCut || raw.length > 250000;
-      raw = raw.slice(0, 250000);
+      if (raw.length > 250000) {
+        textCut = true;
+        if (!flow.pre) raw = raw.replace(/\s+/g, function (space) { return space.indexOf("\n") < 0 ? " " : "\n"; });
+        raw = raw.slice(0, 250000);
+      }
       var piece = readPiece(raw);
       if (!piece) return;
-      charsLeft -= raw.length;
-      if (elements.length >= maxElements || charsLeft < 0) {
-        omittedCap += 1;
-        return;
-      }
       piece.frameId = frame.id;
       piece.backendNodeId = getOrAssignId(node);
       piece.parentBackendNodeId = parentId;
-      elements.push(piece);
+      push(piece);
     }
 
     // A picture, an icon button or a box with a label reads as its name.
@@ -264,8 +269,7 @@
         text: slottedText
       };
       if (textBounds) textEntry.bounds = textBounds;
-      if (elements.length >= maxElements) omittedCap += 1;
-      else elements.push(textEntry);
+      push(textEntry);
     }
 
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
@@ -333,7 +337,8 @@
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
-      var hasShadow = Boolean(current.shadowRoot);
+      var shadow = nativeShadowRoot.call(current);
+      var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
       var isInteractive = fInfo !== null || isActing(current, role);
 
@@ -384,9 +389,10 @@
           }
 
           if (reading) readField(entry);
-          elements.push(entry);
-          nextParentId = backendNodeId;
-          if (entry.name) namesById.set(backendNodeId, entry.name);
+          if (push(entry)) {
+            nextParentId = backendNodeId;
+            if (entry.name) namesById.set(backendNodeId, entry.name);
+          }
         }
       }
 
@@ -404,9 +410,8 @@
         }
         return;
       }
-      if (hasShadow) watch(current.shadowRoot);
-      var holder = current.shadowRoot || current;
-      var kids = (reading ? nativeChildNodes.call(holder) : holder.children) || [];
+      if (hasShadow) watch(shadow);
+      var kids = nativeChildNodes.call(shadow || current);
       for (var ci = 0; ci < kids.length; ci += 1) {
         walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }

@@ -548,7 +548,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <p>Key<code><i>sk-ABCDEFGHIJ</i><i>KLMNOP1234</i></code></p><p>Send <code>Cookie: <span>sid=abc123def</span></code></p>
 <pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
 <div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
-<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
+<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>token = <b>0001234567890</b></p><p><b>Bearer</b> opaqueTok<br>\nenValue12345678</p><p>https://h.io/<b>sk-ABCDEFGH</b><i>IJKLMNOP1234</i>/../x</p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
     let Some(page) = page(&body).await else {
         return;
@@ -557,7 +557,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
     for gone in
-        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|2Yotn|word word"
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|2Yotn|0123|enVal|IJKL|word word"
             .split('|')
     {
         assert!(!text.contains(gone), "{gone}: {text}");
@@ -581,17 +581,34 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     page.port.shutdown().await;
 }
 
+/// The browser connection ends at 64 MiB, and all tabs with it. So a page that repeats a long text is read in part.
+#[tokio::test]
+async fn an_answer_is_never_larger_than_the_connection_takes() {
+    let texts = "<b>x</b>".repeat(4352);
+    let link = format!("<a href='/?q={}'>{texts}</a>", "a".repeat(8000));
+    let button = "<button aria-labelledby=l></button>".repeat(4352);
+    let label = format!("<i id=l>{}</i>{button}", "a".repeat(16_000));
+    let rows = format!("<p>{}</p>", "word ".repeat(3200)).repeat(250);
+    for (body, letter) in [(link, 'x'), (label, 'a'), (rows, 'w')] {
+        let Some(page) = page(body).await else { return };
+        let count = page.read("markdown").await.matches(letter).count();
+        assert!(count > 2000, "{letter}: {count}");
+        assert!(!elements(&page.observe().await).is_empty(), "{letter}");
+        page.port.shutdown().await;
+    }
+}
+
 /// Names stand in where a page shows no words, what speaks to the person stays, and a frame keeps its texts to itself.
 #[tokio::test]
 async fn a_read_keeps_what_has_no_words_of_its_own() {
     let body = r#"<main><h1 aria-label=GoatHub><svg></svg></h1><button aria-label=Dismiss><span style="display:none">x</span></button>
 <div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
-<form><input name=childNodes aria-label=First><p>In a form</p></form>
+<form><input name=childNodes aria-label=First><input name=shadowRoot aria-label=Next><p>In a form</p></form>
 <p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
 <div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
     let Some(page) = page(body).await else { return };
     let wanted =
-        "GoatHub|Dismiss|Files|Level|First|In a form|before|inside|after|Payment failed|Sure?";
+        "GoatHub|Dismiss|Files|Level|First Next|In a form|before|inside|after|Payment failed|Sure?";
     assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
     page.port.shutdown().await;
 }

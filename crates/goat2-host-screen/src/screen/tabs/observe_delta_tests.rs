@@ -91,13 +91,8 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
     let v = &res.frame["value"];
     assert_eq!(v["o1"]["mode"], "full");
     assert_eq!(v["o1"]["truncated"], true);
-    assert!(
-        v["o1"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("rows left out here")
-    );
-    assert!(!v["o1"]["text"].as_str().unwrap().contains("[150] "));
+    let first = v["o1"]["text"].as_str().unwrap();
+    assert!(first.contains("rows left out here") && !first.contains("[150] "));
 
     assert_eq!(v["o2"]["mode"], "diff", "{}", v["o2"]["reset"]);
     assert_eq!(v["o2"]["reset"], Value::Null);
@@ -122,12 +117,8 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
     assert_eq!(*clicked.lock().unwrap(), vec![1, 150, 900]);
 
     assert_eq!(v["o4"]["mode"], "diff", "{}", v["o4"]["reset"]);
-    assert!(
-        v["o4"]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("no change since ")
-    );
+    let last = v["o4"]["text"].as_str().unwrap();
+    assert!(last.starts_with("no change since "), "{last}");
 }
 
 /// The backend must be asked for more text than the host shows: a backend cut at the display cap would leave the host
@@ -179,32 +170,15 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
             for (const options of [{}, { fullPage: true }, { fullPage: false }, { fullPage: false }, {},
                 { compact: true }, { interactiveOnly: true, fullPage: false }, { compact: true, interactiveOnly: false, fullPage: true }]) {
                 const o = await t.observe(options);
-                out.push([o.mode, o.resetReason ?? null]);
+                out.push(o.mode + ':' + (o.resetReason ?? ''));
             }
-            return out;
+            return out.join(' ');
         "#;
     let res = completed_cell(&s, "turn-full", "c-full", code).await;
-    assert_eq!(
-        res.frame["value"],
-        json!([
-            ["full", null],
-            ["diff", null],
-            ["full", "filter_changed"],
-            ["diff", null],
-            ["full", "filter_changed"],
-            ["full", "filter_changed"],
-            ["diff", null],
-            ["full", "filter_changed"]
-        ])
-    );
+    let modes = "full: diff: full:filter_changed diff: full:filter_changed full:filter_changed diff: full:filter_changed";
+    assert_eq!(res.frame["value"], json!(modes));
     let (yes, no) = (Some(true), Some(false));
-    let page = [
-        (None, None),
-        (None, yes),
-        (None, no),
-        (None, no),
-        (None, None),
-    ];
+    let page = [None, yes, no, no, None].map(|full| (None, full));
     assert_eq!(sent.lock().unwrap()[..5], page);
     assert_eq!(sent.lock().unwrap()[5..], [(yes, no), (yes, no), (no, yes)]);
 }
@@ -241,19 +215,11 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
         assert_eq!(host.observation_id, built.snapshot.observation_id);
     }
     let shorter = long_page(&|id| row(id).filter(|_| id != 5), &[]);
+    let (w, c) = (whole, cut);
     let pages = [
-        whole.clone(),
-        unsaid,
-        whole.clone(),
-        capped,
-        cut.clone(),
-        whole.clone(),
-        cut.clone(),
-        ticked,
-        shorter,
-        cut,
-        whole,
-    ];
+        &w, &unsaid, &w, &capped, &c, &w, &c, &ticked, &shorter, &c, &w,
+    ]
+    .map(Value::clone);
     let step = std::sync::atomic::AtomicUsize::new(0);
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
