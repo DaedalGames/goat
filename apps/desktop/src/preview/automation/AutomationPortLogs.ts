@@ -70,9 +70,9 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
     replayedUntil = collector.consoleSeenAt;
     await session.send("Runtime.enable", {});
   };
-  const read = async () => {
+  const read = async (isAwaited: () => boolean) => {
     // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
-    for (let tries = 0; tries < 2; tries += 1) {
+    for (let tries = 0; tries < 2 && isAwaited(); tries += 1) {
       collector.consoleWanted = true;
       const asked = (enabling ??= turnOn());
       // A failed enable is asked again by the next reader.
@@ -82,8 +82,9 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
   };
   const enable = () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let isAwaited = true;
     const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, CONSOLE_ENABLE_TIMEOUT_MS); });
-    return Promise.race([read(), late]).finally(() => clearTimeout(timer));
+    return Promise.race([read(() => isAwaited), late]).finally(() => { isAwaited = false; clearTimeout(timer); });
   };
   const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
   const showsPage = (url: string) => {

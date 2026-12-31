@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, watch};
 use tokio::time::Instant;
 
 /// Longest a read waits for the console of the tab and all its child frames.
@@ -60,7 +61,9 @@ pub(crate) struct Console {
     /// The page's time of the newest message kept per frame (None: the tab's own documents).
     newest: HashMap<Option<String>, f64>,
     /// Closes once the console is off after the tab went to another site.
-    leaving: Option<tokio::sync::watch::Receiver<()>>,
+    leaving: Option<watch::Receiver<()>>,
+    /// Read by everyone who turns it on. Turning it off waits for them, or their command could come last.
+    enabling: Arc<RwLock<()>>,
     secrets: Vec<String>,
     secrets_overflow: bool,
 }
@@ -72,14 +75,20 @@ fn now_ms() -> f64 {
 }
 
 impl Console {
-    /// Whether `session` must be asked for its console now; true only once per session.
-    fn claim(&mut self, session: &str) -> bool {
+    /// Whether `session` must be asked for its console now; only once per session. The guard is kept until it answered.
+    pub(super) fn claim(&mut self, session: &str) -> Option<OwnedRwLockReadGuard<()>> {
         if !self.wanted || self.on.contains_key(session) {
-            return false;
+            return None;
         }
+        let asking = self.enabling.clone().try_read_owned().ok()?;
         self.on
             .insert(session.to_owned(), (now_ms(), self.newest.clone()));
-        true
+        Some(asking)
+    }
+
+    /// The end to wait for while the console is on its way off.
+    fn going_off(&self) -> Option<watch::Receiver<()>> {
+        self.leaving.clone().filter(|off| off.has_changed().is_ok())
     }
 
     /// None for a message the ring already holds (a reattached session replays it), else whether it was
@@ -162,9 +171,10 @@ pub(crate) async fn enable_if_wanted(
     session: &str,
     deadline: Instant,
 ) {
-    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) != Some(true) {
+    let claimed = browser.with_tab(tab_id, |t| t.logs.console.claim(session));
+    let Some(_asking) = claimed.flatten() else {
         return;
-    }
+    };
     let answered = browser
         .call_target(
             &CdpTarget::session(session.to_owned()),
@@ -194,11 +204,13 @@ pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str
     for session in &sessions {
         state.child_contexts.forget(session);
     }
-    let (done, leaving) = tokio::sync::watch::channel(());
+    let (done, leaving) = watch::channel(());
     console.leaving = Some(leaving);
+    let enabling = console.enabling.clone();
     let browser = browser.clone();
     tokio::spawn(async move {
         let deadline = Instant::now() + LEAVE_BUDGET;
+        let _asked = tokio::time::timeout_at(deadline, enabling.write()).await;
         for session in sessions {
             let target = CdpTarget::session(session);
             let _ = browser
@@ -236,29 +248,31 @@ pub(crate) async fn enable(handle: &TabHandle) {
     let until = handle.deadline.min(Instant::now() + CONSOLE_ENABLE_BUDGET);
     // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
     for _ in 0..2 {
-        // On only after off: then the page repeats all it logged, and nothing of it arrives twice.
-        let leaving = handle
-            .with_tab(|t| t.logs.console.leaving.clone())
-            .flatten();
-        if let Some(mut leaving) = leaving
-            && tokio::time::timeout_at(until, leaving.changed())
-                .await
-                .is_err()
-        {
-            return;
-        }
-        let Some(sessions) = handle.with_tab(|t| {
-            if t.dialog.is_some() {
-                return Vec::new();
+        let sessions = loop {
+            let asked = handle.with_tab(|t| {
+                if t.dialog.is_some() {
+                    return Ok(Vec::new());
+                }
+                // On only after off: then the page repeats all it logged, and nothing of it arrives twice.
+                if let Some(off) = t.logs.console.going_off() {
+                    return Err(off);
+                }
+                t.logs.console.wanted = true;
+                let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
+                sessions.push(t.session_id.clone());
+                let current = &sessions;
+                t.logs.console.on.retain(|on, _| current.contains(on));
+                Ok(sessions)
+            });
+            match asked {
+                None => return,
+                Some(Ok(sessions)) => break sessions,
+                Some(Err(mut off)) => {
+                    if tokio::time::timeout_at(until, off.changed()).await.is_err() {
+                        return;
+                    }
+                }
             }
-            t.logs.console.wanted = true;
-            let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
-            sessions.push(t.session_id.clone());
-            let current = &sessions;
-            t.logs.console.on.retain(|on, _| current.contains(on));
-            sessions
-        }) else {
-            return;
         };
         if sessions.is_empty() {
             return;

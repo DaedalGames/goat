@@ -32,7 +32,7 @@ test("localStorage import and virtual paste run no script before unknown-effect 
   h.ports.destroy();
 });
 
-test("I3b: oversized page log strings/URLs are bounded at insertion and reattach keeps entries without leaking listeners", async () => {
+test("I3b: oversized page log strings/URLs are bounded at insertion and reattach keeps entries without leaking listeners", async (t) => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const { ref, runtime } = await openTab(h, port);
@@ -74,6 +74,22 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
     await flush();
     assert.equal(switches().length > asked, isBack, site);
   }
+  // Nobody waits any more when the tab moves on: a late answer does not turn the console on for that page.
+  await port.logs(ref, 0);
+  const offs: Array<(answer: object) => void> = [];
+  h.setOnSend((method) => (method === "Runtime.disable" ? new Promise((resolve) => { offs.push(resolve); }) : undefined));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  shows("https://d.test/");
+  const late = port.logs(ref, 0);
+  await flush();
+  t.mock.timers.tick(2_000);
+  await late;
+  t.mock.timers.reset();
+  shows("https://e.test/");
+  const asked = switches().length;
+  for (const off of offs) off({});
+  await flush();
+  assert.equal(switches().length, asked);
   h.setSendResult({});
   h.detach();
   assert.equal(h.listenerCount(), 0);

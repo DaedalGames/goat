@@ -20,6 +20,9 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
 - `logs` and `analyze` turn on the page's console in GOAT's own browser and on Desktop, and a page can notice that. It used
   to stay on for every site the tab showed later. Now it goes off when the tab shows another origin, and on again when someone
   reads there. Chrome keeps the messages of the current page, so that read still holds what the page logged before.
+- "Off" always comes after every "on" that somebody already decided to send, and "on" after "off" was answered. Otherwise
+  the page of another site kept a console nobody knew of, and the next read there missed what the page had logged. On
+  Desktop a reader who gave up after two seconds no longer turns it on for the page the tab shows by then.
 - While the console is off, GOAT does not hear which frame a script belongs to. What it knew is forgotten, and script events
   that still arrive are ignored. Otherwise a request of a sign-in frame could be shown as the page's own.
 
