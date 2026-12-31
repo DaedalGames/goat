@@ -1728,8 +1728,9 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
           // CSS locator direct actions (fill/type/press) + filtered count/text/click.
           const f1 = await tab.locator('#user-name').fill('standard_user');
           const t1 = await tab.locator('#note').type('hello', { replace: true });
-          const pasted = [await tab.locator('#note').paste('<b>x</b>', { html: true }), await tab.paste('y')];
+          const pasted = [await tab.locator('#note').first().paste('<b>x</b>', { html: true }), await tab.paste('y'), { ok: await tab.locator('.size').nth(1).select('L') !== undefined }];
           const noField = await (async () => tab.type('x', undefined, { replace: true }))().catch((e) => e.nothingSent && e.code);
+          const misnamed = await screen.tab_paste({ targetRef: tab.targetRef, target: '#note', text: 'x' }).catch((e) => e.nothingSent && e.code);
           const p1 = await tab.locator('#note').press('Enter');
           const todoCount = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).count();
           const todoText = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).first().text();
@@ -1757,9 +1758,9 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
           return {
             frozen, count, firstText,
             allOk: [c1, cFiltered, f1, t1, p1, capClick, ...pasted].every((done) => done.ok),
-            cut: [t1.matches, typeof t1.fieldNote, 'matches' in f1, noField], todoCount, todoText,
+            cut: [t1.matches, typeof t1.fieldNote, 'matches' in f1, noField, misnamed], todoCount, todoText,
             refusedOk: refused.ok === false && refused.verdict === 'refused' && refused.refusalCode === 'target_obscured',
-            threwOnOptIn, smuggleRefused, badOptRefused,
+            optIns: [threwOnOptIn, smuggleRefused, badOptRefused],
           };
         })()"#,
     );
@@ -1798,8 +1799,9 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["click", {"ref":{"backendNodeId":103}}, {"v":{},"c":"confirmed"}],
       ["set_value", {"selector":"#user-name","text":"standard_user"}, {"v":{},"c":"confirmed"}],
       ["type_text", {"selector":"#note","text":"hello","replace":true}, {"v":{"matches":false},"c":"confirmed"}],
-      ["tab_paste", {"selector":"#note","text":"<b>x</b>","html":true}, {"v":{},"c":"confirmed"}],
+      ["tab_paste", {"selector":"#note >> nth=0","text":"<b>x</b>","html":true}, {"v":{},"c":"confirmed"}],
       ["tab_paste", {"text":"y"}, {"v":{},"c":"confirmed"}],
+      ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
       ["click", {"selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["press_key", {"key":"Enter"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
@@ -1830,13 +1832,11 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "count": 2,
             "firstText": "Add to cart",
             "allOk": true,
-            "cut": [false, "string", false, "invalid_argument"],
+            "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
             "todoCount": 1,
             "todoText": "Buy milk",
             "refusedOk": true,
-            "threwOnOptIn": true,
-            "smuggleRefused": true,
-            "badOptRefused": true,
+            "optIns": [true, true, true],
         })
     );
 }

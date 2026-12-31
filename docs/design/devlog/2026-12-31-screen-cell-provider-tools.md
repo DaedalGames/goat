@@ -87,6 +87,11 @@ Replace and paste (sixth pull request):
   paste. Locators have both. A replace on a tab names its field, and the cell refuses one without before it sends anything.
 - When the field ends up with other text than given, the result says `matches: false` with a short note.
 - `tab.paste` pauses like typing. It brings its own text, so the reason for leaving out the paste key does not apply.
+- A review found that a locator with `.first()` called itself without end when it pasted, and before that when it selected. Locators
+  now use the tab's own methods. A low-level call that names its field `target` is refused, because the host would drop the name.
+- A temporary test, not kept, ran both against Chrome in plain fields, a field that cuts its text and an editor.
+- After an unknown outcome on a tab the rest of the cell does not run, also after an observation, although the message says
+  so. This is as before.
 - The Windows service hands `GOAT2_BROWSER_PACE_MS` on to the host it starts.
 
 ## Verification Proofs

@@ -1380,7 +1380,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       const { destructive: _destructive, ...rest } = arg;
       arg = rest;
     }
-    if (['selector', 'ref', 'elementRef', 'point', 'x', 'y', 'targetRef', 'mode', 'name', 'role', 'id'].some((key) => key in arg))
+    if (['selector', 'target', 'ref', 'elementRef', 'point', 'x', 'y', 'targetRef', 'mode', 'name', 'role', 'id'].some((key) => key in arg))
       return legacyInput(method, arg, dispatch);
     const required = method === 'press_key' ? 'key' : 'text';
     if (typeof arg[required] !== 'string' || !arg[required].length)
@@ -2045,7 +2045,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
     call,
     observe,
     common,
-    tab: () => surface,
+    // The tab's own paste and select: the public ones would read '>> nth=0' as a locator again.
+    own: {},
     observation: () => seen.observation,
     stale: (scope) => !seen.observation || observationDirty || observationScope !== scope,
   };
@@ -2442,6 +2443,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return out;
   };
+  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select });
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
   const targetSlots = { click: [0], hover: [0], type: [1], paste: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {

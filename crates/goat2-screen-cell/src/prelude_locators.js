@@ -365,7 +365,7 @@ const __makeLocator = (page, steps) => {
   loc.paste = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('paste options', given, ['html', 'throwOnRefusal']);
     __requireText('paste(text, opts?)', text);
-    return act(waitMs, (target) => page.tab().paste(text, target, options));
+    return act(waitMs, (target) => page.own.paste(text, target, options));
   });
   loc.fill = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
@@ -379,7 +379,7 @@ const __makeLocator = (page, steps) => {
   });
   loc.select = __locatorMethod(async (value, given = {}) => {
     const { waitMs } = __locatorOptions('select options', given, []);
-    return act(waitMs, (target) => page.tab().select(target, value));
+    return act(waitMs, (target) => page.own.select(target, value));
   });
   loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
   loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });
