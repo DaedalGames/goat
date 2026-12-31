@@ -1,6 +1,5 @@
 use super::super::TabMethod;
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How many requests of one kind reached the desktop.
 macro_rules! sent {
@@ -93,67 +92,60 @@ async fn observation_generations_advance_and_old_refs_never_dispatch() {
     assert_eq!(sent!(tab, Click), 1);
 }
 
-/// A page from rows of "id%frame@y role:state name", all but id and role optional. A ~ stands for 70 rows of text.
+/// A page from rows of "id%frame@y role:states name=choice", all but id and role optional.
 fn page_of(rows: &str) -> Value {
     let row = |(at, row): (usize, &str)| {
         let mut words = row.trim().splitn(3, ' ');
         let (place, role) = (words.next().unwrap(), words.next().unwrap());
         let (place, y) = place.split_once('@').unwrap_or((place, ""));
         let (id, frame) = place.split_once('%').unwrap_or((place, "f"));
-        let (role, state) = role.split_once(':').unwrap_or((role, "pointer"));
-        let y = y.parse().unwrap_or(at * 20);
-        json!({"frameId": frame, "backendNodeId": id.parse::<u64>().unwrap(), "role": role, "name": words.next(),
-            "states": [state],
-            "bounds": {"x": 0, "y": y, "width": 200, "height": 100}})
+        let (role, states) = role.split_once(':').unwrap_or((role, "pointer"));
+        let name = words
+            .next()
+            .map(|name| name.split_once('=').unwrap_or((name, "")));
+        json!({"frameId": frame, "backendNodeId": id.parse::<u64>().unwrap(), "role": role, "name": name.map(|n| n.0),
+            "states": states.split(',').collect::<Vec<_>>(), "field": {"selected": [name.map(|n| n.1)]},
+            "bounds": {"x": 0, "y": y.parse().unwrap_or(at * 20), "width": 200, "height": 100}})
     };
     let mut shown = page();
-    shown["elements"] = rows
-        .replace('~', &"| 6 text x ".repeat(70))
-        .split('|')
-        .enumerate()
-        .map(row)
-        .collect();
+    shown["elements"] = rows.split('|').enumerate().map(row).collect();
     shown
 }
 
 /// Each line is a case, what replaces what between the observation and the click of element 9, and the page. The ref
 /// holds in those with a plus.
 const CASES: &str = "
-+a clock beside it; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
++a clock; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
++a clock shown twice; :01 -> :02; 1 banner 12:00:01 | 2 text 12:00:01 | 9 button Save
 +a countdown; :02 -> :01; 1 dialog Signed out in 00:09:02 | 9 button Stay
-+a clock over a list; :01 -> :02; 1 text 12:00:01 | 2 text Ann | 3 button Drop | 4 text Bob | 9 button Drop
-+far away; Old -> New; 9 button Save ~ | 8 text Old
-+another row; Di -> Zoe; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop | 7 text Di | 8 button Drop
-+a scroll under a fixed header; @1 -> @5; 1@0 text Top | 2@100 heading Home | 3@120 text Hello | 9@140 button Save
-+its own turn; disabled -> focused; 2 heading Home | 9 button:disabled Save
++midnight; 23:59:59 -> 0:00:00; 1 text 23:59:59 | 9 button Save
++a clock over a list; 12:00:01 -> 12:00:02; 1 text 12:00:01 | 2 text Ann 11:00:05 | 9 button Drop | 4 text Ann 11:00:07 | 5 button Drop
 the control itself; Save -> Send; 1 text Home | 9 button Save
+the time on the control; :01 -> :02; 9 button Book 12:00:01
 a new element in its place; 9 -> 7; 1 text Home | 9 button Save
 switched off; button -> button:disabled; 1 text Home | 9 button Save
-a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop
+a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop
 an alarm that looks like a clock; 15:22 -> 17:40; 1 text Door forced 09:15:22 | 9 button Seen
-a name above the last heading; Ann -> Bob; 1 heading Order | 2 text For Ann | 3 heading Actions | 9 button Refund
-a name below it; Ann -> Bob; 9 button Refund | 1 heading Order | 2 text For Ann
-the day above a list; Mon -> Tue; 1 heading Mon | 2 text 09 | 3 button Book | 4 text 10 | 9 button Book
-the day as plain text; Mon -> Tue; 1 text Mon | 2 text 09 | 3 button Book | 4 text 10 | 9 button Book
-an order whose rows go on after the button; 41 -> 42; 1 text Order 41 | 2 text Hat | 3 button Refund | 4 text Sent | 5 text Shoe | 9 button Refund | 7 text Packed
-the day between two lists; Tue -> Wed; 1 heading Mon | 2 text 09 | 3 button Book | 4 heading Tue | 5 text 09 | 6 button Book | 7 text 10 | 9 button Book
-buttons in their own column; Bob -> Dan; 1 text Ann | 2 text Bob | 3 button Drop | 9 button Drop
-equal rows; Old -> New; 1 text Ann | 2 button Drop | 3 text Ann | 9 button Drop ~ | 8 text Old
-a frame; 41 -> 42; 1 text Queue | 9 button Approve ~ | 8%g text Invoice 41
-another selected row; option Bob -> option:selected Bob; 9 button Drop ~ | 1 option Ann | 2 option Bob
-a tick; :pointer -> :checked; 9 button Drop ~ | 8 checkbox:pointer Bob
-a shared toolbar; 9@0 -> 9@100; 1@0 text Ann | 2@100 text Bob | 3@200 text Cy | 9@0 button Drop
-a shared toolbar with a twin; 9@100 -> 9@200; 1@0 button Drop | 2@100 text Ann | 3@200 text Bob | 9@100 button Drop
-an open menu elsewhere; :pointer More -> :expanded More; 9 button Drop ~ | 8 button:pointer More
-withheld words; Tip 1 -> Tip 2; 1 text [REDACTED] | 9 button Drop ~ | 8 text Tip 1
+half a day later; 09:00:00 -> 21:00:01; 1 text 09:00:00 | 9 button Book
+a log; :05 -> :06; 1 text Backup 12:00:01 | 2 button Stop | 3 text Backup 12:00:05 | 9 button Stop
+a flight with two fares; KE4 -> KE7; 1 text KE4 | 2 text Economy | 3 button Select | 4 text Business | 9 button Select
+a frame; 41 -> 42; 1 text Queue | 9 button Approve | 8%g text Invoice 41
+another selected row; expanded Ann | 2 option:expanded,selected -> expanded,selected Ann | 2 option:expanded; 9 button Drop | 1 option:expanded Ann | 2 option:expanded,selected Bob
+a ticked row used again; Bob -> Dan; 9 button Drop | 1 checkbox:checked | 2 text Bob | 3 button Drop
+a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Deploy
+a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
+withheld words; :01 -> :02; 1 text 12:00:01 | 2 text [REDACTED] | 9 button Save
+a picture without a name; :01 -> :02; 1 text 12:00:01 | 2 img | 9 button Save
+truncated; :01 -> :02; 1 text 12:00:01 | 9 button Save
 interactiveOnly; :01 -> :02; 1 text 12:00:01 | 9 button Save
 query; :01 -> :02; 1 text 12:00:01 | 9 button Save
 scope; :01 -> :02; 1 text 12:00:01 | 9 button Save
-url; Old -> New; 9 button Save ~ | 8 text Old
-surfaceGeneration; Old -> New; 9 button Save ~ | 8 text Old";
+dialog; :01 -> :02; 1 text 12:00:01 | 9 button Save
+url; :01 -> :02; 1 text 12:00:01 | 9 button Save
+surfaceGeneration; :01 -> :02; 1 text 12:00:01 | 9 button Save";
 
 #[tokio::test]
-async fn a_ref_holds_until_it_would_act_on_something_else() {
+async fn a_ref_holds_while_nothing_but_a_clock_changed() {
     for line in CASES.lines().skip(1) {
         let (code, clicks) = match line.starts_with('+') {
             true => (Value::Null, 1),
@@ -162,22 +154,20 @@ async fn a_ref_holds_until_it_would_act_on_something_else() {
         let mut parts = line.splitn(3, "; ");
         let [case, change, rows] = std::array::from_fn(|_| parts.next().unwrap());
         let (from, to) = change.split_once(" -> ").unwrap();
-        let (before, mut after) = (page_of(rows), page_of(&rows.replace(from, to)));
-        if after[case].is_string() || after[case].is_u64() {
-            after[case] = json!("another");
+        let mut pages = [page_of(rows), page_of(&rows.replace(from, to))];
+        assert_ne!(pages[0], pages[1], "{case}");
+        if ["dialog", "url", "surfaceGeneration"].contains(&case) {
+            pages[1][case] = json!("another");
         }
-        assert_ne!(before, after, "{case}");
-        let first = AtomicBool::new(true);
+        for (generation, page) in pages.iter_mut().enumerate() {
+            page["domGeneration"] = json!(generation);
+            page["truncated"] = json!(case == "truncated");
+        }
+        let reads = std::sync::atomic::AtomicUsize::new(0);
         let tab = OpenTab::on(move |r| match r {
             ScreenTabRequest::Observe { .. } => {
-                let is_first = first.swap(false, Ordering::SeqCst);
-                let mut shown = if is_first {
-                    before.clone()
-                } else {
-                    after.clone()
-                };
-                shown["domGeneration"] = json!(u8::from(is_first));
-                Some(ok(Some(shown)))
+                let read = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(ok(Some(pages[read.min(1)].clone())))
             }
             _ => desktop(r),
         })

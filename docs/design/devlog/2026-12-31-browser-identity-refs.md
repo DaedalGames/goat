@@ -1,45 +1,37 @@
-# Browser refs that outlive unrelated page changes
+# Browser refs that outlive a ticking clock
 
-An agent's element ref used to stop working after any change of the page, so a page with a clock could not be clicked
-by ref. A ref now holds while the element and what it acts on stay the same. Base: `a7112752fe`.
+An agent's element ref stopped working after any change of the page, so a page with a clock could not be clicked by
+ref. A ref now also holds when nothing but a clock changed. Base: `a7112752fe`.
 
 ## Decisions
 
-- A control whose label occurs once in its document is compared with the 64 rows on each side of it and the headings
-  above it.
-- A control whose label repeats, such as "Delete" in a list, is compared with its own row up to the next such control,
-  including what a field there shows, with everything above the first of them, and with the headings above it.
-- What is ticked, selected, current or open anywhere on the page, the address, the open dialog, the frame list and all
-  rows of other frames and closed shadow roots count for both.
-- A time such as 12:00:01 may change by the seconds that passed since the observation, forward or back. Any other new
-  time is another item. In the own row of a repeated control it may not change at all.
-- A control may become enabled, but not disabled. It may move with most of the text of its document, as a scroll does,
-  but not alone. That catches one toolbar shared by all rows.
-- The whole page must be unchanged, as before, when the surroundings cannot tell the target apart: `interactiveOnly`,
-  `query`, scoped and viewport reads, rows at the end of a truncated read, withheld or shortened words, a large picture
-  without a name, equal rows, and controls inside a closed shadow root. Desktop does not say where it shortened a
-  truncated read, so all its refs then need an unchanged page.
-- One stale ref no longer invalidates the others. The next observation is a full one, so that it brings a new ref.
-- Two plan audits and three code reviews shaped these rules. Pages on which a simpler rule clicked the wrong item are
-  test cases.
+- The guard compares everything the read delivered: words, links, states, field values, order, frames, dialog, address
+  and places. Only the counter of DOM changes may differ, and clocks may have moved.
+- A clock is a time such as 12:00:01 that moved by the seconds that passed since the observation, forward or back,
+  within two seconds. Another row with the same words and another time makes both entries of a log, which may not change.
+- The words of the clicked element itself may not change at all, not even a time in them.
+- An element may drift by four pixels, because the digits of a clock differ in width.
+- When the read left something out, the counter counts as before and a clock still makes refs stale. This applies to
+  `interactiveOnly`, `query`, scoped, viewport and truncated reads, withheld or shortened words, and pictures of 40
+  pixels or more without a name.
+- An earlier version compared only the rows around the target, so that a ref would hold through more kinds of change.
+  Each review found another page on which it clicked the wrong item, such as a dropdown that changed from staging to
+  production. It was replaced by the rule above. Those pages are test cases.
 
 ## Evidence
 
-- In real Chrome, a list under a clock that ticks once a second takes clicks by ref after a tick, and a row that was
+- In real Chrome, a list under a clock that ticks once a second takes a click by ref after a tick, and a row that was
   used again for another file is refused without a click (`a_ref_outlives_a_ticking_clock_and_never_reaches_a_recycled_row`).
-- With the guard of the base commit the clock cases fail with `stale_ref`.
-- Twelve rules were switched off one at a time before the last review. The table caught eleven, and the case "equal
-  rows" was added for the last.
+- With the rule of the base commit the clock cases and the test in real Chrome fail with `stale_ref`.
+- Twelve parts of the rule were switched off one at a time. The table of cases caught each one.
 
 ## Limits
 
-- Filtered and scoped reads leave out what tells buttons apart, so a clock still makes their refs stale. Closing this
-  needs the page script to say what it left out.
-- Any other live text among the compared rows makes a ref stale, for example "3 seconds ago", a counter that follows
-  typing, or a new chat message. A change in the first item of a list does so for the whole list.
-- Not seen: a change more than 64 rows away from a control whose label occurs once, a title that is no heading in the
-  middle of a list of equal controls, a selection or a carousel page shown only by a style, content that scrolls under
-  a fixed control, text typed into a field, an image that keeps its name, and frames or ticks past the end of a
-  truncated read.
+- Any other live text makes all refs of the page stale, as before: "3 seconds ago", a clock without seconds, a counter,
+  a new chat message, text that the agent typed itself, and a scroll.
+- An event that says the same words as the one before it, with a time later by just the seconds that passed, looks like
+  a clock.
+- Not seen on a page that was read whole, although the counter used to catch it: a selection shown only by a style, and
+  another image under the same name or without a name below 40 pixels.
 
 NOT RUN: Desktop and attached Chrome by hand. Both use the same guard in the host.

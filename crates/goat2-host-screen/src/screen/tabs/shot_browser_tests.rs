@@ -599,11 +599,7 @@ async fn a_ref_outlives_a_ticking_clock_and_never_reaches_a_recycled_row() {
         await t.click(seen.ref(6));
         await t.evaluate(\"list.lastChild.firstChild.firstChild.data = 'Eve'\");
         const stale = await t.click(seen.ref(8)).catch((e) => e.code);
-        await t.click(seen.ref(4));
         return { stale, dropped: await log() };";
     let (out, _) = rig.cell((800, 600, 1, false), code).await;
-    assert_eq!(
-        out,
-        json!({"stale": "stale_ref", "dropped": ["Bob", "Ann"]})
-    );
+    assert_eq!(out, json!({"stale": "stale_ref", "dropped": ["Bob"]}));
 }
