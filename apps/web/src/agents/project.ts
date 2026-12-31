@@ -60,9 +60,8 @@ function mergeNativeRecord(old: NativeAgentRecord | undefined, record: NativeAge
     { lastSeq: old.lastSeq, updatedAtMs: old.lastAt, isTerminal: terminal(old.status) },
     { lastSeq: record.lastSeq, updatedAtMs: record.lastAt, isTerminal: terminal(record.status) },
   )
-  if (newer) return { ...record, firstItemId: old.firstItemId || record.firstItemId }
-  if (!old.firstItemId && record.firstItemId) return { ...old, firstItemId: record.firstItemId }
-  return old
+  // Request matching and item aliases already saw both original records in their own runs.
+  return newer ? record : old
 }
 
 // A completion may carry only the ACP slug. Use the last projection for the same call within this epoch.
@@ -87,23 +86,37 @@ function registryCalls(previous: readonly AgentEntry[] = []) {
 
 function nativeRequests(derived: ReturnType<typeof deriveThreadCached> | null) {
   const requestKey = (runId: string | null | undefined, id: string) => JSON.stringify([runId, id])
-  const requestItems = new Set((derived?.openRequests ?? []).flatMap(request => {
+  const requests = (derived?.openRequests ?? []).map(request => {
     const item = request.item ?? derived?.requestItems[request.requestId]
     return [request.itemId, item?.parentItemId].flatMap(id => id ? [requestKey(request.runId ?? item?.runId, id)] : [])
-  }))
-  const requested = new Map<string, { runs: Set<string | null>; rows: AgentEntry[] }>()
+  })
+  const wanted = new Set(requests.flat())
+  const matches = new Map<string, NativeAgentRecord>(), firstItems = new Map<string, NativeAgentRecord>()
   const matchRequest = (record: NativeAgentRecord) => {
+    if (!wanted.size) return
     const runId = record.runId ?? record.workflowParent?.runId
-    if (requestItems.size && [record.itemId, record.firstItemId, ...(record.itemAliases ?? [])].some(id => !!id &&
-      (requestItems.has(requestKey(runId, id)) || requestItems.has(requestKey(null, id))))) {
-      const key = nativeRecordKey(record.driver, record.subagentId)
-      const group = requested.get(key) ?? { runs: new Set<string | null>(), rows: [] }
-      group.runs.add(runId ?? null)
-      requested.set(key, group)
+    const match = (id: string | undefined, index = matches) => {
+      if (!id) return
+      for (const key of [requestKey(runId, id), requestKey(null, id)]) {
+        if (wanted.has(key)) index.set(key, record)
+      }
     }
+    // The summary's first item may belong to a prior run. Prefer a call observed in the requested run.
+    match(record.firstItemId, firstItems)
+    match(record.itemId)
+    for (const id of record.itemAliases ?? []) match(id)
   }
   function markRequests(entries: AgentEntry[]) {
-    if (!requested.size) return
+    if (!matches.size && !firstItems.size) return
+    const requested = new Map<string, { runs: Set<string | null>; rows: AgentEntry[] }>()
+    for (const keys of requests) {
+      const record = keys.map(key => matches.get(key)).find(Boolean) ?? keys.map(key => firstItems.get(key)).find(Boolean)
+      if (!record) continue
+      const key = nativeRecordKey(record.driver, record.subagentId)
+      const group = requested.get(key) ?? { runs: new Set<string | null>(), rows: [] }
+      group.runs.add(record.runId ?? record.workflowParent?.runId ?? null)
+      requested.set(key, group)
+    }
     for (const entry of entries) {
       if (!entry.driver || !entry.subagentId) continue
       requested.get(nativeRecordKey(entry.driver, entry.subagentId))?.rows.push(entry)
@@ -245,6 +258,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const source = fromItem(item, 0)
     if (!source) continue
     const record = resolveRegistry(source)
+    matchRequest(record)
     const old = candidates.get(record.nativeKey)
     const currentRun = !!record.runId && record.runId === state.cards[parentThreadId]?.activeRunId
     const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
@@ -254,7 +268,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       && !!record.itemId && record.itemId === old.itemId && record.runId === old.runId && record.lastAt > old.lastAt
     if (old && !advancesCurrentRun && !reopensSameItem && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
     aliases.add(record)
-    candidates.set(record.nativeKey, old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
+    candidates.set(record.nativeKey, old && old.runId === record.runId
+      ? { ...record, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
   }
   // The host lists what runs now, also after its run ended, where the log and the running items know nothing of it.
   const current = valid && view ? currentWork(view) : []
@@ -268,7 +283,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       isItemOfWork(work, { id: known.itemId, runId: known.runId ?? null, driver }) ? known : undefined
     if (ending && known && !old && known.lastAt >= at) continue
     if (old && terminal(old.status) && old.lastAt >= at) continue
-    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
+    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', ordinal: old?.ordinal ?? null,
       workflow: work.workflow ?? old?.workflow, workflowParent, live: work, ending,
       ...(work.parentTaskId ? { parentTaskId: work.parentTaskId } : {}), parentItemId: old?.parentItemId ?? null,
       runId: work.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,

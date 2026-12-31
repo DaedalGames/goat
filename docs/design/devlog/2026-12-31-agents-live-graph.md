@@ -40,6 +40,10 @@ The approved panel opens with the current thread and active workers. A searchabl
 
 - Review of `d96dde5efd369abe412eb9e25f53da968b565745` added three ordering cases. A detached page that reused an id dropped an older open request, a later run displaced a workflow member’s detail address, and an ACP end arriving before the live list update lost its driver. All three failed before the fix. Preserve the latest item per run in recovery, use those scoped records for workflow details, and keep the resolved wire driver on stored items in both paths.
 
+- The follow-up review on `c2ebbec04a5700e4f4ac8497a96c453ed4c3a633` reproduced one extra approval only when a page boundary changed the recovery order. Request matching now sees original item identities before consolidation. The latest row never inherits a first item from another run. The single-page and split-page tests returned the same one pending agent after the fix, and all 95 tests across the four agent data suites passed.
+
+- Review at `0c7280e7f7cd7d995d3d73b32593e4259b982ece` reproduced a pending approval on an earlier running item and a conflicting first item in a host summary. Match each observed call before selecting the newest one. A summary’s thread-wide first item is useful only if neither request nor parent has a direct match. Both assertions failed before the correction and the 95 agent data checks passed after it.
+
 ## Right Agents panel
 
 - Stacked on `96e72796410b5b3080ac9f20d6ef0c17086f4748`. The shared thread and bot panel now mounts the active worker graph in the Agents tab, preserving the native full view. Active rows keep their nearest visible ancestor, label any omitted parent and use solid launch or blue dashed subagent connectors. Existing client controls handle keyboard focus and the return to history.
