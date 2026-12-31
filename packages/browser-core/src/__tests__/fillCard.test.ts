@@ -19,7 +19,7 @@ const CARD = {
 type Attributes = Readonly<Record<string, string>>;
 
 /** Runs the shipped script over a form that holds one text input per entry and answers what each input holds then. */
-function fillForm(fields: readonly Attributes[]): { values: string[]; filledFields: string[] } {
+function fillForm(fields: readonly Attributes[], card: object = CARD): { values: string[]; filledFields: string[] } {
   class HTMLInputElement {
     readonly tagName = "INPUT";
     readonly isConnected = true;
@@ -50,7 +50,7 @@ function fillForm(fields: readonly Attributes[]): { values: string[]; filledFiel
     defaultView: { origin: ORIGIN, location: { origin: ORIGIN }, HTMLInputElement, Event: class {} },
   };
   const run = new Function("document", `return ${SCRIPT}`)(page) as (args: unknown) => { filledFields: string[] };
-  const { filledFields } = run(CARD);
+  const { filledFields } = run(card);
   return { values: inputs.map((input) => input.value), filledFields };
 }
 
@@ -58,6 +58,14 @@ const number = (attributes: Attributes) => fillForm([attributes]).values[0] === 
 const code = (attributes: Attributes) => fillForm([attributes]).values[0] === CARD.cvc;
 
 describe("fill_fields.js: payment card number and security code", () => {
+  it("names the parts a gateway's frame asks for without typing, and never a gift card's", () => {
+    const probe = { kind: "card", origin: ORIGIN, probe: true, number: "", expiryMonth: "", expiryYear: "", cvc: "", name: "" };
+    expect(fillForm([{ name: "cardnumber" }], probe)).toEqual({ values: [""], filledFields: ["number"] });
+    expect(fillForm([{ autocomplete: "cc-csc" }], probe).filledFields).toEqual(["cvc"]);
+    expect(fillForm([{ name: "exp-date", autocomplete: "cc-exp" }], probe).filledFields).toEqual(["expMonth", "expYear"]);
+    expect(fillForm([{ name: "giftCardNumber" }, { name: "email" }], probe).filledFields).toEqual([]);
+  });
+
   it.each<Attributes>([
     { name: "giftCardNumber" },
     { name: "gift_card_number" },
