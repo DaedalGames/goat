@@ -42,6 +42,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.features.devtools.LiveTerminalStreamClient
@@ -71,6 +72,8 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
@@ -379,20 +382,12 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
 
-            // A second connection takes the place of the first without a break, and a third one before the view has its stream over the
-            // second. The view goes on with one stream over the last one.
-            fun takeOver(socket: String) = bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = socket, connected = true, revision = 10L))
-            bridge.onSubscribe = {
-                if (bridge.sentSubscriptions.last().let { it.topic == "subscribe_preview_frames" && it.socketId == "sock-5" }) {
-                    bridge.onSubscribe = null
-                    takeOver("sock-4")
-                }
-            }
-            takeOver("sock-5")
+            // A second connection takes the place of the first without a break. The view goes on with one stream over the new one.
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = true, revision = 10L))
             runCurrent()
             assertTrue(bridge.closedSocketIds.any { it.first == "sock-1" } && live.workspace.value.hosts.any { it.id == "env-1" && it.isOnline })
             val taken = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
-            assertEquals(listOf("sock-1", "sock-5", "sock-4"), taken.map { it.value.socketId })
+            assertEquals(listOf("sock-1", "sock-4"), taken.map { it.value.socketId })
             assertEquals(listOf("sub-${taken.last().index + 1}"), taken.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
             preview("sock-4", "sub-${taken.last().index + 1}", picture(8))
             assertEquals(8L, vm.uiState.value.frame?.seq)
@@ -403,13 +398,23 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals("disconnected", vm.uiState.value.streamUnavailableReason)
             bridge.emitInboundFrame("env-1", "sock-3", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
             runCurrent()
+
+            // Another one takes over while the stream of a newly picked tab is asked for.
+            vm.onTabs(listOf("tab-1", "tab-2").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
+            runCurrent()
+            bridge.onSubscribe = {
+                bridge.onSubscribe = null
+                LiveGoatCoreClientRuntimeSocketLifecycle.attachCurrent(live.runtime, "env-1", "sock-5", 0L) // At once, not queued.
+            }
+            vm.selectTab("tab-2")
+            runCurrent()
         } finally {
             handle.close()
         }
         val streams = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
-        assertEquals("sock-3", streams.last().value.socketId)
+        assertEquals(listOf("sock-3", "sock-5"), streams.takeLast(2).map { it.value.socketId })
         assertEquals("a stream still runs", emptyList<String>(), streams.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
-        assertTrue(bridge.sentRawTextFrames.any { (socket, raw) -> socket == "sock-3" && JSONObject(raw).optString("type") == "unsubscribe" })
+        assertTrue(bridge.sentRawTextFrames.any { (socket, raw) -> socket == "sock-5" && JSONObject(raw).optString("type") == "unsubscribe" })
     }
 
     @Test

@@ -54,8 +54,9 @@ its way could be back before the view saw it away, so nothing asked again. Both 
 - Every opened view names its streams for itself. The end of an old view cannot end the stream of a new one.
 - A socket that goes between the request and its listener is noticed when the listener registers.
 
-The tests cover a takeover during the request of another one, a socket that is replaced unseen, and a tab picked during a request. Each fails on
-`2ed041812d`.
+The tests have a socket that is replaced unseen, and a takeover between the request and its listener. Both fail on `2ed041812d`, and the
+second also fails with only the check at the registration taken out. A tab picked during a request is covered too, but that case passes on
+`2ed041812d`: the overlap needs two threads, and the test has one.
 
 ## Verification Proofs
 
