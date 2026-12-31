@@ -1,0 +1,294 @@
+// Tab locators: steps that name an element, resolved against the page when an action needs it. An
+// action waits a bounded time for its element, and one that fits several elements is refused.
+const __LOCATOR_WAIT_MS = 3000;
+const __LOCATOR_MAX_WAIT_MS = 30000;
+const __LOCATOR_DELAYS_MS = [100, 200, 400, 800];
+const __locatorNow = Date.now;
+const __LOCATOR_PAGE_FN = __LOCATOR_PAGE.slice(__LOCATOR_PAGE.indexOf('(function'));
+const __locatorProblem = (message) => new ScreenError('invalid_argument', message + '; nothing was sent.', true);
+
+const __parseRoleStep = (role, options = {}) => {
+  if (typeof role !== 'string' || role.trim().length === 0) throw __locatorProblem('getByRole requires a nonempty role string');
+  const opts = __only('getByRole options', options, ['name', 'exact', 'checked', 'disabled', 'expanded', 'selected', 'pressed', 'level', 'includeHidden']);
+  if (opts.name !== undefined && typeof opts.name !== 'string' && !__isRegexSpec(opts.name))
+    throw __locatorProblem('getByRole name must be a string or RegExp');
+  for (const flag of ['exact', 'disabled', 'expanded', 'selected', 'includeHidden'])
+    if (opts[flag] !== undefined && typeof opts[flag] !== 'boolean') throw __locatorProblem('getByRole ' + flag + ' must be a boolean');
+  for (const flag of ['checked', 'pressed'])
+    if (opts[flag] !== undefined && typeof opts[flag] !== 'boolean' && opts[flag] !== 'mixed')
+      throw __locatorProblem('getByRole ' + flag + ' must be a boolean or "mixed"');
+  if (opts.level !== undefined && (!Number.isInteger(opts.level) || opts.level < 1 || opts.level > 6))
+    throw __locatorProblem('getByRole level must be an integer 1..6');
+  const step = { kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true };
+  for (const key of ['checked', 'disabled', 'expanded', 'selected', 'pressed', 'level']) if (opts[key] !== undefined) step[key] = opts[key];
+  if (opts.includeHidden === true) step.includeHidden = true;
+  return step;
+};
+const __parseTextStep = (kind, what, text, options = {}) => {
+  if (!__isRegexSpec(text) && (typeof text !== 'string' || text.trim().length === 0))
+    throw __locatorProblem(what + ' requires a nonempty string or RegExp');
+  const opts = __only(what + ' options', options, ['exact']);
+  if (opts.exact !== undefined && typeof opts.exact !== 'boolean') throw __locatorProblem(what + ' exact must be a boolean');
+  return { kind, text, exact: opts.exact === true };
+};
+const __parseTestIdStep = (id) => {
+  if (typeof id !== 'string' || id.length === 0 || id.length > 256)
+    throw __locatorProblem('getByTestId requires a test id string of 1 to 256 characters');
+  return { kind: 'testid', id };
+};
+// Splits a selector at >> outside quotes. In text=Don't the quote is a letter of the text.
+const __splitSelector = (selector) => {
+  const parts = [''];
+  let quote = '';
+  for (let at = 0; at < selector.length; at += 1) {
+    const ch = selector[at];
+    const last = parts.length - 1;
+    const begun = parts[last].trim();
+    if (ch === '\\') {
+      parts[last] += ch + (selector[at + 1] ?? '');
+      at += 1;
+    } else if (quote === '' && ch === '>' && selector[at + 1] === '>') {
+      parts.push('');
+      at += 1;
+    } else {
+      if (ch === quote) quote = '';
+      else if (quote === '' && (ch === '"' || ch === "'") && (!begun.startsWith('text=') || begun === 'text=')) quote = ch;
+      parts[last] += ch;
+    }
+  }
+  return parts.map((part) => part.trim());
+};
+const __parseSelectorPart = (part) => {
+  if (part.length === 0) throw __locatorProblem('locator has an empty part; write for example "li >> nth=-1"');
+  if (part.startsWith('nth=')) {
+    if (!/^nth=-?\d{1,6}$/.test(part)) throw __locatorProblem('nth= takes a whole number, such as nth=0 or nth=-1');
+    return { kind: 'nth', index: Number(part.slice(4)) };
+  }
+  if (!part.startsWith('text=')) return { kind: 'css', selector: part.startsWith('css=') ? part.slice(4).trim() : part };
+  const given = part.slice(5).trim();
+  if (/^\/.+\/[a-z]*$/.test(given)) throw __locatorProblem('locator does not take text=/pattern/; use getByText(/pattern/)');
+  const quoted = given.length > 1 && (given[0] === '"' || given[0] === "'") && given.endsWith(given[0]);
+  const text = quoted ? given.slice(1, -1).replace(/\\(.)/g, '$1') : given;
+  return __parseTextStep('text', 'locator text=', text, { exact: quoted });
+};
+const __parseSelectorSteps = (selector, scoped = false) => {
+  if (typeof selector !== 'string' || selector.trim().length === 0)
+    throw __locatorProblem('locator requires a nonempty CSS selector string');
+  const steps = __splitSelector(selector).map(__parseSelectorPart);
+  if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
+  return steps;
+};
+// Whether a target string needs the locator chain; any other string is the host's CSS selector.
+const __isChainSelector = (target) =>
+  typeof target === 'string' && (/^\s*(?:text|css)=/.test(target) || __splitSelector(target).length > 1);
+
+const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
+const __combineCss = (steps) =>
+  steps.length === 1 ? steps[0].selector : steps.map((step) => (step.selector.includes(',') ? ':is(' + step.selector + ')' : step.selector)).join(' ');
+// The selector of a chain the host can resolve alone, as it takes the first match. A lone id names
+// one element; any other selector is counted first unless .first() asked for the first match.
+const __directSelector = (steps) => {
+  const last = steps[steps.length - 1];
+  const first = steps.length > 1 && last.kind === 'nth' && last.index === 0;
+  const css = first ? steps.slice(0, -1) : steps;
+  if (!css.every((step) => step.kind === 'css')) return undefined;
+  const selector = __combineCss(css);
+  return { selector, sure: first || /^#[\w-]+$/.test(selector) };
+};
+// Optional leading CSS scope steps, one role step, then filter and nth steps: observe() answers these.
+const __rolePlan = (steps) => {
+  const at = steps.findIndex((step) => step.kind !== 'css');
+  if (at < 0 || steps[at].kind !== 'role' || steps[at].includeHidden === true) return undefined;
+  const tail = steps.slice(at + 1);
+  if (!tail.every((step) => step.kind === 'filter' || step.kind === 'nth')) return undefined;
+  return { scope: at > 0 ? __combineCss(steps.slice(0, at)) : undefined, role: steps[at], tail };
+};
+const __observedStatesFit = (item, step) => {
+  const states = Array.isArray(item.states) ? item.states : [];
+  const mixed = (on) => (states.includes('mixed') ? 'mixed' : on);
+  if (step.disabled !== undefined && states.includes('disabled') !== step.disabled) return false;
+  if (step.checked !== undefined && mixed(states.includes('checked') || item.field?.checked === true) !== step.checked) return false;
+  if (step.pressed !== undefined && mixed(states.includes('pressed')) !== step.pressed) return false;
+  if (step.selected !== undefined && states.includes('selected') !== step.selected) return false;
+  if (step.expanded !== undefined && !states.includes(step.expanded ? 'expanded' : 'collapsed')) return false;
+  return step.level === undefined || item.level === step.level;
+};
+const __matchObserved = (observation, plan) => {
+  const wanted = plan.role.role.toLowerCase();
+  const says = (item, text, exact) => [item.name, item.text].some((value) => __matchesTextOrRegex(typeof value === 'string' ? value : '', text, exact));
+  let list = (observation && Array.isArray(observation.elements) ? observation.elements : []).filter((item) =>
+    String(item.role ?? '').toLowerCase() === wanted && __observedStatesFit(item, plan.role) &&
+    (plan.role.name === undefined || says(item, plan.role.name, plan.role.exact)));
+  for (const step of plan.tail) {
+    if (step.kind === 'nth') list = list.slice(step.index).slice(0, step.index < 0 && -step.index > list.length ? 0 : 1);
+    else if (step.hasText !== undefined) list = list.filter((item) => says(item, step.hasText, false));
+  }
+  return list;
+};
+const __isCapTruncated = (observation) =>
+  Boolean(observation && (observation.truncated === true ||
+    (Array.isArray(observation.omitted) && observation.omitted.some((entry) => entry && entry.kind === 'cap'))));
+
+const __ambiguous = (steps, count, candidates) => {
+  const named = candidates.slice(0, 5).map((item) =>
+    (Number.isInteger(item.index) ? '[' + item.index + '] ' : '') + item.role + (item.name ? ' ' + __jsonStringify(String(item.name).slice(0, 80)) : ''));
+  const more = count > named.length && named.length > 0 ? ' and ' + (count - named.length) + ' more' : '';
+  return new ScreenError('target_ambiguous', count + ' elements match ' + __describeSteps(steps) +
+    (named.length > 0 ? ': ' + named.join(', ') + more : '') +
+    '; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.', true);
+};
+// Asks the page itself, read-only. Answers undefined when nothing matches yet.
+const __askPage = async (page, steps, mode) => {
+  const spec = __safeStringify({ steps, mode });
+  // The matcher is half of the script, and the host checks every byte of it.
+  const matcher = steps.some((step) => __isRegexSpec(step.name ?? step.text ?? step.hasText)) ? __compileLinearRegex.toString() : 'null';
+  const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + ')' });
+  const found = answer ? answer.result : undefined;
+  if (!found || typeof found !== 'object') throw new ScreenError('unknown_outcome', 'Locator evaluation returned an unexpected result.', false);
+  if (found.status === 'invalid_selector') throw __locatorProblem('Invalid CSS selector in locator');
+  if (found.status === 'ambiguous') throw __ambiguous(steps, found.count, Array.isArray(found.candidates) ? found.candidates : []);
+  if (found.status === 'unreachable')
+    throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; use its number from observe(). Nothing was sent.', true);
+  return found.status === 'missing' ? undefined : found[mode];
+};
+const __askObservation = async (page, steps, mode, plan, again) => {
+  const read = () => page.observe({ diff: false, ...(plan.scope !== undefined ? { scope: plan.scope } : {}) });
+  const fresh = again || page.stale(plan.scope);
+  if (fresh) await read();
+  let matches = __matchObserved(page.observation(), plan);
+  if (matches.length === 0 && !fresh && mode !== 'count') {
+    await read();
+    matches = __matchObserved(page.observation(), plan);
+  }
+  const observation = page.observation();
+  if (__isCapTruncated(observation) && (mode === 'count' || matches.length === 0)) return __askPage(page, steps, mode);
+  if (mode === 'count') return matches.length;
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) throw __ambiguous(steps, matches.length, matches);
+  const [match] = matches;
+  if (mode === 'text') return String(match.text ?? match.name ?? '');
+  const handle = Object.freeze({ elementHandle: observation.observationId + ':' + match.index });
+  __handles.set(handle, Object.freeze({ ...match.ref }));
+  return handle;
+};
+// Looks until the locator finds its element or the time is up. The last look comes after the last wait.
+const __findLocator = async (page, steps, mode, waitMs) => {
+  const plan = __rolePlan(steps);
+  const end = __locatorNow() + waitMs;
+  for (let turn = 0; ; turn += 1) {
+    const found = plan ? await __askObservation(page, steps, mode, plan, turn > 0) : await __askPage(page, steps, mode);
+    if (found !== undefined) return found;
+    const left = end - __locatorNow();
+    if (left <= 0) {
+      const waited = waitMs > 0 ? ' within ' + waitMs + ' ms' : '';
+      throw new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + waited + '; nothing was sent.', true);
+    }
+    await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
+  }
+};
+const __locatorTarget = async (page, steps, waitMs) => {
+  const direct = __directSelector(steps);
+  if (!direct) return __findLocator(page, steps, 'selector', waitMs);
+  if (direct.sure) return direct.selector;
+  try { await __findLocator(page, steps, 'single', waitMs); }
+  catch (raw) {
+    // A page that holds a filled secret answers no question about itself, and the host can still
+    // resolve the selector. The question only reads, so nothing was done.
+    const error = __error(raw);
+    if (['target_missing', 'target_ambiguous', 'invalid_argument'].includes(error.code)) throw error;
+  }
+  return direct.selector;
+};
+
+const __locatorMethod = (fn, allowRegex = false) => (...args) => {
+  const normalized = allowRegex ? args.map((arg) => __normalizeRegexValue(arg)) : args;
+  __checkArgs(normalized, []);
+  const plain = normalized.map((arg) => {
+    if (arg === null || typeof arg !== 'object') return arg;
+    let copy;
+    try { copy = __jsonParse(__safeStringify(arg)); }
+    catch { throw __locatorProblem('Arguments are plain data that JSON can carry'); }
+    if (__handles.has(arg) || 'elementHandle' in arg || (copy !== null && typeof copy === 'object' && __argProblem(copy, false) === 'handle')) throw __handleRefusal();
+    return copy;
+  });
+  __checkArgs(plain, []);
+  return __publicResult(fn(...plain));
+};
+const __noArguments = (name, extra) => {
+  if (extra.length > 0 && extra[0] !== undefined) throw __locatorProblem(name + '() takes no arguments');
+};
+// The options of an action without its wait, and the wait.
+const __locatorOptions = (what, given, allowed) => {
+  const { timeoutMs = __LOCATOR_WAIT_MS, ...options } = __only(what, given, [...allowed, 'timeoutMs']);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > __LOCATOR_MAX_WAIT_MS)
+    throw __locatorProblem('timeoutMs is a whole number from 0 to ' + __LOCATOR_MAX_WAIT_MS + '; 0 looks once');
+  return { options, waitMs: timeoutMs };
+};
+const __requireText = (what, text) => {
+  if (typeof text !== 'string') throw __locatorProblem(what + ' requires a text string');
+};
+
+const __makeLocator = (page, steps) => {
+  const next = (...more) => __makeLocator(page, [...steps, ...more]);
+  const target = (waitMs) => __locatorTarget(page, steps, waitMs);
+  const loc = Object.create(__guestObjectPrototype);
+  loc.nth = __locatorMethod((index) => {
+    if (!Number.isInteger(index)) throw __locatorProblem('nth(index) requires an integer index');
+    return next({ kind: 'nth', index });
+  });
+  loc.first = __locatorMethod((...extra) => { __noArguments('first', extra); return next({ kind: 'nth', index: 0 }); });
+  loc.last = __locatorMethod((...extra) => { __noArguments('last', extra); return next({ kind: 'nth', index: -1 }); });
+  loc.filter = __locatorMethod((options = {}) => {
+    const { hasText } = __only('locator filter options', options, ['hasText']);
+    if (hasText !== undefined && typeof hasText !== 'string' && !__isRegexSpec(hasText))
+      throw __locatorProblem('filter({ hasText }) requires a string or RegExp');
+    return next({ kind: 'filter', ...(hasText !== undefined ? { hasText } : {}) });
+  }, true);
+  loc.locator = __locatorMethod((selector) => next(...__parseSelectorSteps(selector, true)));
+  loc.getByRole = __locatorMethod((role, options = {}) => next(__parseRoleStep(role, options)), true);
+  loc.getByText = __locatorMethod((text, options = {}) => next(__parseTextStep('text', 'getByText', text, options)), true);
+  loc.getByLabel = __locatorMethod((text, options = {}) => next(__parseTextStep('label', 'getByLabel', text, options)), true);
+  loc.getByPlaceholder = __locatorMethod((text, options = {}) => next(__parseTextStep('placeholder', 'getByPlaceholder', text, options)), true);
+  loc.getByTestId = __locatorMethod((id) => next(__parseTestIdStep(id)));
+  // click and hover also give the host the time they were given, for a target that is covered or still moving.
+  loc.click = __locatorMethod(async (given = {}) => {
+    const { waitMs } = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
+    return page.common.click(await target(waitMs), given);
+  });
+  loc.hover = __locatorMethod(async (given = {}) => {
+    const { waitMs } = __locatorOptions('hover options', given, []);
+    return page.common.hover(await target(waitMs), given);
+  });
+  loc.type = __locatorMethod(async (text, given = {}) => {
+    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);
+    __requireText('type(text, opts?)', text);
+    return page.common.type(text, await target(waitMs), options);
+  });
+  loc.fill = __locatorMethod(async (text, given = {}) => {
+    const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
+    __requireText('fill(text, opts?)', text);
+    return page.common.setValue(await target(waitMs), text, options);
+  });
+  loc.press = __locatorMethod(async (key, given = {}) => {
+    __keys(key, true);
+    const { options, waitMs } = __locatorOptions('press options', given, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+    return page.common.press(key, await target(waitMs), options);
+  });
+  loc.select = __locatorMethod(async (value, given = {}) => {
+    const { waitMs } = __locatorOptions('select options', given, []);
+    return page.select(await target(waitMs), value);
+  });
+  loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
+  loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });
+  __surfaces.add(loc);
+  return Object.freeze(loc);
+};
+// tab.click('text=Save') and the like: the locator call for a target string that is a chain.
+const __CHAIN_TARGETS = Object.assign(Object.create(null), {
+  click: (loc, [, options]) => loc.click(options),
+  hover: (loc, [, options]) => loc.hover(options),
+  type: (loc, [text, , options]) => loc.type(text, options),
+  press: (loc, [key, , options]) => loc.press(key, options),
+  setValue: (loc, [, value, options]) => loc.fill(value, options),
+  select: (loc, [, value]) => loc.select(value),
+});

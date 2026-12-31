@@ -27,9 +27,22 @@ Base `a7112752fe9189a2df6cad463341b9074388491a`, observed on 2026-12-31.
   Antigravity.
 - The Pi prompts moved to `pi-goat-mcp-prompts.ts`. GOAT writes it beside the extension, before the extension itself.
 
+Locators (second pull request):
+
+- A CSS locator took the first of several matches without a word, because the host resolves a selector with
+  `querySelector`. The cell now asks the page how many match first. A lone `#id` and `.first()` are sent as before.
+- After a secret fill the page answers no question, so a CSS locator goes to the host unchecked. Refusing it would break
+  every login form that is submitted with a locator.
+- The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
+  checks every byte of an expression.
+- Held keys, held mouse buttons, the request wait, paste and pacing need host changes and follow separately.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.
+
+A temporary test, not kept, ran a cell against Chrome: late elements, duplicates, chains, an open shadow root, a frame of the
+same origin, patterns and typed text all did what the guide says.
 
 - NOT RUN: a live turn with Codex, Claude or Antigravity, the standalone OmO binary, macOS and Windows.
 
@@ -37,4 +50,4 @@ the extension when the second file was missing.
 - Rows of Pi and OpenCode, and answers between 16 and 32 KiB, reach the recovery without a cell id. Such a row still takes the
   oldest finished cell of its run, as before. The id would have to be read before the row is redacted.
 - The Pi prompt text repeats the host's text by hand. No test compares them.
-- Locators, waits and pacing of screen cells follow in the next pull request.
+- `SCREEN_TARGET_API_TAB` in the catalog does not mention the new selectors and waits yet.
