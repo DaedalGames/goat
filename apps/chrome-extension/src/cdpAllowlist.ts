@@ -3,8 +3,8 @@
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
-import { isRecord } from "./protocol.ts";
-import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
+import { isRecord, type CommandEffect } from "./protocol.ts";
+import { classifySensitivePageUrl, isSensitiveSurfaceMutation } from "./sensitiveSurface.ts";
 
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(attachedCdpMethods);
 
@@ -32,7 +32,8 @@ const CLIPBOARD_KEYS: ReadonlyMap<number, string> = new Map([[67, "c"], [86, "v"
 export function touchesClipboard(method: string, params: Record<string, unknown> = {}): boolean {
   const type = params["type"];
   if (method === "Input.dispatchMouseEvent") {
-    return type === "mousePressed" && (params["button"] === "middle" || (Number(params["buttons"]) & 4) !== 0);
+    if (params["button"] === "middle") return type === "mousePressed" || type === "mouseReleased";
+    return type === "mousePressed" && (Number(params["buttons"]) & 4) !== 0;
   }
   if (method !== "Input.dispatchKeyEvent" || (type !== "keyDown" && type !== "rawKeyDown")) return false;
   const commands = Array.isArray(params["commands"]) ? params["commands"] : [];
@@ -58,9 +59,15 @@ function startsInput(method: string, params: Record<string, unknown> = {}): bool
   return method.startsWith("Input.dispatch") && type !== "mouseReleased" && type !== "keyUp" && type !== "dragCancel";
 }
 
-/** Whether the page this input was meant for has been replaced. Unknown on either side means it has not. */
-export function isForReplacedPage(runtime: AttachedTabRuntime, method: string, params: Record<string, unknown> | undefined, loaderId: string | undefined): boolean {
-  return loaderId !== undefined && runtime.mainLoaderId !== null && loaderId !== runtime.mainLoaderId && startsInput(method, params);
+/**
+ * Whether the page this command was meant for has been replaced. The host names a document, and an unknown one on either
+ * side means it has not. A page also counts as replaced once it, or a frame in it, navigated since it was checked for
+ * secret fields: that check says nothing about the next page.
+ */
+export function isForReplacedPage(runtime: AttachedTabRuntime, method: string, params: Record<string, unknown> | undefined, { effect, loaderId }: { readonly effect: CommandEffect; readonly loaderId: string | undefined }, checkedAt: number): boolean {
+  const starts = startsInput(method, params);
+  if (starts && loaderId !== undefined && runtime.mainLoaderId !== null && loaderId !== runtime.mainLoaderId) return true;
+  return runtime.navigations !== checkedAt && (starts || (!method.startsWith("Input.") && isSensitiveSurfaceMutation(method, params, effect)));
 }
 
 /** Whether the host may send this command. Anything not on the list is refused, also methods Chrome adds later. */
@@ -81,6 +88,7 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
 
 /** Follows the main frame: its document, and whether live frames of it are held back. */
 export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
+  if (method === "Page.frameNavigated") runtime.navigations += 1;
   // A picture shows every frame, so a blocked one inside the page counts until the page itself is replaced.
   if (isBlocked && method === "Page.frameNavigated") runtime.isPageBlocked = true;
   if (sessionId !== undefined) return;

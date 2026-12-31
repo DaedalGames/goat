@@ -204,11 +204,19 @@ export async function handleTabUrlChangedLocked(
   }
 }
 
+/** A page can keep an attempt waiting without end, and what lets go of the tab waits behind this command. */
+const REATTACH_WAIT_MS = 10_000;
+
 /** Waits for a reattach under way, and refuses with nothing sent when it ended without the tab. */
 async function waitForReattach(ctx: CommandExecContext, tabId: number): Promise<void> {
   const waiter = ctx.reattachWaiters.get(tabId);
   if (waiter !== undefined) {
-    const recovered = await waiter.promise;
+    const gaveUp = ctx.sessionContext().sleepMs(REATTACH_WAIT_MS).then(() => null);
+    const recovered = await Promise.race([waiter.promise, gaveUp]);
+    if (recovered === null) {
+      const message = "The page does not let the tab be taken back. The command was not sent.";
+      throw new BridgeOperationError({ code: "timeout", message, nothingSent: true });
+    }
     if (!recovered) {
       const postState = ctx.getTabState(tabId);
       if (postState === "devtools_open") return;
@@ -492,6 +500,7 @@ export async function executeSendCommandLocked(
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
+  const checkedAt = runtime.navigations;
   await assertSensitiveSurfaceAllowed(
     (probeMethod, probeParams) => ctx.api.sendCommand(target, probeMethod, probeParams),
     tab.url,
@@ -505,7 +514,7 @@ export async function executeSendCommandLocked(
   );
 
   const assertSamePage = (): void => {
-    if (ctx.attachedTabs.get(tabId) === runtime && !isForReplacedPage(runtime, method, params, loaderId)) return;
+    if (ctx.attachedTabs.get(tabId) === runtime && !isForReplacedPage(runtime, method, params, { effect, loaderId }, checkedAt)) return;
     const message = "The page changed before the command could be sent. Observe it again.";
     throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
   };

@@ -459,26 +459,28 @@ export class TabLifecycleManager {
    */
   handleTabUpdated(
     tabId: number,
-    changeInfo: chrome.tabs.TabChangeInfo,
+    _changeInfo: chrome.tabs.TabChangeInfo,
     tab: chrome.tabs.Tab,
   ): void {
     if (!this.agentTabIds.has(tabId) && !this.claimedTabIds.has(tabId)) {
       return;
     }
 
-    // Detect user dragging an agent-owned tab out of its "GOAT" group
-    const expectedGroupId = this.expectedGroupByTabId.get(tabId);
-    if (
-      expectedGroupId !== undefined &&
-      this.agentTabIds.has(tabId) &&
-      (changeInfo.groupId !== undefined || tab.groupId !== expectedGroupId) &&
-      tab.groupId !== expectedGroupId
-    ) {
-      this.expectedGroupByTabId.delete(tabId);
-      void this.callbacks.onTabDraggedOut(tabId);
-    }
-
+    if (this.isOutOfGroup(tabId, tab)) void this.yieldDraggedOut(tabId);
     void this.emitTabUpdatedWithWindowState(tabId, tab);
+  }
+
+  private isOutOfGroup(tabId: number, tab: chrome.tabs.Tab): boolean {
+    const expected = this.expectedGroupByTabId.get(tabId);
+    return expected !== undefined && this.agentTabIds.has(tabId) && tab.groupId !== expected;
+  }
+
+  /** A person dragged the tab out of its "GOAT" group, unless the update is from before GOAT put it there. */
+  private async yieldDraggedOut(tabId: number): Promise<void> {
+    const now = await this.api.getTab(tabId).catch(() => null);
+    if (now === null || !this.isOutOfGroup(tabId, now)) return;
+    this.expectedGroupByTabId.delete(tabId);
+    await this.callbacks.onTabDraggedOut(tabId);
   }
 
   handleTabRemoved(tabId: number): void {

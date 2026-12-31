@@ -319,7 +319,7 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
       h.tabs.set(opened.externalTabId, dragged);
       restored.handleTabUpdated(opened.externalTabId, { groupId: -1 }, dragged);
     }
-    expect(draggedAfterRestart).toEqual([opened.externalTabId]);
+    await vi.waitFor(() => expect(draggedAfterRestart).toEqual([opened.externalTabId]));
   });
 
   it("emits tab_dragged_out human yield when user drags an agent tab out of GOAT group", async () => {
@@ -330,11 +330,15 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
 
     if (rawTab) {
       const draggedTab: chrome.tabs.Tab = { ...rawTab, groupId: -1 };
+      // An update from before the grouping, handled after it, is no drag.
+      h.manager.handleTabUpdated(tab.externalTabId, { status: "loading" }, draggedTab);
+      await new Promise(setImmediate);
+      expect(h.draggedOutTabs).toEqual([]);
       h.tabs.set(tab.externalTabId, draggedTab);
       h.manager.handleTabUpdated(tab.externalTabId, { groupId: -1 }, draggedTab);
     }
 
-    expect(h.draggedOutTabs).toEqual([tab.externalTabId]);
+    await vi.waitFor(() => expect(h.draggedOutTabs).toEqual([tab.externalTabId]));
   });
 
   it("listTabs excludes incognito and restricted URLs and never attaches debugger", async () => {

@@ -328,13 +328,19 @@ export async function handleDebuggerDetachHelper(
   ctx.setTabState(tabId, "reattaching");
   ctx.notifyAttachedChanged();
   const isOvertaken = (): boolean => ctx.reattachWaiters.get(tabId) !== waiter;
-  /** A newer loss, DevTools, a protected page or someone who let go of the tab decides about it now. */
-  const isSettled = (): boolean =>
-    isOvertaken() || ["devtools_open", "withheld", "detached_idle"].includes(ctx.getTabState(tabId));
 
-  let reattached = false;
+  let mayGoOn = false;
   let tabStillAlive = true;
   try {
+    /** Ends the attempt when a newer loss, DevTools, a protected page or someone who let go of the tab decided about it. */
+    const isSettled = (): boolean => {
+      const state = ctx.getTabState(tabId);
+      if (isOvertaken() || state !== "detached_idle") return isOvertaken() || state === "devtools_open" || state === "withheld";
+      // Let go of: the next command takes the tab itself, after a new look.
+      ctx.bumpSurfaceGeneration(tabId);
+      mayGoOn = true;
+      return true;
+    };
     /** Ends the attempt when the tab is gone, or shows a PDF or a browser page, where it stays GOAT's but unattached. */
     const endedWith = (tab: chrome.tabs.Tab | null): boolean => {
       const isWithheld =
@@ -358,7 +364,7 @@ export async function handleDebuggerDetachHelper(
       // Nothing tells the host: it would wait for a reattach. A command that waits here takes the tab back itself.
       ctx.setTabState(tabId, "detached_idle");
       ctx.bumpSurfaceGeneration(tabId);
-      reattached = true;
+      mayGoOn = true;
       return;
     }
     for (const delayMs of REATTACH_BACKOFF_MS) {
@@ -392,7 +398,7 @@ export async function handleDebuggerDetachHelper(
           return;
         }
         ctx.bumpSurfaceGeneration(tabId);
-        reattached = true;
+        mayGoOn = true;
         return;
       } catch (err) {
         if (isSettled()) return;
@@ -419,7 +425,7 @@ export async function handleDebuggerDetachHelper(
     // Commands that wait for an overtaken attempt get the answer of the newer one.
     if (!isOvertaken()) {
       ctx.reattachWaiters.delete(tabId);
-      resolveWaiter(reattached);
+      resolveWaiter(mayGoOn);
     }
   }
 }

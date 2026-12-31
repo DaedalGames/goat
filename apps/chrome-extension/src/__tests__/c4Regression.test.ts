@@ -197,6 +197,32 @@ describe("Input and pictures of the page the agent looked at", () => {
     await expect(send("Input.setInterceptDrags", { enabled: false }, "A")).resolves.toEqual({});
   });
 
+  it("sends nothing to a page that came up after the check for secret fields", async () => {
+    let during = (): void => {};
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Runtime.evaluate" && params?.["contextId"] === 1) during();
+        return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } };
+      },
+    });
+    await h.dbg.attachTab(10);
+    const commands = [["Input.insertText", { text: "a" }], ["Input.dispatchMouseEvent", press], ["Runtime.evaluate", { expression: "x.value = 1" }]] as const;
+    const goSub = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "sub", parentId: "main", loaderId: "S", url: "https://app.example.com/s" } });
+    // The first page to arrive has no page before it that the host could name.
+    for (const navigate of [() => goTo(h, "A"), () => goTo(h, "B"), goSub]) {
+      for (const [method, params] of commands) {
+        during = navigate;
+        const sent = h.sent.length;
+        await expect(h.dbg.sendCommand(10, method, params), method).rejects.toMatchObject({ code: "stale_generation", nothingSent: true });
+        expect(h.sent.slice(sent).filter((call) => call.method === method && call.params?.["contextId"] === undefined)).toEqual([]);
+        during = () => {};
+        await expect(h.dbg.sendCommand(10, method, params), method).resolves.toBeDefined();
+      }
+    }
+    during = () => goTo(h, "C");
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
+  });
+
   it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {
     let during = (): void => {};
     const h = makeDebuggerHarness({
@@ -223,7 +249,7 @@ describe("Input and pictures of the page the agent looked at", () => {
     const mouse = (params: Record<string, unknown>) => ["Input.dispatchMouseEvent", { ...press, ...params }] as const;
     const clipboard = [
       key({ key: "c", modifiers: 4 }), key({ key: "V", modifiers: 10 }), key({ type: "rawKeyDown", code: "KeyX", modifiers: 2 }), key({ key: "ㅊ", windowsVirtualKeyCode: 67, modifiers: 2 }),
-      key({ key: "Insert", modifiers: 8 }), key({ key: "Insert", modifiers: 2 }), key({ key: "Delete", modifiers: 8 }), key({ key: "a", commands: ["PasteAndMatchStyle"] }), mouse({ button: "middle" }), mouse({ buttons: 5 }),
+      key({ key: "Insert", modifiers: 8 }), key({ key: "Insert", modifiers: 2 }), key({ key: "Delete", modifiers: 8 }), key({ key: "a", commands: ["PasteAndMatchStyle"] }), mouse({ button: "middle" }), mouse({ type: "mouseReleased", button: "middle" }), mouse({ buttons: 5 }),
       key({ key: "V", modifiers: 13 }), key({ key: "ㅊ", code: "KeyC", modifiers: 2 }), key({ key: "a", windowsVirtualKeyCode: 86, modifiers: 2 }),
     ];
     for (const [method, params] of clipboard) {
@@ -333,19 +359,39 @@ describe("A tab that is lost again while it is being taken back, or found after 
     }
   });
 
-  it("does not take a tab back that was let go meanwhile", async () => {
-    for (const isAttaching of [false, true]) {
+  it("does not take a tab back that was let go meanwhile, and lets the next command do it after a new look", async () => {
+    for (const [letGoDuring, sendsNext] of (["wait", "attach", "setup", "release"] as const).flatMap((during) => [[during, false], [during, true]] as const)) {
       const h = makeHeld();
       await h.dbg.attachTab(10);
+      h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
       h.attachSpy.mockClear();
-      const release = h.holdNext();
-      void h.lose();
-      await h.clock.advanceAsync(isAttaching ? 60 : 10);
+      let attached = (): void => {};
+      if (letGoDuring === "attach") h.attachSpy.mockImplementationOnce(() => new Promise((resolve) => { attached = resolve; }));
+      const release = letGoDuring === "setup" ? h.holdNext() : () => {};
+      if (letGoDuring === "release") vi.spyOn(h.humanYield, "removeOverlay").mockImplementationOnce(async () => { void h.lose(); });
+      else void h.lose();
+      await h.clock.advanceAsync(letGoDuring === "wait" || letGoDuring === "release" ? 10 : 60);
       await h.dbg.detachTab(10);
+      const next = sendsNext ? h.dbg.sendCommand(10, "Page.getLayoutMetrics") : Promise.resolve({});
+      attached();
       release();
       await h.settle();
-      expect([h.attachSpy.mock.calls.length, h.dbg.isAttached(10), h.dbg.getTabState(10)]).toEqual([Number(isAttaching), false, "detached_idle"]);
+      await expect(next, letGoDuring).resolves.toBeDefined();
+      expect([h.dbg.isAttached(10), h.dbg.getTabState(10), h.humanYield.isMustLookAgain(10)], letGoDuring).toEqual([sendsNext, sendsNext ? "attached" : "detached_idle", true]);
     }
+  });
+
+  it("gives up a command, and so lets the tab go, when a page never lets it be taken back", async () => {
+    const h = makeHeld();
+    await h.dbg.attachTab(10);
+    h.holdNext();
+    void h.lose();
+    await h.clock.advanceAsync(60);
+    const waiting = expect(h.dbg.sendCommand(10, "Page.getLayoutMetrics")).rejects.toMatchObject({ code: "timeout", nothingSent: true });
+    const letGo = h.dbg.detachTab(10);
+    for (let step = 0; step < 11; step += 1) await h.clock.advanceAsync(1_000);
+    await Promise.all([waiting, letGo]);
+    expect(h.dbg.isAttached(10)).toBe(false);
   });
 
   it("stops taking a tab back once DevTools opens or a protected page shows, and records a cancel before it is told", async () => {

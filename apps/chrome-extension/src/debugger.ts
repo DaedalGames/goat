@@ -123,9 +123,9 @@ export class DebuggerManager {
     return [...this.attachedTabs.keys()];
   }
 
-  /** Whether a tab that lost its debugger is being taken back. */
-  isReattaching(): boolean {
-    return this.reattachWaiters.size > 0;
+  /** Whether this tab, or any, lost its debugger and is being taken back. */
+  isReattaching(tabId?: number): boolean {
+    return tabId === undefined ? this.reattachWaiters.size > 0 : this.reattachWaiters.has(tabId);
   }
 
   isAttached(tabId: number): boolean {
@@ -232,16 +232,13 @@ export class DebuggerManager {
 
   private async detachLocked(tabId: number): Promise<void> {
     this.vaultGate?.revokeForTab(tabId);
-    if (!this.attachedTabs.has(tabId)) {
-      // Ends an attempt to take the tab back.
-      if (this.tabStates.get(tabId) === "reattaching") this.tabStates.set(tabId, "detached_idle");
-      return;
-    }
-    if (this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
+    // An attempt to take the tab back ends too, one that begins during the wait below as well.
+    const isHeld = (): boolean => ["attached", "reattaching"].includes(this.tabStates.get(tabId) ?? "");
+    const isAttached = this.attachedTabs.has(tabId);
+    if (!isAttached && !(isHeld() && this.isReattaching(tabId))) return;
+    if (isAttached && this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
     this.purgePerTabMaps(tabId);
-    if (this.tabStates.get(tabId) === "attached") {
-      this.tabStates.set(tabId, "detached_idle");
-    }
+    if (isHeld()) this.tabStates.set(tabId, "detached_idle");
     // The tab may already be detached or closed.
     await this.api.detach({ tabId }).catch(() => {});
     this.notifyAttachedChanged();
@@ -330,6 +327,7 @@ export class DebuggerManager {
   }
 
   private async attachAndRearmDomains(tabId: number): Promise<void> {
+    const wantedAt = this.tabEpoch(tabId);
     try {
       await attachWithForeignIframeMitigationHelper(this.sessionContext(), tabId);
     } catch (err) {
@@ -347,11 +345,11 @@ export class DebuggerManager {
     }
 
     const isTaken = (): boolean => this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId);
-    if (isTaken() || this.withheldTabs.has(tabId)) {
+    if (isTaken() || this.withheldTabs.has(tabId) || this.tabEpoch(tabId) !== wantedAt) {
       await this.api.detach({ tabId }).catch(() => {});
       throw new BridgeOperationError({
-        code: isTaken() ? "user_in_control" : "tab_withheld",
-        message: "The tab was taken or went to a protected page while attach was in flight.",
+        code: isTaken() ? "user_in_control" : this.withheldTabs.has(tabId) ? "tab_withheld" : "attach_failed",
+        message: "The tab was taken, let go or went to a protected page while attach was in flight.",
         nothingSent: true,
       });
     }

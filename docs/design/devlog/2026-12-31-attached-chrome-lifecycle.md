@@ -7,8 +7,11 @@ behind when a connection or the debugger is lost. Builds on [the method list](./
 ## Decisions
 - The broker stamps input and uploads with the loader id of the main document it saw last. The extension refuses what
   starts an input when its own id differs (`stale_generation`, nothing sent). A release, a key coming up and a cancelled
-  drag pass on any page. This covers the time a command is on its way. The ids belong to one connection, and an unknown id
-  on either side never refuses.
+  drag pass on any page. The ids belong to one connection. An unknown id on either side, as before the first navigation
+  after an attach, does not refuse by itself.
+- What the check for secret fields has judged goes only to that page. Input and scripts that change a page are refused when
+  the page or a frame in it navigated since, also where no id is known. Before, text could land in the secret field of a
+  page that came up right after the check.
 - A command that finds the debugger attached anew since it started is refused as well, whatever it is. That includes a
   read and the release of a key or a button, because the new attachment knows nothing of the press.
 - A screenshot that a navigation overtook is refused, and does not end the wait for a new look.
@@ -28,14 +31,20 @@ behind when a connection or the debugger is lost. Builds on [the method list](./
   one that was waiting. The host is not told, because it would wait for a reattach that does not come. An attempt overtaken
   by a newer loss ends quietly. Before, it could record that the person had taken the tab.
 - Taking a tab back and a command never attach side by side: both wait for the same attempt. DevTools, a PDF, a
-  browser page or letting go of the tab ends the attempt.
+  browser page or letting go of the tab ends the attempt. After a release the next command takes the tab itself, and input
+  needs a new look first. A command waits ten seconds at most, so a page that never answers cannot hold the tab.
+- An update from before GOAT grouped a tab is not taken for a person dragging the tab out of its group.
 - A blocked frame inside a page holds live frames back until the page itself is replaced or the tab is attached anew.
 
 ## Verification
-Built on `31e4a6814f`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of 15 at
-`37a671013e`, and 12 of 12 for the repairs after its review). Chrome for Testing 159 through the real broker: 9 of 9
+Built on `a3ccab19ca`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of 15 at
+`37a671013e`, 12 of 12 at `b1189e872f`, and 12 of 12 for the repairs after its review). Chrome for Testing 159 through the real broker: 9 of 9
 suites. Exact commands are in the pull request.
 - NOT RUN: a tab dragged by hand, and an update delivered by the Chrome Web Store. Both are covered with a faked Chrome only.
+- Suite 6 of the browser run failed once at `b1189e872f`, at the step that types into an API key field, and never again
+  in 46 full runs, 2400 repeats of the step and 720 of the suite, half of the repeats on `goat2`. The message was not kept.
+  Two likely causes are repaired: the test could type into the empty page a new tab shows first, and the gap after the
+  check described above. Neither is proven to be the cause.
 - NOT RUN: Windows and Linux, and a Chrome signed in to a person's profile.
 
 ## Open gaps
@@ -46,3 +55,5 @@ suites. Exact commands are in the pull request.
 4. Chrome may show a prerendered page without a navigation event. Its document is then not noticed.
 5. A tab attached anew forgets that a frame inside its page was blocked. Before anything starts a screencast, the addresses
    of the page's frames have to be checked again.
+6. Chrome may have put a page up before its navigation event reaches the extension, and a script of the page may move the
+   focus. Input sent in that moment still lands there. The extension cannot see either in time.

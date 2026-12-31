@@ -105,6 +105,8 @@ function createManager(clock: FakeClock, identityStore: PersistentIdentityStore,
   );
 }
 
+const listTabs = (clock: FakeClock, reqId: string, budgetMs = 5_000) => ({ v: 1, t: "lifecycle.req", reqId, deadlineMs: clock.wallNow() + budgetMs, budgetMs, op: "list_tabs" });
+
 async function performMockHandshake(port: MockPort, clock: FakeClock, authenticatedPromise: Promise<void>, behindOk: readonly unknown[] = [], epoch?: string): Promise<void> {
   await answerMockHandshake(port, clock, behindOk, epoch);
   await authenticatedPromise;
@@ -229,9 +231,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const mgr = createManager(clock, identityStore, ports, { onLifecycleReq: lifecycleSpy, onAuthenticated: () => resolveAuthenticated() });
 
     await mgr.connect();
-    const port = ports[0];
-    expect(port).toBeDefined();
-    if (!port) return;
+    const port = ports[0]!;
 
     await performMockHandshake(port, clock, authenticatedPromise);
     expect(mgr.isAuthenticated()).toBe(true);
@@ -239,14 +239,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     expect((await identityStore.loadOrCreate()).pairKey).toBe(PAIR_KEY_B64);
 
     // 1. Budget <= 1000 ms fails immediately with timeout + nothingSent: true without calling handler
-    port.emitMessage({
-      v: 1,
-      t: "lifecycle.req",
-      reqId: "req_tight",
-      deadlineMs: clock.wallNow() + 800,
-      budgetMs: 800,
-      op: "list_tabs",
-    });
+    port.emitMessage(listTabs(clock, "req_tight", 800));
     await clock.advanceAsync(0);
     expect(lifecycleSpy).not.toHaveBeenCalled();
     const tightRes = port.sent[port.sent.length - 1];
@@ -258,50 +251,26 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     });
 
     // 2. Valid request passes budgetMs - 1000 and duplicate reqId does not re-execute handler
-    port.emitMessage({
-      v: 1,
-      t: "lifecycle.req",
-      reqId: "req_dup_1",
-      deadlineMs: clock.wallNow() + 5_000,
-      budgetMs: 5_000,
-      op: "list_tabs",
-    });
+    port.emitMessage(listTabs(clock, "req_dup_1"));
     await clock.advanceAsync(0);
     expect(lifecycleSpy).toHaveBeenCalledTimes(1);
     expect(lifecycleSpy.mock.calls[0]?.[1]).toBe(4_000);
 
     // Replay same reqId -> handler still called once
-    port.emitMessage({
-      v: 1,
-      t: "lifecycle.req",
-      reqId: "req_dup_1",
-      deadlineMs: clock.wallNow() + 5_000,
-      budgetMs: 5_000,
-      op: "list_tabs",
-    });
+    port.emitMessage(listTabs(clock, "req_dup_1"));
     await clock.advanceAsync(0);
     expect(lifecycleSpy).toHaveBeenCalledTimes(1);
 
     // 3. Capped exponential backoff (1s -> 2s -> 4s -> 8s -> 16s -> 30s -> 30s)
     expect(mgr.getReconnectDelayMs()).toBe(RECONNECT_BASE_MS);
-    port.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(2_000);
-    await clock.advanceAsync(1_000);
-    expect(ports.length).toBe(2);
-    ports[1]?.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(4_000);
-    await clock.advanceAsync(2_000);
-    ports[2]?.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(8_000);
-    await clock.advanceAsync(4_000);
-    ports[3]?.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(16_000);
-    await clock.advanceAsync(8_000);
-    ports[4]?.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(RECONNECT_MAX_MS);
-    await clock.advanceAsync(16_000);
-    ports[5]?.emitDisconnect();
-    expect(mgr.getReconnectDelayMs()).toBe(RECONNECT_MAX_MS);
+    let waitMs = RECONNECT_BASE_MS;
+    for (const [index, nextMs] of [2_000, 4_000, 8_000, 16_000, RECONNECT_MAX_MS, RECONNECT_MAX_MS].entries()) {
+      expect(ports.length).toBe(index + 1);
+      ports[index]?.emitDisconnect();
+      expect(mgr.getReconnectDelayMs()).toBe(nextMs);
+      await clock.advanceAsync(waitMs);
+      waitMs = nextMs;
+    }
   });
 
   it("pairs with a host that reports itself running, answers its first request, and leaves an instance whose key was lost", async () => {
@@ -328,8 +297,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     const port = await connectedPort(1);
     port.emitMessage({ v: PROTOCOL_VERSION, t: "host_status", running: true });
-    const request = { v: PROTOCOL_VERSION, t: "lifecycle.req", reqId: "first", deadlineMs: clock.wallNow() + 5_000, budgetMs: 5_000, op: "list_tabs" };
-    await performMockHandshake(port, clock, whenAuthenticated, [request]);
+    await performMockHandshake(port, clock, whenAuthenticated, [listTabs(clock, "first")]);
     await port.waitForSentCount(3);
     expect(port.sent.map((frame) => (frame as { t: string }).t)).toEqual(["hello", "auth.response", "lifecycle.res"]);
     const paired = await identityStore.loadOrCreate();
@@ -377,9 +345,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const mgr = createManager(clock, identityStore, ports, { onDisconnected: (reason) => resolveDisconnected(reason) });
 
     await mgr.connect();
-    const port = ports[0];
-    expect(port).toBeDefined();
-    if (!port) return;
+    const port = ports[0]!;
     await port.waitForSentCount(1);
 
     // Send challenge with bootstrapPairKey
@@ -463,9 +429,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     // 2. Expired challenge rejected fail-closed
     await mgr.reconnectNow();
-    const p2 = ports[ports.length - 1];
-    expect(p2).toBeDefined();
-    if (!p2) return;
+    const p2 = ports.at(-1)!;
     await p2.waitForSentCount(1);
     p2.emitMessage({
       v: PROTOCOL_VERSION,
@@ -483,9 +447,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     // 3. Disconnect mid-auth.ok does NOT leave authenticated=true
     await mgr.reconnectNow();
-    const p3 = ports[ports.length - 1];
-    expect(p3).toBeDefined();
-    if (!p3) return;
+    const p3 = ports.at(-1)!;
     await answerMockHandshake(p3, clock);
     // Disconnect immediately while verifyAuthOk() is awaiting crypto.subtle
     mgr.disconnect("abort_mid_handshake");
@@ -498,9 +460,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       resolveAuthenticated = resolve;
     });
     await mgr.reconnectNow();
-    const p4 = ports[ports.length - 1];
-    expect(p4).toBeDefined();
-    if (!p4) return;
+    const p4 = ports.at(-1)!;
     await answerMockHandshake(p4, clock);
     // The interrupted handshake had time to finish by now, and it did not count.
     expect(authentications).toBe(0);
@@ -547,7 +507,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     expect([disconnects, mgr.isAuthenticated(), p4.sent[2]]).toMatchObject([["host_stopped"], false, { t: "hello" }]);
 
     // Every host counts its requests from one. The new one gets no answer the old one asked for, late or stored.
-    const ask = (reqId: string) => p4.emitMessage({ v: 1, t: "lifecycle.req", reqId, deadlineMs: clock.wallNow() + 5_000, budgetMs: 5_000, op: "list_tabs" });
+    const ask = (reqId: string) => p4.emitMessage(listTabs(clock, reqId));
     const restart = async (epoch: string) => {
       p4.sent.splice(0, p4.sent.findLastIndex((frame) => isRecord(frame) && frame["t"] === "hello"));
       await performMockHandshake(p4, clock, new Promise((resolve) => { resolveAuthenticated = resolve; }), [], epoch);

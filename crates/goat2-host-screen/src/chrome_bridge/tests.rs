@@ -575,8 +575,12 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     // Input and uploads name the page the tab showed last. A frame's own session names none.
     let frame = json!({"id": "main", "loaderId": "L1", "url": "https://a.test/"});
     let shown = json!({"v": 1, "t": "cdp.event", "tabId": 42, "method": "Page.frameNavigated", "params": {"frame": frame}});
-    send_json(&mut ext_a2, &shown).await;
-    while !matches!(events.recv().await, Ok(ChromeBridgeEvent::CdpEvent { .. })) {}
+    let mut framed = shown.clone();
+    framed["params"]["frame"] = json!({"id": "sub", "parentId": "main", "loaderId": "S1"});
+    for event in [&shown, &framed] {
+        send_json(&mut ext_a2, event).await;
+        while !matches!(events.recv().await, Ok(ChromeBridgeEvent::CdpEvent { .. })) {}
+    }
     for (session, method, loader) in [
         (None, "Input.insertText", json!("L1")),
         (Some("oopif_1"), "Input.insertText", Value::Null),
