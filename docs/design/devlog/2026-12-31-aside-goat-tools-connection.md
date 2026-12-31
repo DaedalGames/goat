@@ -24,13 +24,15 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    address may hold a secret too.
 3. It runs only with a current CLI, for the Aside of this machine and while the app runs. It gives up after 2 s. In a thread it runs
    beside the turn and is dropped with it. A found entry counts for 10 minutes.
-4. A thread says it once, also after a failed turn and a restart. A notice ends the answer that is being written, so it comes
-   before the first text or tool of a turn, or after the last when the look took longer. Nothing waits for the look. One that
-   is not done when the turn ends is dropped, and the next turn looks again, because an old result could be wrong by then.
+4. A thread says it once, also after a failed turn and a restart. A notice ends the answer before it and takes its mark as the
+   final answer, so it comes only before the first text or tool of a turn. Nothing waits for the look. One that takes longer is
+   dropped, and the next turn looks again, because an old result could be wrong by then.
    Settings > Providers > Aside shows a problem above the account, and "GOAT's tools are listed" in Details. It does not say
    "connected", as a list does not prove that the key may act in a thread. No button is shown before it works.
    The key is a local client token with full access from `goat2 auth client create`. A token of Remote MCP Connect is for the
    gateway and does not work at this address.
+   Each GOAT on a computer has its own data folder, and `goat2` alone means the one of Nightly. So the host sends the whole
+   command, with the program beside itself and its own folder, quoted for the shell of its computer. The key works for 90 days.
 5. Next, a client token of a new kind for this one purpose. Alone it lists GOAT's tools. With the ID of a running Aside turn it
    has the rights of that thread. Today only a full-access token can act as an Aside thread.
 6. Then the button. GOAT opens Aside's settings, shows the values to copy, and the person adds the entry. It is not reachable for an agent.

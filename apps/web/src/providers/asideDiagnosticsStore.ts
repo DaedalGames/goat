@@ -408,9 +408,11 @@ export function useAsideDiagnostics(
 export interface AsideGoatTools {
   readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | null;
   readonly address: string | null;
+  /** Makes a key for this GOAT on its own computer. */
+  readonly keyCommand: string | null;
 }
 
-const goatToolsStore = createScopedStore<AsideGoatTools, undefined>({ initialSnapshot: { state: null, address: null } });
+const goatToolsStore = createScopedStore<AsideGoatTools, undefined>({ initialSnapshot: { state: null, address: null, keyCommand: null } });
 
 export function useAsideGoatTools(instanceId: string, remoteMachineId: string | null, configSignature: string): AsideGoatTools {
   const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
@@ -426,7 +428,7 @@ export function useAsideGoatTools(instanceId: string, remoteMachineId: string | 
           signal,
         });
         const found = res.ok ? ((await res.json()) as Partial<AsideGoatTools>) : {};
-        if (!signal.aborted) goatToolsStore.emit(entry, { state: found.state ?? null, address: found.address ?? null });
+        if (!signal.aborted) goatToolsStore.emit(entry, { state: found.state ?? null, address: found.address ?? null, keyCommand: found.keyCommand ?? null });
       } catch {
         // Not known, which shows nothing. A host without the route answers so too.
       }

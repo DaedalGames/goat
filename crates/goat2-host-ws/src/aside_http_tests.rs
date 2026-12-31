@@ -257,6 +257,23 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     let tools = "/api/providers/aside/goat-tools?instanceId=aside";
     let (status, _, body) = call_app(&mut app, request("GET", tools, true, "")).await;
     assert_eq!((status, &body["state"]), (StatusCode::OK, &Value::Null));
+    // The key is made for this GOAT, whichever one the goat2 of the PATH belongs to.
+    let command = body["keyCommand"].as_str().expect("command");
+    let folder = format!("--data-dir '{}'", dir.path().display());
+    assert!(command.ends_with(&folder), "{command}");
+    for (windows, program, folder, expected) in [
+        (false, "/A b/goat2", "/it's", r"'/A b/goat2' ... '/it'\''s'"),
+        (
+            true,
+            r"\\?\C:\A b\goat2.exe",
+            r"D:\it's\x’y",
+            r"& 'C:\A b\goat2.exe' ... 'D:\it''s\x’’y'",
+        ),
+    ] {
+        let create = "auth client create --label Aside --mode full-access --data-dir";
+        let command = super::key_command(program.as_ref(), folder.as_ref(), windows);
+        assert_eq!(command, expected.replace("...", create));
+    }
     let (status, _, _) = call_app(&mut app, request("GET", tools, false, "")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 

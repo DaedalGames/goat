@@ -414,25 +414,25 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     server.abort();
 }
 
-/// A notice ends the answer that is being written, so it comes before the first text or after the last.
+/// A notice ends the answer before it, so it comes before the first text or in the next turn.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer() {
-    for (is_late, printed, state, exit, at) in [
-        (false, "missing", json!("missing"), 0, Some(0)),
-        (true, "off", json!("off"), 0, Some(2)),
+    for (is_late, printed, state, exit, at, next) in [
+        (false, "missing", json!("missing"), 0, Some(0), None),
+        (true, "off", json!("off"), 0, None, Some(0)),
         // A turn that fails has told it too.
-        (false, "no_tools", json!("no_tools"), 1, Some(0)),
-        (false, "connected", json!("connected"), 0, None),
-        (false, "Error: no such setting", Value::Null, 0, None),
+        (false, "no_tools", json!("no_tools"), 1, Some(0), None),
+        (false, "connected", json!("connected"), 0, None, None),
+        (false, "Error: no such setting", Value::Null, 0, None, None),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         // The look and the answer wait for each other, so that a slow computer keeps their order.
         let script = format!(
             "cd '{}'; after() {{ until [ -e $1 ]; do sleep 0.02; done; sleep 0.3; }}
-            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late}; then after begun; fi; echo '{printed}'; touch looked ;; esac ;;
+            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late} && [ ! -e again ]; then after begun; fi; echo '{printed}'; touch looked ;; esac ;;
             exec|session) echo 'created new session: ses_1' >&2
-            if {is_late}; then printf 'The first '; touch begun; after looked; else after looked; printf 'The first '; fi
+            if {is_late} && [ ! -e again ]; then printf 'The first '; touch begun; after looked; else after looked; printf 'The first '; fi
             sleep 0.1; printf 'half.'; exit {exit} ;; esac",
             dir.path().display()
         );
@@ -452,21 +452,19 @@ async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer(
                 update["severity"] == "warning" || update["sessionUpdate"] == "agent_message_chunk"
             };
             let shown: Vec<_> = kinds.filter(shown).collect();
-            let place = shown
-                .iter()
-                .position(|update| update["severity"] == "warning");
-            place.map(|at| if at + 1 == shown.len() { 2 } else { at })
+            (shown.iter()).position(|update| update["severity"] == "warning")
         };
         let first = client.call("session/prompt", prompt.clone()).await.1;
         assert_eq!(place(first), at, "{state}");
         let found = goat2_aside_acp::goat_tools::check(&cfg).await;
         assert_eq!(json!(found), state);
         client.shutdown().await;
+        std::fs::write(dir.path().join("again"), "").expect("again");
         let mut client = TestClient::start(cfg);
         let load = json!({"sessionId": session, "cwd": "", "mcpServers": []});
         client.call("session/resume", load).await;
         let second = client.call("session/prompt", prompt).await.1;
-        assert_eq!(place(second), None, "{state}");
+        assert_eq!(place(second), next, "{state}");
         client.shutdown().await;
     }
 }

@@ -430,7 +430,7 @@ describe("Aside diagnostics & folder grants panel", () => {
   it("shows token guidance without an apiToken, and that Aside lacks GOAT's tools", async () => {
     serveAside(
       () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
-      { state: "missing", address: "http://127.0.0.1:4242/mcp" },
+      { state: "missing", address: "http://127.0.0.1:4242/mcp", keyCommand: "'/A b/goat2' auth client create" },
     );
 
     const config: string[] = [];
@@ -441,8 +441,9 @@ describe("Aside diagnostics & folder grants panel", () => {
       </>,
     );
     await act(async () => {});
-    const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"] [role="status"]')?.textContent;
-    expect(goatTools).toContain("In the MCP settings of Aside, add the address http://127.0.0.1:4242/mcp. For the key, run this in a terminal: goat2 auth client create");
+    const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"]');
+    expect(goatTools?.textContent).toContain("In the MCP settings of Aside, add the address http://127.0.0.1:4242/mcp.For the key");
+    expect(goatTools?.querySelector("code")?.textContent).toBe("'/A b/goat2' auth client create");
 
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");

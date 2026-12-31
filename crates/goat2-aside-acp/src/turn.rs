@@ -669,7 +669,7 @@ async fn run_cli_turn(
         let _ = over_tx.send(true);
         result
     };
-    // A look that takes longer than the turn is dropped with it, and the next turn looks again.
+    // What a look finds after the first text is dropped, and the next turn looks again.
     let look = async {
         tokio::select! {
             () = raised(&mut told) => {}
@@ -706,7 +706,6 @@ async fn run_cli_turn(
         }
     }
 
-    crate::goat_tools::tell(ctx, &snap.acp_session_id, &notice).await;
     result.map(|r| (r.assistant_text, r.stop_reason))
 }
 

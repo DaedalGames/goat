@@ -109,8 +109,8 @@ pub(crate) async fn look(ctx: &ServerContext, session_id: &str) -> Option<Value>
     }))
 }
 
-/// Says it, once in a thread. A notice ends the answer that is being written, so call this only before the first
-/// text or tool of a turn or after the last.
+/// Says it, once in a thread. A notice ends the answer before it, so call this only before the first text or tool of a
+/// turn.
 pub(crate) async fn tell(ctx: &ServerContext, session_id: &str, notice: &Mutex<Option<Value>>) {
     let Some(notice) = notice.lock().await.take() else {
         return;

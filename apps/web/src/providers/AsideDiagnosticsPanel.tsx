@@ -27,7 +27,7 @@ const HAIRLINE_TOP = {
   marginTop: 4,
 };
 
-const MONO_VALUE = {
+export const MONO_VALUE = {
   fontFamily: "ui-monospace, Menlo, monospace",
   fontSize: 12,
   lineHeight: "17px",

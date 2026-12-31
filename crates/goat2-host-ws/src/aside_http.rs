@@ -11,7 +11,7 @@
 //!   `X-Content-Type-Options: nosniff`, and Origin-matched CORS headers.
 //! - Never returns `apiToken`, raw emails, userIds, or unredacted profile paths.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
 use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
 use goat2_aside_acp::goat_tools;
+use goat2_engine_api::verbatim::simplify_verbatim;
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, resolve_aside_instance,
 };
@@ -311,6 +312,31 @@ async fn get_diagnostics(
     ))
 }
 
+/// What a person runs on this computer to make a key for this GOAT, in PowerShell on Windows and in any shell elsewhere.
+fn key_command(program: &Path, data_dir: &Path, windows: bool) -> String {
+    let quoted = |path: &Path| {
+        let mut path = path.to_string_lossy().into_owned();
+        if windows {
+            path = simplify_verbatim(&path).unwrap_or(path);
+            // PowerShell takes the curly ones for quotes too.
+            for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+                path = path.replace(quote, &format!("{quote}{quote}"));
+            }
+        } else {
+            path = path.replace('\'', r"'\''");
+        }
+        format!("'{path}'")
+    };
+    let (run, program, data_dir) = (
+        if windows { "& " } else { "" },
+        quoted(program),
+        quoted(data_dir),
+    );
+    format!(
+        "{run}{program} auth client create --label Aside --mode full-access --data-dir {data_dir}"
+    )
+}
+
 async fn get_goat_tools(
     State(state): State<AsideHttpState>,
     RawQuery(raw_query): RawQuery,
@@ -319,12 +345,22 @@ async fn get_goat_tools(
     let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
     let (instance_id, cfg) = named?;
     let found = goat_tools::check(&cfg).await;
+    // Another GOAT on this computer may own the goat2 of the PATH.
+    let program = goat2_engine_api::process::current_exe_dir()
+        .map(|dir| dir.join(format!("goat2{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|program| program.is_file())
+        .unwrap_or_else(|| "goat2".into());
     Ok(finish_no_store(
         &state,
         &headers,
         json_response(
             StatusCode::OK,
-            json!({ "instanceId": instance_id, "state": found, "address": cfg.goat_mcp_url }),
+            json!({
+                "instanceId": instance_id,
+                "state": found,
+                "address": cfg.goat_mcp_url,
+                "keyCommand": key_command(&program, &state.data_dir, cfg!(windows)),
+            }),
         ),
     ))
 }
