@@ -67,8 +67,79 @@ pub fn test_git_config() -> &'static std::path::Path {
     })
 }
 
+/// Names the home folder that [isolate_home] made. A test program that finds it was started by another one.
+const OWN_HOME: &str = "GOAT2_TESTKIT_HOME";
+
+/// The folder that [isolate_home] made, and the process that made it.
+static MADE: std::sync::OnceLock<(std::path::PathBuf, u32)> = std::sync::OnceLock::new();
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+extern "C" fn remove_own_home() {
+    // A fork of the process that made it ends through here as well.
+    if let Some((home, maker)) = MADE.get()
+        && *maker == std::process::id()
+    {
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
+/// Gives this process, and every program it starts, an empty home folder of its own, and removes inherited names of a
+/// person's folders (XDG_*_HOME, GOAT2_DATA_DIR, GOAT2_HOME). The folder goes when the process ends. A program that a
+/// test started keeps the home it was given: it finds the variable of that test, or a home in a folder of `tempfile`.
+/// Any other home may be a person's. If the folder cannot be made, no test runs. Whoever wants a test to run in a home
+/// they prepared names it in GOAT2_TESTKIT_HOME as well.
+///
+/// Why: tests held the update and install locks of whoever ran them, and on Linux a launcher switch in a temp folder
+/// asked that person's running hosts to end their fenced agent sessions (2027-01-01).
+///
+/// Like [isolate_git_config], it already ran before `main` in every test binary that links this crate.
+pub fn isolate_home() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let given = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        if std::env::var_os(OWN_HOME).is_some() || given.is_some_and(|home| is_of_a_test(&home)) {
+            return;
+        }
+        let home = private_tempdir().keep();
+        // The host compares resolved paths, and the temp folder of macOS is behind a link.
+        #[cfg(unix)]
+        let home = std::fs::canonicalize(home).unwrap();
+        // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
+        unsafe {
+            for name in [
+                "USERPROFILE",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "XDG_CACHE_HOME",
+                "GOAT2_DATA_DIR",
+                "GOAT2_HOME",
+            ] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var(OWN_HOME, &home);
+            std::env::set_var("HOME", &home);
+            if cfg!(windows) {
+                std::env::set_var("USERPROFILE", &home);
+            }
+            let _ = MADE.set((home, std::process::id()));
+            atexit(remove_own_home);
+        }
+    });
+}
+
+/// Whether `home` is in a folder that `tempfile` made (`.tmp` and six more characters).
+fn is_of_a_test(home: &std::path::Path) -> bool {
+    home.iter()
+        .any(|part| part.len() == 10 && part.as_encoded_bytes().starts_with(b".tmp"))
+}
+
 /// This crate's folder in the lanes' scratch root (AGENTS.md).
 fn testkit_scratch() -> std::path::PathBuf {
+    isolate_home();
     let root = match std::env::var_os("HOME") {
         Some(home) if !home.is_empty() => {
             std::path::PathBuf::from(home).join(".cache/goat2/scratch")
@@ -113,7 +184,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// the test config, signing included. Tests that need a `GIT_*` variable set it on their own command.
 ///
 /// It already ran before `main` in every test binary that links this crate (see
-/// `ISOLATE_GIT_BEFORE_MAIN`), so tests need not call it; calling it again changes nothing.
+/// `BEFORE_MAIN`), so tests need not call it; calling it again changes nothing.
 pub fn isolate_git_config() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -122,7 +193,7 @@ pub fn isolate_git_config() {
             .map(|(name, _)| name)
             .filter(|name| name.as_encoded_bytes().starts_with(b"GIT_"))
             .collect();
-        // SAFETY: the first call runs before main (ISOLATE_GIT_BEFORE_MAIN), while the process has one
+        // SAFETY: the first call runs before main (BEFORE_MAIN), while the process has one
         // thread and nothing reads the environment concurrently. Later calls do nothing.
         unsafe {
             for name in inherited {
@@ -134,11 +205,16 @@ pub fn isolate_git_config() {
     });
 }
 
-extern "C" fn isolate_git_before_main() {
+extern "C" fn before_main() {
+    // First: the others write below it.
+    isolate_home();
     isolate_git_config();
+    isolate_pen();
+    isolate_vault();
+    keep_tracing_callsites_live();
 }
 
-/// Runs [`isolate_git_config`] before `main` (and so before the test harness starts any thread) in every
+/// Runs [`before_main`] before `main` (and so before the test harness starts any thread) in every
 /// binary that links this crate: the platform's initializer table, as the `ctor` crate does.
 #[used]
 #[cfg_attr(
@@ -150,7 +226,7 @@ extern "C" fn isolate_git_before_main() {
     unsafe(link_section = "__DATA,__mod_init_func")
 )]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
-static ISOLATE_GIT_BEFORE_MAIN: extern "C" fn() = isolate_git_before_main;
+static BEFORE_MAIN: extern "C" fn() = before_main;
 
 /// Keeps this process, and every host or goat2-pen it starts, away from the user's Pen node and ssh files:
 /// GOAT2_MANAGED_PEN=off (a test host starts no goat2-pen it finds on the machine), and for the release and the Dev
@@ -179,23 +255,6 @@ pub fn isolate_pen() {
     });
 }
 
-extern "C" fn isolate_pen_before_main() {
-    isolate_pen();
-}
-
-/// Runs [isolate_pen] before `main` (same initializer table as [ISOLATE_GIT_BEFORE_MAIN]).
-#[used]
-#[cfg_attr(
-    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
-    unsafe(link_section = ".init_array")
-)]
-#[cfg_attr(
-    target_vendor = "apple",
-    unsafe(link_section = "__DATA,__mod_init_func")
-)]
-#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
-static ISOLATE_PEN_BEFORE_MAIN: extern "C" fn() = isolate_pen_before_main;
-
 /// Gives this process, and every host it starts, a secret vault that lives in memory only
 /// (GOAT2_VAULT_BACKEND=ephemeral-memory-only), and removes inherited vault keys. A test of another backend passes it
 /// to ManagedSecretsVault::open_with_backend, or sets the variable on its own command.
@@ -223,42 +282,6 @@ pub fn isolate_vault() {
     });
 }
 
-extern "C" fn isolate_vault_before_main() {
-    isolate_vault();
-}
-
-/// Runs [isolate_vault] before `main` (same initializer table as [ISOLATE_GIT_BEFORE_MAIN]).
-#[used]
-#[cfg_attr(
-    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
-    unsafe(link_section = ".init_array")
-)]
-#[cfg_attr(
-    target_vendor = "apple",
-    unsafe(link_section = "__DATA,__mod_init_func")
-)]
-#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
-static ISOLATE_VAULT_BEFORE_MAIN: extern "C" fn() = isolate_vault_before_main;
-
-extern "C" fn keep_tracing_callsites_before_main() {
-    keep_tracing_callsites_live();
-}
-
-/// Runs [`keep_tracing_callsites_live`] before `main`, so no test thread can register a callsite before the
-/// dispatchers that keep tracing-core on its locked path exist (same initializer table as
-/// [`ISOLATE_GIT_BEFORE_MAIN`]).
-#[used]
-#[cfg_attr(
-    any(target_os = "linux", target_os = "android", target_os = "freebsd"),
-    unsafe(link_section = ".init_array")
-)]
-#[cfg_attr(
-    target_vendor = "apple",
-    unsafe(link_section = "__DATA,__mod_init_func")
-)]
-#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
-static KEEP_TRACING_CALLSITES_BEFORE_MAIN: extern "C" fn() = keep_tracing_callsites_before_main;
-
 /// `git` for test code that makes or changes a repository: the test git config (see
 /// [`isolate_git_config`]) on the command itself, so it holds whatever the process environment says.
 /// A test that needs its own global config sets `GIT_CONFIG_GLOBAL` on the returned command.
@@ -270,7 +293,8 @@ pub fn git() -> std::process::Command {
     cmd
 }
 
-/// Runs before `main` in every binary that links this crate (see [`KEEP_TRACING_CALLSITES_BEFORE_MAIN`]); a test
+/// Runs before `main` in every binary that links this crate (see [`BEFORE_MAIN`]), so no test thread can register a
+/// callsite before the dispatchers that keep tracing-core on its locked path exist; a test
 /// whose crate links this crate only for it calls it before installing a scoped log-capture subscriber
 /// (`tracing::subscriber::with_default` or `set_default`). Later calls do nothing. Without it a capture can miss its
 /// own thread's events when tests run in parallel (CI 47276337750: `goat2-host-cua` audit_log empty `logs`).

@@ -223,7 +223,8 @@ fn recovery_refuses_a_journal_for_an_unlocked_bin() {
     let path = p.prefix.join("versions").join(JOURNAL);
     let bytes = serde_json::to_vec(&journal).unwrap();
     fs::write(&path, &bytes).unwrap();
-    let error = recover_for_bin(&p.prefix, &other, now_ms(), |_| false, |_| Ok(())).unwrap_err();
+    let error =
+        recover_for_bin(&p.prefix, &other, None, now_ms(), |_| false, |_| Ok(())).unwrap_err();
     assert!(error.contains("different launcher directory"), "{error}");
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
@@ -238,6 +239,7 @@ fn completion_preserves_foreign_journal(rollback: bool) {
     let activation = Activation::switch(
         &p.prefix,
         &p.bin,
+        None,
         &p.prefix.join("versions/v1"),
         OnCrash::Restore,
         || Ok(()),
@@ -322,7 +324,7 @@ fn a_switch_that_fails_part_way_restores_every_launcher() {
     link(&p, "goat2", "v1");
     let before = snapshot_launchers(&p.bin).unwrap();
     let target = p.prefix.join("versions/v2");
-    let err = Activation::switch(&p.prefix, &p.bin, &target, OnCrash::Restore, || {
+    let err = Activation::switch(&p.prefix, &p.bin, None, &target, OnCrash::Restore, || {
         // The first launcher moved, the second did not, and goat2-pen appeared.
         link(&p, "goat2-host", "v2");
         link(&p, "goat2-pen", "v2");
@@ -344,6 +346,7 @@ fn an_unmanaged_restart_that_fails_switches_the_launchers_back() {
     let switched = Activation::switch(
         &p.prefix,
         &p.bin,
+        None,
         &p.prefix.join("versions/v2"),
         OnCrash::Restore,
         || {
@@ -373,6 +376,7 @@ fn an_update_that_died_before_its_restart_is_rolled_back_by_the_next_one() {
     let switched = Activation::switch(
         &p.prefix,
         &p.bin,
+        None,
         &p.prefix.join("versions/v2"),
         OnCrash::Restore,
         || {
@@ -383,13 +387,19 @@ fn an_update_that_died_before_its_restart_is_rolled_back_by_the_next_one() {
     .unwrap();
     // The updater dies here: the journal stays on disk.
     std::mem::forget(switched);
-    let note = recover(&p.prefix, now_ms(), |_| true, |_| panic!("never completed"))
-        .unwrap()
-        .unwrap();
+    let note = recover(
+        &p.prefix,
+        None,
+        now_ms(),
+        |_| true,
+        |_| panic!("never completed"),
+    )
+    .unwrap()
+    .unwrap();
     assert!(note.contains("restored"), "{note}");
     assert_eq!(snapshot_launchers(&p.bin).unwrap(), before);
     assert_eq!(
-        recover(&p.prefix, now_ms(), |_| true, |_| Ok(())).unwrap(),
+        recover(&p.prefix, None, now_ms(), |_| true, |_| Ok(())).unwrap(),
         None
     );
 }
@@ -402,6 +412,7 @@ fn an_update_that_died_after_its_restart_is_finished_by_the_next_one() {
     let switched = Activation::switch(
         &p.prefix,
         &p.bin,
+        None,
         &p.prefix.join("versions/v2"),
         OnCrash::Complete,
         || Ok(()),
@@ -411,6 +422,7 @@ fn an_update_that_died_after_its_restart_is_finished_by_the_next_one() {
     let completed = std::cell::RefCell::new(None);
     recover(
         &p.prefix,
+        None,
         now_ms(),
         |_| true,
         |target| {
@@ -438,11 +450,11 @@ fn a_journal_whose_updater_still_runs_is_left_alone_until_it_is_stale() {
         &serde_json::to_vec(&journal).unwrap(),
     )
     .unwrap();
-    let err = recover(&p.prefix, 2_000, |_| true, |_| Ok(())).unwrap_err();
+    let err = recover(&p.prefix, None, 2_000, |_| true, |_| Ok(())).unwrap_err();
     assert!(err.contains("another update"), "{err}");
     // Its pid is gone, or the journal is older than any updater: settled.
     assert!(
-        recover(&p.prefix, 2_000, |_| false, |_| Ok(()))
+        recover(&p.prefix, None, 2_000, |_| false, |_| Ok(()))
             .unwrap()
             .is_some()
     );
@@ -453,7 +465,7 @@ fn a_journal_whose_updater_still_runs_is_left_alone_until_it_is_stale() {
     .unwrap();
     let stale = 1_000 + u64::try_from(JOURNAL_STALE.as_millis()).unwrap() + 1;
     assert!(
-        recover(&p.prefix, stale, |_| true, |_| Ok(()))
+        recover(&p.prefix, None, stale, |_| true, |_| Ok(()))
             .unwrap()
             .is_some()
     );
@@ -550,6 +562,7 @@ fn a_crash_during_the_unmanaged_restart_keeps_the_new_launchers() {
     let mut switched = Activation::switch(
         &p.prefix,
         &p.bin,
+        None,
         &p.prefix.join("versions/v2"),
         OnCrash::Restore,
         || {
@@ -563,6 +576,7 @@ fn a_crash_during_the_unmanaged_restart_keeps_the_new_launchers() {
     let completed = std::cell::Cell::new(false);
     recover(
         &p.prefix,
+        None,
         now_ms(),
         |_| true,
         |_| {
