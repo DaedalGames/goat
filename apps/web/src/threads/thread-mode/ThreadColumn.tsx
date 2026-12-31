@@ -52,7 +52,7 @@ import { useProviderUsage } from "../../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "../ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../contextWindowCatalog.ts";
 import { useManualCompaction } from "../useManualCompaction.ts";
-import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { forkOperation, parseStandaloneComposerSlashCommand, shortcutActionToast, WorkspaceRestoreBanner } from "../../surfaces.ts";
@@ -282,11 +282,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const locale = useWebLocale();
   const hubSend = useHubThreadSend(client, card, setError, locale);
   const navigate = useNavigate();
-  const diskFull = useHostDiskCritical(client);
   // Stable banner actions: useNavigate's shim returns a new function each render, which made the compiler-memoized
   // StatusBanners re-render on every streamed delta and typed character (timelineStreamingRenders).
   const reconnectNow = useStableCallback(() => client.reconnectNow());
-  const openStorageSettings = useStableCallback(() => void navigate({ to: "/settings/memory-storage", hash: "storage" }));
+  const openStorageSettings = useStableCallback((scopeMachine: string) => void navigate({ to: "/settings/storage", search: { scopeMachine }, hash: "storage-disk-usage" }));
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
@@ -296,7 +295,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     demo: snap.demo,
     fenced,
     fencedReason: card?.fenced?.reason ?? null,
-    diskFull,
     // Scoped to (usageMachine, displayedSelection.instanceId): local quota never leaks to remote threads or drafts.
     providerUsage: usage,
     lines: view?.lines,
@@ -895,7 +893,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} fenceMachine={card?.machine?.nodeId} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <div data-composer-lane="" style={{ marginBottom: 6 }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
