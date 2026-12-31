@@ -186,7 +186,7 @@ class MainActivity : FragmentActivity() {
                 deliverLink(intent, skipOAuthCallback = isRepeatedOAuthCallback(intent, restored = restored))
             }
         }
-        setContent {
+        setGoatContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
             NotesOutboxWorkerEffect(client)
             val preferences by client.preferences.collectAsStateWithLifecycle()
@@ -275,6 +275,11 @@ class MainActivity : FragmentActivity() {
                     }
             }
         }
+    }
+
+    internal fun setGoatContent(content: @Composable () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setContentView(ScrollCaptureComposeView(this, content))
+        else setContent(content = content)
     }
 
     private fun scheduleAfterFirstFrame(contentView: View, action: () -> Unit) {

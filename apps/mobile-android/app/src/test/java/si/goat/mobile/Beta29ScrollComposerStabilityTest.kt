@@ -21,7 +21,6 @@ import android.view.ScrollCaptureTarget
 import android.view.ScrollCaptureSession
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.layout.Box
@@ -46,7 +45,6 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.core.view.drawToBitmap
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
 import java.time.Duration
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
@@ -196,9 +194,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts, threadRef = GoatThreadRef(env, rawThread))
     }, verify)
 
-    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun onlyFilesForThePersonShowInTheThread() {
+    @Test fun onlyFilesForThePersonShowInTheThread() {
         val summary = "Checked the release branches and their latest builds."
         val report = "<remote_reports>\nReport 1 from thread \"Build review\" on \"Studio\" [\"review\"]: progress\n> $summary\n</remote_reports>"
         fun input(seq: Int, source: String, name: String, body: String, mime: String = "application/json") =
@@ -209,13 +206,11 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             input(3, "child", "internal-checks.json", report),
             """{"seq":4,"type":"item.completed","runId":"review","item":{"id":"answer","type":"assistant_message","text":"Here are the checks for the release.","attachments":[{"id":"results","name":"results.json","mimeType":"application/json","sizeBytes":79872}]}}""",
         ), "review", streaming = true).copy(threadId = "review", title = "Release review")
-        for (dark in listOf(false, true)) stage({
-            GoatNativeTheme(darkTheme = dark) {
-                ThreadDetailScreen("review", remember { RunningClient(page) }, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
-            }
-        }) {
+        for (dark in listOf(false, true)) stage({ GoatNativeTheme(darkTheme = dark) {
+            ThreadDetailScreen("review", remember { RunningClient(page) }, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
+        } }) {
             val theme = if (dark) "dark" else "light"
-            val file = File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
+            val file = java.io.File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
             file.outputStream().use { check(window.drawToBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
             assertTrue(has(summary) && has("branches.json") && has("results.json"))
             assertTrue("Internal report attachments must stay off the timeline", !has("internal-checks.json"))
@@ -231,8 +226,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         screen(RunningClient(echoed)) { assertTrue(has("user.json") && !has("child.json")) }
     }
 
-    @Test
-    fun screenshotSearchFindsTheFeedWhileTheReplyGrows() {
+    @Test fun screenshotSearchFindsTheFeedWhileTheReplyGrows() {
         val client = RunningClient(snapshot(streaming = true).copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
         screen(client) {
             repeat(16) {
@@ -244,9 +238,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         }
     }
 
-    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() = listOf(false, true).forEach { early ->
+    @Test fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() = listOf(false, true).forEach { early ->
         val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
             lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = "output\n".repeat(60))
         var expanded by mutableStateOf(true)
@@ -376,7 +369,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         var root: RootForTest? = null
         var scope: CoroutineScope? = null
         try {
-            activity.get().setContent {
+            activity.get().setGoatContent {
                 root = LocalView.current as RootForTest
                 scope = rememberCoroutineScope()
                 GoatNativeTheme {
@@ -394,12 +387,10 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     @OptIn(ExperimentalComposeUiApi::class)
     private class Stage(private val root: RootForTest, private val scope: CoroutineScope) {
         val window: View get() = (root as View).rootView
-        fun captureTarget(): ScrollCaptureTarget {
-            val targets = mutableListOf<ScrollCaptureTarget>()
-            window.dispatchScrollCaptureSearch(Rect(0, 0, window.width, window.height), Point()) { targets += it }
-            return targets.single().apply {
-                callback.onScrollCaptureSearch(CancellationSignal()) { scrollBounds = requireNotNull(it).also { r -> check(!r.isEmpty) } }
-            }
+        fun captureTarget() = buildList<ScrollCaptureTarget> {
+            window.dispatchScrollCaptureSearch(Rect(0, 0, window.width, window.height), Point()) { add(it) }
+        }.single().apply {
+            callback.onScrollCaptureSearch(CancellationSignal()) { scrollBounds = requireNotNull(it).also { r -> check(!r.isEmpty) } }
         }
 
         fun frames(count: Int) { sample(count) {} }
