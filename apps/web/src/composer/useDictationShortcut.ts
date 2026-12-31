@@ -6,8 +6,8 @@ import { useVoicePreferences } from "../voice/voicePreferences.ts";
 const COMPOSER_SCOPE = "[data-chat-composer-form]";
 const MODIFIERS = ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const;
 
-/** The voice control that is recording. One at a time, so that a toggle press anywhere can only stop it. */
-let recording: RefObject<HTMLElement | null> | null = null;
+/** The one voice control that is recording, however it was started. A toggle press anywhere stops it. */
+let recording: { readonly rootRef: RefObject<HTMLElement | null>; readonly stop: () => void } | null = null;
 
 interface DictationShortcutTarget {
   readonly rootRef: RefObject<HTMLElement | null>;
@@ -25,7 +25,11 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
   // ratchet-allow react-effect-hooks -- Subscribe to the dictation shortcut while Settings › Voice turns it on.
   useEffect(() => {
     const active = phase === "starting" || phase === "listening";
-    if (active) recording = rootRef;
+    if (active) {
+      // Only another control can still own it here: this one's cleanup has run.
+      recording?.stop();
+      recording = { rootRef, stop };
+    }
     // A held shortcut is always released by its key-up or by leaving the window, even when the shortcut was turned
     // off (in another window) or the composer was disabled while it was held.
     const release = () => {
@@ -41,7 +45,7 @@ export function useDictationShortcut({ rootRef, disabled, phase, start, stop }: 
     document.addEventListener("keyup", handleUp, true);
     window.addEventListener("blur", release);
     const stopRelease = () => {
-      if (recording === rootRef) recording = null;
+      if (recording?.rootRef === rootRef) recording = null;
       document.removeEventListener("keyup", handleUp, true);
       window.removeEventListener("blur", release);
     };

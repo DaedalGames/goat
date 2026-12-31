@@ -23,7 +23,8 @@ Baseline `c51068e496c`, 2027-01-01.
   platform and a held key needs its key-up, which the shared keybinding rules do not carry.
 - Settings refuses keys that would type, system and editing keys, bare F5 to F12 (browsers and Japanese input) and keys
   another GOAT command uses in the composer. Alt+Space off macOS is one of them, so the Electron main process is unchanged.
-- One composer records at a time. In toggle mode the next press stops it from anywhere in the window, because starting
+- One composer records at a time. Starting in another one, also with its microphone button, ends the first recording and
+  transcribes it. In toggle mode the next press stops it from anywhere in the window, because starting
   from the microphone button or moving to another composer takes the focus away.
 - AltGr writes text on Windows and Linux, and so does Option with a letter on macOS. Neither starts dictation nor can be
   recorded. Option+Space stays the macOS default.
@@ -34,7 +35,8 @@ Baseline `c51068e496c`, 2027-01-01.
 ## Review
 An independent review of `30d08741f65` found that a toggled recording could not be stopped after the focus moved, that
 typed characters and several fixed app keys were accepted, and that the layout was ignored while composing. Each got a
-test that failed first, then the fix.
+test that failed first, then the fix. A second round on `1ab0c1e6fda` found two recordings after a click on the
+microphone button of another composer, and the emergency stop on Cmd/Ctrl+period. Both were fixed the same way.
 
 ## Verification Proofs
 Commands and results for the final head are in the pull request. Nine unit cases failed on the baseline. The Chromium

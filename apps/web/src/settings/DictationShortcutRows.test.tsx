@@ -68,7 +68,7 @@ it("records, refuses and resets the dictation shortcut", () => {
 
 it.each([
   ["Win32", "mod+shift+y", null], ["MacIntel", "alt+space", null], ["MacIntel", "mod+shift+y", null], ["Win32", "alt+j", null],
-  ["MacIntel", "alt+e", "modifier"], ["Win32", "alt+p", "reserved"], ["Win32", "ctrl+alt+.", "reserved"],
+  ["MacIntel", "alt+e", "modifier"], ["Win32", "alt+p", "reserved"], ["Win32", "ctrl+alt+.", "reserved"], ["Win32", "mod+.", "reserved"], ["MacIntel", "ctrl+.", "reserved"],
   ["MacIntel", "ctrl+h", "reserved"], ["Win32", "mod++", "reserved"], ["MacIntel", "mod+shift+l", "reserved"],
   ["Win32", "ctrl+tab", "reserved"], ["Win32", "alt+r", "taken"], ["Win32", "mod+1", "taken"],
 ])("on %s %s is %s", (platform, keys, problem) => {

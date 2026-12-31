@@ -18,7 +18,7 @@ function Composer({ name, log }: { readonly name: string; readonly log: (entry: 
   return createElement("form", { "data-chat-composer-form": "" },
     createElement("textarea", { name }),
     createElement("span", { ref: root }, phase === "idle"
-      ? createElement("button", { type: "button", "data-composer-voice-button": "", "data-voice-state": "ready" }) : null));
+      ? createElement("button", { type: "button", "data-composer-voice-button": "", "data-voice-state": "ready", onClick: start }) : null));
 }
 const two = (log: (entry: string) => void) => render(createElement("div", null,
   createElement(Composer, { name: "first", log }), createElement(Composer, { name: "second", log })));
@@ -40,6 +40,18 @@ it.each(["first", "second"])("toggle mode stops the %s composer from anywhere an
   expect(log.mock.calls.flat()).toEqual(["start " + name, "stop " + name, "start " + name, "stop " + name]);
   press(document.body);
   expect(log).toHaveBeenCalledTimes(4);
+});
+
+it("ends the first recording when the microphone button starts one in another composer", () => {
+  writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcutMode: "toggle" });
+  const log = vi.fn();
+  const host = two(log);
+  for (const name of ["first", "second"]) {
+    act(() => host.querySelector<HTMLElement>("textarea[name=" + name + "] ~ span button")!.click());
+  }
+  expect(log.mock.calls.flat()).toEqual(["start first", "start second", "stop first"]);
+  press(document.body);
+  expect(log).toHaveBeenLastCalledWith("stop second");
 });
 
 it("hold mode ends when any key of the shortcut goes up and starts no second recording meanwhile", () => {

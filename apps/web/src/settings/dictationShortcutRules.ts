@@ -18,7 +18,7 @@ const FIXED = [
   "mod+a", "mod+c", "mod+v", "mod+x", "mod+y", "mod+z", "mod+shift+v", "mod+shift+z", "mod+i", "mod+e",
   "mod+q", "mod+w", "mod+r", "mod+m", "mod+0", "mod+=", "mod++", "mod+-", "mod+shift+=", "mod+shift++", "mod+shift+r",
   "mod+alt+shift+r", "mod+d", "mod+shift+d", "mod+shift+l", "mod+alt+t", "mod+alt+w", "mod+alt+shift+w", "mod+\\",
-  "mod+alt+\\", "mod+alt+s", "mod+alt+p", "alt+p", "mod+shift+2", "ctrl+alt+.", "ctrl+space",
+  "mod+alt+\\", "mod+alt+s", "mod+alt+p", "alt+p", "mod+shift+2", "mod+.", "ctrl+.", "ctrl+alt+.", "ctrl+space",
 ];
 const FIXED_MAC = [
   "mod+space", "mod+alt+space", "ctrl+alt+space", "ctrl+mod+space", "mod+h", "mod+alt+h", "mod+alt+i", "mod+alt+d",
