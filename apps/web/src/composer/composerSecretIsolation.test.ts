@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { findComposerSecrets, formatMaskedSecretPreview, isSafeSecretName } from "./composerSecretIsolation.ts";
 import { normalizeComposerSecretScope, threadKeyForSecretScope } from "./composerSecretScope.ts";
 import { beginShieldCheck, dropSecretShield, replaceComposerSecrets } from "./composerSecretShield.ts";
@@ -43,4 +43,20 @@ it("forgets a paste that is still being checked when its composer closes", () =>
   const [closed, open] = [beginShieldCheck("draft:a"), beginShieldCheck("draft:b")];
   dropSecretShield("draft:a");
   expect([closed(), open()]).toEqual([false, true]);
+});
+
+it("puts a paste into no other thread when the person moves on during the first check", async () => {
+  for (const moved of [false, true]) {
+    vi.resetModules();
+    const { handleComposerEditorPaste } = await import("./composerPasteDispatch.ts");
+    const insertText = vi.fn();
+    const view = { isDestroyed: false, dispatch: () => {}, focus: () => {}, state: { doc: { textContent: "" }, selection: { from: 0, to: 0, $from: { depth: 0 } }, schema: { nodes: {} }, tr: { insertText } } };
+    const clipboardData = { getData: (kind: string) => (kind === "text/plain" ? "a note about task-list" : ""), files: [], items: [], types: ["text/plain"] };
+    let secretScopeKey = "draft:a";
+    const callbacks = () => ({ disabled: false, hasChipExtensions: false, hostClient: null, secretScopeKey });
+    expect(handleComposerEditorPaste(view as never, { clipboardData, preventDefault: () => {} } as never, {} as never, callbacks, false)).toBe(true);
+    if (moved) secretScopeKey = "draft:b";
+    await vi.dynamicImportSettled();
+    expect(insertText).toHaveBeenCalledTimes(moved ? 0 : 1);
+  }
 });

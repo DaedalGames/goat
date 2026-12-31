@@ -62,7 +62,7 @@ function AddSecretForm({
   const reference = readReference(value, account);
   const trimmedValue = reference ?? value.trim();
   const isReference = reference !== null;
-  const nameSafe = isSafeSecretName(name.trim(), trimmedValue === "" ? [] : [trimmedValue]);
+  const nameSafe = isSafeSecretName(name.trim(), trimmedValue === "" || isReference ? [] : [trimmedValue]);
   const nameInvalid = name.trim() !== "" && !nameSafe;
   const canAdd = trimmedValue !== "" && nameSafe;
 

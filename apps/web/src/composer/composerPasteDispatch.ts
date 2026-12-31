@@ -152,8 +152,13 @@ function textOfSlice(slice: Slice): string {
 }
 
 // Characters without a width that split a key. Between other letters they have a meaning and stay.
-const SPLIT_KEY = /(?<=[\w.+/=-])[\u00AD\u200B-\u200D\u2060\uFEFF]+(?=[\w.+/=-])/g;
-const textToCheck = (text: string) => evaluateLargePaste({ text, canAttach: false }).sanitizedText.replace(SPLIT_KEY, "");
+const SPLIT_KEY = /(?<=[\w.+/= -])(?:\u00AD|\u034F|\u180E|[\u200B-\u200F\u2060-\u2064]|\uFE0F|\uFEFF)+(?=[\w.+/=-])/g;
+
+/** The texts to look for keys in. A character without a width can split a key, or stand between a word and a key. */
+function textsToCheck(...texts: ReadonlyArray<string>): ReadonlyArray<string> {
+  const clean = texts.map((text) => evaluateLargePaste({ text, canAttach: false }).sanitizedText);
+  return [...new Set(clean.flatMap((text) => [text.replace(SPLIT_KEY, ""), text]))].filter(mightContainHighConfidenceSecret);
+}
 
 function classifyPaste(view: EditorView, cb: ComposerPasteCallbacks, text: string, pasteAsPlainText: boolean): ComposerPasteClassification {
   return evaluateLargePaste({
@@ -234,7 +239,7 @@ export function handleComposerEditorDrop(
   if (moved || !transfer || transfer.files.length > 0 || getCallbacks().disabled) return false;
   const droppedText = textOfSlice(slice);
   const text = transfer.getData("text/plain") || droppedText;
-  if (![text, droppedText].some((candidate) => mightContainHighConfidenceSecret(textToCheck(candidate)))) return false;
+  if (textsToCheck(text, droppedText).length === 0) return false;
   const position = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (position) {
     view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(position.pos))));
@@ -269,27 +274,24 @@ function insertExternalText(
     });
   }
   const text = classification.sanitizedText;
-  const suspects = [textToCheck(plainText), textToCheck(formattedText)].filter(mightContainHighConfidenceSecret);
+  const suspects = textsToCheck(plainText, formattedText);
   // Once the detector is here, text without a key keeps the editor's own paste and its formatting.
   if (suspects.some((suspect) => cachedFinder?.(suspect).length !== 0)) {
     // The paste stops here, also while the detector's chunk still loads.
     event.preventDefault();
     const { secretScopeKey } = cb;
     const stillOpen = beginShieldCheck(secretScopeKey);
-    const couldNotPaste = () => { if (stillOpen()) toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") }); };
+    const couldNotPaste = () => toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") });
     const decide = (find: SecretFinder) => {
-      for (const suspect of suspects) {
-        const matches = find(suspect);
-        if (matches.length === 0) continue;
-        if (stillOpen()) raiseSecretShield(secretScopeKey, "paste", { text: suspect, matches, asPlainText: pasteAsPlainText });
-        return;
-      }
-      if (insertDecidedText(view, getCallbacks(), text || formattedText, [], pasteAsPlainText)) stillOpen();
-      else couldNotPaste();
+      // The person may have moved to another thread meanwhile, and the text belongs to this one.
+      if (!stillOpen() || getCallbacks().secretScopeKey !== secretScopeKey) return;
+      const [found] = suspects.map((suspect) => ({ text: suspect, matches: find(suspect) })).sort((a, b) => b.matches.length - a.matches.length);
+      if (found && found.matches.length > 0) raiseSecretShield(secretScopeKey, "paste", { ...found, asPlainText: pasteAsPlainText });
+      else if (!insertDecidedText(view, getCallbacks(), text || formattedText, [], pasteAsPlainText)) couldNotPaste();
     };
     if (cachedFinder) decide(cachedFinder);
     // Text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
-    else void loadSecretFinder().then(decide, couldNotPaste);
+    else void loadSecretFinder().then(decide, () => { if (stillOpen()) couldNotPaste(); });
     return true;
   }
   if (plainText.length === 0) return false;

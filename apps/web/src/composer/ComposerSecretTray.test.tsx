@@ -205,6 +205,8 @@ describe("a pasted key", () => {
     await view.transfer(type, "harmless", "<p>use " + KEY + "</p>");
     await choose("redact");
     expect(view.text()).toBe("use [REDACTED:github-token]");
+    await view.transfer(type, "token\u200B" + KEY);
+    await choose("cancel");
     await view.transfer(type, "", "", "https://example.com/?key=" + KEY);
     await choose("cancel");
     expect(view.text()).toBe("use [REDACTED:github-token]");

@@ -39,8 +39,8 @@ secret. The agent could not use the placeholder without asking.
 **Now.** Text with a key does not enter the editor. A bar above it offers four choices: save to the Vault, hold for one use, paste with
 the key replaced, or paste as it is. An open card for one value adds a fifth, and Cancel forgets the paste.
 
-- The plain text, the formatted content and a bare link are all checked, because the editor can insert any of them. Characters without a
-  width cannot split a key.
+- The plain text, the formatted content and a bare link are all checked, because the editor can insert any of them. The common
+  characters without a width cannot split or hide a key.
 - A name is refused when it is a key, holds one or gives part of the value away, since the message carries that name. Names are checked
   before anything is saved.
 - While a card locks the message, the text keeps waiting. A second paste waits behind the first.
@@ -69,6 +69,7 @@ the key replaced, or paste as it is. An open card for one value adds a fifth, an
 **Proof.** The composer suite through the real editor. Breaks that made a test fail: a key that enters without a choice, a new request
 id for each try, a hold for a new thread, a second save on retry, a chip that is not drawn, an expired reference that stays, the old
 `NAME=value` guess, a value in the snapshot, formatted content that is not checked, a lock that is ignored, a name that is not checked, a
-forged chip, a second paste that replaces the first, and a split code block.
+forged chip, a second paste that replaces the first, a split code block, and a
+paste that lands in the next thread.
 
 NOT RUN: a live host that holds a key, because that command is not on this base.
