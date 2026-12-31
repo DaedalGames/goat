@@ -53,7 +53,14 @@ For the groups and the edit form, on `caf5c6ab08`, with goat2 `0bcbb62fd1` merge
 - `typecheck`, the web build, the entry bundle, `check:frontend` and `check:parity` passed on earlier commits of the branch. Only tests
   changed after them.
 
-For the activity and the codes, the unit tests of `src/settings/secrets` pass, and an independent review ran the races of a code
-(focus, a hidden page, a refused or late guard, quick clicks, leaving the page) against the sources.
+For the activity and the codes, on `0ee57ff3a7`:
+
+- The same full run: 12,265 passed, 3 skipped, 3 failed. Two are the ones above. The third, in `keybindingsHost.test.tsx`, ran into its
+  time limit of 5 seconds while every core was busy, and passes 6 of 6 times alone, here and on `9aa4fda9f6`.
+- `check-discipline`, `lint:oxlint`, `typecheck` and the React Compiler check pass.
+- `check:ratchets`, `check:i18n`, the web build with the entry bundle, and the browser tests of `src/settings/secrets` passed on
+  `0fb28ddc6c`. After it only `SecretCode.tsx` changed.
+- An independent review ran the races of a code (focus, a hidden page, a refused or late guard, quick clicks, leaving the page)
+  against the sources of `e4176ae23d` and `0fb28ddc6c`.
 
 NOT RUN: the packaged app, a live host, a screen reader.
