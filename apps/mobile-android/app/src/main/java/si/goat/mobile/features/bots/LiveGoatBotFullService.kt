@@ -96,7 +96,7 @@ internal class LiveGoatBotFullService(
     private val hiddenSuggestions = ConcurrentHashMap.newKeySet<GoatBotSuggestionId>()
     private val remoteProfilesByKey = ConcurrentHashMap<String, List<LiveBotProfile>>()
     private val subscribedRemoteThreadSockets = ConcurrentHashMap<String, String>()
-    private val uploadedAttachments = ConcurrentHashMap<String, JSONObject>()
+    private val uploadedAttachments = ConcurrentHashMap<String, LiveGoatBotSendAndProactive.UploadedAttachment>()
     private val sessionClearedMarkersByThread = ConcurrentHashMap<String, MutableList<ThreadFeedItem>>()
     private val optimisticMessages = ArrayList<OptimisticBotMessage>()
     private val activeScopedThreadFlow = MutableStateFlow<String?>(null)
@@ -406,8 +406,9 @@ internal class LiveGoatBotFullService(
         )
         val entries = LiveGoatBotFullSupport.projectEntries(scopedKey, rawTid, runtime, optimisticMessages, cachedProposals)
         val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
-        val hasDirectHub = directHubEnv != null
         val canRelay = LiveGoatBotRelay.carrier(route, runtime) != null
+        val attachmentRelayUnavailable = route.isRemoteHub &&
+            (!connected || uploader == null || rawTid.isNullOrBlank() || route.attachmentOwner == null)
         val botSummary = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botId != "goat" && botSummary?.isMain != true)
         val openTabs = buildOpenTabs(profile)
@@ -446,7 +447,8 @@ internal class LiveGoatBotFullService(
             librarySupported = cachedLibrarySupported,
             libraryTruncated = cachedLibraryTruncated,
             memoryNotes = cachedNotes,
-            attachmentsSupported = rawTid != null && (hasDirectHub || (!route.isRemoteHub && transport != null && uploader != null)),
+            attachmentsSupported = !attachmentRelayUnavailable && rawTid != null && (connected || transport != null && uploader != null),
+            attachmentRelayUnavailable = attachmentRelayUnavailable,
             canResetSession = rawTid != null && canRelay,
             addressesBots = !route.isRemoteHub,
             canResetBotMemory = canRelay,

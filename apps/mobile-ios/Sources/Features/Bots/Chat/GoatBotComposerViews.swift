@@ -333,12 +333,16 @@ struct GoatBotComposerBar: View {
 
     private var plusMenu: some View {
         Menu {
+            if viewModel.parity.live.attachmentRelayUnavailable {
+                Text(GoatBotChatCopy.attachmentRelayUnavailable)
+            }
             ForEach(availableItems, id: \.self) { item in
                 Button(role: item.isDestructive ? .destructive : nil) {
                     perform(item)
                 } label: {
                     Label(item == .newRoutine ? GoatBotHomeL10n.newRoutine(locale: copyLocale) : item.title, systemImage: item.symbolName)
                 }
+                .disabled(viewModel.parity.live.attachmentRelayUnavailable && [.photoLibrary, .takePhoto, .chooseFiles].contains(item))
             }
         } label: {
             Image(systemName: "plus")

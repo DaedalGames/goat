@@ -237,9 +237,12 @@ private fun GoatBotComposerBarContent(
         }
     }
 
-    // Pasted images join the message as a pick's files do (RN GoatBotComposer.tsx:365).
+    val attachmentNotice = if (slice.attachmentRelayUnavailable) stringResource(R.string.bot_attachment_relay_unavailable) else null
     val ingestPastedUris = { uris: List<Uri>, onRead: () -> Unit ->
-        ingestPickedUris(uris, fromVisualMediaPicker = true, onRead = onRead, resolve = { uri ->
+        if (attachmentNotice != null) {
+            onRead()
+            viewModel.reportAttachmentError(attachmentNotice)
+        } else ingestPickedUris(uris, fromVisualMediaPicker = true, onRead = onRead, resolve = { uri ->
             val pasted = BotPastedImages.copy(context, uri)
             if (pasted == null) {
                 GoatBotAttachmentResolution(errorMessage = "Could not read the pasted image.")
@@ -344,7 +347,9 @@ private fun GoatBotComposerBarContent(
         val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
-        val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
+        val onPasteImages = ingestPastedUris.takeIf {
+            !dictationActive && slice.canType && !slice.editsQueued && (slice.attachmentsSupported || attachmentNotice != null)
+        }
         var pendingSecretDispatch by remember(slice.conversationKey) { mutableStateOf<(() -> Unit)?>(null) }
         pendingSecretDispatch?.let { sendAnyway ->
             val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
@@ -404,6 +409,7 @@ private fun GoatBotComposerBarContent(
                         actions = slice.composerMenuActions.filter {
                             it != GoatBotComposerMenuAction.TAKE_PHOTO || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         },
+                        attachmentNotice = attachmentNotice,
                         disabled = !canSend && !slice.canAttach,
                         onAction = { action ->
                             when (action) {
@@ -531,6 +537,7 @@ private fun GoatBotComposerBarContent(
 @Composable
 private fun GoatBotComposerPlusMenu(
     actions: List<GoatBotComposerMenuAction>,
+    attachmentNotice: String?,
     disabled: Boolean,
     onAction: (GoatBotComposerMenuAction) -> Unit,
 ) {
@@ -557,8 +564,16 @@ private fun GoatBotComposerPlusMenu(
             onDismissRequest = { expanded = false },
             containerColor = colors.card,
         ) {
+            if (attachmentNotice != null) {
+                Text(attachmentNotice, Modifier.widthIn(max = 256.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
+            }
             actions.forEach { action ->
-                val tint = if (action.destructive) colors.danger else colors.foreground
+                val blocked = attachmentNotice != null && when (action) {
+                    GoatBotComposerMenuAction.PHOTO_LIBRARY, GoatBotComposerMenuAction.TAKE_PHOTO, GoatBotComposerMenuAction.CHOOSE_FILES -> true
+                    else -> false
+                }
+                val tint = if (blocked) colors.foregroundTertiary else if (action.destructive) colors.danger else colors.foreground
                 val icon = when (action) {
                     GoatBotComposerMenuAction.PHOTO_LIBRARY -> Icons.Outlined.Image
                     GoatBotComposerMenuAction.TAKE_PHOTO -> Icons.Outlined.PhotoCamera
@@ -568,6 +583,7 @@ private fun GoatBotComposerPlusMenu(
                     GoatBotComposerMenuAction.RESET_BOT_MEMORY -> Icons.Outlined.DeleteOutline
                 }
                 DropdownMenuItem(
+                    enabled = !blocked,
                     text = {
                         Text(
                             text = action.label,

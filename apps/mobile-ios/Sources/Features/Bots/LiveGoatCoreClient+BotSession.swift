@@ -603,6 +603,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
         // Re-verify bot ownership & socket after multi-second uploads.
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
+        if !uploadedWire.isEmpty {
+            guard confirmed.transportEnvironmentID == transportEnv,
+                  confirmed.botEnvironmentID == target.botEnvironmentID,
+                  confirmed.remoteMachine?.nodeID == target.remoteMachine?.nodeID,
+                  (confirmed.expectedPoolOwner as? [String: String]) == (target.expectedPoolOwner as? [String: String]) else {
+                throw GoatCoreError.environmentOffline(environmentID: transportEnv)
+            }
+        }
         _ = try requireAttachedSocket(for: confirmed.transportEnvironmentID)
 
         let botTarget = GoatBotPendingSendTargetBridge.shared.peek(clientKey: requestID)

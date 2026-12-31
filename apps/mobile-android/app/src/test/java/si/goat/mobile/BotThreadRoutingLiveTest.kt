@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -30,6 +31,7 @@ import si.goat.mobile.testsupport.LinkedSecretStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -44,12 +46,18 @@ import si.goat.mobile.core.auth.RustCloudAuthManagerAdapter
 import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullUiState
+import si.goat.mobile.features.bots.chat.GoatBotLoadState
+import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
+import si.goat.mobile.features.bots.chat.renderGoatBotUiState
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
@@ -115,24 +123,92 @@ class BotThreadRoutingLiveTest {
         assertEquals("The person's own choice wins from then on", "thr-main", chat.refreshFromLocalState().shown().activeThreadId)
     }
 
-    @Test
-    fun aChatNewerThanWhatThisPhoneKnowsOfAHubIsShown() = appTest {
-        attach()
-        val hub = JSONObject().put("clusterId", "cls-1").put("generation", "2").put("rosterRevision", "4").put("nodeId", "hub-far").put("phase", "ready")
+    private fun remoteChat(tabs: JSONArray = JSONArray(), generation: String = "2", phase: String = "ready"): GoatBotFullService {
+        val hub = JSONObject().put("clusterId", "cls-1").put("generation", generation).put("rosterRevision", "4").put("nodeId", "hub-far").put("phase", phase)
             .put("roster", JSONObject().put("goat", "goat"))
         emit(
             JSONObject().put("type", "host_status").put("poolOwner", hub)
                 .put("poolMain", JSONObject().put("nodeId", "hub-far").put("botId", "goat")).toString(),
         )
-        val tabs = JSONArray()
         val bot = JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT").put("sessionThreadId", "thr-hub").put("chatTabs", tabs)
         answers["list_bots"] = { JSONObject().put("bots", JSONArray().put(bot)).toString() }
-        val chat = client.goatBotFull("goat", "hub-far")
+        return client.goatBotFull("goat", "hub-far")
+    }
+
+    @Test
+    fun aChatNewerThanWhatThisPhoneKnowsOfAHubIsShown() = appTest {
+        attach()
+        val tabs = JSONArray()
+        val chat = remoteChat(tabs)
         assertEquals("thr-hub", chat.loadSnapshot().shown().activeThreadId)
         tabs.put(JSONObject().put("threadId", "thr-new"))
         assertEquals("Opened on the desktop meanwhile", "thr-new", chat.openChat("thr-new").shown().activeThreadId)
         assertEquals("thr-new", chat.loadSnapshot().shown().activeThreadId)
         assertEquals("The Hub does not have it open", "thr-new", chat.openChat("thr-gone").shown().activeThreadId)
+    }
+
+    @Test
+    fun aPhotoReachesTheBotThroughThePairedComputer() = appTest {
+        val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47)
+        attach { request ->
+            when (request.getString("path")) {
+                "/api/attachments/upload/photo" -> {
+                    assertEquals("POST", request.getString("method"))
+                    assertArrayEquals(bytes, File(request.getString("sourcePath")).readBytes())
+                    JSONObject().put("status", 200).put("body",
+                        """{"id":"draft-a","type":"image","name":"photo.png","mimeType":"image/png","sizeBytes":4,"blob":{"path":"blobs/photo","sizeBytes":4}}""")
+                }
+                "/api/assets/owner/photo.png?machine=hub-far" -> {
+                    File(request.getString("sinkPath")).writeBytes(bytes)
+                    JSONObject().put("status", 200).put("bytesWritten", bytes.size)
+                }
+                else -> JSONObject().put("status", 404)
+            }
+        }
+        val chat = remoteChat()
+        val snapshot = chat.loadSnapshot().shown()
+        val state = renderGoatBotUiState(GoatBotFullUiState(GoatBotLoadState.Loaded(snapshot)), 0, java.time.ZoneOffset.UTC, java.util.Locale.US)
+        val composer = buildGoatBotComposerRenderSlice(state, snapshot.botName)
+        assertEquals(listOf("Photo Library", "Take Photo", "Choose Files"), composer.composerMenuActions.take(3).map { it.label })
+        assertTrue("Image paste is available", composer.canAttach)
+        answers["create_attachment_upload_url"] = { """{"attachmentUpload":{"relativeUrl":"/api/attachments/upload/photo","attachmentId":"draft-a"}}""" }
+        val file = File.createTempFile("photo", ".png", foregroundApplication().cacheDir)
+        try {
+            file.writeBytes(bytes)
+            val photo = GoatBotDraftAttachment("local", "photo.png", "image/png", 4, android.net.Uri.fromFile(file).toString())
+            val staged = listOf(photo)
+            assertTrue(chat.uploadAttachments(listOf(photo.copy(uriString = null))) is M4CResult.Failure)
+            assertTrue(chat.uploadAttachments(staged) is M4CResult.Success)
+            val sign = bridge.sentRpcs.single { it.method == "create_attachment_upload_url" }
+            assertEquals(ENV, sign.environmentId)
+            assertEquals(setOf("attachment"), JSONObject(sign.paramsJson).keys().asSequence().toSet())
+            chat.sendMessageWithAttachments("", staged).shown()
+            val send = bridge.sentRpcs.single { it.method == "send_input" }
+            assertEquals(ENV, send.environmentId)
+            val params = JSONObject(send.paramsJson)
+            assertEquals("thr-hub", params.getString("threadId"))
+            assertEquals("hub-far", params.getJSONObject("machine").getString("nodeId"))
+            assertEquals("2", params.getJSONObject("expectedPoolOwner").getString("generation"))
+            assertEquals("draft-a", params.getJSONArray("attachments").getJSONObject(0).getString("id"))
+            answers["create_asset_url"] = { """{"assetUrl":{"relativeUrl":"/api/assets/owner/photo.png"}}""" }
+            val read = client.loadThreadAttachment("hub-far", "thr-hub", "owner-b")
+            val asset = bridge.sentRpcs.single { it.method == "create_asset_url" }
+            assertEquals(ENV, asset.environmentId)
+            assertEquals("hub-far", JSONObject(asset.paramsJson).getJSONObject("machine").getString("nodeId"))
+            assertArrayEquals(bytes, (read as HostCallResult.Success).value.bytes)
+
+            assertTrue(chat.uploadAttachments(staged) is M4CResult.Success)
+            remoteChat(generation = "3")
+            assertTrue(chat.sendMessageWithAttachments("changed", staged) is M4CResult.Failure)
+            val blocked = remoteChat(phase = "preparing").refreshFromLocalState().shown()
+            assertTrue(blocked.attachmentRelayUnavailable && !blocked.attachmentsSupported)
+            assertTrue(chat.uploadAttachments(staged) is M4CResult.Failure)
+            assertEquals(2, bridge.sentRpcs.count { it.method == "create_attachment_upload_url" })
+            assertEquals(1, bridge.sentRpcs.count { it.method == "send_input" })
+            assertTrue(remoteChat().refreshFromLocalState().shown().attachmentsSupported)
+        } finally {
+            file.delete()
+        }
     }
 
     @Test
@@ -245,7 +321,7 @@ class BotThreadRoutingLiveTest {
         return JSONObject().put("lines", lines).put("hasMore", hasMore).toString()
     }
 
-    private fun TestScope.attach() {
+    private fun TestScope.attach(http: (JSONObject) -> JSONObject = { JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) }) {
         val store = LinkedSecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
@@ -259,7 +335,7 @@ class BotThreadRoutingLiveTest {
         client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = foregroundApplication(),
-            penHttpExecute = { _, _ -> JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) },
+            penHttpExecute = { request, _ -> http(request) },
         )
         runCurrent()
         socketId = bridge.openedManagedSockets.last().second.socketId

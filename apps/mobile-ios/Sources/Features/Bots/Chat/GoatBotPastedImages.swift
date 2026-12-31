@@ -5,6 +5,10 @@ extension GoatBotFullViewModel {
     /// (RN `GoatBotComposer.tsx:365-371`). A chat that takes no messages or no files drops them.
     @discardableResult
     func stagePastedImages(_ payloads: [ComposerPastedImagePayload]) -> Int {
+        if parity.live.attachmentRelayUnavailable {
+            reportAttachmentFailure(title: GoatBotChatCopy.attachFailed, message: GoatBotChatCopy.attachmentRelayUnavailable)
+            return 0
+        }
         guard chatCanSend, bot?.acceptsAttachments == true else { return 0 }
         let before = attachments.count
         for payload in payloads.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) where !payload.wasOversized && !payload.data.isEmpty {

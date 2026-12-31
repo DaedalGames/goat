@@ -454,6 +454,7 @@ data class GoatBotFullSnapshot(
     val libraryTruncated: Boolean = false,
     val notesSupported: Boolean = true,
     val attachmentsSupported: Boolean = true,
+    val attachmentRelayUnavailable: Boolean = false,
     val maxUploadBytes: Long? = 25L * 1024L * 1024L,
     val canResetSession: Boolean = true,
     /** The computer passes a message only between its own bots, so a chat relayed from another one offers none. */
@@ -701,7 +702,7 @@ object GoatBotComposerMenuResolver {
         val writesOffline = !snapshot.isOnline && snapshot.keepsUnsent("", 0)
         if (!snapshot.isOnline && !writesOffline) return emptyList()
         return buildList {
-            if (snapshot.attachmentsSupported) {
+            if (snapshot.attachmentsSupported || snapshot.attachmentRelayUnavailable) {
                 add(GoatBotComposerMenuAction.PHOTO_LIBRARY)
                 add(GoatBotComposerMenuAction.TAKE_PHOTO)
                 if (snapshot.maxUploadBytes != null) {
