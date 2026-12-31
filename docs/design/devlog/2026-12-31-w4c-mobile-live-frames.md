@@ -71,10 +71,12 @@ no test of their own.
 
 Round 7 at `251e8e0d30`: NO-GO for one finding that is older than this change. A browser opened without a tab shows the newest page, and a
 relayed machine sends the phone no list of tabs. "Take control" asked for the page that the last control state named, which can be another one,
-so a tap could land on a page that is not on screen. Taking control now asks for the page on screen, and the view then stays with the page
-the host gave. When that page closes, the view follows the newest one again. The test takes control twice with a connection lost in between,
-and fails on `251e8e0d30`. Fixed with it, without a test of their own: a list of tabs that arrives while a tab is picked no longer brings
+so a tap could land on a page that is not on screen. Taking control now asks for the page on screen. The test takes control twice with a
+connection lost in between, and fails on `251e8e0d30`. Fixed with it, without a test of their own: a list of tabs that arrives while a tab is picked no longer brings
 the old selection back, a picture from before an emergency stop cannot undo it, and a quick pick of two tabs is always noticed.
+
+Round 8 at `d0e199d372`: NO-GO for one finding in that fix. It also made the view stay with the page it got. That starts another stream, and the
+host ends control with the stream it was taken on, so the first tap would have been refused. The view keeps its stream again.
 
 ## Verification Proofs
 
@@ -97,3 +99,6 @@ NOT RUN: the rate on a phone. The host part that lets a viewer follow the screen
 - A picture that arrives after the request and before its listener is dropped. A page at rest would then stay blank until its tab or
   connection changes. The two steps follow each other at once and the picture has to come from the machine, so this is read from the code
   only. It is so on `goat2` too.
+- In a browser opened without a tab, a page that opens while the person has control becomes the picture, and taps still go to the page they
+  took. It is so on `goat2`, on Android and on iOS. The phones cannot change the stream without losing control, so the host has to keep such
+  a stream on the page that its viewer controls.
