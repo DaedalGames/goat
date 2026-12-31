@@ -171,7 +171,7 @@ export class AgentProjectionStore {
   private lastNativeAgentsTruncated = 0
   private generation = 0
   private revision = 0
-  private published: AgentProjection
+  private published = EMPTY_PROJECTION
   private lastPublished = -Infinity
   private timer: ReturnType<typeof setTimeout> | null = null
   private unsubscribe: (() => void) | null = null
@@ -231,7 +231,7 @@ export class AgentProjectionStore {
       }
     }
     const items = view?.running
-    const result = projectAgents({ state: snapshot.state, localNodeId: readLocalNodeId(this.client), parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
+    const result = projectAgents({ state: snapshot.state, previous: this.published.entries, localNodeId: readLocalNodeId(this.client), parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
     return { ...result, stale: result.stale || snapshot.connection !== 'open' || snapshot.fromCache, sourceRevision: this.revision }
   }
 
@@ -256,13 +256,14 @@ export class AgentProjectionStore {
     this.lastNativeAgentsFrom = view?.nativeAgentsFrom
     this.lastNativeAgentsTruncated = view?.nativeAgentsTruncated ?? 0
     const invalidate = reset || coverageLost
+    if (reset) this.published = EMPTY_PROJECTION
     if (invalidate) { this.epoch = epoch; this.resetCount = resetCount; this.recovered = null; this.generation++ }
     if (!previous || invalidate || previous.state.cards !== next.state.cards || previous.state.cardsCaughtUp !== next.state.cardsCaughtUp ||
       previous.connection !== next.connection || previous.fromCache !== next.fromCache || before?.lines !== view?.lines ||
       before?.nativeAgents !== view?.nativeAgents || before?.nativeAgentsFrom !== view?.nativeAgentsFrom || before?.nativeAgentsTruncated !== view?.nativeAgentsTruncated ||
       before?.running !== view?.running || before?.liveWork !== view?.liveWork || before?.endingWork !== view?.endingWork ||
       before?.cursor?.seq !== view?.cursor?.seq || before?.caughtUp !== view?.caughtUp || before?.hasOlder !== view?.hasOlder) {
-      if (invalidate && this.listeners.size) this.publish()
+      if (invalidate && this.listeners.size) this.publish(reset)
       else this.schedule()
     }
   }

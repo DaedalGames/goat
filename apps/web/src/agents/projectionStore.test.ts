@@ -109,6 +109,15 @@ describe('agent projection store', () => {
     f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, liveWork: null, endingWork: [work] } } } })
     vi.advanceTimersByTime(1000)
     expect(store.getSnapshot().entries).toMatchObject([{ task: 'Review', canStop: false, driver: JSON.stringify(driver) }])
+    const done = line(2, at, { type: 'item.completed', runId: 'r', engineLocator: null, item: { ...live, status: 'completed' } })
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, running: {}, liveWork: null, lines: [done] } } } })
+    vi.advanceTimersByTime(1000)
+    expect(findAgentEntry(store.getSnapshot().entries, entries[0]!.key)).toMatchObject({ itemId: 'i', lifecycle: 'done', canStop: false })
+    const stored = { ...record, driver: 'acpRegistry', status: 'completed', lastSeq: 2, runId: 'r' }
+    store.setRecoveredHistory({ epoch: 'e', entries: new Map([['n', stored]]), complete: true, truncatedCount: 0 }, store.getRecoveryGeneration()!)
+    expect(store.getSnapshot().entries.map(e => e.key)).toEqual([entries[0]!.key])
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, running: {}, liveWork: null, lines: [done], resetCount: 1 } } } })
+    expect(findAgentEntry(store.getSnapshot().entries, entries[0]!.key)).toBeUndefined()
     off()
   })
   it('reconciles delegated workers when the fleet first identifies this machine', () => {

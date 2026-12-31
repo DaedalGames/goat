@@ -45,7 +45,7 @@ export function isItemOfWork(work: Pick<LiveWorkItem, "itemId" | "runId" | "driv
     return typeof work.driver === "object" && item.driver === "acpRegistry" && work.runId === item.runId && work.itemId === item.id;
   }
   if (work.itemId !== undefined && item.id !== "") return item.id === work.itemId;
-  return work.runId === undefined || item.runId === work.runId;
+  return item.runId === (work.runId ?? null);
 }
 
 /**

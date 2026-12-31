@@ -7,6 +7,7 @@ import type { ThreadCard } from '../host/wire.ts'
 import { createLiveWorkCards } from '../threads/liveWorkCards.ts'
 import { loadNativeAgentDetail } from './loadNativeDetail.ts'
 import { projectAgents } from './project.ts'
+import { agentLineageStatus } from './lineageStatus.ts'
 import { StopAgentsController } from './stopAgents.ts'
 import { cardRevision, changedCardKeys, publishCardRevision } from '@goat2/client/card-sync'
 import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
@@ -48,6 +49,13 @@ describe('live work in the agents list', () => {
     expect(projected(parent, member)).toMatchObject([{ workflowKey: 'native:p:claudeAgent:wf', tokens: 88, canStop: false }])
     expect(projected(parent, { ...parent, runId: 'r2' }, member)).toHaveLength(2)
     expect(projected(parent, unknown, member)).toHaveLength(2)
+    const prior = item('p', 'old', 'old-item', at(0), { type: 'subagent', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', subagentId: 'a-1', prompt: 'Old', result: 'Old', childThreadId: null })
+    const reused = project({ lines: [line(1, at(0), { type: 'item.completed', runId: 'old', engineLocator: null, item: prior })], liveWork: { revision: 2, total: 2, items: [parent, member] } })
+    expect(reused.entries.filter(e => e.subagentId === 'a-1')).toMatchObject([{ workflowKey: 'native:p:claudeAgent:wf', runId: 'r1', tokens: 88, canStop: false }])
+    const otherRun = { ...member, runId: 'r2', itemId: 'q-i' }
+    const request = line(2, at(2), { type: 'request.opened', requestId: 'q', runId: 'r2', itemId: 'q-i', kind: 'approval', summary: 'Review' })
+    const pending = project({ lines: [request], liveWork: { revision: 3, total: 2, items: [parent, otherRun] } })
+    expect(pending.entries.filter(e => e.needsYou).map(e => e.runId)).toEqual(['r2'])
     const items = [work('wf', { runId: 'new', itemId: 'call-wf', title: 'New call' }),
       work('wf', { driver: 'codex', kind: 'workflow', workflow }),
       work('a-1', { driver: 'codex', runId: 'other', parentTaskId: 'wf', tokens: 99 })]
@@ -95,6 +103,13 @@ describe('live work in the agents list', () => {
     const pending = project({ lines: asked, liveWork })
     expect(pending.counts.needsYou).toBe(1)
     expect(pending.entries.find(e => e.subagentId === 'a-0')).toMatchObject({ needsYou: true, itemId: 'c' })
+    expect(agentLineageStatus(pending.entries.find(e => e.subagentId === 'a-0')!)).toBe('waiting')
+    const second = work('wf2', { kind: 'workflow', runId: 'r2', workflow: { ...workflow, taskId: 'wf2' } })
+    const shared = project({ lines: asked, liveWork: { ...liveWork, total: 5, items: [...liveWork.items, second] } })
+    expect(shared.entries.filter(e => e.needsYou).map(e => e.runId)).toEqual(['r1'])
+    const reused = work('a-0', { runId: 'r2', itemId: 'another' })
+    const separate = project({ lines: asked, liveWork: { ...liveWork, total: 5, items: [...liveWork.items, reused] } })
+    expect(separate.entries.filter(e => e.needsYou).map(e => e.runId)).toEqual(['r1'])
     expect(project({ lines: [...asked, line(4, at(4), { type: 'request.resolved', requestId: 'q', outcome: 'accept' })], liveWork }).counts.needsYou).toBe(0)
     expect(projected.entries.find(e => e.title === 'b')).toMatchObject({ tokens: 54, subagentId: 'wf:agent:1:2' })
     expect(project({ liveWork: { ...liveWork, total: 65 } })).toMatchObject({ complete: false, nativeHistoryPending: false })
