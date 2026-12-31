@@ -1,6 +1,5 @@
 use goat2_contracts::SecretScope;
 
-use super::super::audit::AUDIT_FILE;
 use super::super::items::{ApiKeyPayload, VaultItem};
 use super::super::*;
 use super::AppValueError::*;
@@ -40,8 +39,7 @@ fn an_app_gets_only_what_fits_its_use() {
             access: Some(access),
             payload,
         };
-        let saved = vault.create_item(SecretScope::Global, None, item);
-        saved.unwrap().id
+        (vault.create_item(SecretScope::Global, None, item).unwrap()).id
     };
     let key = |name: &str, access| {
         let key = ApiKeyPayload {
@@ -80,13 +78,9 @@ fn an_app_gets_only_what_fits_its_use() {
     }
     // Each use stands in the history with where the value went, and no refused one does.
     let history = vault.history(None, None).unwrap().0;
-    let used = history
-        .iter()
-        .filter(|line| line.action == VaultAuditAction::Filled);
-    let used: Vec<_> = used
-        .map(|line| (line.item_id.as_deref().unwrap(), line.origin.as_deref()))
-        .collect();
-    let files = "https://files.example";
+    let used = (history.iter()).filter(|line| line.action == VaultAuditAction::Filled);
+    let used = used.map(|line| (line.item_id.as_deref().unwrap(), line.origin.as_deref()));
+    let used: Vec<_> = used.collect();
     let expected = [
         (plain.as_str(), Some("https://b.example")),
         (&plain, None),
@@ -94,7 +88,7 @@ fn an_app_gets_only_what_fits_its_use() {
         (&bound, None),
         (&bound, None),
         (&auto, Some(SITE)),
-        (&auto, Some(files)),
+        (&auto, Some("https://files.example")),
     ];
     assert!(used.iter().rev().eq(&expected), "{used:?}");
 
@@ -108,15 +102,15 @@ fn an_app_gets_only_what_fits_its_use() {
     edit("never_share", "auto_use");
     assert_eq!(vault.resolve_for_app(&never, site).err(), Some(NeverShared));
     edit("api.example", "b.example");
-    let moved = vault.resolve_for_app(&bound, other).err();
-    assert!(matches!(moved, Some(Vault(_))), "{moved:?}");
+    let moved = vault.resolve_for_app(&bound, other);
+    assert!(matches!(moved, Err(Vault(_))));
 
     // A use that cannot be written down gives no value.
-    let history = dir.path().join(AUDIT_FILE);
+    let history = dir.path().join(super::super::audit::AUDIT_FILE);
     fs::remove_file(&history).unwrap();
     fs::create_dir(&history).unwrap();
-    let unwritten = vault.resolve_for_app(&plain, program).err();
-    assert!(matches!(unwritten, Some(Vault(_))), "{unwritten:?}");
+    let unwritten = vault.resolve_for_app(&plain, program);
+    assert!(matches!(unwritten, Err(Vault(_))));
 }
 
 /// A value that could not be kept out of an answer, or not be sent, is refused in words that do not hold it.
@@ -125,11 +119,8 @@ fn an_app_gets_no_value_that_does_not_fit() {
     let dir = tempfile::tempdir().unwrap();
     let vault = open(&dir);
     let entry = plain(&vault, "KEY", None);
-    let named = vault.resolve_for_app("key", AppUse::Program).ok();
-    assert_eq!(
-        named.map(|v| (v.entry, v.value.as_str().to_owned())),
-        Some((entry.clone(), VALUE.into()))
-    );
+    let named = vault.resolve_for_app("key", AppUse::Program).ok().unwrap();
+    assert_eq!((&named.entry, named.value.as_str()), (&entry, VALUE));
     for (value, usage, fits) in [
         (" spaced-out ", AppUse::Signature, true),
         ("spaced out", AppUse::Bearer(None), false),
@@ -146,8 +137,5 @@ fn an_app_gets_no_value_that_does_not_fit() {
         }
     }
     vault.revoke(&entry).unwrap();
-    assert_eq!(
-        vault.resolve_for_app(&entry, AppUse::Signature).err(),
-        Some(NotFound)
-    );
+    assert!(vault.resolve_for_app(&entry, AppUse::Signature).err() == Some(NotFound));
 }
