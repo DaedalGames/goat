@@ -66,6 +66,8 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 
 - Desktop typecheck and the touched suites pass. Fifty-four single guards were removed one at a time from the broker, its IPC and the
   field rules, and the suite failed each time.
+- The channel names of the feature live in `loginOfferIpc.ts` and not in `IPC_CHANNELS`, which loads at startup. The boot chunk is
+  199,839 bytes of 200,000. The first version was 19 bytes over, and the batch run found it.
 - Thirty-nine fixture pages ran in Electron 45 with the real preload and broker, trusted input events and a stand-in for the Vault: the
   seven signals one by one, wrong passwords, a code step, two-step and sign-up forms, shadow DOM, Back, Cancel, a link, an ignored
   form, a form a script submitted, and presses that are no sign-in. Twenty-two guards of the capture were removed one at a time, and the matching page failed each time.

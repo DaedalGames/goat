@@ -1,8 +1,15 @@
 // Connects the login offers to the app: guests as they register, agent activity, and the main window that shows the bar.
 import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
-import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { PreviewManager } from "./Manager.ts";
 import type { DesktopPreviewLoginOfferResponse } from "./previewContracts.ts";
+
+/** Kept out of IPC_CHANNELS, which loads at startup. */
+export const LOGIN_OFFER_CHANNELS = Object.freeze({
+  LOGIN_OFFER_EVENT: "goat2:login-offer-event",
+  LOGIN_OFFER_LIST: "goat2:login-offer-list",
+  LOGIN_OFFER_RESPOND: "goat2:login-offer-respond",
+  LOGIN_OFFER_UNLOCK: "goat2:login-offer-unlock",
+});
 
 const MAX_USERNAME_CHARS = 1_024;
 const MAX_REASON_CHARS = 200;
@@ -36,7 +43,7 @@ export function installBrowserLoginOffers(input: {
     isAgentActive: (webContentsId) => [...agentGuests.values()].includes(webContentsId),
     emit: (event) => {
       const contents = manager.mainWindowContents();
-      if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.LOGIN_OFFER_EVENT, event);
+      if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_EVENT, event);
     },
     log: input.log,
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
@@ -55,13 +62,13 @@ export function installBrowserLoginOffers(input: {
   // Thread windows are trusted app windows too, but only the main window shows the browser and its offers.
   const fromMainWindow = (event: Electron.IpcMainInvokeEvent): boolean =>
     input.trustedInvoke(event) && event.sender === manager.mainWindowContents();
-  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_LIST, (event) => (fromMainWindow(event) ? broker.list() : []));
-  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_RESPOND, (event, payload: unknown) => {
+  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_LIST, (event) => (fromMainWindow(event) ? broker.list() : []));
+  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_RESPOND, (event, payload: unknown) => {
     const request = fromMainWindow(event) ? parseResponse(payload) : null;
     if (request === null) throw new Error("Login offer request refused.");
     return broker.respond(request.offerId, request.response);
   });
-  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_UNLOCK, (event, reason: unknown) => {
+  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_UNLOCK, (event, reason: unknown) => {
     if (!fromMainWindow(event) || typeof reason !== "string" || reason.trim() === "") throw new Error("Vault unlock refused.");
     return broker.unlock(() => confirmPerson(reason.slice(0, MAX_REASON_CHARS)));
   });
