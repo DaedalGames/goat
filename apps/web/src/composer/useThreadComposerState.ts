@@ -7,12 +7,8 @@ import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
-import {
-  areContextRecordsEqual,
-  extractContextRecordsFromMarkdown,
-  mergeContextRecords,
-  pruneStaleTabContextRecords,
-} from "./composerContextRecords.ts";
+import { areContextRecordsEqual, pruneStaleTabContextRecords } from "./composerContextRecords.ts";
+import { contextRecordsForSend } from "./contextRecordsForSend.ts";
 import {
   composerDraftKeyForThread,
   getComposerDraft,
@@ -304,23 +300,15 @@ export function useThreadComposerState(input: {
   };
 
   const snapshotForSend = () => {
-    const liveText =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getValue()
-        : draftRef.current;
-    const liveRecords =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getContextRecords()
-        : [];
+    const editor = suspendedRef.current ? null : editorRef.current;
+    const liveText = editor ? editor.getValue() : draftRef.current;
+    const liveRecords = editor ? editor.getContextRecords() : [];
     const savedRecords =
       getComposerDraft(draftKey).contextRecords ?? contextRecordsRef.current;
-    const prunedSaved = pruneStaleTabContextRecords(liveText, savedRecords);
-    const fallbackRecords = extractContextRecordsFromMarkdown(liveText, prunedSaved);
-    const mergedRecords = mergeContextRecords(liveRecords, fallbackRecords);
     return {
       text: liveText,
       largePastes: pastesRef.current,
-      contextRecords: mergedRecords,
+      contextRecords: contextRecordsForSend(liveText, liveRecords, savedRecords),
       // From the store, as the text is: a pick made just before Enter counts.
       botTarget: botTargets ? getComposerDraft(draftKey).botTarget ?? null : null,
       quotedMessage: getComposerDraft(draftKey).quotedMessage ?? null,

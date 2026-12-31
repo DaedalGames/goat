@@ -1,9 +1,11 @@
 import { useId, useState } from "react";
 import { PlusIcon } from "../components/solar/index.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import "../i18n/groups/railMore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
-import { goatAppSurfaceId, selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
+import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { callAppsRpc } from "./appsApi.ts";
 import { AppKindIcon, RefreshGlyph } from "./GoatAppsIcons.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";

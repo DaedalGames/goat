@@ -1,7 +1,16 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx, deferredApps.ts, appsShell.tsx and railApps.tsx, whose loading and pins only show together.
+import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
+import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { useRailDestinationMeta } from "./rail.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+const { cleanup, render } = createTestDom();
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 const railMeta = (ui: unknown, setUi = vi.fn()) =>
   useRailDestinationMeta({
@@ -43,11 +52,50 @@ describe("rail Pull Requests destination", () => {
     const termHtml = renderToStaticMarkup(createElement("div", null, termMeta.terminals.renderRailItem({})));
     expect(termHtml).toContain('data-active="true"');
     expect(termHtml).toContain('aria-current="page"');
+  });
 
-    const appsMeta = railMeta({ mode: "apps" });
-    const appsHtml = renderToStaticMarkup(createElement("div", null, appsMeta.apps.renderRailItem({})));
-    expect(appsHtml).toContain('data-rail-apps=""');
-    expect(appsHtml).toContain('data-active="true"');
-    expect(appsHtml).toContain('aria-current="page"');
+  it("opens the Apps hub from its rail item and marks it as the current page", () => {
+    const setUi = vi.fn();
+    const host = render(createElement("div", null, railMeta({ mode: "apps" }, setUi).apps.renderRailItem({})));
+    const item = host.querySelector<HTMLElement>("[data-rail-apps]")!;
+    expect(item.getAttribute("aria-current")).toBe("page");
+    act(() => item.click());
+    expect(setUi).toHaveBeenCalledWith({ mode: "apps" });
+  });
+});
+
+describe("pinned apps on the rail", () => {
+  const app = {
+    manifest: { id: "notes", name: "Notes", description: "", level: 1, ui: { defaultSlot: "tab", icon: "apps" }, runtime: {}, permissions: {}, mcp: { tools: [] } },
+    permissions: {}, source: { commitSha: "a".repeat(40) }, railPinned: true,
+  };
+  function Pins() {
+    const icons = new Map<string, ReactNode>();
+    const apps = useRailApps({ railApps: [], threadId: null }, vi.fn());
+    apps.addRailIcons(icons, (_id, name) => ({ index: 0, name, shortcut: null }));
+    return createElement("div", { "data-ids": apps.pinnedIds.join() }, ...icons.values());
+  }
+
+  it("follows the host only while the workspace is there, then shows its pins and remembers them for the next start", async () => {
+    const asked = vi.fn(async (_url: string) => new Response(JSON.stringify({ apps: [app] }), { status: 200 }));
+    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: asked as unknown as typeof fetch });
+    expect(preloadStartApps({ railApps: [] })).toBeNull();
+
+    // Left before the chunk arrived: nothing may start following afterwards.
+    followInstalledApps(undefined, vi.fn())();
+    await preloadStartApps({ railApps: ["notes"] });
+    await act(async () => { await Promise.resolve(); });
+    expect(asked).toHaveBeenCalledTimes(0);
+
+    const host = render(createElement(Pins));
+    expect(host.querySelector("[data-rail-app]")).toBeNull();
+    let stop = () => {};
+    act(() => { stop = followInstalledApps(undefined, vi.fn()); });
+    await vi.waitFor(() => expect(host.querySelector('[data-rail-app="notes"]')?.getAttribute("aria-label")).toBe("Notes"));
+    expect(host.querySelector("[data-ids]")?.getAttribute("data-ids")).toBe("notes");
+    expect(preloadStartApps({ railApps: [] })).not.toBeNull();
+    act(stop);
+    expect(host.querySelector("[data-rail-app]")).toBeNull();
+    setAppsHttpTransportForTest(null);
   });
 });

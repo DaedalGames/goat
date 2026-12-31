@@ -1,8 +1,6 @@
 import { useWebT } from "../i18n/index";
-import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
-import { AppsMark } from "../goat-apps/AppsMark.tsx";
+import { ContentTabIcon } from "../rightPanel/ContentTabIcon.tsx";
 import { BoardGlyph } from "../board/BoardGlyph.tsx";
-import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { ProjectId, type SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
@@ -182,11 +180,9 @@ function SurfaceIcon({
     case "side-chat":
       return <MessagesSquareIcon className="size-3 shrink-0" />;
     case "artifact":
-      return <ArtifactsIcon size={12} />;
     case "goat-app":
-      return <AppsMark size={12} />;
     case "media":
-      return <GalleryIcon className="size-3 shrink-0" />;
+      return <ContentTabIcon kind={surface.kind} />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

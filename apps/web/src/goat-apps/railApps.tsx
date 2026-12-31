@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { btn, railTrigger } from "../app/rail.tsx";
+import type { RailSlot } from "../app/railSlots.ts";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
-import type { RailMoreAppEntry, RailMorePopoverProps } from "../sidebar/RailMorePopover.tsx";
+import type { RailMoreAppEntry, RailMoreAppsProps } from "../sidebar/RailMoreApps.tsx";
 import { addAppToRail, removeAppFromRail, type UiState } from "../ui-state/uiState.ts";
 import { appRailIcon } from "../ui-state/workspaceRailOrder.ts";
 import { goatAppsStore, type GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
@@ -36,7 +37,7 @@ function PinnedRailAppIcon({
 }: {
   readonly app: InstalledGoatApp;
   readonly active: boolean;
-  readonly slot: { readonly index: number; readonly name: string; readonly shortcut: string | null };
+  readonly slot: RailSlot;
   readonly onOpen: (appId: string, targetSlot: "right_dock" | "tab") => void;
 }): ReactNode {
   const defaultSlot = app.manifest.ui?.defaultSlot === "tab" ? "tab" : "right_dock";
@@ -93,10 +94,10 @@ export type SetUi = (patch: Partial<UiState> | ((state: UiState) => Partial<UiSt
 export interface RailAppsModel {
   readonly pinnedIds: readonly string[];
   readonly pinnedIconIds: readonly string[];
-  readonly popoverProps: Pick<RailMorePopoverProps, "apps" | "railApps" | "onPinApp" | "onUnpinApp" | "onOpenApp" | "onBrowseApps">;
+  readonly popoverProps: RailMoreAppsProps;
   readonly addRailIcons: (
     railIcons: Map<string, ReactNode>,
-    railSlot: (id: string, name: string) => { readonly index: number; readonly name: string; readonly shortcut: string | null },
+    railSlot: (id: string, name: string) => RailSlot,
   ) => void;
 }
 

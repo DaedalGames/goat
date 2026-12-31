@@ -117,6 +117,7 @@ import ns_pullRequestPanel from "./ko/pullRequestPanel.json";
 import ns_pulls from "./ko/pulls.json";
 import ns_rail from "./ko/rail.json";
 import ns_rail_hostPressureAgents from "./ko/rail.hostPressureAgents.json";
+import ns_rail_more from "./ko/rail.more.json";
 import ns_relay from "./ko/relay.json";
 import ns_remote from "./ko/remote.json";
 import ns_remoteVault from "./ko/remoteVault.json";
@@ -318,6 +319,7 @@ const catalog = {
   ...ns_pulls,
   ...ns_rail,
   ...ns_rail_hostPressureAgents,
+  ...ns_rail_more,
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,

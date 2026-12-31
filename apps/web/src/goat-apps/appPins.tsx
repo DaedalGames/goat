@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { HintTooltip } from "../HintTooltip.tsx";
+import "../i18n/groups/railMore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { PanelLeftIcon } from "../components/solar/index.tsx";
