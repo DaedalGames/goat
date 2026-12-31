@@ -103,6 +103,9 @@ pub enum VaultError {
     Unavailable,
     #[error("Failed to persist secret changes.")]
     Storage,
+    /// Until a person unlocks it.
+    #[error("The Vault is locked.")]
+    Locked,
     /// The item's kind or its owner's choice rules this use out.
     #[error("This Vault item cannot be used that way.")]
     Refused,
@@ -128,6 +131,7 @@ impl VaultError {
             Self::CapacityReached => "capacity_reached",
             Self::Unavailable => "unavailable",
             Self::Storage => "storage",
+            Self::Locked => "vault_locked",
             Self::Refused => "refused",
             Self::UnlistedValues => "unlisted_values",
         }
@@ -266,7 +270,7 @@ impl ManagedSecretsVault {
         tighten_if_present(&index_path);
         audit::tighten(&dir);
         let dir_lock = vault_dir_lock(&dir);
-        let core = VaultCore::new(&dir, keys);
+        let core = VaultCore::new(&dir, keys).locked_by_a_person();
         if core.has_unfinished_work()? {
             core.finish_work()?;
         }
@@ -466,6 +470,25 @@ impl ManagedSecretsVault {
     /// when the vault has no passphrase or its key file cannot be read.
     pub fn verify_passphrase(&self, candidate: HostSecret<String>) -> Result<bool, VaultError> {
         self.core.verify_passphrase(candidate)
+    }
+
+    /// Whether [Self::lock] was called since the start of this process and no [Self::unlock] since.
+    pub fn is_locked(&self) -> bool {
+        self.core.is_locked()
+    }
+
+    /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
+    /// passphrase: nothing could unlock another one before the next start.
+    pub fn lock(&self) -> Result<(), VaultError> {
+        self.core.set_locked(true)
+    }
+
+    /// A wrong passphrase leaves it as it is.
+    pub fn unlock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
+        if self.verify_passphrase(passphrase)? {
+            self.core.set_locked(false)?;
+        }
+        Ok(())
     }
 
     /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.

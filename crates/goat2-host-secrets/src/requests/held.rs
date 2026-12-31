@@ -3,6 +3,7 @@
 use std::sync::Weak;
 use std::time::Duration;
 
+use goat2_contracts::{MAX_MANAGED_SECRET_VALUE_BYTES, SecretPlaintext};
 use tokio::time::Instant;
 
 use super::*;
@@ -212,6 +213,60 @@ impl SecretRequests {
             stored.is_some_and(|stored| stored.scope == scope)
         });
         theirs.filter(|name| self.remove_logged(name)).count()
+    }
+
+    /// Keeps a secret that a person typed into a message to this thread, for the 15 minutes of any answer. The same id with
+    /// the same value gives the same ref again, as long as it was not used. An agent uses it like an answer without a site.
+    pub(crate) async fn hold_composer_secret(
+        &self,
+        thread_id: &ThreadId,
+        client_request_id: &str,
+        value: &SecretPlaintext,
+    ) -> Result<(SecretRef, i64), SecretRequestError> {
+        if value.as_str().trim().is_empty() || value.as_str().len() > MAX_MANAGED_SECRET_VALUE_BYTES
+        {
+            return Err(Reason::AnswerMismatch.into());
+        }
+        let scope = self.ledger.scope(thread_id).await;
+        let scope = scope.map_err(|_| Reason::LoadFailed)?;
+        // No request of an agent has an id with a space in it.
+        let request = RequestId::new(format!("composer {client_request_id}"));
+        let request_key = self.request_key(thread_id, &request);
+        let _guard = self.lock();
+        let earlier = self.answers_to(&request_key);
+        if let Some(held) = earlier.confirmed() {
+            let name = held.store_name().ok_or(Reason::StoreFailed)?;
+            let stored = self.stored(&name).ok().flatten();
+            return match stored {
+                Some(stored) if stored.value == value.as_str() => Ok((held, stored.ends_at())),
+                _ => Err(Reason::AlreadyAnswered.into()),
+            };
+        }
+        let held = SecretRef::random();
+        let name = held.store_name().ok_or(Reason::StoreFailed)?;
+        let stored = StoredSecret {
+            scope,
+            value: value.as_str().to_owned(),
+            saved_at: (self.now)(),
+            origin: None,
+            login_thread_id: None,
+            card_thread_id: None,
+            security_code: None,
+            login_in_flight: None,
+            login_consumed: None,
+            is_code: None,
+            code_setup: None,
+            code_fills: None,
+            code_expires_at: None,
+            password_expires_at: None,
+            unconfirmed: None,
+            request_key,
+        };
+        let encoded = to_wiped_json(&stored).map_err(|_| Reason::StoreFailed)?;
+        let life = stored.life_left(stored.saved_at);
+        let kept = self.store.create_held(&name, &encoded, thread_id, life);
+        kept.map_err(|_| Reason::StoreFailed)?;
+        Ok((held, stored.ends_at()))
     }
 
     /// How often a run of a thread ended. An answer that began before the last end is not stored for the next run.

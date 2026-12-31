@@ -210,6 +210,8 @@ pub(crate) struct VaultCore {
     files: VaultFiles,
     keys: Arc<VaultKeys>,
     process_lock: Arc<Mutex<()>>,
+    /// A person can lock these records ([Self::set_locked]). Other records under the same key stay open.
+    person_locks: bool,
 }
 
 /// Both locks of a folder, held for one operation.
@@ -235,7 +237,28 @@ impl VaultCore {
             files,
             keys,
             process_lock,
+            person_locks: false,
         }
+    }
+
+    pub(crate) fn locked_by_a_person(self) -> Self {
+        Self {
+            person_locks: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.person_locks && self.keys.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_locked(&self, locked: bool) -> Result<(), VaultError> {
+        if self.kind() != VaultBackendKind::PassphraseKdf {
+            return Err(VaultError::Unavailable);
+        }
+        let _held = self.hold()?;
+        (self.keys.locked).store(locked, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -310,6 +333,9 @@ impl VaultCore {
     /// The vault's keys, with any migration or rotation finished. `None` when there is no vault
     /// yet and `create` is false. Call with the locks held.
     fn unlock(&self, create: bool) -> Result<Option<Unlocked<'_>>, VaultError> {
+        if self.is_locked() {
+            return Err(VaultError::Locked);
+        }
         let mut unlocked = match self.read_state()? {
             Some(state) => {
                 let unlocked = Unlocked::existing(self, state)?;

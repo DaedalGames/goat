@@ -104,7 +104,11 @@ impl SavedItems {
         let list = move |turn: OwnedSemaphorePermit| {
             // Kept until the lookup ends, also when nobody waits for it any more.
             let _turn = turn;
-            let mut entries = open()?.list()?;
+            let vault = open()?;
+            if vault.is_locked() {
+                return Err(VaultError::Locked);
+            }
+            let mut entries = vault.list()?;
             entries.retain(|entry| {
                 let kind = listed_kind(entry);
                 let fits = match &wanted {
