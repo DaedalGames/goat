@@ -54,7 +54,7 @@ pub mod process_hardening;
 pub mod project_env;
 /// The 1Password accounts that a person edits in Settings.
 pub mod provider_accounts;
-mod public_suffix;
+pub mod public_suffix;
 /// Reads with options (budget, profile, account, vault) and value-free reasons.
 pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
@@ -153,7 +153,7 @@ pub use state_seal::{
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{
     CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError,
-    VaultError, VaultStatus,
+    VaultError, VaultStatus, saved_for_origin,
 };
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:

@@ -28,6 +28,7 @@ import {
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
+import { serveReplaceOp, serveSelectOp } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -110,7 +111,6 @@ export const READ_OPS: ReadonlySet<string> = new Set([
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
 
-const MAX_SELECT_VALUES = 64;
 const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
 interface StepState {
@@ -204,6 +204,11 @@ async function sendEffectStep(
   }
   return failStep(state, answer.receipt.reason);
 }
+
+const typeInto = (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string) => dispatchRichTextSteps({
+  text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+  translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor",
+  sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome });
 
 async function withLease(
   port: AutomationPort,
@@ -449,6 +454,10 @@ export async function serveExtendedTabOp(input: {
     case "type_text": {
       const text = request["text"];
       if (typeof text !== "string") return refused("params_not_allowed");
+      if (request["replace"]) return serveReplaceOp({ port, id, tabRef, request }, text, (work) => withLease(port, tabRef, (lease) => {
+        const steps = newSteps();
+        return work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) });
+      }));
       const rawTarget = request["target"];
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
@@ -468,12 +477,7 @@ export async function serveExtendedTabOp(input: {
           const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget);
           if (clicked.kind !== "ok") return clicked;
         }
-        return dispatchRichTextSteps({
-          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
-          translateTab: inputKind === "rich_editor",
-          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
-        });
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -664,12 +668,7 @@ export async function serveExtendedTabOp(input: {
         const cleared = await tapEditingKey(sendKey, { key: "Backspace", command: "deleteBackward", id: text.length === 0 ? id : stepRequestId(id, "db"), releaseId: stepRequestId(id, "dbu") });
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
-        return dispatchRichTextSteps({
-          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
-          translateTab: inputKind === "rich_editor",
-          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
-        });
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -771,43 +770,8 @@ export async function serveExtendedTabOp(input: {
         }),
       );
     }
-    case "select": {
-      const target = parseTarget(request["target"]);
-      const value = request["value"];
-      const label = request["label"];
-      const values = request["values"];
-      const validValues =
-        values === undefined ||
-        (Array.isArray(values) &&
-          values.length >= 1 &&
-          values.length <= MAX_SELECT_VALUES &&
-          values.every((item): item is string => typeof item === "string"));
-      if (
-        !target ||
-        (value !== undefined && typeof value !== "string") ||
-        (label !== undefined && typeof label !== "string") ||
-        !validValues ||
-        (value === undefined && label === undefined && values === undefined)
-      ) {
-        return refused("params_not_allowed");
-      }
-      const node = await resolveTargetNode(port, tabRef, target);
-      if ("kind" in node) return node;
-      const edited = await refuseIfHumanEdited(port, tabRef, node, id); if (edited) return edited;
-      const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
-      const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(
-        await port.selectOption(id, tabRef, node.backendNodeId, {
-          ...(typeof value === "string" ? { value } : {}),
-          ...(typeof label === "string" ? { label } : {}),
-          ...(Array.isArray(values) ? { values: values as ReadonlyArray<string> } : {}),
-          ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
-          deadlineAt: deadline,
-        }),
-      ));
-      if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { ...verifyTargetOpts(node, deadline, now), ...afterWitness(before) });
-      return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
-    }
+    case "select":
+      return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
     case "upload": {
       const target = parseTarget(request["target"]);
       const files = request["files"];

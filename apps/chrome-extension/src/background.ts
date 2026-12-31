@@ -3,6 +3,7 @@
 // attachment reconciliation, deferred update reload, DNS-rebinding & private-IP network guard,
 // extension origin barrier, vault permission gate, download correlation, and app-mode panel fallback.
 
+import pageScripts from "virtual:goat2-page-scripts";
 import { PersistentIdentityStore, type ProfileIdentity } from "./auth.ts";
 import {
   buildDebuggerApi,
@@ -15,6 +16,7 @@ import {
   handleUiMessageHelper,
   isUiMessage,
   unsupportedDebuggerError,
+  withCatalogScript,
   type BridgeRoutesDeps,
 } from "./backgroundRoutes.ts";
 import {
@@ -39,7 +41,7 @@ import {
   NetworkNavigationGuard,
   WEB_REQUEST_URL_FILTER_PATTERNS,
 } from "./networkGuard.ts";
-import type { CdpCallFrame } from "./protocol.ts";
+import { SCRIPT_CATALOG_CAPABILITY, type CdpCallFrame } from "./protocol.ts";
 import { TabLifecycleManager } from "./tabLifecycle.ts";
 import { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import { UrlGuard } from "./urlGuard.ts";
@@ -64,6 +66,8 @@ export class BridgeController {
   readonly nativePort: NativePortManager;
 
   private updatePending = false;
+  /** False until the tabs a worker before this one left attached have been looked through. */
+  private knowsAttachedTabs = false;
   private cachedIdentity: ProfileIdentity | null = null;
   private cachedFileSchemeAllowed = false;
   private started = false;
@@ -204,7 +208,10 @@ export class BridgeController {
         getExtensionId: () => resolvedApi.runtime.id,
         getExtensionVersion: () => resolvedApi.runtime.getManifest().version,
         getUserAgent: () => (typeof navigator !== "undefined" ? navigator.userAgent : ""),
-        getCapabilities: () => computeAdvertisedCapabilities(this.capabilities),
+        getCapabilities: () => [
+          ...computeAdvertisedCapabilities(this.capabilities),
+          ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
+        ],
         identityStore: this.identityStore,
       },
       {
@@ -220,7 +227,7 @@ export class BridgeController {
           this.debuggerManager.dropHostCommands();
           this.vaultGate.revokeAll();
           this.downloadGuard.disarmAll();
-          void this.tabLifecycle.dissolveEmptyAgentGroups();
+          void this.tabLifecycle.handleHostGone();
           this.updateActionBadge();
         },
       },
@@ -252,13 +259,17 @@ export class BridgeController {
     this.api.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
     void this.nativePort.connect();
 
-    if (this.capabilities.hasDebugger) {
-      void this.debuggerManager.reconcileOrphanAttachments(
-        this.tabLifecycle.getTrackedTabIds(),
-        () => this.nativePort.isAuthenticated(),
-        ORPHAN_RECONCILE_GRACE_MS,
-      );
-    }
+    const reconciled = this.capabilities.hasDebugger
+      ? this.debuggerManager.reconcileOrphanAttachments(
+          this.tabLifecycle.getTrackedTabIds(),
+          () => this.nativePort.isAuthenticated(),
+          ORPHAN_RECONCILE_GRACE_MS,
+        )
+      : Promise.resolve();
+    void reconciled.finally(() => {
+      this.knowsAttachedTabs = true;
+      this.maybeApplyDeferredUpdateReload();
+    });
 
     this.updateActionBadge();
   }
@@ -355,10 +366,13 @@ export class BridgeController {
 
     if (api.runtime.onUpdateAvailable) {
       api.runtime.onUpdateAvailable.addListener(() => {
-        this.updatePending = true;
-        if (!this.maybeApplyDeferredUpdateReload()) {
+        // Not before the saved state is back, or saving the flag would write over it.
+        void this.readyPromise.then(() => {
+          this.updatePending = true;
+          if (this.maybeApplyDeferredUpdateReload()) return;
+          void this.persistSessionState();
           api.alarms.create(DEFERRED_RELOAD_ALARM_NAME, { periodInMinutes: 1 });
-        }
+        });
       });
     }
 
@@ -379,8 +393,13 @@ export class BridgeController {
   private maybeApplyDeferredUpdateReload(): boolean {
     if (!this.updatePending) return false;
     if (
+      !this.knowsAttachedTabs ||
+      this.debuggerManager.isReattaching() ||
       this.nativePort.getInFlightRpcCount() > 0 ||
-      this.debuggerManager.getAttachedTabIds().length > 0
+      this.debuggerManager.getAttachedTabIds().length > 0 ||
+      this.debuggerManager.getUserCanceledTabIds().length > 0 ||
+      this.humanYield.hasAnyPausedTab() ||
+      this.tabLifecycle.isMakingTab()
     ) {
       return false;
     }
@@ -397,18 +416,14 @@ export class BridgeController {
     if (!this.capabilities.hasDebugger) {
       throw unsupportedDebuggerError(req.method);
     }
-    try {
-      return await this.debuggerManager.sendCommand(
-        req.tabId,
-        req.method,
-        req.params,
-        req.sessionId,
-        effectiveBudgetMs,
-        req.effect,
-      );
-    } finally {
-      this.maybeApplyDeferredUpdateReload();
-    }
+    return this.debuggerManager.sendCommand(
+      req.tabId,
+      req.method,
+      withCatalogScript(pageScripts, req),
+      req.sessionId,
+      effectiveBudgetMs,
+      req,
+    );
   }
 
   private updateActionBadge(): void {
@@ -439,6 +454,10 @@ export class BridgeController {
       },
       setCachedFileSchemeAllowed: (allowed) => {
         this.cachedFileSchemeAllowed = allowed;
+      },
+      isUpdatePending: () => this.updatePending,
+      restoreUpdatePending: () => {
+        this.updatePending = true;
       },
     };
   }

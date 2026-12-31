@@ -2,8 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import pageScripts from "virtual:goat2-page-scripts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
-import { BridgeController } from "../background.ts";
+import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from "../background.ts";
+import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
 import {
   computeAdvertisedCapabilities,
   detectRuntimeCapabilities,
@@ -181,27 +183,23 @@ describe("browserTargets: 3-target manifest generation & contract validation", (
 });
 
 describe("browserRuntime & auth: cross-browser detection and safe boot without Chromium-only APIs", () => {
-  it("accurately classifies Chrome, Edge, Opera, Vivaldi, Firefox 128+, and Safari 17+ user agents", () => {
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      ),
-    ).toEqual({ browserFamily: "chrome", chromeVersion: "131.0.0.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
-      ),
-    ).toEqual({ browserFamily: "safari", chromeVersion: "17.6" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0",
-      ),
-    ).toEqual({ browserFamily: "firefox", chromeVersion: "128.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
-      ),
-    ).toEqual({ browserFamily: "edge", chromeVersion: "131.0.0.0" });
+  it.each([
+    ["chrome", "131.0.0.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"],
+    ["safari", "17.6", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"],
+    ["firefox", "128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0"],
+    ["edge", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"],
+  ])("classifies the %s user agent", (browserFamily, chromeVersion, userAgent) => {
+    expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily, chromeVersion });
+  });
+
+  it("tells Aside from Chrome by the extension namespaces only Aside has", () => {
+    const userAgent = "Mozilla/5.0 Chrome/160.0.0.0 Safari/537.36";
+    vi.stubGlobal("chrome", { ...bareBrowserApi("a".repeat(32)), asideAccount: {} });
+    try {
+      expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily: "aside", chromeVersion: "160.0.0.0" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("validates extension IDs per browser family", () => {
@@ -241,6 +239,68 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const controller = new BridgeController(minimalSafariApi);
     await expect(controller.start()).resolves.toBeUndefined();
     controller.nativePort.disconnect();
+  });
+
+  it("runs its own copy of a page script only when the host names that very copy", () => {
+    const call = { v: 1, t: "cdp.call", reqId: "r", deadlineMs: 0, budgetMs: 0, tabId: 1, method: "Runtime.callFunctionOn", params: { returnByValue: true }, effect: "read" } as const;
+    const { text = "", sha256 = "" } = pageScripts["observe"] ?? {};
+    expect(withCatalogScript(pageScripts, { ...call, scriptId: "observe", scriptSha256: sha256 })).toEqual({ returnByValue: true, functionDeclaration: text });
+    expect(withCatalogScript(pageScripts, call)).toBe(call.params);
+    for (const named of [{ scriptId: "observe" }, { scriptId: "observe", scriptSha256: "0" }, { scriptId: "constructor", scriptSha256: sha256 }]) {
+      expect(() => withCatalogScript(pageScripts, { ...call, ...named })).toThrow(expect.objectContaining({ code: "NO_SCRIPT", nothingSent: true }));
+    }
+  });
+
+  it("checks an upload part and says it cannot take one yet", async () => {
+    const part = { uploadId: "u", seq: 0, total: 132, chunkBase64: "AA==" };
+    const send = (payload: Record<string, unknown>) => handleLifecycleReqHelper({} as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "upload_parts", payload });
+    await expect(send(part)).rejects.toMatchObject({ code: "unsupported_op", nothingSent: true });
+    for (const wrong of [{ seq: 132 }, { seq: -1 }, { total: 133 }, { chunkBase64: "A".repeat(360_001) }, { fileName: 1 }]) {
+      await expect(send({ ...part, ...wrong })).rejects.toMatchObject({ code: "invalid_params" });
+    }
+  });
+
+  it("puts an update off while a person has a tab or one may be attached, over a restart of the worker too", async () => {
+    const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
+    const reload = vi.fn();
+    let foundTargets = (_targets: []): void => {};
+    const start = async () => {
+      const api = bareBrowserApi("a".repeat(32));
+      const updates: Array<() => void> = [];
+      const alarms: Array<(alarm: { name: string }) => void> = [];
+      const area = { get: async () => Object.fromEntries(session), set: async (items: object) => Object.entries(items).forEach(([key, value]) => session.set(key, value)) };
+      const controller = new BridgeController({
+        ...api,
+        debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
+        runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
+        storage: { ...api.storage, session: area },
+        alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
+      } as unknown as ChromeGlobalApi);
+      const started = controller.start();
+      return { controller, updates, started, wake: async () => { alarms.forEach((heard) => heard({ name: DEFERRED_RELOAD_ALARM_NAME })); await new Promise(setImmediate); } };
+    };
+    const first = await start();
+    first.updates.forEach((heard) => heard());
+    await first.started;
+    await new Promise(setImmediate);
+    expect(session.get(SESSION_STATE_KEY)).toMatchObject({ pausedTabIds: [7], updatePending: true });
+    first.controller.nativePort.disconnect();
+    const second = await start();
+    await second.started;
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    second.controller.humanYield.handBack(7);
+    await second.wake();
+    // Not before it is known which tabs the worker before this one left attached, nor while one is taken back.
+    expect(reload).not.toHaveBeenCalled();
+    const reattaching = vi.spyOn(second.controller.debuggerManager, "isReattaching").mockReturnValue(true);
+    foundTargets([]);
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    reattaching.mockRestore();
+    await second.wake();
+    expect(reload).toHaveBeenCalledOnce();
+    second.controller.nativePort.disconnect();
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {

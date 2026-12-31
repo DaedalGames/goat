@@ -5,7 +5,7 @@ use super::skills_secrets::{check_vault_use, may_ask_for_vault_use, run_ended};
 use super::*;
 use crate::control::gate::{check_live_write, fence_and_authorize_write};
 use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, VaultError, system_clock};
-use goat2_contracts::{ManagedSecretEntry, SecretScope, VaultAgentAccessPolicy, VaultItemKind};
+use goat2_contracts::{ManagedSecretEntry, SecretScope, VaultAgentAccessPolicy};
 
 enum Refusal {
     Vault(VaultError),
@@ -67,17 +67,12 @@ async fn in_vault<T: Send + 'static>(
     done.unwrap_or(Err(VaultError::Storage.into()))
 }
 
-/// The entry an agent may change under this name. A login, card or code generator is not found.
+/// The entry an agent may change under this name.
 fn find_for_agent(
     vault: &ManagedSecretsVault,
     name: &str,
 ) -> Result<Option<ManagedSecretEntry>, Refusal> {
-    use VaultItemKind::{Login, PaymentCard, TotpOnly};
-    let found = vault.list()?.into_iter().find(|entry| {
-        let kind = entry.vault.as_ref().and_then(|v| v.item_kind.as_ref());
-        entry.name.eq_ignore_ascii_case(name.trim())
-            && !matches!(kind, Some(Login | PaymentCard | TotpOnly))
-    });
+    let found = vault.find_by_name(name)?;
     let access = (found.as_ref())
         .and_then(|entry| entry.vault.as_ref())
         .and_then(|v| v.agent_access.as_ref());
