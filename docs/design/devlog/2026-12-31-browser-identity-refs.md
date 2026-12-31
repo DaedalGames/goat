@@ -1,7 +1,7 @@
 # Browser refs that outlive a ticking clock
 
 An agent's element ref stopped working after any change of the page, so a page with a clock could not be clicked by
-ref. A ref now also holds when nothing but one clock changed. Base: `bb7743ebc1`.
+ref. A ref now also holds when nothing but one clock changed. Base: `24877dd4b5`.
 
 ## Decisions
 
