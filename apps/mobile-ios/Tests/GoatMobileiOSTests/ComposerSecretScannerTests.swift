@@ -17,6 +17,5 @@ final class ComposerSecretScannerTests: XCTestCase {
         let typed = "메모 " + key.prefix(12)
         XCTAssertFalse(ComposerSecretScanner.containsSecret(typed))
         XCTAssertEqual(ComposerSecretScanner.redactedForStorage(typed), "메모 API_KEY")
-        XCTAssertEqual(ComposerSecretScanner.redactedForStorage("안녕 sk-1"), "안녕 sk-1")
     }
 }

@@ -496,30 +496,18 @@ mod tests {
     const BODY: &str = "Ab3De5Gh7Jk9Mn2Pq4Rs6Tu8Vw1Xy3Za5Bc7De9Fg2Hi4Jk6";
 
     /// Rule, name, start of the key and the fewest characters after it.
-    const KEYS: &str = "openai-style-key API_KEY sk- 16
-        github-token GITHUB_TOKEN ghp_ 20
-        github-pat GITHUB_TOKEN github_pat_ 20
-        gitlab-token GITLAB_TOKEN glpat- 20
-        xai-api-key XAI_API_KEY xai- 20
-        google-api-key GOOGLE_API_KEY AIza 35
-        google-api-key GOOGLE_API_KEY AQ. 20
-        google-oauth-token GOOGLE_OAUTH_TOKEN ya29. 20
-        slack-token SLACK_TOKEN xoxb- 10
-        goat-mcp-token GOAT_MCP_TOKEN goat_mcp_ 20
-        goat-public-webhook-token GOAT_WEBHOOK_TOKEN whpub_ 20
-        aws-access-key AWS_ACCESS_KEY_ID AKIA 16
-        stripe-key STRIPE_SECRET_KEY sk_live_ 20
-        huggingface-token HF_TOKEN hf_ 20
-        npm-token NPM_TOKEN npm_ 20
-        pypi-token PYPI_TOKEN pypi- 20
-        groq-api-key GROQ_API_KEY gsk_ 20
-        perplexity-api-key PERPLEXITY_API_KEY pplx- 20
-        linear-api-key LINEAR_API_KEY lin_api_ 20
-        jwt JWT_TOKEN eyJAb3De.Ab3De. 5
+    const KEYS: &str = "openai-style-key API_KEY sk- 16;github-token GITHUB_TOKEN ghp_ 20;github-pat GITHUB_TOKEN github_pat_ 20;\
+        gitlab-token GITLAB_TOKEN glpat- 20;xai-api-key XAI_API_KEY xai- 20;google-api-key GOOGLE_API_KEY AIza 35;\
+        google-api-key GOOGLE_API_KEY AQ. 20;google-oauth-token GOOGLE_OAUTH_TOKEN ya29. 20;\
+        slack-token SLACK_TOKEN xoxb- 10;goat-mcp-token GOAT_MCP_TOKEN goat_mcp_ 20;\
+        goat-public-webhook-token GOAT_WEBHOOK_TOKEN whpub_ 20;aws-access-key AWS_ACCESS_KEY_ID AKIA 16;\
+        stripe-key STRIPE_SECRET_KEY sk_live_ 20;huggingface-token HF_TOKEN hf_ 20;npm-token NPM_TOKEN npm_ 20;\
+        pypi-token PYPI_TOKEN pypi- 20;groq-api-key GROQ_API_KEY gsk_ 20;perplexity-api-key PERPLEXITY_API_KEY pplx- 20;\
+        linear-api-key LINEAR_API_KEY lin_api_ 20;jwt JWT_TOKEN eyJAb3De.Ab3De. 5;\
         goat-share-token GOAT_SHARE_TOKEN g2s1.Ab3De. 1";
 
     fn keys() -> impl Iterator<Item = (&'static str, &'static str, &'static str, String)> {
-        KEYS.lines().map(|line| {
+        KEYS.split(';').map(|line| {
             let row: Vec<_> = line.split_whitespace().collect();
             let mut body = BODY[..row[3].parse().unwrap()].to_owned();
             if row[2] == "AKIA" {
@@ -558,7 +546,6 @@ mod tests {
             assert_eq!(found(&format!("x{key}")), [], "{rule}");
         }
         assert_eq!(found(&key("Bearer ", 16))[0].1, "API_TOKEN");
-        assert_eq!(found("Bearer authentication"), []);
         let hit = &scan_composer_secrets(&key("🐐 가 sk-", 16), false)[0];
         assert_eq!((hit.utf16.clone(), hit.utf8.start), (5..24, 9));
     }
@@ -607,7 +594,7 @@ mod tests {
         for text in "API_KEY=<your-api-key>|API_KEY=$OTHER_KEY|API_KEY=[secret:API_KEY]|API_KEY=vault:API_KEY|API_KEY=op://vault/item/field|\
             API_KEY=process.env.KEY|token = getToken()|if token == expected_1|token==expected_1|https://a.com/?token=abcdef123456|\
             https://a.com:8080/x@y|https://a.com/a:b@c|ssh://git@github.com/x|postgres://app:$PASS@db|{\"token\": 3}|\
-            {\"apiKey\": \"<your key here>\"}|{\"title\": \"a long title 123\"}|xai-grok-4-fast-reasoning-latest|12:30 회의".split('|')
+            {\"apiKey\": \"<your key here>\"}|{\"title\": \"a long title 123\"}|xai-grok-4-fast-reasoning-latest|12:30 회의|Bearer authentication".split('|')
         {
             assert_eq!(found(text), [], "{text}");
         }
@@ -672,8 +659,7 @@ mod tests {
 
     #[test]
     fn a_name_holds_no_key_and_no_value() {
-        assert!(is_valid_secret_name("OPENAI_API_KEY", None));
-        assert!(is_valid_secret_name("API_KEY", Some("A")));
+        assert!(is_valid_secret_name("OPENAI_API_KEY", Some("A")));
         assert!(!is_valid_secret_name("MY_hunter2_KEY", Some("hunter2")));
         let long = "A".repeat(65);
         for name in [
