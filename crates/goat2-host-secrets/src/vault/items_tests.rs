@@ -848,31 +848,19 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
             .resolve_for_origin(&key.id, "https://api.example", &"thr_1".into())
             .unwrap();
     }
-    let (first, next) = place.vault.history(None, None).unwrap();
-    let (rest, end) = place.vault.history(None, next.as_deref()).unwrap();
+    let history = |id, cursor| place.vault.history(id, cursor).unwrap();
+    let (first, next) = history(None, None);
+    let (rest, end) = history(None, next.as_deref());
     assert_eq!((first.len(), rest.len(), end), (100, 25, None));
     let actions: Vec<_> = rest
         .iter()
         .rev()
         .map(|entry| entry.action.as_str())
         .collect();
-    assert_eq!(
-        actions[..6],
-        [
-            "created",
-            "created",
-            "created",
-            "code_shown",
-            "code_shown",
-            "filled"
-        ]
-    );
-    let (of_shop, _) = place.vault.history(Some(&shop.id), None).unwrap();
-    assert_eq!(of_shop.len(), 2);
-    assert_eq!(
-        place.vault.history(None, Some("unknown")).unwrap(),
-        (Vec::new(), None)
-    );
+    let expected = "created created created code_shown code_shown filled";
+    assert_eq!(actions[..6].join(" "), expected);
+    assert_eq!(history(Some(&shop.id), None).0.len(), 2);
+    assert_eq!(history(None, Some("unknown")), (Vec::new(), None));
     // In quotes: the digits alone can stand in a hash by chance.
     no_file_holds(place.dir.path(), &format!("\"{code}\""));
 

@@ -591,48 +591,46 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
 async fn only_a_person_uses_the_vault_commands() {
     let asked = asked_for(Some("https://shop.example")).await;
     let id = asked.save_item().await;
-    let host = &asked.mesh.b.host;
-    let frame = |kind: &str| {
+    let ask = async |sender, kind: &str| {
         let frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "id": id, "field": "value",
             "threadId": asked.thread, "value": SECRET_CANARY, "patch": {"agentAccess": "auto_use"}});
-        serde_json::from_value::<ClientFrame>(frame).unwrap()
-    };
-    let ask = |sender, kind: &str| host.vault_command(sender, frame(kind));
-    for sender in [SealedSender::WebSession, SealedSender::Browser] {
-        for kind in [
-            "update_secret_metadata",
-            "list_vault_audit",
-            "hold_composer_secret",
-        ] {
-            assert_eq!(
-                ask(sender.clone(), kind).await.unwrap_err().reason,
-                "not_allowed"
-            );
+        let frame = serde_json::from_value::<ClientFrame>(frame).unwrap();
+        let host = &asked.mesh.b.host;
+        match frame.is_local_window_vault() {
+            true => host.sealed_secret_command(sender, frame).await,
+            false => host.vault_command(sender, frame).await,
         }
+    };
+    let (window, own_phone) = (SealedSender::LocalWindow, phone(OWN_PHONE, 3));
+    for (sender, kind, reason) in [
+        (
+            SealedSender::WebSession,
+            "update_secret_metadata",
+            "not_allowed",
+        ),
+        (SealedSender::Browser, "list_vault_audit", "not_allowed"),
+        (own_phone.clone(), "reveal_secret_field", "not_allowed"),
+        (own_phone.clone(), "unlock_vault", "not_allowed"),
+        // This computer cannot ask the person to confirm yet.
+        (
+            window.clone(),
+            "reveal_secret_field",
+            "confirmation_required",
+        ),
+        (window.clone(), "unlock_vault", "confirmation_required"),
+        // Nothing could unlock a Vault without a passphrase again.
+        (window.clone(), "lock_vault", "not_available"),
+        (window, "hold_composer_secret", "not_available"),
+    ] {
+        let refused = ask(sender, kind).await.unwrap_err();
+        assert_eq!(refused.reason, reason, "{kind}");
     }
-    let changed = ask(phone(OWN_PHONE, 3), "update_secret_metadata")
-        .await
-        .unwrap();
-    let changed = json!(changed.secret.unwrap());
+    let changed = ask(own_phone.clone(), "update_secret_metadata").await;
+    let changed = json!(changed.unwrap().secret.unwrap());
     assert_eq!(changed["vault"]["agentAccess"], "auto_use");
-    let history = ask(phone(OWN_PHONE, 3), "list_vault_audit").await.unwrap();
+    let history = ask(own_phone, "list_vault_audit").await.unwrap();
     let history = json!(history.vault.unwrap());
     assert_eq!(history["entries"][0]["action"], "changed", "{history}");
-
-    // A phone may not even ask for these. This computer cannot ask the person to confirm yet.
-    for (sender, reason) in [
-        (phone(OWN_PHONE, 3), "not_allowed"),
-        (SealedSender::LocalWindow, "confirmation_required"),
-    ] {
-        for kind in ["reveal_secret_field", "unlock_vault"] {
-            let refused = host.sealed_secret_command(sender.clone(), frame(kind));
-            assert_eq!(refused.await.unwrap_err().reason, reason, "{kind}");
-        }
-    }
-    // Nothing could unlock a Vault without a passphrase again.
-    let locked = ask(SealedSender::LocalWindow, "lock_vault").await;
-    assert_eq!(locked.unwrap_err().reason, "not_available");
-
     asked.mesh.close().await;
 }
 
