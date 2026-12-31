@@ -59,7 +59,7 @@ export function resolveAppsHttpTransport(override?: AppsHttpTransport | null): A
 
 type RequestOptions = { transport?: AppsHttpTransport | null | undefined; signal?: AbortSignal | undefined };
 type AppsRpcMethod =
-  | "list" | "update_sha" | "uninstall"
+  | "list" | "get" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
   | "pin_rail" | "set_permissions" | "set_bridge"
@@ -332,13 +332,27 @@ export async function publishPrepareApp(
   );
 }
 
+/** Adds the app as the host had it when it opened a page. An older host, which a window meets until that one is updated,
+ * does not say so with the page. A page whose rights stay unknown is closed. */
+export async function withOpenedApp<T extends Pick<AppOpenRender, "frameGeneration"> & { readonly app?: InstalledGoatApp | undefined }>(
+  appId: string, opened: AppsApiResult<T>, options?: RequestOptions,
+): Promise<AppsApiResult<T & { readonly app: InstalledGoatApp }>> {
+  if (!opened.ok) return opened;
+  const { value } = opened;
+  if (value.app) return { ok: true, value: { ...value, app: value.app } };
+  const now = await callAppsRpc("get", { appId }, json => readApp(json, appId), options);
+  if (now.ok) return { ok: true, value: { ...value, app: now.value } };
+  void closeGoatAppRender(appId, value.frameGeneration, options?.transport);
+  return now;
+}
+
 /** POST /api/apps/rpc/open — opens an app frame render handle + /api/artifacts/render URL + capabilities. */
 export async function openGoatAppRender(
   appId: string,
   shell: ArtifactRenderShell,
   options?: RequestOptions,
 ): Promise<AppsApiResult<AppOpenRender>> {
-  return callAppsRpc(
+  const opened = await callAppsRpc(
     "open",
     { appId, shell },
     (json) => {
@@ -374,6 +388,7 @@ export async function openGoatAppRender(
     },
     options,
   );
+  return withOpenedApp(appId, opened, options);
 }
 
 /** POST /api/apps/rpc/close — closes an opened app frame generation on unmount. */

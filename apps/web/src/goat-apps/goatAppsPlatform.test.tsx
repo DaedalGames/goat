@@ -243,6 +243,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
             capabilities: { storage: true, composerChip: true, tools: true },
             composerChip: true,
             tools: true,
+            app: installedApp,
           });
         }
         if (url.endsWith("/api/apps/rpc/close")) {
@@ -449,9 +450,9 @@ it("shows the latest state of the host, whatever the order in which its answers 
   const { manifest } = OFFICIAL_APPS_CATALOG[0];
   const app = (revision: number) => ({ revision, manifest, bundleId: "canvas", permissions: manifest.permissions, source: { kind: "local_dir" } });
   const list = (revision: number, ...apps: unknown[]) => ({ revision, apps });
-  const answers: Array<(json: object) => void> = [];
+  const answers: Array<(json: object, status?: number) => void> = [];
   setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: () => new Promise((resolve) => {
-    answers.push((json) => resolve(Response.json(json)));
+    answers.push((json, status = 200) => resolve(Response.json(json, { status })));
   }) });
   /** The host has done what was asked. Its answer comes when the test says so. */
   const asked = (request: Promise<unknown>) => {
@@ -492,6 +493,19 @@ it("shows the latest state of the host, whatever the order in which its answers 
   expect(shown()).toEqual([]);
   await importAgain()({ app: app(12) });
   expect(shown()).toEqual([12]);
+  // An open page asks its host for a new session. When the answer comes, the window shows the apps of another host.
+  const opened = { renderUrl: "/api/artifacts/render/a/index.html", frameGeneration: 1, bridgeHandle: "a", capabilities: { storage: true }, app: app(90) };
+  const next = () => vi.waitFor(() => { expect(answers).not.toHaveLength(0); return answers.pop()!; });
+  mount(createElement(GoatAppDockSurface, { appId: manifest.id, title: "", threadId: null }));
+  (await next())(opened);
+  (await next())({ code: "forbidden" }, 403);
+  const renewed = await next();
+  act(() => goatAppsStore.reset());
+  await refresh()(list(5, app(5)));
+  answers.length = 0;
+  renewed(opened);
+  await next();
+  expect(shown()).toEqual([5]);
 });
 
 it("never reflects a sidecar refusal body in the import result or store", async () => {

@@ -36,7 +36,7 @@ export interface GoatAppFrameProps {
 
 /** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
-  app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted]);
+  app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 
 /** Needs the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
@@ -205,10 +205,8 @@ function useAppRender(props: AppPageProps) {
       generation.current = res.value.frameGeneration;
       // This window may not have heard yet of the rights that the page was opened with. It has to know them to tell when
       // the page has to go.
-      if (res.value.app) {
-        props.onOpened(res.value.app);
-        goatAppsStore.show(res.value.app);
-      }
+      props.onOpened(res.value.app);
+      goatAppsStore.show(res.value.app);
       setOpenRender(res.value);
     });
     return () => {
@@ -238,19 +236,21 @@ function useAppRender(props: AppPageProps) {
       bridgeHandle: openRender.bridgeHandle ?? "",
       frameGeneration: openRender.frameGeneration,
       renewSession: async () => {
-        const again = await openGoatAppRender(appId, artifactRenderShell(), { transport: resolveAppsHttpTransport() });
+        const transport = resolveAppsHttpTransport();
+        const owner = goatAppsStore.generation;
+        const again = await openGoatAppRender(appId, artifactRenderShell(), { transport });
         if (!again.ok) {
           if (again.code === "network_error" || again.code === "host_unavailable") throw new Error(again.code);
           return null;
         }
-        const { bridgeHandle, frameGeneration, versionId, capabilities } = again.value;
-        const installed = again.value.app;
-        if (installed) goatAppsStore.show(installed);
+        const { bridgeHandle, frameGeneration, versionId, capabilities, app: installed } = again.value;
+        // Meanwhile the page can have gone, and the window can show the apps of another host.
+        const isOpen = iframe.isConnected && owner === goatAppsStore.generation;
+        if (isOpen) goatAppsStore.show(installed);
         // The page on screen has to be the same app with the same rights. Any other opens as a new page.
-        const same = pageKey(installed ?? app) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
-        if (!same || !bridgeHandle || !iframe.isConnected) {
-          void closeGoatAppRender(appId, frameGeneration, resolveAppsHttpTransport());
-          void goatAppsStore.refresh();
+        const same = pageKey(installed) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        if (!isOpen || !same || !bridgeHandle) {
+          void closeGoatAppRender(appId, frameGeneration, transport);
           return null;
         }
         generation.current = frameGeneration;

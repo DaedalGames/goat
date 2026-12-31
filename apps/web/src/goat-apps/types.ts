@@ -195,7 +195,7 @@ export interface AppOpenRender {
   readonly contentSha256: string;
   readonly frameGeneration: number;
   /** The app as the host had it when it opened the page. */
-  readonly app?: InstalledGoatApp | undefined;
+  readonly app: InstalledGoatApp;
   readonly bridgeHandle?: string | undefined;
   readonly capabilities: {
     readonly storage?: boolean | undefined;

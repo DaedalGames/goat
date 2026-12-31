@@ -379,7 +379,7 @@ it("publishes bounded rows from a real opaque app and opens the selected payload
         window.goat.sidebar.setItems([${JSON.stringify(row)},{id:'next',title:'Details',openSlot:'tab',badgeCount:0}]);
         window.goat.sidebar.onOpen(event=>parent.postMessage({opened:event},'*'));
       </script>`, { headers: { "Content-Type": "text/html" } });
-      return Response.json(render);
+      return Response.json({ ...render, app });
     } });
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null,
@@ -438,7 +438,8 @@ it("refuses generic and over-granted panels then recovers from an app error with
         ? "<script>throw new Error('isolated panel failure')</script>"
         : "<script>new MutationObserver(()=>{parent.postMessage({themeSeen:document.documentElement.style.getPropertyValue('--fg-primary')},'*')}).observe(document.documentElement,{attributes:true})</script>",
         { headers: { "Content-Type": "text/html" } });
-      return Response.json({});
+      // An older host says only here with which rights it opened the panel.
+      return Response.json({ app: { ...panel, ...changes } });
     } });
     await goatAppsStore.refresh();
     root.render(createElement(SidebarApps, { threadId: "side" }));
@@ -577,6 +578,7 @@ it("keeps an open page when someone else changes its app, until the person loads
   let generation = 0;
   let revision = 0;
   let isListed = true;
+  let isOlderHost = false;
   let installed: InstalledGoatApp = { ...app, revision };
   /** What the host has after the next change of the app. */
   const becomes = (next: InstalledGoatApp) => { installed = { ...next, revision: ++revision }; };
@@ -593,7 +595,8 @@ it("keeps an open page when someone else changes its app, until the person loads
       if (String(url).endsWith("index.html")) return new Response(
         `<textarea></textarea><script>goat.sidebar.setItems([{id:'row',title:'${installed.bundleId}'}]);
         onmessage=()=>parent.postMessage({marker:'typed',data:document.querySelector('textarea').value},'*');</script>`, { headers: { "Content-Type": "text/html" } });
-      return Response.json({ ...render, frameGeneration: ++generation, app: installed });
+      if (String(url).endsWith("/get")) return Response.json({ app: installed });
+      return Response.json({ ...render, frameGeneration: ++generation, app: isOlderHost ? undefined : installed });
     } });
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
@@ -673,19 +676,21 @@ it("keeps an open page when someone else changes its app, until the person loads
     expect([await typed(), button(notice).isConnected]).toEqual(["nor this", true]);
     ask.mockRestore();
     // An address that someone else added waits for the person, whichever button loads the page again, and also when this
-    // window has not heard of it. One that was taken away counts at once, and so does the network.
+    // window has not heard of it. One that was taken away counts at once, and so does the network. An older host does not
+    // say with the page what it may reach.
     const reach = (network: boolean, ...allowlist: string[]) => ({ ...installed, manifest: { ...app.manifest, network: { allowlist } }, permissions: { ...app.permissions, network } });
     await change(reach(true));
     (await vi.waitFor(() => button(notice))).click();
     await next();
-    for (const [again, isKnown] of [[notice, true], [reload, true], [reload, false]] as const) {
+    for (const [again, isKnown, isOlder] of [[notice, true, false], [reload, true, false], [reload, false, false], [reload, false, true]] as const) {
+      isOlderHost = isOlder;
       becomes(reach(true, "https://a.test"));
       if (isKnown) await goatAppsStore.refresh().then(() => vi.waitFor(() => button(notice)));
       expect(open.isConnected).toBe(true);
       button(again).click();
       await next();
       expect(goatAppsStore.getSnapshot().installed[0]?.revision).toBe(revision);
-      if (isKnown) await change(reach(true));
+      if (isKnown || isOlder) await change(reach(true));
       else {
         becomes(reach(true));
         button(again).click();
@@ -693,6 +698,10 @@ it("keeps an open page when someone else changes its app, until the person loads
       await next();
     }
     await change(reach(false));
+    await next();
+    // The host ends the page of an app that gets a server for its tools. The window has to say so, or nothing typed is saved.
+    await change({ ...installed, manifest: { ...app.manifest, runtime: { ...app.manifest.runtime, remoteMcp: { url: "https://a.test/mcp", auth: "bearer_secret" } } } });
+    (await vi.waitFor(() => button(notice))).click();
     await next();
     // A version without a page leaves the open one there too, in a tab as well, until the person lets it go.
     await type("nor that");

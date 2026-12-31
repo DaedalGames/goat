@@ -25,7 +25,7 @@ export interface GoatAppsStoreSnapshot {
   readonly activeTabId: string | null;
   readonly lastSelectionChipByApp: Readonly<Record<string, { readonly label: string; readonly summary?: string }>>;
   /** By app, the revision of the last change for which the person agreed that an open page loads again. */
-  readonly agreed: Readonly<Record<string, number>>;
+  readonly agreed: ReadonlyMap<string, number>;
 }
 
 const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
@@ -36,7 +36,7 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
   openTabIds: Object.freeze([]),
   activeTabId: null,
   lastSelectionChipByApp: Object.freeze({}),
-  agreed: Object.freeze({}),
+  agreed: new Map(),
 });
 
 class GoatAppsStore {
@@ -137,7 +137,7 @@ class GoatAppsStore {
   show(app: InstalledGoatApp, agreed = false): void {
     const { manifest: { id }, revision } = app;
     if (agreed && revision !== undefined) {
-      this.set({ agreed: { ...this.snapshot.agreed, [id]: Math.max(revision, this.snapshot.agreed[id] ?? 0) } });
+      this.set({ agreed: new Map(this.snapshot.agreed).set(id, Math.max(revision, this.snapshot.agreed.get(id) ?? 0)) });
     }
     if (this.isOld(id, revision)) return;
     if (this.find(id)) this.replace(app);
@@ -346,7 +346,7 @@ export function useGoatAppsState(): GoatAppsStoreSnapshot {
 }
 
 export function useAgreedRevision(appId: string): number {
-  return useSyncExternalStore(goatAppsStore.subscribe, () => goatAppsStore.getSnapshot().agreed[appId] ?? 0, () => 0);
+  return useSyncExternalStore(goatAppsStore.subscribe, () => goatAppsStore.getSnapshot().agreed.get(appId) ?? 0, () => 0);
 }
 
 export function useGoatAppSelectionChip(

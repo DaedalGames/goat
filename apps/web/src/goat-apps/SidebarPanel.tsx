@@ -3,7 +3,7 @@ import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import { artifactRenderShell } from "../artifacts/api.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
-import { callAppsRpc, closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
+import { callAppsRpc, closeGoatAppRender, resolveAppsHttpTransport, withOpenedApp } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { hasLostReach, type AppOpenRender, type AppSidebar, type InstalledGoatApp } from "./types.ts";
@@ -26,19 +26,18 @@ export function SidebarPanel({ app, spec }: {
     let cleanup: (() => void) | undefined;
     let generation: number | undefined;
     const timeout = setTimeout(pause, 10000);
+    const options = { transport, signal: controller.signal };
     void callAppsRpc("open", { appId, shell: artifactRenderShell(), slot: "sidebar" }, json =>
-      (json.render ?? json) as AppOpenRender & { slot?: string }, { transport, signal: controller.signal }
-    ).then(result => {
+      (json.render ?? json) as AppOpenRender & { slot?: string }, options
+    ).then(opened => withOpenedApp(appId, opened, options)).then(result => {
       if (controller.signal.aborted) return;
       if (!result.ok) return pause();
       const render = result.value;
       if (!Number.isSafeInteger(render.frameGeneration)) return pause();
       generation = render.frameGeneration;
       const opened = render.app;
-      if (opened) {
-        setPage((now) => ({ ...now, app: opened }));
-        goatAppsStore.show(opened);
-      }
+      setPage((now) => ({ ...now, app: opened }));
+      goatAppsStore.show(opened);
       const caps = render.capabilities;
       if (render.slot !== "sidebar" || render.bridgeHandle || !render.renderUrl ||
         caps?.storage !== false || caps.composerChip !== false || caps.tools !== false ||
