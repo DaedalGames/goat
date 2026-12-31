@@ -49,7 +49,7 @@ function useAgentNavigation({ graph, history = false, selectedAgentKey = null, s
   }
   const entries = graph?.history ?? projection.entries
   const active = activeKey ? findAgentEntry(entries, activeKey) ?? findAgentEntry(projection.entries, activeKey) : undefined
-  const candidates = graph && !list && active && graph.liveDetails.includes(active) ? graph.liveDetails : entries
+  const candidates = graph && !list && active && graph.liveDetails.some(entry => entry.key === active.key) ? graph.liveDetails : entries
   const orderedEntries = active ? orderAgentsForList(candidates.filter(entry => entry.canOpenDetail)) : []
   const select = (agent: AgentEntry) => {
     if (!agent.canOpenDetail && agent.viewThreadId) return (onOpenThreadKey ?? onOpenThread)(agent.viewThreadId)

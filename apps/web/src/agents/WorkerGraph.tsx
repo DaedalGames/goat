@@ -79,7 +79,7 @@ export function useWorkerGraph(client: HostClient, threadId: string, entries: re
     const owner = threadKey(id, page.nodeId ? { nodeId: page.nodeId } : null);
     if (!graph.owners.has(owner)) return [];
     return [{ page, owner, name: cards[owner]?.title || id, load: () =>
-      page.subagents ? pager.loadSubagents(id, page.nodeId) : pager.nextChildren(id, page.nodeId) }];
+      pager.nextChildren(id, page.nodeId, Boolean(page.subagents)) }];
   });
   return { ...graph, tree, machine, held };
 }
