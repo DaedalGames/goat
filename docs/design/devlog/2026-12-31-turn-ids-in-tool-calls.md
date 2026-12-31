@@ -10,13 +10,12 @@ IDs of turns are taken out of tool calls and stored messages. Only the top-level
   own client tokens are taken out already.
 - The caller reads a note when something was replaced. Calls inside `goat_run` code run as the thread of the call and need no ID.
 - A file an agent attaches or uploads is refused when it holds an ID, because its bytes are not changed. A person may send any file.
-- The digits of a turn that runs on this host are found in any spelling: capitals, other separators, or a part without the start.
-  Of an ID from another host the form is needed.
+- The digits of a turn that runs on this host are found in any spelling. Of an ID from another host the form is needed.
 - `workspace.read` says in a note that `[goatTurn]` stands for text of the file. `workspace.write` refuses to save that in its place.
 - The line in a message for Aside says where the ID belongs.
 
 ## Known limits
-- Compressed and UTF-16 files are not looked into. An ID that is reversed, encoded or split over several texts is not found.
+- Only plain text is looked into. Compressed and UTF-16 files and encoded text are not.
 - The bridge takes IDs out of what Aside's agent writes. The host does not look at that text again, as it arrives in small pieces.
 
 ## Verification

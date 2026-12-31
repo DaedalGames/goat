@@ -1989,10 +1989,7 @@ return {
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
     assert_eq!(value["innerCallsTotal"], 6, "{value}");
-    assert!(
-        value["value"]["id"].to_string().contains("turnref-"),
-        "{value}"
-    );
+    assert!(value["value"]["id"].to_string().contains("turnref-"));
     assert_eq!(value["value"]["built"], "[goatTurn]", "{value}");
     assert!(!value.to_string().contains("goat-turn-"), "{value}");
     // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
