@@ -732,7 +732,7 @@ export function createSecretFillActions(
         });
         try {
           const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId, mayType);
-          if (stop.why) return { receipt: ctx.ledger().settle(requestId, stop.why) };
+          if (res === "stopped" && stop.why) return { receipt: ctx.ledger().settle(requestId, stop.why) };
           if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
           if (res === null || typeof res === "string") {
             if (res === "unavailable") await recordPost(true);

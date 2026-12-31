@@ -17,6 +17,8 @@ export interface FillInput {
   readonly tabId: string;
   readonly backendNodeId: number | undefined;
   readonly frameId: string | undefined;
+  /** Asked right before the call that types. */
+  readonly mayType?: (() => Promise<boolean>) | undefined;
   /** What fill_fields.js takes. A value that is not given is left out. */
   readonly args: { readonly kind: "secret" | "one_time_code" | "login" | "card"; readonly origin: string } & Readonly<Record<string, string | boolean | undefined>>;
 }
@@ -99,6 +101,7 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         ancestors = proof.result?.value?.ancestors ?? [];
         if (!(await target.admits(ancestors))) return "top_origin_mismatch";
       }
+      if (input.mayType && !(await input.mayType())) return "stopped";
       started = true;
       const reply = (await send("Runtime.callFunctionOn", {
         executionContextId,

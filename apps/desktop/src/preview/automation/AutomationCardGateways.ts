@@ -33,18 +33,23 @@ export async function withOpenFrames<T>(debuggerOf: FlattenedDebugger, allowed: 
     if (method === "Target.attachedToTarget" && sessionId) opened.set(sessionId, targetInfo?.url ?? "");
   };
   const ours: string[] = [];
+  let ended = false;
+  const close = (sessionId: string) => void debuggerOf.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
   let listed: Promise<void> | undefined;
   try {
     return await work(async (frameId) => {
       // Chromium has no target for a frame until it looked for it once.
-      await (listed ??= allowed(listFrames).then(() => void debuggerOf.on("message", onMessage)));
+      await (listed ??= allowed(listFrames).then(() => void (ended || debuggerOf.on("message", onMessage))));
+      if (ended) throw new Error("The fill ended before the frame was opened.");
       const { sessionId } = (await allowed(() => debuggerOf.sendCommand("Target.attachToTarget", { targetId: frameId, flatten: true }))) as { readonly sessionId: string };
+      if (ended) close(sessionId);
       ours.push(sessionId);
       return { url: opened.get(sessionId) ?? "", send: (method, params) => allowed(() => debuggerOf.sendCommand(method, params, sessionId)) };
     });
   } finally {
     debuggerOf.off("message", onMessage);
-    for (const sessionId of ours) void debuggerOf.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+    ended = true;
+    for (const sessionId of ours) close(sessionId);
   }
 }
 
@@ -126,10 +131,18 @@ async function documentOf({ top, open }: CardPage, { element, shows }: Iframe): 
   return { frameId: node.frameId, ...(await open(node.frameId)) };
 }
 
-/** A frame that is still loading or does not answer, when the page shows it and means a gateway by it. */
+/** A frame that is still loading or does not answer, when the page shows it and means a gateway by it, or does not answer itself. */
 async function silentGateway({ top }: CardPage, { holder, element }: Iframe): Promise<"silent" | null> {
-  const place = await placeOf(top.send, holder, element);
-  return place?.shown && isCardGateway(place.src) ? "silent" : null;
+  const asked = await answerOf(placeOf(top.send, holder, element).then((place) => ({ place }), () => ({ place: null })));
+  if (asked === null) return "silent";
+  return asked.place?.shown && isCardGateway(asked.place.src) ? "silent" : null;
+}
+
+/** A sandboxed frame has the gateway's address and no origin. One that went elsewhere has another address by now. */
+async function isSandboxed(send: DebuggerSend, frameId: string, origin: string): Promise<boolean> {
+  const contextId = await isolatedWorld(send, frameId, FILL_WORLD_NAME);
+  const reply = (await send("Runtime.evaluate", { contextId, expression: "self.origin === 'null' && location.origin", returnByValue: true })) as { readonly result?: { readonly value?: unknown } };
+  return contextId !== null && reply.result?.value === origin;
 }
 
 async function lookAt(page: CardPage, iframe: Iframe): Promise<FoundFrame> {
@@ -140,8 +153,7 @@ async function lookAt(page: CardPage, iframe: Iframe): Promise<FoundFrame> {
   const admits = (around: readonly unknown[]) => page.origin.startsWith("https://") && (around.length === 0 ? [origin] : around).every((each) => each === page.origin);
   const target = { session: { ...page.top, send }, frameId, admits };
   const answer = await page.runFill({ tabId: page.tabId, backendNodeId: undefined, frameId, args: { ...PROBE, kind: "card", origin } }, target);
-  // A sandboxed frame has no origin of its own.
-  if (answer === "top_origin_mismatch" || answer === "origin_mismatch") return "left_out";
+  if (answer === "top_origin_mismatch" || (answer === "origin_mismatch" && (await isSandboxed(send, frameId, origin)))) return "left_out";
   const place = await placeOf(page.top.send, iframe.holder, iframe.element);
   if (place === null) return "silent";
   if (!place.shown || place.gift) return "unused";
@@ -155,7 +167,7 @@ async function cardGateways(page: CardPage): Promise<FoundFrame[] | null> {
   if (iframes === null) return null;
   return Promise.all(iframes.map(async (iframe) => {
     const looked = await answerOf(lookAt(page, iframe).then((found) => ({ found })));
-    return looked ? looked.found : answerOf(silentGateway(page, iframe));
+    return looked ? looked.found : silentGateway(page, iframe);
   }));
 }
 
@@ -221,8 +233,9 @@ export async function runCardFill(
 ): Promise<DomFillOutcome | FillRefusal> {
   const { sessionFor, runFill, mayType } = deps;
   const fillPage = (args: Readonly<Record<string, string | boolean | undefined>>, backendNodeId = input.backendNodeId) => runFill({ ...input, backendNodeId, args: { ...input.args, ...args } });
-  // The person may have stopped the fill while the frames were read.
-  const typeInPage = async (args: Readonly<Record<string, string | boolean | undefined>>) => (mayType && !(await mayType()) ? "stopped" : fillPage(args));
+  // The person can stop the fill while the frames are read, and between two of them.
+  const typing = { mayType: mayType && (() => mayType()) };
+  const typeInPage = (args: Readonly<Record<string, string | boolean | undefined>>) => runFill({ ...input, ...typing, args: { ...input.args, ...args } });
   const top = await sessionFor(input.tabId);
   if (top === null || typeof top === "string") return top;
   const topFrameId = await readTopFrameId(top.send).catch(() => null);
@@ -242,13 +255,13 @@ export async function runCardFill(
     const { left, slices } = sliceCard(card, chosen);
     const typed = new Set<string>();
     if (left) {
-      const answer = await fillPage({ ...left, seen: true, rest: true });
+      const answer = await typeInPage({ ...left, seen: true, rest: true });
       if (answer === null || typeof answer === "string") return answer;
       for (const name of answer.filledFields) typed.add(name);
     }
     for (const { target, args } of slices) {
-      const answer = await runFill({ tabId: input.tabId, backendNodeId: undefined, frameId: target.frameId, args }, target);
-      if (answer === "unknown_after_effect") return answer;
+      const answer = await runFill({ tabId: input.tabId, backendNodeId: undefined, frameId: target.frameId, args, ...typing }, target);
+      if (answer === "unknown_after_effect" || (answer === "stopped" && typed.size === 0)) return answer;
       // Any other refusal means that nothing was typed there.
       if (answer !== null && typeof answer === "object") for (const name of answer.filledFields) typed.add(name);
     }

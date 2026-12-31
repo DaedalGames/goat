@@ -251,7 +251,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const both = frame("js.stripe.com/number") + frame("js.stripe.com/rest");
     const gateway = `<script>document.write(location.pathname === "/number" ? '<input autocomplete="cc-number">' : '<input autocomplete="cc-exp"><input autocomplete="cc-csc"><input autocomplete="cc-number" style="display:none">')</script>`;
     const claimed: string[] = [];
-    let [body, stopped] = ["", false];
+    let [body, asks] = ["", Infinity];
     const served = (_event: unknown, method: string, params: unknown, sessionId?: string): void => {
       if (method !== "Fetch.requestPaused") return;
       const { requestId, request } = params as { requestId: string; request: { url: string } };
@@ -263,7 +263,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const fill = async (html: string, parts: Partial<typeof card> = card, target?: string): Promise<unknown> => {
       body = html;
       await open("/", shop);
-      const filled = await helpers.fillCardFields(TAB, target ? await nodeId(target) : undefined, parts, shop, undefined, async (each = "page") => (claimed.push(each), !stopped));
+      const filled = await helpers.fillCardFields(TAB, target ? await nodeId(target) : undefined, parts, shop, undefined, async (each = "page") => (claimed.push(each), (asks -= 1) >= 0));
       const held = "[...document.querySelectorAll('input')].map((el) => el.value).filter(Boolean)";
       const values = [await evaluate(held)];
       await router.withFrames(TAB, page, (send) => send(), async (openFrame) => {
@@ -289,12 +289,12 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
         assert.deepEqual(await fill(html), all, html);
       // Another gateway's frame gets nothing, whatever it asks for.
       assert.deepEqual(await fill(own + frame("js.stripe.com/number") + frame("eu.squareup.com/rest")), [["partial", "number,name"], [number, "Jun Kim"]]);
-      assert.deepEqual([...new Set(claimed)], ["https://js.stripe.com"]);
+      assert.deepEqual([...new Set(claimed)], ["https://js.stripe.com", "page"]);
       // What stops a fill while the frames are read keeps the card off the page and out of the frames.
-      stopped = true;
-      for (const html of [own + both, field, field + hidden]) assert.deepEqual(await fill(html), ["stopped", []], html);
-      stopped = false;
-      assert.equal(claimed.at(-1), "page");
+      const stopAfter = async (allowed: number, html: string) => ((asks = allowed), await fill(html).finally(() => (asks = Infinity)));
+      for (const [allowed, html] of [[0, own + both], [1, both], [0, field], [0, field + hidden]] as const) assert.deepEqual(await stopAfter(allowed, html), ["stopped", []], html);
+      // Between two fields, what is typed already is told.
+      for (const [allowed, names, held] of [[2, "name", ["Jun Kim"]], [3, "number,name", [number, "Jun Kim"]]] as const) assert.deepEqual(await stopAfter(allowed, own + both), [["partial", names], held]);
       // A field the agent names gets a part only when it asks for it. A sandboxed gateway and many frames change nothing.
       for (const html of ["", both]) assert.deepEqual(await fill('<input id="mine" name="gift">' + html, { number }, "mine"), html ? [["complete", "number"], [number]] : [["none", ""], []]);
       assert.deepEqual(await fill('<input name="cardNumber" id="mine">' + field + "<iframe></iframe>".repeat(65) + other.replace("<iframe", "<iframe sandbox"), { number }, "mine"), [["complete", "number"], [number]]);
