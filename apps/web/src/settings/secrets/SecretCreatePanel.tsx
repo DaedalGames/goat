@@ -4,7 +4,7 @@ import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   disabledStyle,
@@ -25,7 +25,7 @@ import {
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
-import { holdDialogFocus } from "./vaultDialogFocus.ts";
+import { holdDialogFocus, isEscapeForAnother } from "./vaultDialogFocus.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
 
 const FORM_GRID: CSSProperties = {
@@ -93,21 +93,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
-      const root = panelRef.current;
-      if (root) {
-        const target = event.target instanceof Node ? event.target : null;
-        if (target && !root.contains(target)) {
-          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
-          }
-          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
-          }
-        }
-        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-          if (!isNonBlockingOverlay(el)) return;
-        }
-      }
+      if (isEscapeForAnother(event, panelRef.current)) return;
       consumeEscape(event);
       if (submittingRef.current) return;
       clearSecretInput();

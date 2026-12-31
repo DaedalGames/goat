@@ -4,9 +4,10 @@ import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { isEscapeForAnother } from "./vaultDialogFocus.ts";
 import {
   disabledStyle,
   INPUT_STYLE,
@@ -114,21 +115,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
     if (!rotatingOpen && !confirmingRevoke) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
-      const root = rotatingOpen ? rotatePanelRef.current : revokePanelRef.current;
-      if (root) {
-        const target = event.target instanceof Node ? event.target : null;
-        if (target && !root.contains(target)) {
-          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
-          }
-          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
-          }
-        }
-        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-          if (!isNonBlockingOverlay(el)) return;
-        }
-      }
+      if (isEscapeForAnother(event, rotatingOpen ? rotatePanelRef.current : revokePanelRef.current)) return;
       consumeEscape(event);
       if (inFlightRef.current) return;
       if (rotatingOpen) {
