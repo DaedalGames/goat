@@ -63,6 +63,11 @@ impl CdpTransport for ScriptedTransport {
                     {"name": "session", "value": "s3ss10n-widget-77"}
                 ]})
             }
+            "Runtime.callFunctionOn"
+                if params["functionDeclaration"] == super::scripts::CHALLENGE_PROBE_FN =>
+            {
+                json!({"result": {"value": false}})
+            }
             "Runtime.callFunctionOn" if fields.is_some() => json!({"result": {"value": fields}}),
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
