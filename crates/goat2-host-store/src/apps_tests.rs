@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use goat2_contracts::goat_app::{GoatAppBridge, GoatAppSource};
 use serde_json::json;
 
 use super::*;
@@ -24,12 +25,13 @@ fn manifest(id: &str, max_bytes: u64) -> String {
     .to_string()
 }
 
-fn source(commit_sha: &str) -> GoatAppSource {
-    GoatAppSource {
+fn source(commit_sha: &str) -> GoatAppOrigin {
+    let source = GoatAppSource {
         owner: "goat-si".into(),
         repo: "app".into(),
         commit_sha: commit_sha.into(),
-    }
+    };
+    source.into()
 }
 
 fn file(path: &str, text: &str) -> AppFile {
@@ -63,7 +65,7 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
     assert_eq!(blob_count(&dir), 3);
     assert!(matches!(
         store.install(&manifest("one", 1000), &source(SHA_B), std::slice::from_ref(&page)),
-        Err(AppStoreError::AlreadyInstalled { repo, .. }) if repo == "goat-si/app"
+        Err(AppStoreError::AlreadyInstalled { place, .. }) if place == "goat-si/app"
     ));
     let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();
     store.kv().set(&storage_id("one"), "doc", "mine").unwrap();
@@ -86,7 +88,7 @@ fn a_bundle_over_its_limit_or_with_another_kind_of_file_is_refused() {
     let install = |files: &[AppFile]| store.install(&manifest("app", 8), &source(SHA_A), files);
     for extra in [
         file("a.js", "1234"),
-        file("run.sh", "1"),
+        file("run.exe", "1"),
         file("../up.js", "1"),
         file("goat-app.json", "1"),
     ] {
@@ -122,15 +124,20 @@ fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
     let v1 = [file("index.html", "v1"), file("server.js", "run v1")];
     store.install(&app, &source(SHA_A), &v1).unwrap();
     let consent = || {
-        let same = store.get("app").unwrap().permissions;
-        store.set_permissions("app", &same, Some(true)).unwrap()
+        let allow = |app: &mut AppRecord| {
+            app.consent(true);
+            Ok(())
+        };
+        store.configure("app", allow).unwrap()
     };
+    let installed = store.get("app").unwrap();
+    assert_eq!(bundle_id(&app, &v1).unwrap(), installed.bundle_id);
     assert!(!store.get("app").unwrap().sidecar_consented());
     assert!(consent().sidecar_consented());
 
     let mine = Remix::from([("server.js".into(), Some(b"run mine".to_vec()))]);
     let remixed = store.remix("app", Some(&mine)).unwrap();
-    assert_eq!(remixed.source.commit_sha, SHA_A);
+    assert_eq!(remixed.source, source(SHA_A));
     assert_eq!(remixed.modified, ["server.js"]);
     assert!(!remixed.sidecar_consented());
 
@@ -150,9 +157,106 @@ fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
 
     let reset = store.remix("app", None).unwrap();
     assert_eq!(text(&reset, "server.js"), b"run v2");
-    let elsewhere = GoatAppSource {
-        repo: "other".into(),
-        ..source(SHA_B)
+    let elsewhere = GoatAppOrigin::Folder {
+        path: "/other".into(),
     };
     assert!(store.update(&app, &elsewhere, &v2).is_err());
+}
+
+fn bridge_manifest(url: &str) -> String {
+    json!({
+        "schemaVersion": 1, "id": "app", "slug": "app", "name": "app", "level": 2,
+        "runtime": {"remoteMcp": {"url": url, "auth": "bearer_secret"}},
+        "secrets": [
+            {"slot": "token", "target": "remote_mcp_bearer"}, {"slot": "key", "target": "webhook_hmac"}
+        ],
+        "webhooks": [{"id": "in", "secretSlot": "key"}],
+        "permissions": {"network": true}
+    })
+    .to_string()
+}
+
+fn bridge_to(url: &str) -> GoatAppBridge {
+    let bridge = json!({"remoteMcp": {"url": url, "auth": "bearer_secret"}});
+    serde_json::from_value(bridge).unwrap()
+}
+
+/// The owner binds a secret for the place they see. Neither another address, nor an update, nor an older GOAT that
+/// updates the app without knowing the settings takes it elsewhere.
+#[test]
+fn a_bearer_stays_with_the_origin_it_was_bound_for() {
+    let (dir, store) = store();
+    let (one, two) = ("https://one.example.com/mcp", "https://two.example.com/mcp");
+    store
+        .install(&bridge_manifest(one), &source(SHA_A), &[])
+        .unwrap();
+    let bind = |app: &mut AppRecord| {
+        app.bind_secret("token", Some("bridge-token".into()))?;
+        app.bind_secret("key", Some("bridge-key".into()))
+    };
+    let app = store.configure("app", bind).unwrap();
+    assert_eq!(app.vault_key("token"), Some("bridge-token"));
+    assert_eq!(
+        app.server(),
+        None,
+        "nothing is reached before the owner says so"
+    );
+    assert_eq!(app.info().not_granted, ["network"]);
+    assert!(
+        store
+            .configure("app", |app| app.bind_secret("other", None))
+            .is_err()
+    );
+
+    // The author moves the server. The network and the secret stay behind.
+    let set = |url: &'static str| move |app: &mut AppRecord| app.set_bridge(bridge_to(url));
+    let allow = |app: &mut AppRecord| {
+        app.permissions.network = true;
+        Ok(())
+    };
+    store.configure("app", allow).unwrap();
+    let moved = (store.update(&bridge_manifest(two), &source(SHA_B), &[])).unwrap();
+    assert_eq!((moved.server(), moved.vault_key("token")), (None, None));
+    assert_eq!(moved.vault_key("key"), Some("bridge-key"));
+    let back = store.configure("app", set(one)).unwrap();
+    assert_eq!(back.server().unwrap().url, one);
+    assert_eq!(back.vault_key("token"), Some("bridge-token"));
+    // The owner's own address outlives an update, and the window reads it in the manifest.
+    let updated = (store.update(&bridge_manifest(two), &source(SHA_A), &[])).unwrap();
+    let info = json!(updated.info());
+    assert_eq!(info["manifest"]["runtime"]["remoteMcp"]["url"], one);
+    assert_eq!(
+        info["manifest"]["network"]["allowlist"],
+        json!(["https://one.example.com"])
+    );
+    assert_eq!(
+        info["secretBindings"],
+        json!({"token": "bridge-token", "key": "bridge-key"})
+    );
+    assert!(updated.manifest_text.contains(two));
+
+    // A store of the older GOAT: the same file, without the table.
+    store.db().execute_batch("DROP TABLE app_settings").unwrap();
+    drop(store);
+    let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
+    let app = store.get("app").unwrap();
+    assert_eq!(
+        (app.vault_key("key"), app.settings.clone()),
+        (None, AppSettings::default())
+    );
+    // Bound before there is a server: the first address the owner names gets it, the next one does not.
+    let unset = GoatAppBridge::default();
+    store.configure("app", |app| app.set_bridge(unset)).unwrap();
+    let bound = store.configure("app", bind).unwrap();
+    assert!(!bound.permissions.network);
+    let here = "http://127.0.0.1:4000/mcp";
+    let first = store.configure("app", set(here)).unwrap();
+    assert_eq!(first.vault_key("token"), Some("bridge-token"));
+    let second = store.configure("app", set(two)).unwrap();
+    assert_eq!(second.vault_key("token"), None);
+    store.uninstall("app").unwrap();
+    let left = store
+        .db()
+        .query_row("SELECT count(*) FROM app_settings", [], |row| row.get(0));
+    assert_eq!(left, Ok(0));
 }

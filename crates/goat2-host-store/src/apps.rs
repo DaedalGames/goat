@@ -5,19 +5,21 @@
 
 mod files;
 mod record;
+mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use goat2_contracts::goat_app::{GoatAppPermissions, GoatAppSource};
+use goat2_contracts::goat_app::GoatAppOrigin;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::artifacts::{Clock, blobs, kv, sqlite};
 pub use files::AppFile;
 use files::Files;
-pub use record::{AppRecord, StoredFile, storage_id};
-use record::{check_bundle, check_path, checked, json, load};
+pub use record::{AppRecord, StoredFile, bundle_id, storage_id};
+use record::{check_bundle, check_kind, checked, json, load};
+pub use settings::{AppSettings, PinSlot, Runner};
 
 const SCHEMA_VERSION: u32 = 1;
 /// A canvas saves while a person draws, which an artifact's 30 writes a minute do not allow.
@@ -46,13 +48,22 @@ CREATE INDEX idx_app_files_sha ON app_files(sha256);
 PRAGMA user_version = 1;
 ";
 
+/// Added without a new version, because an older GOAT works with the file as before. Its removal of an app takes these
+/// rows with it.
+const SETTINGS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_settings (
+  app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
+  settings TEXT NOT NULL
+) STRICT;
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppStoreError {
     #[error("the app is not installed")]
     NotFound,
     /// The id or the slug belongs to an installed app.
-    #[error("{app_id} from {repo} is already installed under this id or slug")]
-    AlreadyInstalled { app_id: String, repo: String },
+    #[error("{app_id} from {place} is already installed under this id or slug")]
+    AlreadyInstalled { app_id: String, place: String },
     #[error("{0}")]
     Invalid(String),
     #[error("the app store holds damaged data")]
@@ -102,6 +113,7 @@ impl AppStore {
             tx.execute_batch(SCHEMA)?;
             tx.commit()?;
         }
+        conn.execute_batch(SETTINGS_SCHEMA)?;
         sqlite::harden_files(&path).map_err(database)?;
         let limits = kv::KvLimits {
             max_writes_per_minute: KV_WRITES_PER_MINUTE,
@@ -155,7 +167,7 @@ impl AppStore {
     pub fn install(
         &self,
         manifest_text: &str,
-        source: &GoatAppSource,
+        source: &GoatAppOrigin,
         files: &[AppFile],
     ) -> Result<AppRecord, AppStoreError> {
         let manifest = &check_bundle(manifest_text, files)?;
@@ -168,8 +180,8 @@ impl AppStore {
                 )
                 .optional()?;
             if let Some(app_id) = taken {
-                let repo = load(tx, &app_id)?.source.canonical_repo();
-                return Err(AppStoreError::AlreadyInstalled { app_id, repo });
+                let place = load(tx, &app_id)?.source.name();
+                return Err(AppStoreError::AlreadyInstalled { app_id, place });
             }
             let now = self.now();
             tx.execute(
@@ -188,27 +200,34 @@ impl AppStore {
         })
     }
 
-    /// Moves the pin to another commit of the same repository. The person's changes stay, and so do
+    /// Takes another version from the same repository or folder. The person's changes stay, and so do
     /// their grants, but for what the new version adds ([GoatAppPermissions::after_update]).
+    ///
+    /// [GoatAppPermissions::after_update]: goat2_contracts::goat_app::GoatAppPermissions::after_update
     pub fn update(
         &self,
         manifest_text: &str,
-        source: &GoatAppSource,
+        source: &GoatAppOrigin,
         files: &[AppFile],
     ) -> Result<AppRecord, AppStoreError> {
         let manifest = &check_bundle(manifest_text, files)?;
         self.write(files, |tx, stored| {
             let old = load(tx, &manifest.id)?;
-            if old.manifest.slug != manifest.slug
-                || old.source.canonical_repo() != source.canonical_repo()
-            {
-                return invalid("an update must keep the app's id, slug and repository");
+            if old.manifest.slug != manifest.slug || !old.source.is_same_place(source) {
+                return invalid("an update must keep the app's id, slug and repository or folder");
             }
-            let permissions = old.permissions.after_update(&old.manifest, manifest);
+            let mut new = old.clone();
+            new.manifest = manifest.clone();
+            // The rows belong to the version that sent them.
+            new.settings.sidebar_items = None;
+            let same_reach = new.bridge().is_within(&old.bridge());
+            let grants = old.permissions;
+            let grants = grants.after_update(&old.manifest, manifest, same_reach);
             tx.execute(
                 "UPDATE apps SET manifest = ?2, source = ?3, permissions = ?4, updated_at_ms = ?5 WHERE app_id = ?1",
-                params![manifest.id, manifest_text, json(source)?, json(&permissions)?, self.now()],
+                params![manifest.id, manifest_text, json(source)?, json(&grants)?, self.now()],
             )?;
+            save_settings(tx, &new)?;
             tx.execute(
                 "DELETE FROM app_files WHERE app_id = ?1 AND layer = 'base'",
                 [&manifest.id],
@@ -218,34 +237,38 @@ impl AppStore {
         })
     }
 
-    /// Changes grants. `consent` allows or forbids the program of the bundle installed right now.
-    pub fn set_permissions(
+    /// One change of what the owner decides about an app: its grants and its settings.
+    pub fn configure(
         &self,
         app_id: &str,
-        permissions: &GoatAppPermissions,
-        consent: Option<bool>,
+        change: impl FnOnce(&mut AppRecord) -> Result<(), AppStoreError>,
     ) -> Result<AppRecord, AppStoreError> {
         self.write(&[], |tx, _| {
-            let app = load(tx, app_id)?;
-            let consented = match consent {
-                Some(true) => Some(app.bundle_id),
-                Some(false) => None,
-                None => app.consented_bundle,
+            let before = load(tx, app_id)?;
+            let mut app = before.clone();
+            change(&mut app)?;
+            let decided = |app: &AppRecord| (app.permissions, app.consented_bundle.clone());
+            let updated_at = if decided(&app) == decided(&before) {
+                before.updated_at_ms as i64
+            } else {
+                self.now()
             };
             tx.execute(
                 "UPDATE apps SET permissions = ?2, sidecar_consent = ?3, updated_at_ms = ?4 WHERE app_id = ?1",
-                params![app_id, json(permissions)?, consented, self.now()],
+                params![app_id, json(&app.permissions)?, app.consented_bundle, updated_at],
             )?;
+            save_settings(tx, &app)?;
             load(tx, app_id)
         })
     }
 
     /// Lays `remix` over the person's earlier changes; `None` drops all of them. The pin stays.
     pub fn remix(&self, app_id: &str, remix: Option<&Remix>) -> Result<AppRecord, AppStoreError> {
+        let manifest = self.get(app_id)?.manifest;
         let mut files = Vec::new();
         let mut removed = Vec::new();
         for (path, bytes) in remix.into_iter().flatten() {
-            check_path(path)?;
+            check_kind(&manifest, path)?;
             match bytes {
                 Some(bytes) => files.push(AppFile {
                     path: path.clone(),
@@ -255,7 +278,9 @@ impl AppStore {
             }
         }
         self.write(&files, |tx, stored| {
-            load(tx, app_id)?;
+            let mut app = load(tx, app_id)?;
+            app.settings.remixing = remix.is_some();
+            save_settings(tx, &app)?;
             if remix.is_none() {
                 tx.execute(
                     "DELETE FROM app_files WHERE app_id = ?1 AND layer = 'overlay'",
@@ -329,6 +354,14 @@ impl AppStore {
         }
         Ok(changed)
     }
+}
+
+fn save_settings(tx: &Transaction<'_>, app: &AppRecord) -> Result<(), AppStoreError> {
+    tx.execute(
+        "INSERT OR REPLACE INTO app_settings VALUES (?1, ?2)",
+        params![app.app_id(), json(&app.settings)?],
+    )?;
+    Ok(())
 }
 
 fn put_base(tx: &Transaction<'_>, app_id: &str, files: &[StoredFile]) -> Result<(), AppStoreError> {

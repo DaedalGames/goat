@@ -4,15 +4,14 @@ use std::collections::{BTreeMap, HashSet};
 
 use goat2_contracts::ArtifactId;
 use goat2_contracts::goat_app::{
-    GOAT_APP_MANIFEST_FILE, GOAT_APP_MAX_BUNDLE_BYTES, GOAT_APP_MAX_FILES, GoatAppInfo,
-    GoatAppManifest, GoatAppPermissions, GoatAppRemix, GoatAppSource, goat_app_mime,
-    goat_app_path_ok,
+    GOAT_APP_MAX_BUNDLE_BYTES, GOAT_APP_MAX_FILES, GoatAppInfo, GoatAppManifest, GoatAppOrigin,
+    GoatAppPermissions, GoatAppRemix,
 };
 use goat2_host_kit::primitives::sha256_hex;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::{AppFile, AppStoreError, invalid};
+use super::{AppFile, AppSettings, AppStoreError, invalid};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredFile {
@@ -27,8 +26,9 @@ pub struct AppRecord {
     pub manifest: GoatAppManifest,
     /// The manifest as its author wrote it.
     pub manifest_text: String,
-    pub source: GoatAppSource,
+    pub source: GoatAppOrigin,
     pub permissions: GoatAppPermissions,
+    pub settings: AppSettings,
     /// The files that run, by path, the person's own changes included.
     pub files: BTreeMap<String, StoredFile>,
     /// The paths the person changed or removed.
@@ -69,6 +69,7 @@ impl AppRecord {
             ("storage", asked.storage, granted.storage),
             ("composerChip", asked.composer_chip, granted.composer_chip),
             ("localAgent", asked.local_agent, granted.local_agent),
+            ("network", asked.network, granted.network),
             ("sidecar", sidecar, self.sidecar_consented()),
         ]
         .into_iter()
@@ -79,16 +80,27 @@ impl AppRecord {
 
     pub fn info(&self) -> GoatAppInfo {
         let changed = self.modified.len();
+        let manifest = self.manifest.clone();
+        let manifest = match &self.settings.bridge {
+            Some(bridge) => manifest.with_bridge(bridge),
+            None => manifest,
+        };
         GoatAppInfo {
-            manifest: self.manifest.clone(),
+            manifest: manifest.for_window(),
             source: self.source.info(),
             permissions: self.permissions,
             sidecar_consent_accepted: self.sidecar_consented(),
             not_granted: self.not_granted(),
-            remix: (changed > 0).then(|| GoatAppRemix {
+            rail_pinned: self.settings.rail_pinned,
+            sidebar_pinned: self.settings.sidebar_pinned,
+            sidebar_items: self.settings.sidebar_items.clone(),
+            secret_bindings: self.secret_bindings(),
+            webhook_bindings: self.webhook_bindings(),
+            remix: (changed > 0 || self.settings.remixing).then(|| GoatAppRemix {
                 active: true,
                 modified_files: self.modified.clone(),
                 diff_summary: format!("{changed} changed on this machine"),
+                updated_at_ms: self.updated_at_ms,
             }),
             bundle_id: self.bundle_id.clone(),
             bundle_bytes: self.bundle_bytes(),
@@ -106,13 +118,13 @@ fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, AppStoreError
     serde_json::from_str(text).map_err(|_| AppStoreError::Corrupt)
 }
 
-pub(super) fn check_path(path: &str) -> Result<(), AppStoreError> {
-    if path == GOAT_APP_MANIFEST_FILE || !goat_app_path_ok(path) || goat_app_mime(path).is_none() {
-        return invalid(
-            "an app holds .html, .js, .css, .wasm, .svg and .png files at relative paths",
-        );
+pub(super) fn check_kind(manifest: &GoatAppManifest, path: &str) -> Result<(), AppStoreError> {
+    if manifest.may_hold(path) {
+        return Ok(());
     }
-    Ok(())
+    invalid(
+        "an app holds .html, .js, .css, .wasm, .svg and .png files at relative paths, and beside a program also .py, .mjs, .cjs, .json, .toml and .sh files",
+    )
 }
 
 pub(super) fn check_bundle(
@@ -120,7 +132,7 @@ pub(super) fn check_bundle(
     files: &[AppFile],
 ) -> Result<GoatAppManifest, AppStoreError> {
     let manifest = GoatAppManifest::parse(manifest_text.as_bytes()).or_else(|e| invalid(e.0))?;
-    files.iter().try_for_each(|file| check_path(&file.path))?;
+    (files.iter()).try_for_each(|file| check_kind(&manifest, &file.path))?;
     let sizes = files.iter().map(|file| file.bytes.len() as u64);
     check_size(&manifest, files.len(), sizes.sum())?;
     Ok(manifest)
@@ -151,17 +163,39 @@ pub(super) fn checked(app: AppRecord) -> Result<AppRecord, AppStoreError> {
     {
         return invalid("two files differ only in upper and lower case");
     }
-    if let Some(entry) = &app.manifest.runtime.entry
-        && !app.files.contains_key(entry)
-    {
-        return invalid("the app's page is missing");
+    if let Some(page) = (app.manifest.pages()).find(|page| !app.files.contains_key(*page)) {
+        return invalid(format!("the app's page {page} is missing"));
     }
     Ok(app)
 }
 
+/// SHA-256 over the manifest and the files that run, in the order of their paths.
+fn id_of(
+    manifest_text: &str,
+    files: &BTreeMap<String, StoredFile>,
+) -> Result<String, AppStoreError> {
+    let files: Vec<_> = files.values().collect();
+    Ok(sha256_hex(
+        format!("{manifest_text}\n{}", json(&files)?).as_bytes(),
+    ))
+}
+
+/// The bundle id an app has once exactly these files are installed.
+pub fn bundle_id(manifest_text: &str, files: &[AppFile]) -> Result<String, AppStoreError> {
+    let stored = files.iter().map(|file| {
+        let stored = StoredFile {
+            path: file.path.clone(),
+            sha256: sha256_hex(&file.bytes),
+            size: file.bytes.len() as u64,
+        };
+        (file.path.clone(), stored)
+    });
+    id_of(manifest_text, &stored.collect())
+}
+
 pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStoreError> {
     let row = conn
-        .prepare_cached("SELECT manifest, source, permissions, sidecar_consent, installed_at_ms, updated_at_ms FROM apps WHERE app_id = ?1")?
+        .prepare_cached("SELECT manifest, source, permissions, sidecar_consent, installed_at_ms, updated_at_ms, settings FROM apps LEFT JOIN app_settings USING (app_id) WHERE app_id = ?1")?
         .query_row([app_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -170,6 +204,7 @@ pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStor
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, i64>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .optional()?
@@ -196,17 +231,16 @@ pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStor
             }
         }
     }
-    let (manifest, source, permissions, consented_bundle, installed, updated) = row;
-    let stored: Vec<_> = files.values().collect();
-    let bundle_id = sha256_hex(format!("{manifest}\n{}", json(&stored)?).as_bytes());
+    let (manifest, source, permissions, consented_bundle, installed, updated, settings) = row;
     Ok(AppRecord {
         manifest: parsed(&manifest)?,
+        bundle_id: id_of(&manifest, &files)?,
         manifest_text: manifest,
         source: parsed(&source)?,
         permissions: parsed(&permissions)?,
+        settings: settings.map_or_else(|| Ok(AppSettings::default()), |text| parsed(&text))?,
         files,
         modified,
-        bundle_id,
         consented_bundle,
         installed_at_ms: installed.unsigned_abs(),
         updated_at_ms: updated.unsigned_abs(),
