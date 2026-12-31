@@ -150,7 +150,11 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
         val accepted = sources.mapIndexed { i, id -> message(id).put("seq", 969 + i).put("type", "input.accepted").put("inputId", id).put("from", JSONObject().put("kind", id)) }
         bridge.answer(bridge.reads().last(), page((901..968).map(::line) + accepted))
         runCurrent()
-        fun checkAuthors() = assertEquals(listOf(ThreadMessageKind.USER, ThreadMessageKind.SYSTEM), sources.map { id -> client.now().items.single { it.id == id }.kind })
+        fun checkAuthors() {
+            val rows = sources.map { id -> client.now().items.single { it.id == id } }
+            assertEquals(listOf(ThreadMessageKind.USER, ThreadMessageKind.SYSTEM), rows.map { it.kind })
+            assertEquals(sources, rows.map { it.attachments.single().id })
+        }
         checkAuthors()
         refresh(bridge, newest)
         checkAuthors()

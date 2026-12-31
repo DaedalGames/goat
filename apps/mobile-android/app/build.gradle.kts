@@ -1199,6 +1199,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta29ScrollComposerStabilityTest.onlyFilesForThePersonShowInTheThread",
     "si.goat.mobile.Beta33InlineSelectionTest.aMarkIsSelectedWithoutItsSyntax",
     "si.goat.mobile.Beta33InlineSelectionTest.aTapOpensALinkAndALongPressSelectsIt",
+    "si.goat.mobile.Beta33ThreadHistoryGapTest.aProviderEchoKeepsTheUploaderAcrossPages",
     "si.goat.mobile.Beta33PairingAndPlayBlockersTest.anAlertWithAnUnusableRequestIdHasNoReply",
     "si.goat.mobile.BotThreadRoutingLiveTest.aMessageThatWasSearchedForIsLookedUpInTheBotsChat",
     "si.goat.mobile.BotThreadRoutingLiveTest.aNotificationForATabOpensTheBotOnThatTab",
