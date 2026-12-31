@@ -3,6 +3,21 @@ package si.goat.mobile
 import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserUiState
+import si.goat.mobile.features.threads.detail.LocalLiveViewThread
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatNavigator
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
@@ -11,10 +26,12 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -285,19 +302,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun b18_dtl_01_requestOpenedWireParsingAndControllerRpcs() = runTest(UnconfinedTestDispatcher()) {
-        val secretJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-sec-1")
-            .put("kind", "secret")
-            .put("summary", "API key required")
-            .put(
-                "secret",
-                JSONObject()
-                    .put("label", "OpenAI API Key")
-                    .put("reason", "Needed for integration test")
-                    .put("requestKind", "secret")
-                    .put("placeholder", "sk-..."),
-            )
+        val secretJson = JSONObject().put("type", "request.opened").put("requestId", "req-sec-1").put("kind", "secret").put("summary", "API key required").put("secret",
+            JSONObject().put("label", "OpenAI API Key").put("reason", "Needed for integration test").put("requestKind", "secret").put("placeholder", "sk-..."))
         val parsedSecret = ThreadRequestWireParser.parseSecretRequest(secretJson, "env-1", "thr-1", "Mac Studio")
         assertNotNull(parsedSecret)
         assertEquals("req-sec-1", parsedSecret!!.requestId)
@@ -326,13 +332,8 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals("Finish a step in GitHub", parsedHandoff.title)
         assertEquals(listOf("The agent's browser tab (GitHub)", "two_factor", "tab-1"), listOf(parsedHandoff.location, parsedHandoff.need, parsedHandoff.tabId))
 
-        val usageJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-ul-1")
-            .put("runId", "run-42")
-            .put("kind", "usage_limit")
-            .put("summary", "Rate limit reached for provider.")
-            .put("resetAt", "2026-12-22T00:00:00Z")
+        val usageJson = JSONObject().put("type", "request.opened").put("requestId", "req-ul-1").put("runId", "run-42").put("kind", "usage_limit")
+            .put("summary", "Rate limit reached for provider.").put("resetAt", "2026-12-22T00:00:00Z")
         val parsedUsage = ThreadRequestWireParser.parseUsageLimitRecovery(usageJson, "env-1", "thr-1")
         assertNotNull(parsedUsage)
         assertEquals("req-ul-1", parsedUsage!!.requestId)
@@ -343,16 +344,8 @@ class Beta17DetailP0WorktreeAutoTest {
         val secretFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(secretJson, 0, "now", "run-1", 1000L)!!
         val handoffFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(handoffJson, 1, "now", "run-1", 1001L)!!
         val usageFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(usageJson, 2, "now", "run-42", 1002L)!!
-        val snap = MutableStateFlow<ThreadDetailSnapshot?>(
-            ThreadDetailSnapshot(
-                threadId = "env-1::thr-1",
-                title = "Test",
-                environmentName = "Mac Studio",
-                modelLabel = "Gemini",
-                isStreaming = false,
-                items = listOf(usageFeedItem, handoffFeedItem, secretFeedItem),
-            ),
-        )
+        val snap = MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot(threadId = "env-1::thr-1", title = "Test", environmentName = "Mac Studio",
+            modelLabel = "Gemini", isStreaming = false, items = listOf(usageFeedItem, handoffFeedItem, secretFeedItem)))
         val client = RecordingRpcClient(threadOverride = snap)
         val controller = ThreadFeedController("env-1::thr-1", client, backgroundScope)
         assertNotNull(controller.uiState.value.secretRequest)
@@ -423,23 +416,47 @@ class Beta17DetailP0WorktreeAutoTest {
         }
         assertEquals(listOf("opened", "solve"), handoffActions)
 
-        // Under the browser view. The agent goes on when the host says so, and only then the view closes.
-        val step = MutableStateFlow(RemoteBrowserStep(isOpen = true, isBusy = false, canFinish = true, error = null))
-        val bar = RemoteBrowserHandoff(GoatThreadRef("env-1", "thr-1"), step) { handoffActions += "done" }
-        RemoteBrowserHandoffs.offer(bar)
-        assertNull("Another thread", RemoteBrowserHandoffs.take("env-1::thr-2"))
-        RemoteBrowserHandoffs.offer(bar)
-        assertEquals(bar, RemoteBrowserHandoffs.take("env-1::thr-1"))
-        assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1"))
-        mounted({ RemoteBrowserHandoffBar(bar, onReleaseControl = { handoffActions += "release" }, onLeave = { handoffActions += "leave" }) }) {
-            clickText("Done, Resume Agent")
-            step.value = step.value.copy(error = "The machine is busy")
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+        // The card opens the browser through the hub, and what the computer answers comes back to the browser view.
+        val asked = JSONObject().put("type", "request.opened").put("requestId", "req-1").put("kind", "handoff").put("handoff", JSONObject().put("target", JSONObject().put("kind", "browser")))
+        val snapshot = ThreadDetailSnapshot(threadId = "env-1::thr-1", title = "Test", environmentName = "Mac Studio", modelLabel = "Gemini", isStreaming = false,
+            items = listOf(LiveGoatCoreClientItemParser.parseFlatFeedItem(asked, 0, "now", "run-1", 1000L)!!))
+        val client = RecordingRpcClient(threadOverride = MutableStateFlow(snapshot))
+        val controller = ThreadFeedController("env-1::thr-1", client, CoroutineScope(Dispatchers.Unconfined))
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.ThreadBrowserPreview) {} })
+        val hub = GoatThreadRef("hub", "goat2-remote:env-1:thr-1")
+        mounted({
+            CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalLiveViewThread provides { hub }) {
+                ThreadPendingRequestSlot(controller.uiState.value, controller, "env-1", PreviewGoatCoreClient(), onStop = {})
+            }
+        }) { clickText("Solve in Browser") }
+        assertEquals(GoatRoute.ThreadBrowserPreview(hub), navigator.topRoute)
+        val solving = checkNotNull(RemoteBrowserHandoffs.take(HostScopedThreadId.format(hub.environmentId, hub.threadId), null))
+        client.rpcHandler = { CoreValueResult.Failure("The machine is busy") }
+        runBlocking { solving.start() }
+        assertEquals(Wave11FText.Raw("The machine is busy") to null, solving.error to controller.uiState.value.errorMessage)
+        client.rpcHandler = { CoreValueResult.Success("{}") }
+        assertEquals(CoreActionResult.Accepted, runBlocking { controller.reviewHandoff("req-1")?.await() })
+        assertEquals(CoreActionResult.Accepted, runBlocking { controller.respondHandoff("req-1", InboxHandoffAction.COMPLETED)?.await() })
+        assertNull("Another device can have answered it", controller.respondHandoff("req-1", InboxHandoffAction.COMPLETED))
+
+        // Under the browser view, for the tab of the step.
+        val bar = RemoteBrowserHandoff(GoatThreadRef("env-1", "thr-1"), "tab-1", MutableStateFlow(RemoteBrowserStep(isOpen = true, canFinish = true)), takeOver = {}) { true }
+        for ((thread, tab) in listOf("env-1::thr-2" to "tab-1", "env-1::thr-1" to null)) {
+            RemoteBrowserHandoffs.offer(bar)
+            assertNull("Another view", RemoteBrowserHandoffs.take(thread, tab))
+            assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1", "tab-1"))
+        }
+        bar.error = Wave11FText.Raw("The machine is busy")
+        val shown = mutableStateOf(RemoteBrowserUiState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER), selectedTabId = "tab-2", streamUnavailableReason = "private"))
+        mounted({ RemoteBrowserHandoffBar(bar, shown.value, onDone = { handoffActions += "done" }, onLeave = {}) }) {
             assertNotNull(findByText("The machine is busy"))
-            assertEquals(listOf("release", "done"), handoffActions.drop(2))
-            step.value = step.value.copy(isOpen = false)
+            fun isOff() = generateSequence(findByText("Done, Resume Agent")) { it.parent }.any { SemanticsProperties.Disabled in it.config }
+            assertTrue("Another tab shows", isOff())
+            shown.value = shown.value.copy(selectedTabId = "tab-1")
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
-            assertEquals("leave", handoffActions.last())
+            assertFalse(isOff())
+            clickText("Done, Resume Agent")
+            assertEquals("done", handoffActions.last())
         }
 
         val usageEvents = mutableListOf<String>()
@@ -771,46 +788,21 @@ class Beta17DetailP0WorktreeAutoTest {
     @Test
     fun cgate_p0_1_and_2_noHistoricalResurrectionAndLiveHandoffTakeOverPreservesHumanDetails() =
         runTest(UnconfinedTestDispatcher()) {
-            val secretJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-sec")
-                .put("kind", "secret")
+            val secretJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-sec").put("kind", "secret")
                 .put("secret", JSONObject().put("label", "Old Secret"))
-            val handoffJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-ho")
-                .put("kind", "handoff")
+            val handoffJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-ho").put("kind", "handoff")
                 .put("handoff", JSONObject().put("title", "Old Handoff"))
-            val usageJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-ul")
-                .put("runId", "run-1")
-                .put("kind", "usage_limit")
+            val usageJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-ul").put("runId", "run-1").put("kind", "usage_limit")
                 .put("summary", "Old rate limit")
             val oldSec = LiveGoatCoreClientItemParser.parseFlatFeedItem(secretJson, 0, "now", "run-1", 100L)!!
             val oldHo = LiveGoatCoreClientItemParser.parseFlatFeedItem(handoffJson, 1, "now", "run-1", 101L)!!
             val oldUl = LiveGoatCoreClientItemParser.parseFlatFeedItem(usageJson, 2, "now", "run-1", 102L)!!
-            val newerReply = ThreadFeedItem(
-                id = "asst-newer",
-                kind = ThreadMessageKind.ASSISTANT,
-                authorLabel = "GOAT",
-                body = "Done after previous requests resolved.",
-                timestampLabel = "now",
-                runId = "run-2",
-                isStreaming = false,
-            )
+            val newerReply = ThreadFeedItem(id = "asst-newer", kind = ThreadMessageKind.ASSISTANT, authorLabel = "GOAT", body = "Done after previous requests resolved.",
+                timestampLabel = "now", runId = "run-2", isStreaming = false)
 
             // Items are newest-first: newer settled assistant reply blocks historical resurrection!
-            val snap = MutableStateFlow<ThreadDetailSnapshot?>(
-                ThreadDetailSnapshot(
-                    threadId = "env-1::thr-hist",
-                    title = "History",
-                    environmentName = "Mac Studio",
-                    modelLabel = "Gemini",
-                    isStreaming = false,
-                    items = listOf(newerReply, oldUl, oldHo, oldSec),
-                ),
-            )
+            val snap = MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot(threadId = "env-1::thr-hist", title = "History", environmentName = "Mac Studio",
+                modelLabel = "Gemini", isStreaming = false, items = listOf(newerReply, oldUl, oldHo, oldSec)))
             val rpcClient = RecordingRpcClient(threadOverride = snap)
             val nonInboxController = ThreadFeedController("env-1::thr-hist", rpcClient, backgroundScope)
             assertNull(nonInboxController.uiState.value.secretRequest)
@@ -819,35 +811,14 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Live InboxQueueClient + LiveViewHostRpc: never falls back to snapshot items AND
             // reviewHandoff() preserves handoffTakeOver.human (while stripping plaintext http://).
-            val inboxItem = InboxQueueItem(
-                id = "ho-live-1",
-                requestId = "req-live-ho",
-                kind = InboxQueueKind.HANDOFF,
-                machineId = "env-1",
-                machineLabel = "Mac Studio",
-                environmentId = "env-1",
-                threadId = "thr-hist",
-                threadTitle = "History",
-                title = "Complete login",
-                handoffLocation = "Agent browser tab",
-            )
+            val inboxItem = InboxQueueItem(id = "ho-live-1", requestId = "req-live-ho", kind = InboxQueueKind.HANDOFF, machineId = "env-1", machineLabel = "Mac Studio",
+                environmentId = "env-1", threadId = "thr-hist", threadTitle = "History", title = "Complete login", handoffLocation = "Agent browser tab")
             val inboxFlow = MutableStateFlow(InboxQueueSnapshot(items = listOf(inboxItem)))
             rpcClient.rpcHandler = { call ->
                 if (call.method == "handoff_take_over") {
-                    CoreValueResult.Success(
-                        JSONObject().put(
-                            "handoffTakeOver",
-                            JSONObject().put(
-                                "human",
-                                JSONObject()
-                                    .put("location", "Agent browser tab")
-                                    .put("url", "https://auth.example.com/verify")
-                                    .put("userCode", "ABCD-1234")
-                                    .put("fingerprint", "SHA256:xyz")
-                                    .put("command", "ssh host"),
-                            ),
-                        ).toString(),
-                    )
+                    CoreValueResult.Success(JSONObject().put("handoffTakeOver", JSONObject().put("human", JSONObject().put("location", "Agent browser tab")
+                        .put("url", "https://auth.example.com/verify").put("userCode", "ABCD-1234").put("fingerprint", "SHA256:xyz").put("command", "ssh host"))
+                        ).toString())
                 } else {
                     CoreValueResult.Success("{}")
                 }

@@ -1,8 +1,12 @@
 package si.goat.mobile.features.liveview.remotebrowser
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.features.liveview.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.navigation.LocalGoatEntryKey
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
  * A host connection that carries a thread's browser: control, input, address and Stop calls through [client], and
@@ -48,6 +52,17 @@ fun RemoteBrowserDestination(
         val feed = source.connect(threadId, viewModel)
         onStopOrDispose { feed.close() }
     }
-    val step = viewModel(key = "handoff:$threadId") { RemoteBrowserHandoffHolder(RemoteBrowserHandoffs.take(threadId)) }
-    RemoteBrowserScreen(viewModel = viewModel, handoff = step.handoff, onBack = onBack)
+    val step = viewModel(key = "handoff:$threadId") {
+        RemoteBrowserHandoffHolder(if (surface == RemoteBrowserSurface.BROWSER) RemoteBrowserHandoffs.take(threadId, initialTabId) else null)
+    }
+    LaunchedEffect(step) { step.start() }
+    val navigator = LocalGoatNavigator.current
+    val entryKey = LocalGoatEntryKey.current
+    RemoteBrowserScreen(
+        viewModel = viewModel,
+        handoff = step.handoff,
+        onStepDone = { step.finish(viewModel) },
+        // The step can end while the person already leaves. The thread under this view stays then.
+        onBack = { if (isGoatEntryOnTop(navigator.stack, entryKey)) onBack() },
+    )
 }
