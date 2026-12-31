@@ -667,6 +667,10 @@ async fn caught_captcha_opens_one_card_and_done_wakes_once() {
         panic!("{result:?}")
     };
     assert_eq!(desk.requests().len(), 2);
+    host.screen_state()
+        .engine_router()
+        .run_finished_bg(thread, fx.caller.run_id.as_str());
+    host.runtime_update(thread, |state| state.active_run = None);
     let id = RequestId::new(handoff.handoff_id);
     let done = || ClientFrame::ResolveRequest {
         machine: None,
