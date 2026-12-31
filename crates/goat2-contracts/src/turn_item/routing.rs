@@ -805,14 +805,15 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
         if depth > MAX_DISPATCH_DEPTH + 2 {
             return true;
         }
+        let proxy = ["tool_name", "toolName", "ToolName", "ServerName"]
+            .iter()
+            .any(|k| input.get(k).is_some());
+        let wrapper = |id: &str| WRAPPERS.iter().any(|n| id.ends_with(n));
         if let Some(id) = name.and_then(canonical_tool_token) {
             if named(id, input) {
                 return true;
             }
-            let proxy = ["tool_name", "toolName", "ToolName", "ServerName"]
-                .iter()
-                .any(|k| input.get(k).is_some());
-            if !proxy && !WRAPPERS.iter().any(|n| id.ends_with(n)) {
+            if !proxy && !wrapper(id) {
                 return false;
             }
         }
@@ -832,6 +833,16 @@ pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
             return false;
         }
         let target = goat_call_target(input);
+        if !proxy
+            && let Some(id) = target
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(canonical_tool_token)
+            && !wrapper(id)
+        {
+            // Below a concrete target, paths and names are data (e.g. a file called vault.rs).
+            return named(id, input);
+        }
         let ids = TOOLS
             .iter()
             .filter_map(|k| input.get(k).and_then(Value::as_str));

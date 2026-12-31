@@ -361,6 +361,8 @@ fn goat_call_target_extraction_and_fail_closed_screen_redaction() {
             serde_json::to_value(projected).unwrap()
         };
         let expected_name = format!("{server}.goat_call");
+        let read = run(json!({"path":"workspace.read","args":{"path":"vault.rs"}}));
+        assert_eq!(read["input"]["path"], "workspace.read");
         let safe = run(json!({"path":"control.plan","args":{"plan":{"steps":[]}}}));
         assert_eq!(safe["input"]["path"], "control.plan");
         let hidden = run(

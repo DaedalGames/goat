@@ -467,8 +467,7 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
 async fn unknown_control_run_keeps_only_the_argument_digest() {
     let host = Arc::new(Fake::default());
     let service = Service::for_test(host.clone());
-    let failure = SurfaceResult::err(ErrorCode::Internal, "append_failed", "Interrupted", false);
-    *host.create_result.lock().unwrap() = Some(failure);
+    *host.create_result.lock().unwrap() = Some(SurfaceResult::err(ErrorCode::Internal, "append_failed", "Interrupted", false));
     let breaker = circuit_breaker::McpCircuitBreaker::default();
     for (value, reason) in [(true, "append_failed"), (true, "outcome_unknown"), (false, "idempotency_mismatch")] {
         let args = json!({"clientRequestId":"k","plan":{"schema":1,"maxParallel":1,"steps":[
