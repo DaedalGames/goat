@@ -62,6 +62,10 @@ import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffBar
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffs
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserStep
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -73,6 +77,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.features.threads.detail.ThreadAutomationMessageRow
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadFeedController
@@ -313,18 +318,13 @@ class Beta17DetailP0WorktreeAutoTest {
             .put("requestId", "req-ho-1")
             .put("kind", "handoff")
             .put("summary", "Complete 2FA in browser")
-            .put(
-                "handoff",
-                JSONObject()
-                    .put("title", "Finish a step in GitHub")
-                    .put("location", "The agent's browser tab (GitHub)")
-                    .put("target", JSONObject().put("kind", "browser").put("tabId", "tab-1")),
-            )
+            .put("handoff", JSONObject().put("title", "Finish a step in GitHub").put("location", "The agent's browser tab (GitHub)").put("need", "two_factor")
+                .put("target", JSONObject().put("kind", "browser").put("tabId", "tab-1")))
         val parsedHandoff = ThreadRequestWireParser.parseHandoffRequest(handoffJson, "env-1", "thr-1")
         assertNotNull(parsedHandoff)
         assertEquals("req-ho-1", parsedHandoff!!.requestId)
         assertEquals("Finish a step in GitHub", parsedHandoff.title)
-        assertEquals("The agent's browser tab (GitHub)", parsedHandoff.location)
+        assertEquals(listOf("The agent's browser tab (GitHub)", "two_factor", "tab-1"), listOf(parsedHandoff.location, parsedHandoff.need, parsedHandoff.tabId))
 
         val usageJson = JSONObject()
             .put("type", "request.opened")
@@ -409,46 +409,47 @@ class Beta17DetailP0WorktreeAutoTest {
 
         val handoffActions = mutableListOf<String>()
         val handoffReq = ThreadPendingHandoffRequest(
-            requestId = "req-ho-ui",
-            threadId = "thr-1",
-            environmentId = "env-1",
-            title = "Finish sign-in",
-            reason = "Browser needs MFA",
-            location = "Agent browser tab",
-            opened = false,
+            requestId = "req-ho-ui", threadId = "thr-1", environmentId = "env-1",
+            title = "Finish sign-in", reason = "Browser needs MFA", location = "Agent browser tab", opened = false, need = "captcha",
         )
-        mounted({
+        for ((label, onSolve) in listOf("Review request" to null, "Solve in Browser" to { handoffActions += "solve"; Unit })) mounted({
             ThreadHumanHandoffCard(
-                request = handoffReq,
-                canOperateThread = true,
-                isOffline = false,
-                responding = false,
-                onReview = { handoffActions += "opened" },
-                onComplete = { handoffActions += "completed" },
-                onDecline = { handoffActions += "declined" },
-                onCancel = { handoffActions += "cancelled" },
+                request = handoffReq, canOperateThread = true, isOffline = false, responding = false,
+                onReview = { handoffActions += "opened" }, onComplete = {}, onDecline = {}, onCancel = {}, onSolve = onSolve,
             )
         }) {
-            assertNotNull(findByText("Review request"))
-            clickText("Review request")
-            assertEquals(listOf("opened"), handoffActions)
+            assertNotNull(findByText("Captcha · Pending"))
+            clickText(label)
+        }
+        assertEquals(listOf("opened", "solve"), handoffActions)
+
+        // Under the browser view. The agent goes on when the host says so, and only then the view closes.
+        val step = MutableStateFlow(RemoteBrowserStep(isOpen = true, isBusy = false, canFinish = true, error = null))
+        val bar = RemoteBrowserHandoff(GoatThreadRef("env-1", "thr-1"), step) { handoffActions += "done" }
+        RemoteBrowserHandoffs.offer(bar)
+        assertNull("Another thread", RemoteBrowserHandoffs.take("env-1::thr-2"))
+        RemoteBrowserHandoffs.offer(bar)
+        assertEquals(bar, RemoteBrowserHandoffs.take("env-1::thr-1"))
+        assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1"))
+        mounted({ RemoteBrowserHandoffBar(bar, onReleaseControl = { handoffActions += "release" }, onLeave = { handoffActions += "leave" }) }) {
+            clickText("Done, Resume Agent")
+            step.value = step.value.copy(error = "The machine is busy")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+            assertNotNull(findByText("The machine is busy"))
+            assertEquals(listOf("release", "done"), handoffActions.drop(2))
+            step.value = step.value.copy(isOpen = false)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+            assertEquals("leave", handoffActions.last())
         }
 
         val usageEvents = mutableListOf<String>()
         val recovery = ThreadUsageLimitRecoveryModel(
-            requestId = "req-ul-ui",
-            runId = "run-99",
-            threadId = "thr-1",
-            environmentId = "env-1",
-            summary = "Codex usage limit hit",
-            resetAt = null,
-            resetUnknown = true,
+            requestId = "req-ul-ui", runId = "run-99", threadId = "thr-1", environmentId = "env-1",
+            summary = "Codex usage limit hit", resetAt = null, resetUnknown = true,
         )
         mounted({
             ThreadUsageLimitRecoveryCard(
-                recovery = recovery,
-                canOperateThread = true,
-                responding = false,
+                recovery = recovery, canOperateThread = true, responding = false,
                 onRetry = { usageEvents += "retry:${recovery.runId}" },
                 onDismiss = { usageEvents += "dismiss:${recovery.requestId}" },
             )

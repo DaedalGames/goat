@@ -48,5 +48,6 @@ fun RemoteBrowserDestination(
         val feed = source.connect(threadId, viewModel)
         onStopOrDispose { feed.close() }
     }
-    RemoteBrowserScreen(viewModel = viewModel, onBack = onBack)
+    val step = viewModel(key = "handoff:$threadId") { RemoteBrowserHandoffHolder(RemoteBrowserHandoffs.take(threadId)) }
+    RemoteBrowserScreen(viewModel = viewModel, handoff = step.handoff, onBack = onBack)
 }

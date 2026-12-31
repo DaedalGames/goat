@@ -66,6 +66,7 @@ fun RemoteBrowserScreen(
     viewModel: RemoteBrowserViewModel,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    handoff: RemoteBrowserHandoff? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
@@ -149,6 +150,7 @@ fun RemoteBrowserScreen(
             onOpenTabsSheet = { showsTabsSheet = true },
             onRequestCloseTab = { confirmingCloseTabId = state.selectedTabId },
         )
+        handoff?.let { RemoteBrowserHandoffBar(it, onReleaseControl = viewModel::cancelAndReleaseControl, onLeave = { onBack?.invoke() }) }
     }
 }
 

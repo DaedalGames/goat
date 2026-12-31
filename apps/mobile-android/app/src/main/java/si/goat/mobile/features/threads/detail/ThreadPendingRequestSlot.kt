@@ -19,8 +19,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffs
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserStep
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
 import si.goat.mobile.core.models.GoatCoreClient
@@ -28,6 +32,9 @@ import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.secrets.rememberHeldSecretRequest
 import si.goat.mobile.features.secrets.rememberSecretCardConnections
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
@@ -38,6 +45,31 @@ internal fun pendingRequestSlotMaxHeightDp(screenHeightDp: Int, bothPresent: Boo
     val fraction = if (bothPresent) 0.30f else 0.40f
     val maxDp = if (bothPresent) 268 else 340
     return (screenHeightDp * fraction).toInt().coerceIn(220, maxDp)
+}
+
+/**
+ * Takes the step over and opens the agent's browser tab for it, with a button there that tells the agent to go on. Null when
+ * the step is not in a browser or no live view is registered.
+ */
+@Composable
+private fun solveInBrowser(handoff: ThreadPendingHandoffRequest, controller: ThreadFeedController, environmentId: String): (() -> Unit)? {
+    val navigator = LocalGoatNavigator.current
+    val liveViewThread = LocalLiveViewThread.current
+    if (handoff.targetKind != ThreadHandoffTargetKind.BROWSER || !navigator.canOpen(GoatRouteName.ThreadBrowserPreview)) return null
+    return {
+        val id = handoff.requestId
+        // Either way an older error goes, so the browser view shows only what goes wrong with this step.
+        if (handoff.opened) controller.dismissError() else controller.reviewHandoff(id)
+        val thread = liveViewThread?.invoke() ?: GoatThreadRef(environmentId, handoff.threadId)
+        val step = controller.uiState.map { feed ->
+            RemoteBrowserStep(
+                isOpen = feed.handoffRequest?.requestId == id, isBusy = feed.respondingRequestId != null,
+                canFinish = feed.handoffRequest?.opened == true && feed.canOperateThread && !feed.isOffline, error = feed.errorMessage,
+            )
+        }
+        RemoteBrowserHandoffs.offer(RemoteBrowserHandoff(thread, step) { controller.respondHandoff(id, InboxHandoffAction.COMPLETED) })
+        navigator.navigate(GoatRoute.ThreadBrowserPreview(thread, tabId = handoff.tabId))
+    }
 }
 
 /**
@@ -204,6 +236,7 @@ internal fun ThreadPendingRequestSlot(
                         onComplete = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.COMPLETED) },
                         onDecline = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.DECLINED) },
                         onCancel = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.CANCELLED) },
+                        onSolve = solveInBrowser(handoff, controller, environmentId),
                         onAllowAlways = if (handoff.isAppRequest) {
                             { controller.respondHandoff(handoff.requestId, InboxHandoffAction.ALLOW_ALWAYS) }
                         } else null,
