@@ -52,6 +52,11 @@ Before queuing directly to B it checks the owner against the original carrier’
 An unavailable or conflicting owner leaves the draft on the phone. The host checks the saved expectation
 again on delivery. The paired case has its own fixture so the existing one-computer reconnect stays intact.
 
+Review of `cccb98cf599d` traced a second transition. An Android probe connected B after offline
+preparation and before submission. It failed because attachments were offered after `phone_hello`
+and before B reported its owner. `LiveGoatBotRouting.withConfirmedOwner` now holds the draft during
+that window. The paired-file regression checks both the queued owner and restored attachment availability.
+
 ## Verification
 
 - The Android routing regression failed on the original menu. On the candidate,

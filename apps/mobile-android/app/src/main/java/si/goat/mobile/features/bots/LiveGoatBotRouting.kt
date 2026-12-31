@@ -118,19 +118,21 @@ internal object LiveGoatBotRouting {
         )
     }
 
-    /** A queued message goes straight to the paired owner. The host verifies this same expectation on replay. */
-    fun offlineRoute(route: BotTargetRoute, lastPoolRoute: BotTargetRoute?, runtime: LiveGoatCoreClientRuntime): BotTargetRoute {
+    fun withConfirmedOwner(
+        route: BotTargetRoute, lastPoolRoute: BotTargetRoute?, connected: Boolean, runtime: LiveGoatCoreClientRuntime,
+    ): BotTargetRoute {
         val paired = route.transportEnvId ?: return route
-        if (route.isRemoteHub) return route
+        if (route.isRemoteHub || route.expectedPoolOwner != null) return route
         val previous = lastPoolRoute?.takeIf { it.targetNodeId == route.targetNodeId }
         val local = route.hostStatus?.poolOwner
         if (previous == null && local == null && route.hostStatus?.poolMain == null) return route
 
+        // A paired computer can store a queued message while offline. After phone_hello its own status must confirm the owner.
         val source = previous?.transportEnvId ?: paired
         val status = runtime.frames.fleetState.hostStatus(source)
         val owner = status?.poolOwner
         val advertised = status?.poolMain?.nodeId
-        if (owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
+        if (connected || owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
             (advertised != null && advertised != owner.nodeId) || route.hostStatus?.poolMain != null ||
             (previous != null && previous.expectedPoolOwner != owner) || (local != null && local != owner)
         ) {

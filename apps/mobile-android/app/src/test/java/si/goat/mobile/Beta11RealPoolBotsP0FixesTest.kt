@@ -829,19 +829,7 @@ class Beta11RealPoolBotsP0FixesTest {
             when (rpc.method) {
                 "list_bots" -> {
                     listBotsCalls.incrementAndGet()
-                    true to JSONObject().put(
-                        "bots",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("botId", "goat")
-                                .put("role", "main")
-                                .put("name", "Studio Pool GOAT")
-                                .put("purpose", "Pooled brain")
-                                .put("sessionThreadId", "thr-hub-pool")
-                                .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
-                                .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
-                        ),
-                    ).toString()
+                    true to hubRoster
                 }
                 "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
                 "send_input" -> true to JSONObject().put("inputId", "inp-1").toString()
@@ -873,13 +861,8 @@ class Beta11RealPoolBotsP0FixesTest {
         val callsBeforeDisconnect = listBotsCalls.get()
         bridge.emitChange(
             NativeClientChange(
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = "env-sec",
-                socketId = "pen-env-sec-1",
-                connected = false,
-                attachmentEpoch = 1L,
-                closeCode = 1006,
-                revision = 2L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-sec", socketId = "pen-env-sec-1",
+                connected = false, attachmentEpoch = 1L, closeCode = 1006, revision = 2L,
             ),
         )
         runCurrent()
@@ -893,6 +876,10 @@ class Beta11RealPoolBotsP0FixesTest {
         assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
     }
 
+    private val hubRoster: String get() {
+        val bot = JSONObject(botFrame("goat", "Studio Pool GOAT", sessionThreadId = "thr-hub-pool")).getJSONObject("bot")
+        return JSONObject().put("bots", JSONArray().put(bot.put("purpose", "Pooled brain"))).toString()
+    }
     private val owner = JSONObject().put("clusterId", "cls-r1").put("generation", "3")
         .put("rosterRevision", "6").put("nodeId", "hub-remote").put("phase", "ready")
     private val hubStatus = JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolOwner", owner)
@@ -902,9 +889,7 @@ class Beta11RealPoolBotsP0FixesTest {
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()
         seedHosts(store, Triple("env-sec", "MacBook Air", emptyList()), Triple("hub-remote", "Mac Studio Hub", emptyList()))
-        val bot = JSONObject(botFrame("goat", "Studio", sessionThreadId = "thr-hub-pool")).getJSONObject("bot")
-        val roster = JSONObject().put("bots", JSONArray().put(bot)).toString()
-        bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_bots") roster else "{}" }
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_bots") hubRoster else "{}" }
         val app = si.goat.mobile.testsupport.foregroundApplication()
         val client = LiveGoatCoreClient(
             PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler), openAttachmentStream = app.contentResolver::openInputStream,
@@ -933,6 +918,18 @@ class Beta11RealPoolBotsP0FixesTest {
             for (key in listOf("clusterId", "generation", "rosterRevision", "nodeId")) {
                 assertEquals(owner.getString(key), expected.getString(key))
             }
+            assertTrue(bridge.cancelOutboxEntry(queued.entryId, nowMs = 0))
+            assertTrue(svc.uploadAttachments(files) is M4CResult.Success)
+            val socket = bridge.openedManagedSockets.lastOrNull { it.first == "hub-remote" }?.second?.socketId ?: "pen-hub-remote-1"
+            connectHost(bridge, "hub-remote", socket)
+            runCurrent()
+            assertTrue(client.runtime.isDirectlyConnected("hub-remote"))
+            assertTrue((svc.refreshFromLocalState() as M4CResult.Success).value.attachmentRelayUnavailable)
+            assertTrue(svc.sendMessageWithAttachments("", files) is M4CResult.Failure)
+            assertTrue(bridge.outbox.isEmpty())
+            assertTrue(bridge.sentRpcs.none { it.method == "send_input" || it.method == "create_attachment_upload_url" })
+            bridge.emitInboundFrame("hub-remote", socket, hubStatus.toString())
+            assertTrue((svc.refreshFromLocalState() as M4CResult.Success).value.attachmentsSupported)
         } finally {
             file.delete()
         }
