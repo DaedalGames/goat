@@ -84,7 +84,7 @@ impl Browser {
             let place = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
             let deadline = tokio::time::Instant::now() + super::super::OPEN_TIMEOUT;
             bridge
-                .serve(EXTENSION, deadline, place, to_browser, from_browser)
+                .serve(EXTENSION, None, deadline, place, to_browser, from_browser)
                 .await;
         });
         Self {

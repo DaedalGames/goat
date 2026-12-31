@@ -76,8 +76,9 @@ pub struct PairedBrowser {
     pub paired_at_ms: u64,
 }
 
+/// What a person set, as [WsBridge::watch] shows it.
 #[derive(Debug, Clone, Default)]
-struct State {
+pub struct State {
     enabled: bool,
     /// Counts removals and turn-offs. A grant that began before one of them is refused.
     epoch: u64,
@@ -96,6 +97,14 @@ impl PairedBrowser {
 }
 
 impl State {
+    /// The list id and Noise key of each browser that may connect now.
+    pub fn listed(&self) -> Vec<(String, String)> {
+        let browsers = self.browsers.iter().filter(|_| self.enabled);
+        browsers
+            .map(|b| (b.id.clone(), b.noise_pub.clone()))
+            .collect()
+    }
+
     fn admits(&self, run: u64, browser: &PairedBrowser) -> bool {
         self.enabled && self.run == run && self.browsers.iter().any(|b| b.is(browser))
     }
@@ -114,6 +123,8 @@ pub struct WsBridge {
     host_key: BridgeSecret,
     identity: PenIdentity,
     state: watch::Sender<State>,
+    /// What a browser needs to come back over Pen, as the JSON it is sent. None while that is not possible.
+    route: Mutex<Option<String>>,
     /// Held for every write of the settings file.
     saving: Mutex<()>,
     code: Mutex<Option<(Zeroizing<String>, Instant)>>,
@@ -159,6 +170,7 @@ impl WsBridge {
             host_key,
             identity,
             state: watch::Sender::new(state),
+            route: Mutex::new(None),
             saving: Mutex::new(()),
             code: Mutex::new(None),
             failures: Mutex::new((Instant::now(), 0)),
@@ -172,6 +184,14 @@ impl WsBridge {
 
     pub fn browsers(&self) -> Vec<PairedBrowser> {
         self.state.borrow().browsers.clone()
+    }
+
+    pub fn watch(&self) -> watch::Receiver<State> {
+        self.state.subscribe()
+    }
+
+    pub fn set_route(&self, route: Option<String>) {
+        *lock(&self.route) = route;
     }
 
     pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {

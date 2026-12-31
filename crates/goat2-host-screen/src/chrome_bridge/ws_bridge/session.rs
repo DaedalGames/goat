@@ -32,14 +32,18 @@ use crate::chrome_bridge::{
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FAILURES_PER_MINUTE: u32 = 30;
 const PAIR: u8 = 0x10;
+/// Flag of a record that holds [WsBridge::set_route]'s text. Frames have 0 and 1.
+const ROUTE: u8 = 2;
 const STREAM: &str = "chrome";
 const PROFILE_PREFIX: usize = 8;
 
 impl WsBridge {
-    /// Serves one connection of `extension_id` until it ends. `waiting` is its place among unproved connections.
+    /// Serves one connection of `extension_id` until it ends. `waiting` is its place among unproved connections. One that
+    /// came over Pen names the browser Pen `admitted`: it has to prove that browser's key, and cannot pair.
     pub async fn serve<S, R>(
         self: &Arc<Self>,
         extension_id: &str,
+        admitted: Option<&str>,
         deadline: tokio::time::Instant,
         waiting: OwnedSemaphorePermit,
         mut tx: S,
@@ -49,7 +53,7 @@ impl WsBridge {
         R: Stream<Item = Vec<u8>> + Unpin + Send,
     {
         let why = self
-            .run(extension_id, deadline, waiting, &mut tx, &mut rx)
+            .run(extension_id, admitted, deadline, waiting, &mut tx, &mut rx)
             .await;
         tracing::info!(reason = ?why, "chrome websocket carrier connection ended");
         let _ = tokio::time::timeout(Duration::from_secs(5), tx.send(Outgoing::Close(why))).await;
@@ -58,6 +62,7 @@ impl WsBridge {
     async fn run<S, R>(
         self: &Arc<Self>,
         extension_id: &str,
+        admitted: Option<&str>,
         deadline: tokio::time::Instant,
         waiting: OwnedSemaphorePermit,
         tx: &mut S,
@@ -76,7 +81,7 @@ impl WsBridge {
             _ => return Closed::Removed,
         };
         let opening = async {
-            let (session, pairing) = self.handshake(extension_id, tx, rx).await?;
+            let (session, pairing) = self.handshake(extension_id, admitted, tx, rx).await?;
             let mut incoming = Incoming {
                 rx,
                 cipher: session.recv,
@@ -122,6 +127,7 @@ impl WsBridge {
     async fn handshake<S, R>(
         &self,
         extension_id: &str,
+        admitted: Option<&str>,
         tx: &mut S,
         rx: &mut R,
     ) -> Result<(NoiseSession, bool), Closed>
@@ -131,7 +137,7 @@ impl WsBridge {
     {
         let mut first = small_message(rx).await?;
         let mut psk = None;
-        if first.first() == Some(&PAIR) {
+        if first.first() == Some(&PAIR) && admitted.is_none() {
             let (share, key) = self.answer_pairing(extension_id, &first[1..])?;
             psk = Some(key);
             send(tx, [&[PAIR], share.as_slice()].concat()).await?;
@@ -162,6 +168,9 @@ impl WsBridge {
             return Err(Closed::Protocol);
         }
         let id = base32_id(&responder.remote_static);
+        if admitted.is_some_and(|admitted| admitted != id) {
+            return Err(Closed::NotPaired);
+        }
         let paired = |b: &PairedBrowser| b.id == id && b.extension_id == extension_id;
         if psk.is_none() && !self.state.borrow().browsers.iter().any(paired) {
             return Err(Closed::NotPaired);
@@ -284,7 +293,17 @@ impl WsBridge {
                 };
             }
         };
+        let route = lock(&self.route).clone();
         let down = async {
+            if let Some(route) = route {
+                let Ok(record) = cipher.encrypt_record(&[&[ROUTE], route.as_bytes()].concat())
+                else {
+                    return Closed::Protocol;
+                };
+                if let Err(why) = send(tx, record).await {
+                    return why;
+                }
+            }
             while let Ok(frame) = read_frame_async(&mut from_broker, MAX_HOST_FRAME_BYTES).await {
                 let mut parts = frame.chunks(MAX_PLAINTEXT - 1).peekable();
                 while let Some(part) = parts.next() {
