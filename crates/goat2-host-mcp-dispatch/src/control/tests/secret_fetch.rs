@@ -300,8 +300,8 @@ async fn a_thread_and_a_bot_save_and_rotate_without_a_card() {
         model,
         BotRole::Member,
     )
-    .unwrap()
-    .session_thread_id;
+    .unwrap();
+    let (bot_id, bot) = (bot.bot_id, bot.session_thread_id);
     let mut as_bot = user.clone();
     (as_bot.thread_id, as_bot.kind) = (bot.clone(), ThreadKind::Bot);
     host.runtime_update(&bot, |rt| {
@@ -347,6 +347,29 @@ async fn a_thread_and_a_bot_save_and_rotate_without_a_card() {
     fetch_args["secret"] = json!("BOT_KEY");
     let reached = fetch_approved(&host, &user, fetch_args).await;
     assert_eq!(err_parts(reached).1, "dns_failed");
+
+    let caps = goat2_contracts::bot::BotSessionCapabilities {
+        personal_vaults: false,
+        ..goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+    };
+    crate::bot::registry::update_bot(&host, &bot_id, |bot| bot.capabilities = Some(caps)).unwrap();
+    for (path, args) in [
+        (
+            "secret.set",
+            save_args("BOT_KEY", "denied-canary-value", "denied"),
+        ),
+        (
+            "secret.delete",
+            json!({"name": "BOT_KEY", "clientRequestId": "denied"}),
+        ),
+    ] {
+        let denied = vault_call(&host, &as_bot, path, args).await;
+        assert_eq!(err_parts(denied).1, "capability_denied", "{path}");
+    }
+    assert_eq!(
+        saved_value(&host, "BOT_KEY").as_deref(),
+        Some("secret.set-canary-value")
+    );
 }
 
 #[tokio::test]

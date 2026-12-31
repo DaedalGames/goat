@@ -409,6 +409,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_secret_locate_peer_vault",
     "goat_secret_revoke",
     "goat_secret_rotate",
+    "goat_secret_save",
     "goat_secret_set",
     "goat_send_to_user",
     "goat_server_list",

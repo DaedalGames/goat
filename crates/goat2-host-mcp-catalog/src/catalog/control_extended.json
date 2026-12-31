@@ -892,6 +892,10 @@
   {
     "path": "secret.set",
     "name": "goat_secret_set",
+    "aliases": [
+      "secret.save",
+      "goat_secret_save"
+    ],
     "summary": "Save a secret in the Vault, or rotate a saved one, without approval.",
     "description": "Save a password, API key or token in this machine's Vault. An existing name gets the new value. Runs without approval. The reply says created or rotated and never holds the value.",
     "guide": "Pass name and value. Pass site for a new secret: secret.fetch sends it only there, and a saved site never changes. A login, card or code generator with the same name stays untouched. Call it directly, not inside goat_run. No tool returns a saved value.",
