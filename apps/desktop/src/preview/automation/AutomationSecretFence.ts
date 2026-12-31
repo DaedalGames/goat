@@ -1,5 +1,6 @@
 // Post-fill secret fence (loaderId + historyEntryId), pre-fill evaluate taint, per-origin fill serialization,
 // host-only secret/login/card fill actions, and the query filter of an observation.
+import { lastCheck } from "./AutomationCardGateways.ts";
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
@@ -725,17 +726,10 @@ export function createSecretFillActions(
             secrets,
           });
         };
-        // A cancel or the deadline can land while the page and its frames are read, so the fill asks this right before it types.
-        const stop: { why?: AutomationRefusal } = {};
-        const mayType = async (gateway?: string): Promise<boolean> => {
-          const tainted = gateway !== undefined && (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, gateway, readDoc, historyWired));
-          const last = ctx.live(ref);
-          if (tainted) stop.why = refusal("redaction_refused", TAINT_REFUSAL_MSG);
-          else if (relayDeadlinePassed(requestId, target.deadlineAt)) stop.why = refusal("expired", "The deadline passed before the browser acted.");
-          else if ("kind" in last) stop.why = last;
-          else if (gateway !== undefined) ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin: gateway, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
-          return stop.why === undefined;
-        };
+        const { stop, mayType } = lastCheck(() => ctx.live(ref), () => relayDeadlinePassed(requestId, target.deadlineAt), async (gateway) => {
+          if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, gateway, readDoc, historyWired)) return refusal("redaction_refused", TAINT_REFUSAL_MSG);
+          return () => ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin: gateway, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
+        });
         try {
           const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId, mayType);
           if (stop.why) return { receipt: ctx.ledger().settle(requestId, stop.why) };

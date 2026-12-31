@@ -50,7 +50,6 @@ function browser(tabs: Partial<AutomationTabSource>) {
     serveRequest(port, `${epoch}.fence:${(seq += 1)}`, request as Parameters<typeof serveRequest>[2], 60_000, () => 0);
   return {
     show,
-    /** The person stops the request that is running. */
     stop: () => cancelRelayRequest(`${epoch}.fence:${seq}`),
     open: async (url: string) => (await port.openAgentTab({ requestId: `${epoch}.fence:${(seq += 1)}`, url })) as AgentTabRef,
     fill: (tabRef: AgentTabRef, request: Record<string, unknown>) => serve({ op: "fill_login", tabRef, origin: PAGE, username: "jun", password: "pw-canary-1", ...request }),

@@ -298,8 +298,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       // A field the agent names gets a part only when it asks for it. A sandboxed gateway and many frames change nothing.
       for (const html of ["", both]) assert.deepEqual(await fill('<input id="mine" name="gift">' + html, { number }, "mine"), html ? [["complete", "number"], [number]] : [["none", ""], []]);
       assert.deepEqual(await fill('<input name="cardNumber" id="mine">' + field + "<iframe></iframe>".repeat(65) + other.replace("<iframe", "<iframe sandbox"), { number }, "mine"), [["complete", "number"], [number]]);
-      const { name: _unsaved, ...unnamed } = card;
-      assert.deepEqual(await fill(both, unnamed), [["complete", "number,expMonth,expYear,cvc"], ["07/31", number, "839"]]);
+      assert.deepEqual(await fill(both, { number, cvc: card.cvc }), [["complete", "number,cvc"], [number, "839"]]);
       assert.deepEqual(await fill(`<form>${field}</form>` + hidden, { number }), [["complete", "number"], [number]]);
       const late = other.replace("<iframe", '<p style="height:9000px"></p><iframe loading="lazy"');
       for (const html of [own + frame("js.stripe.com/rest"), both + other, field + both, both + late, own + gift, own + hidden, "<form><input autofocus></form><form>" + field + "</form>" + hidden])

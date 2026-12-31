@@ -8,12 +8,8 @@ const USER: &str = "canary-user";
 const PASSWORD: &str = "CANARY-STEP-PW-551";
 const PAGE: &str = "https://app.example/login";
 
-/// A login the person saved for `origin`.
-async fn saved_login(origin: &str) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
-    saved_login_of(origin, USER).await
-}
-
-async fn saved_login_of(
+/// A login the person saved for this origin.
+async fn saved_login(
     origin: &str,
     username: &str,
 ) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
@@ -55,7 +51,7 @@ async fn saved_login_of(
 
 /// A supervisor whose person saved a login for origin, and the login's ref.
 async fn signed_in(relay: &Arc<TabRelay>, origin: &str) -> (tempfile::TempDir, Supervisor, String) {
-    let (dir, secrets, secret_ref) = saved_login(origin).await;
+    let (dir, secrets, secret_ref) = saved_login(origin, USER).await;
     let supervisor = supervisor(relay, None).with_secret_requests(Some(secrets));
     (dir, supervisor, secret_ref.as_str().to_owned())
 }
@@ -284,7 +280,7 @@ async fn blocked_and_withheld_frames_and_blocked_pages_get_no_fill() {
         ),
     ];
     for (url, frame, site, code) in cases {
-        let (_dir, secrets, secret_ref) = saved_login(&format!("https://{site}")).await;
+        let (_dir, secrets, secret_ref) = saved_login(&format!("https://{site}"), USER).await;
         let relay = relay();
         let (_desktop, fills) = sign_in_page(&relay, url, frame, complete());
         let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
@@ -305,7 +301,7 @@ async fn blocked_and_withheld_frames_and_blocked_pages_get_no_fill() {
 
 #[tokio::test]
 async fn a_username_the_browser_cannot_take_never_turns_a_first_step_into_a_password_fill() {
-    let (_dir, secrets, secret_ref) = saved_login_of("https://app.example", "bad\u{0}user").await;
+    let (_dir, secrets, secret_ref) = saved_login("https://app.example", "bad\u{0}user").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(
         &relay,
@@ -370,11 +366,6 @@ mod on_a_real_browser {
         Some((data, port, supervisor))
     }
 
-    async fn received(server: &Server, what: &str) -> bool {
-        let wanted = format!("/got?{what}");
-        eventually(|| async { server.hits().iter().any(|(path, _)| *path == wanted) }).await
-    }
-
     #[tokio::test]
     async fn a_two_step_sign_in_finishes_with_one_saved_login() {
         let Some((_data, port, s)) = headless() else {
@@ -382,7 +373,7 @@ mod on_a_real_browser {
         };
         let server = site().await;
         let origin = server.url("");
-        let (_dir, secrets, secret_ref) = saved_login_of(&origin, "jun@example.test").await;
+        let (_dir, secrets, secret_ref) = saved_login(&origin, "jun@example.test").await;
         let s = s.with_secret_requests(Some(secrets));
         let r = secret_ref.as_str();
         let steps = format!(
@@ -411,7 +402,9 @@ mod on_a_real_browser {
             "{:?}",
             server.hits()
         );
-        assert!(received(&server, &format!("key={PASSWORD}")).await);
+        let key = format!("/got?key={PASSWORD}");
+        let received = || async { server.hits().iter().any(|(path, _)| *path == key) };
+        assert!(eventually(received).await);
         port.shutdown().await;
     }
 }

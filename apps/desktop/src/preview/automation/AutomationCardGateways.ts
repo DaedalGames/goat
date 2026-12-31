@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import CARD_GATEWAYS from "@goat2/browser-core/cardGateways.json" with { type: "json" };
 import { FILL_WORLD_NAME, type FillInput, type FillRefusal, type FillTarget, type RunFill } from "./AutomationCredentialFill.ts";
 import type { DebuggerSend, DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
+import type { AutomationRefusal } from "./AutomationPort.ts";
 import { isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 import { agentPolicyRefusal } from "./browserPolicy.ts";
 import type { DomSnapshot } from "./ObservationDraftBuilder.ts";
@@ -192,6 +193,24 @@ function asksForNumber(answer: DomFillOutcome | FillRefusal): boolean | FillRefu
   if (answer === "unknown_after_effect") return "card_form_unclear";
   if (answer === null || typeof answer === "string") return answer === "field_mismatch" ? false : answer;
   return answer.filledFields.includes("number");
+}
+
+/**
+ * A stop, the deadline or the loss of the tab can land while the page and its frames are read, so a fill asks mayType right
+ * before it types. claim answers why a gateway's origin may not take the card, or how to fence it.
+ */
+export function lastCheck(live: () => object | AutomationRefusal, expired: () => boolean, claim: (gateway: string) => Promise<AutomationRefusal | (() => void)>) {
+  const stop: { why?: AutomationRefusal } = {};
+  const mayType = async (gateway?: string): Promise<boolean> => {
+    const fence = gateway === undefined ? () => undefined : await claim(gateway);
+    const last = live();
+    if (typeof fence !== "function") stop.why = fence;
+    else if (expired()) stop.why = { kind: "refused", reason: "expired", nothingSent: true, message: "The deadline passed before the browser acted." };
+    else if ("kind" in last) stop.why = last;
+    else fence();
+    return stop.why === undefined;
+  };
+  return { stop, mayType };
 }
 
 /** Types a card into the page and into the frames of one payment gateway. */
