@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "Remix",
   "goatApps.remix.title": "Local Overlay Remix",
   "goatApps.sidebar.action": "Run {label} in {name}",
-  "goatApps.sidebar.error": "The host could not complete this action.",
-  "goatApps.sidebar.hint": "Hiding an app keeps its data and tool permissions.",
   "goatApps.sidebar.less": "Show less",
   "goatApps.sidebar.more": "Show more",
   "goatApps.sidebar.paused": "App panel paused",
-  "goatApps.sidebar.pin": "Pin to sidebar",
-  "goatApps.sidebar.pinName": "Show {name} in the sidebar",
   "goatApps.sidebar.reload": "Reload",
-  "goatApps.sidebar.unpin": "Unpin from sidebar",
   "goatApps.tabs.aria": "Open GOAT Apps",
   "goatApps.update.reconsentNotice": "Update requested wider permissions ({permissions}). They were reset to OFF until you re-approve them."
 }

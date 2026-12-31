@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "Remix",
   "goatApps.remix.title": "Remix local",
   "goatApps.sidebar.action": "Ejecutar {label} en {name}",
-  "goatApps.sidebar.error": "El host no pudo completar esta acción.",
-  "goatApps.sidebar.hint": "Ocultar una app conserva sus datos y permisos de herramientas.",
   "goatApps.sidebar.less": "Mostrar menos",
   "goatApps.sidebar.more": "Mostrar más",
   "goatApps.sidebar.paused": "Panel de la app en pausa",
-  "goatApps.sidebar.pin": "Fijar en la barra lateral",
-  "goatApps.sidebar.pinName": "Mostrar {name} en la barra lateral",
   "goatApps.sidebar.reload": "Recargar",
-  "goatApps.sidebar.unpin": "Desfijar de la barra lateral",
   "goatApps.tabs.aria": "GOAT Apps abiertas",
   "goatApps.update.reconsentNotice": "La actualización amplió permisos ({permissions}) y se desactivaron hasta nueva aprobación."
 }

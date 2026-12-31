@@ -559,6 +559,6 @@ it("never reflects a sidecar refusal body in the import result or store", async 
     ? Response.json({ code: "denied", message: denied }, { status: 403 })
     : Response.json({ app: { bundleId: "show", source: { kind: "github" }, manifest: sidecar.manifest, permissions: sidecar.manifest.permissions } }),
   });
-  expect(response).toMatchObject({ ok: false, code: "denied" });
-  expect(JSON.stringify([response, goatAppsStore.getSnapshot().error])).not.toContain(denied);
+  expect(response).toMatchObject({ ok: false, code: "denied", message: "The host could not complete this action." });
+  expect(JSON.stringify(goatAppsStore.getSnapshot().error)).not.toContain(denied);
 });

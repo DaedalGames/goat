@@ -1,5 +1,4 @@
-// Resolve shared destinations through the v1 rail. Handle Artifacts and Terminals
-// here and keep Terminals last by default to preserve existing shortcut slots.
+// Keep the original rail-jump slots stable by appending Apps after Terminals.
 import {
   DEFAULT_RAIL_PREFERENCES,
   orderRailItems,

@@ -70,6 +70,11 @@
   "rail.more.searchApps": "Search apps",
   "rail.more.searchBots": "Search bots",
   "rail.more.showOnRailAria": "Show {name} on rail",
+  "rail.more.sidebar.error": "The host could not complete this action.",
+  "rail.more.sidebar.hint": "Hiding an app keeps its data and tool permissions.",
+  "rail.more.sidebar.pin": "Pin to sidebar",
+  "rail.more.sidebar.pinName": "Show {name} in the sidebar",
+  "rail.more.sidebar.unpin": "Unpin from sidebar",
   "rail.more.unpinAppAria": "Remove {name} from rail",
   "rail.more.unpinBotAria": "Remove {name} from rail"
 }

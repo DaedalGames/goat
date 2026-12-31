@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "Remix",
   "goatApps.remix.title": "Lokales Overlay-Remix",
   "goatApps.sidebar.action": "{label} in {name} ausführen",
-  "goatApps.sidebar.error": "Der Host konnte diese Aktion nicht abschließen.",
-  "goatApps.sidebar.hint": "Beim Ausblenden einer App bleiben ihre Daten und Tool-Berechtigungen erhalten.",
   "goatApps.sidebar.less": "Weniger anzeigen",
   "goatApps.sidebar.more": "Mehr anzeigen",
   "goatApps.sidebar.paused": "App-Bereich pausiert",
-  "goatApps.sidebar.pin": "An die Seitenleiste anheften",
-  "goatApps.sidebar.pinName": "{name} in der Seitenleiste anzeigen",
   "goatApps.sidebar.reload": "Neu laden",
-  "goatApps.sidebar.unpin": "Von der Seitenleiste lösen",
   "goatApps.tabs.aria": "Geöffnete GOAT Apps",
   "goatApps.update.reconsentNotice": "Update hat erweiterte Berechtigungen ({permissions}) angefordert und bis zur erneuten Freigabe deaktiviert."
 }

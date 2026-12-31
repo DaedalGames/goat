@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "Remix",
   "goatApps.remix.title": "Remix local",
   "goatApps.sidebar.action": "Exécuter {label} dans {name}",
-  "goatApps.sidebar.error": "L’hôte n’a pas pu terminer cette action.",
-  "goatApps.sidebar.hint": "Les données et les autorisations d’accès aux outils sont conservées quand vous masquez une app.",
   "goatApps.sidebar.less": "Afficher moins",
   "goatApps.sidebar.more": "Afficher plus",
   "goatApps.sidebar.paused": "Panneau de l’app en pause",
-  "goatApps.sidebar.pin": "Épingler à la barre latérale",
-  "goatApps.sidebar.pinName": "Afficher {name} dans la barre latérale",
   "goatApps.sidebar.reload": "Recharger",
-  "goatApps.sidebar.unpin": "Désépingler de la barre latérale",
   "goatApps.tabs.aria": "GOAT Apps ouvertes",
   "goatApps.update.reconsentNotice": "La mise à jour a élargi des permissions ({permissions}), désactivées en attente de réapprobation."
 }

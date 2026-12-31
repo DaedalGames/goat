@@ -3,7 +3,6 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { onAccountBoundary } from "../host/hostIdentity.ts";
 import type { Transport } from "../host/transport.ts";
 import { onHostedHttpReady, onClearHostedAssetBlobs } from "../hosted/hostedHttp.ts";
-import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { PanelLeftIcon } from "../components/solar/index.tsx";
@@ -36,12 +35,12 @@ export function SidebarPin({ app, compact }: { app: InstalledGoatApp; compact?: 
   const [failed, setFailed] = useState(false);
   if (!sidebarDeclaration(app)) return null;
   const pinned = app.sidebarPinned === true;
-  const label = t(pinned ? "goatApps.sidebar.unpin" : "goatApps.sidebar.pin");
-  const hint = failed ? t("goatApps.sidebar.error") : t("goatApps.sidebar.hint");
+  const label = t(pinned ? "rail.more.sidebar.unpin" : "rail.more.sidebar.pin");
+  const hint = failed ? t("rail.more.sidebar.error") : t("rail.more.sidebar.hint");
   return (
     <HintTooltip label={label + " — " + hint} describe>
       <button type="button" className="goat-sidebar-pin" data-rail-more-item={compact ? "" : undefined} data-sidebar-pin={app.manifest.id}
-        aria-pressed={pinned} aria-label={t("goatApps.sidebar.pinName", { name: app.manifest.name })}
+        aria-pressed={pinned} aria-label={t("rail.more.sidebar.pinName", { name: app.manifest.name })}
         aria-invalid={failed} disabled={busy} onClick={async () => {
           setBusy(true);
           const result = await goatAppsStore.configure(app.manifest.id, { method: "pin_rail", slot: "sidebar", pinned: !pinned });

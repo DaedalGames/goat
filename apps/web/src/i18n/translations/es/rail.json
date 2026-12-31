@@ -70,6 +70,11 @@
   "rail.more.searchApps": "Buscar apps",
   "rail.more.searchBots": "Buscar bots",
   "rail.more.showOnRailAria": "Mostrar {name} en la barra lateral",
+  "rail.more.sidebar.error": "El host no pudo completar esta acción.",
+  "rail.more.sidebar.hint": "Ocultar una app conserva sus datos y permisos de herramientas.",
+  "rail.more.sidebar.pin": "Fijar en la barra lateral",
+  "rail.more.sidebar.pinName": "Mostrar {name} en la barra lateral",
+  "rail.more.sidebar.unpin": "Desfijar de la barra lateral",
   "rail.more.unpinAppAria": "Quitar {name} de la barra",
   "rail.more.unpinBotAria": "Quitar {name} de la barra lateral"
 }

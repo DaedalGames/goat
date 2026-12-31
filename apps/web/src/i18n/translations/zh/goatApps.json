@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "混音",
   "goatApps.remix.title": "本地覆盖混音",
   "goatApps.sidebar.action": "在 {name} 中运行 {label}",
-  "goatApps.sidebar.error": "主机无法完成此操作。",
-  "goatApps.sidebar.hint": "隐藏应用后，数据和工具权限仍会保留。",
   "goatApps.sidebar.less": "收起",
   "goatApps.sidebar.more": "显示更多",
   "goatApps.sidebar.paused": "应用面板已暂停",
-  "goatApps.sidebar.pin": "固定到侧边栏",
-  "goatApps.sidebar.pinName": "在侧边栏显示 {name}",
   "goatApps.sidebar.reload": "重新加载",
-  "goatApps.sidebar.unpin": "从侧边栏取消固定",
   "goatApps.tabs.aria": "已打开的 GOAT 应用",
   "goatApps.update.reconsentNotice": "更新请求了更高权限 ({permissions})，已重置为关闭直至重新批准。"
 }

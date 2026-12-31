@@ -70,6 +70,11 @@
   "rail.more.searchApps": "アプリを検索",
   "rail.more.searchBots": "ボットを検索",
   "rail.more.showOnRailAria": "{name} をナビゲーションバーに表示",
+  "rail.more.sidebar.error": "ホストはこの操作を完了できませんでした。",
+  "rail.more.sidebar.hint": "アプリを非表示にしても、データとツール権限は保持されます。",
+  "rail.more.sidebar.pin": "サイドバーにピン留め",
+  "rail.more.sidebar.pinName": "サイドバーに{name}を表示",
+  "rail.more.sidebar.unpin": "サイドバーからピン留めを外す",
   "rail.more.unpinAppAria": "{name} をレールから外す",
   "rail.more.unpinBotAria": "{name} をナビゲーションバーから外す"
 }

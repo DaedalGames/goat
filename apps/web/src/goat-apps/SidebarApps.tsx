@@ -22,7 +22,7 @@ function AppAction({ app }: { app: InstalledGoatApp }) {
   if (!action || !action.tool || typeof action.label !== "string" || !action.label.trim()
     || !app.manifest.mcp.tools.some(tool => tool.name === action.tool)) return null;
   const label = t("goatApps.sidebar.action", { label: action.label, name: app.manifest.name });
-  return <HintTooltip label={state === "failed" ? t("goatApps.sidebar.error") : label}>
+  return <HintTooltip label={state === "failed" ? t("rail.more.sidebar.error") : label}>
     <button type="button" className="goat-sidebar-action" aria-label={label} disabled={state === "busy"}
       aria-invalid={state === "failed"} onClick={async () => {
         setState("busy");

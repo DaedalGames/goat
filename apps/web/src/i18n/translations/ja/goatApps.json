@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "リミックス",
   "goatApps.remix.title": "ローカルオーバーレイ・リミックス",
   "goatApps.sidebar.action": "{name}で{label}を実行",
-  "goatApps.sidebar.error": "ホストはこの操作を完了できませんでした。",
-  "goatApps.sidebar.hint": "アプリを非表示にしても、データとツール権限は保持されます。",
   "goatApps.sidebar.less": "表示を減らす",
   "goatApps.sidebar.more": "もっと見る",
   "goatApps.sidebar.paused": "アプリパネルは一時停止中です",
-  "goatApps.sidebar.pin": "サイドバーにピン留め",
-  "goatApps.sidebar.pinName": "サイドバーに{name}を表示",
   "goatApps.sidebar.reload": "再読み込み",
-  "goatApps.sidebar.unpin": "サイドバーからピン留めを外す",
   "goatApps.tabs.aria": "開いている GOAT アプリ",
   "goatApps.update.reconsentNotice": "更新により権限({permissions})が拡大されたため、再承認されるまでオフにリセットされました。"
 }

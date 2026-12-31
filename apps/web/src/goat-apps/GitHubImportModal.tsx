@@ -332,8 +332,10 @@ function useImportSource(props: ImportProps) {
     if (goatAppsStore.generation !== owner || previewAbortRef.current?.signal.aborted) return;
     setInstalling(false);
     if (!res.ok) {
-      if (res.code === "bundle_changed") clearPreview();
-      setError(res.message);
+      if (res.code === "bundle_changed") {
+        clearPreview();
+        setError(t("goatApps.import.previewRequired"));
+      } else setError(res.message);
       return;
     }
     props.onInstalled?.(res.value.manifest.id);

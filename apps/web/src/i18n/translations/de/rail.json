@@ -70,6 +70,11 @@
   "rail.more.searchApps": "Apps suchen",
   "rail.more.searchBots": "Bots suchen",
   "rail.more.showOnRailAria": "{name} in der Navigationsleiste anzeigen",
+  "rail.more.sidebar.error": "Der Host konnte diese Aktion nicht abschließen.",
+  "rail.more.sidebar.hint": "Beim Ausblenden einer App bleiben ihre Daten und Tool-Berechtigungen erhalten.",
+  "rail.more.sidebar.pin": "An die Seitenleiste anheften",
+  "rail.more.sidebar.pinName": "{name} in der Seitenleiste anzeigen",
+  "rail.more.sidebar.unpin": "Von der Seitenleiste lösen",
   "rail.more.unpinAppAria": "{name} aus Leiste entfernen",
   "rail.more.unpinBotAria": "{name} aus der Navigationsleiste entfernen"
 }

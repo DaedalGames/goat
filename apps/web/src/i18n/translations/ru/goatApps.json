@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "Ремикс",
   "goatApps.remix.title": "Локальный оверлей-ремикс",
   "goatApps.sidebar.action": "Запустить {label} в {name}",
-  "goatApps.sidebar.error": "Хост не смог выполнить это действие.",
-  "goatApps.sidebar.hint": "При скрытии приложения его данные и разрешения инструментов сохраняются.",
   "goatApps.sidebar.less": "Показать меньше",
   "goatApps.sidebar.more": "Показать ещё",
   "goatApps.sidebar.paused": "Панель приложения приостановлена",
-  "goatApps.sidebar.pin": "Закрепить на боковой панели",
-  "goatApps.sidebar.pinName": "Показывать {name} на боковой панели",
   "goatApps.sidebar.reload": "Перезагрузить",
-  "goatApps.sidebar.unpin": "Открепить от боковой панели",
   "goatApps.tabs.aria": "Открытые GOAT Apps",
   "goatApps.update.reconsentNotice": "Обновление расширило разрешения ({permissions}); они отключены до повторного подтверждения."
 }

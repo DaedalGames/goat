@@ -70,6 +70,11 @@
   "rail.more.searchApps": "앱 검색",
   "rail.more.searchBots": "봇 검색",
   "rail.more.showOnRailAria": "{name}을(를) 사이드바에 표시",
+  "rail.more.sidebar.error": "호스트가 이 작업을 완료하지 못했습니다.",
+  "rail.more.sidebar.hint": "앱을 숨겨도 데이터와 도구 권한은 유지됩니다.",
+  "rail.more.sidebar.pin": "사이드바에 고정",
+  "rail.more.sidebar.pinName": "사이드바에 {name} 표시",
+  "rail.more.sidebar.unpin": "사이드바에서 고정 해제",
   "rail.more.unpinAppAria": "{name}을(를) 사이드바에서 빼기",
   "rail.more.unpinBotAria": "{name}을(를) 사이드바에서 빼기"
 }

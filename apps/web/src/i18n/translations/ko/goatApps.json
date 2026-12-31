@@ -159,15 +159,10 @@
   "goatApps.remix.tab": "리믹스",
   "goatApps.remix.title": "로컬 오버레이 리믹스",
   "goatApps.sidebar.action": "{name}에서 {label} 실행",
-  "goatApps.sidebar.error": "호스트가 이 작업을 완료하지 못했습니다.",
-  "goatApps.sidebar.hint": "앱을 숨겨도 데이터와 도구 권한은 유지됩니다.",
   "goatApps.sidebar.less": "간략히 보기",
   "goatApps.sidebar.more": "더 보기",
   "goatApps.sidebar.paused": "앱 패널 일시 정지됨",
-  "goatApps.sidebar.pin": "사이드바에 고정",
-  "goatApps.sidebar.pinName": "사이드바에 {name} 표시",
   "goatApps.sidebar.reload": "새로고침",
-  "goatApps.sidebar.unpin": "사이드바에서 고정 해제",
   "goatApps.tabs.aria": "열린 GOAT 앱 탭",
   "goatApps.update.reconsentNotice": "업데이트에서 추가 권한({permissions})을 요청했습니다. 다시 승인하기 전까지 꺼짐 상태로 유지됩니다."
 }

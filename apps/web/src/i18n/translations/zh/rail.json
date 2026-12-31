@@ -70,6 +70,11 @@
   "rail.more.searchApps": "搜索应用",
   "rail.more.searchBots": "搜索机器人",
   "rail.more.showOnRailAria": "在图标栏显示 {name}",
+  "rail.more.sidebar.error": "主机无法完成此操作。",
+  "rail.more.sidebar.hint": "隐藏应用后，数据和工具权限仍会保留。",
+  "rail.more.sidebar.pin": "固定到侧边栏",
+  "rail.more.sidebar.pinName": "在侧边栏显示 {name}",
+  "rail.more.sidebar.unpin": "从侧边栏取消固定",
   "rail.more.unpinAppAria": "从侧边栏移除 {name}",
   "rail.more.unpinBotAria": "从图标栏移除 {name}"
 }

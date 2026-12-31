@@ -121,7 +121,7 @@ class GoatAppsStore {
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
     if (res.ok) this.replace(res.value);
-    else if (sensitive) return { ...res, message: webT("goatApps.bridge.failed") };
+    else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
     else this.set({ error: res.message });
     return res;
   }
@@ -194,7 +194,7 @@ class GoatAppsStore {
     this.set({ loaded: true, error: null, installed: [app, ...this.snapshot.installed.filter(a => a.manifest.id !== app.manifest.id)] });
     if (!input.acceptSidecarConsent || !isLevel2Runtime(app.manifest.runtime)) return res;
     if (!input.bundleId || input.bundleId !== app.bundleId) {
-      return { ok: false, code: "bundle_changed", message: webT("goatApps.import.previewRequired") };
+      return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
     }
     return this.approveSidecarConsent(app.manifest.id, input.bundleId, transport);
   }
@@ -234,27 +234,15 @@ class GoatAppsStore {
     return { ok: true, value };
   }
 
-  async uninstall(
-    appId: string,
-    transport?: AppsHttpTransport | null,
-  ): Promise<AppsApiResult<{ readonly appId: string }>> {
+  async uninstall(appId: string, transport?: AppsHttpTransport | null) {
     const generation = this.owner;
     const res = await uninstallGoatApp(appId, transport);
     if (generation !== this.owner) return stale;
     if (res.ok) {
       if (this.loadingPromise) this.changed.set(appId, null);
-      const openTabIds = this.snapshot.openTabIds.filter((id) => id !== appId);
-      const activeTabId =
-        this.snapshot.activeTabId === appId ? (openTabIds[openTabIds.length - 1] ?? null) : this.snapshot.activeTabId;
-      this.set({
-        error: null,
-        installed: Object.freeze(this.snapshot.installed.filter((a) => a.manifest.id !== appId)),
-        openTabIds: Object.freeze(openTabIds),
-        activeTabId,
-      });
-    } else {
-      this.set({ error: res.message });
-    }
+      this.closeTab(appId);
+      this.set({ error: null, installed: this.snapshot.installed.filter(a => a.manifest.id !== appId) });
+    } else this.set({ error: res.message });
     return res;
   }
 
@@ -274,25 +262,14 @@ class GoatAppsStore {
     const generation = this.owner;
     const res = await remixLocalApp(appId, action, transport);
     if (generation !== this.owner) return stale;
-    if (res.ok) {
-      if (res.value.app) {
-        this.replace(res.value.app);
-      } else {
-        await this.refresh(transport);
-      }
-    } else {
-      this.set({ error: res.message });
-    }
-    return res;
+    if (!res.ok) this.set({ error: res.message });
+    else if (res.value.app) this.replace(res.value.app);
+    else await this.refresh(transport);
+    return generation === this.owner ? res : stale;
   }
 
   async preparePublish(
-    input: {
-      readonly appId: string;
-      readonly visibility: "private" | "public";
-      readonly repoName?: string | undefined;
-      readonly confirmCodeOnly: boolean;
-    },
+    input: Parameters<typeof publishPrepareApp>[0],
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<PublishPrepareResult>> {
     const generation = this.owner;

@@ -70,6 +70,11 @@
   "rail.more.searchApps": "Rechercher des apps",
   "rail.more.searchBots": "Rechercher des bots",
   "rail.more.showOnRailAria": "Afficher {name} dans la barre latérale",
+  "rail.more.sidebar.error": "L’hôte n’a pas pu terminer cette action.",
+  "rail.more.sidebar.hint": "Les données et les autorisations d’accès aux outils sont conservées quand vous masquez une app.",
+  "rail.more.sidebar.pin": "Épingler à la barre latérale",
+  "rail.more.sidebar.pinName": "Afficher {name} dans la barre latérale",
+  "rail.more.sidebar.unpin": "Désépingler de la barre latérale",
   "rail.more.unpinAppAria": "Retirer {name} de la barre",
   "rail.more.unpinBotAria": "Retirer {name} de la barre latérale"
 }
