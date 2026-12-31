@@ -32,7 +32,7 @@ export interface GeneratedText {
   /** Every run that is new since the page was read, for main to judge. */
   readonly changed: () => ReadonlyArray<Omit<CollectedText, "index">>;
   /** Recordings: the block's run with its generated text, if it has some. */
-  readonly runIn: (block: Node, own: Element) => LiveTextGroupSegment[] | undefined;
+  readonly runIn: (block: Node, own: Element | ShadowRoot) => LiveTextGroupSegment[] | undefined;
   readonly candidates: (from: number, budget: number) => LiveTextCandidate[];
   readonly clear: (unmask: ReadonlySet<number>) => void;
 }
@@ -310,7 +310,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     runIn: (block, own) => {
       const run = [...entries].some(([host]) => block.contains(host)) ? runOf(block) : [];
       return run.length < 2 ? undefined
-        : run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node instanceof Text && own.contains(node) ? { own: true } : {}) }));
+        : run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node instanceof Text && (own instanceof ShadowRoot ? node.parentNode === own : own.contains(node)) ? { own: true } : {}) }));
     },
     candidates: (from, budget) => {
       offered = []; offeredFrom = from;

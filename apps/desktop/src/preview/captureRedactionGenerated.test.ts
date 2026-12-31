@@ -139,7 +139,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #joined{position:fixed;top:100px;left:400px;transform:translateX(20px)}#budget{position:fixed;top:530px;left:20px}
         :is(#joined,#permanent,#dynamic,#recovery) span,#permanent em{display:none}
         #trigger:hover ~ #joined span,#budget:hover + div span,#dynamic.visible span,#trigger:is(:hover,.visible) ~ #permanent span{display:inline}
-        #exchange b{display:block}#trigger:is(:hover,.visible) ~ :is(#around,#exchange) :not(span){display:none}
+        :is(#exchange,#initial) b{display:block}#initial.joined :not(span),#trigger:is(:hover,.visible) ~ :is(#around,#exchange) :not(span){display:none}
         #trigger.visible ~ #sibling::before{content:"${CARD}";position:fixed;left:400px;top:310px}
         #trigger.visible ~ #safe::before{content:"Ready";position:fixed;left:400px;top:340px}
         #late::after{content:"${CARD}";position:fixed;top:370px;left:420px;white-space:nowrap;opacity:0;transition:opacity .1s .25s}
@@ -150,16 +150,22 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       </style><button id=trigger aria-describedby=popup><span>Hover</span></button>
       <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
       ${["around", "permanent"].map(id => `<div id=${id}>${split.replace("</span>", "</span><em>other text</em>")}</div>`).join("")}
-      <div id=exchange><em>before</em>${split.replace("</span>", "</span><b>other text</b>")}<em>after</em></div>
+      ${["initial", "exchange"].map(id => `<div id=${id}><em>before</em>${split.replace("</span>", "</span><b>other text</b>")}<em>after</em></div>`).join("")}
+      <div id=direct style="position:fixed;left:610px;top:180px"></div>
       <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div><div id=ancestor><div id=inherited></div></div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
-      `const root = shadow.attachShadow({mode:'closed'});
+      `const root = shadow.attachShadow({mode:'closed'}), directRoot = direct.attachShadow({mode:'closed'});
        root.innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + div::before{content:"${CARD}";position:fixed;top:500px;left:320px}' +
          'span{display:block;visibility:hidden}button:hover ~ span{animation:join .1s .25s forwards}@keyframes join{to{display:inline;visibility:visible}}</style>' +
          '<button>Hover</button><div id=inside></div>${split}';
        window.addEventListener('mouseover', e => e.stopImmediatePropagation(), true)`);
     const timers = makeClock();
-    const redaction = await prepareRecordingRedaction({ debuggee: page, tabId: "fixture", webContentsId: 1, log: () => undefined, timers, onPrivate: () => undefined });
+    const debuggee: HeadlessPage = { ...page, async sendCommand(method, params, session) {
+      const reply = await page.sendCommand(method, params, session);
+      if (method === "Runtime.evaluate" && String(params?.["expression"]).includes("].collect(...")) await evaluate("initial.className = 'joined'");
+      return reply;
+    } };
+    const redaction = await prepareRecordingRedaction({ debuggee, tabId: "fixture", webContentsId: 1, log: () => undefined, timers, onPrivate: () => undefined });
     const covered = async (target: string | Box): Promise<boolean> => {
       const box = typeof target === "string" ? await drawnAt(target) : target;
       const { data } = (await page.sendCommand("Page.captureScreenshot", { format: "png", fromSurface: true })) as { data: string };
@@ -182,7 +188,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         assert.equal(boxes.length, 2);
         for (const box of boxes) assert.equal(await covered(box), true, selector);
       };
-      for (const id of ["joined", "around", "permanent", "exchange"]) await checkRun(id);
+      for (const id of ["initial", "joined", "around", "permanent", "exchange"]) await checkRun(id);
       assert.equal(await covered("plain"), false);
       await evaluate("Promise.all(document.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       for (const id of ["late", "inherited"]) assert.equal(await covered(id), true, id);
@@ -193,10 +199,13 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.equal(await covered("inside"), true);
       await evaluate("Promise.all(root.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       await checkRun("root");
+      const direct = await evaluate("directRoot.append('Harmless'); const r = new Range(); r.selectNodeContents(directRoot.firstChild); r.getBoundingClientRect().toJSON()") as Box;
+      assert.equal(await covered(direct), true);
       redaction.startHold();
       for (let i = 0; i < 2; i++) { timers.advance(RECORDING_VERIFY_INTERVAL_MS); await redaction.verify(); }
       assert.deepEqual([await covered("safe"), await covered("sibling")], [false, true]);
-      for (const id of ["root", "around", "permanent", "exchange"]) await checkRun(id);
+      assert.equal(await covered(direct), false);
+      for (const id of ["initial", "root", "around", "permanent", "exchange"]) await checkRun(id);
       await hover(30);
       assert.equal(await covered("popup"), true);
       await hover(430);

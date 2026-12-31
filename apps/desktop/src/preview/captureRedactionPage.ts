@@ -45,13 +45,14 @@ export function captureRedactionPage(
   const ownerByFrameId = new Map<string, Element>();
   const maskedTextNodes = new Set<Text>();
   const maskedElements = new Set<Element>();
+  const shadowMasks = new Set<ShadowRoot>();
   const changedFields = new WeakSet<Element>();
   let maskAllTextFlag = false, fields: Element[] = [], fieldValues: string[] = [], fieldSnapshots: string[] = [], fieldHiddenEmpty: boolean[] = [];
   let texts: Array<Text | Element> = [];
   let liveFields: Element[] = [], liveFieldSnapshots: string[] = [], liveFieldHiddenEmpty: boolean[] = [];
-  let liveTexts: Element[] = [], liveTextSnapshots: string[] = [];
+  let liveTexts: (Element | ShadowRoot)[] = [], liveTextSnapshots: string[] = [];
   /** Candidates main kept masked, by their snapshot then: offered again only once they change. */
-  let declined = new WeakMap<Element, string>();
+  let declined = new WeakMap<Node, string>();
   let holdFrame = 0;
 
   const overlay = live ? live.overlay(roots, live.signalPrivate) : null;
@@ -241,7 +242,8 @@ export function captureRedactionPage(
     const target = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
     if (!target || isSkippedElement(target)) return;
     if (node.nodeType === Node.TEXT_NODE) maskedTextNodes.add(node as Text);
-    maskedElements.add(target);
+    if (isLive && parent instanceof ShadowRoot) shadowMasks.add(parent);
+    else maskedElements.add(target);
   };
   const maskText = (node: Node, maskBlockSiblings = false) => {
     maskSingleText(node);
@@ -375,6 +377,7 @@ export function captureRedactionPage(
     root.removeEventListener("input", onInput, true);
     root.removeEventListener("change", onInput, true); if (notes) root.removeEventListener("selectionchange", notes.onSelection, true);
     if (isLive) dropPendingSheet(root);
+    if (root instanceof ShadowRoot) shadowMasks.delete(root);
     roots.delete(root);
   };
   const pruneDisconnectedRoots = () => {
@@ -660,23 +663,21 @@ export function captureRedactionPage(
     onMask: (drawnWith) => { for (const text of drawnWith) maskText(text); if (!isLive) { notes?.setHides(); if (captureFrozen !== null) domMutatedSinceFreeze = true; } },
   });
   const masksAnything = (): boolean => (notes?.masksAnything() ?? true) || generated?.masksAnything() === true;
-  const textsUnder = (element: Element): string[] => {
+  // A direct shadow text belongs to its root. Its host can have an unrelated light-DOM run.
+  const liveTextSnapshot = (element: Element | ShadowRoot) => {
     const found: string[] = [];
-    eachTextOf(element, (text) => { found.push(text.nodeValue ?? ""); });
-    return found;
-  };
-  const liveTextSnapshot = (element: Element): { readonly found: string[]; readonly groupTexts?: LiveTextGroupSegment[]; readonly snapshot: string } => {
-    const found = textsUnder(element);
-    const block = blockContainerOf(element) ?? element;
+    eachText(element, text => {
+      if (!(element instanceof ShadowRoot) || text.parentNode === element) found.push(text.nodeValue ?? "");
+    });
+    const block = element instanceof ShadowRoot ? element : blockContainerOf(element) ?? element;
     const segs: LiveTextGroupSegment[] = [];
     eachTextWithSep(block, (text, leadingSep) => {
-      const own = typeof element.contains === "function" ? element.contains(text) : text.parentNode === element;
+      const own = element instanceof ShadowRoot ? text.parentNode === element : element.contains(text);
       segs.push({ text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(own ? { own: true } : {}) });
     });
     const groupTexts = generated?.runIn(block, element) ?? (segs.length >= 2 ? segs : undefined);
-    const groupSnap = groupTexts ? groupTexts.map((s) => (s.leadingSep ?? "") + s.text).join("\u0001") : "";
-    const snapshot = (hasTextSecurityMask(element) ? "1\u0000" : "0\u0000") + found.join("\u0000") + "\u0002" + groupSnap;
-    return { found, ...(groupTexts ? { groupTexts } : {}), snapshot };
+    const maskedByCss = hasTextSecurityMask(element instanceof ShadowRoot ? element.host : element);
+    return { found, groupTexts, maskedByCss, snapshot: JSON.stringify([maskedByCss, found, groupTexts]) };
   };
   const onViewportEvent = (event: Event) => {
     if (isLive) syncOverlay();
@@ -738,14 +739,13 @@ export function captureRedactionPage(
         liveFields.push(element); liveFieldSnapshots.push(snapshot); liveFieldHiddenEmpty.push(hiddenEmpty);
       }
       const textCandidates: LiveTextCandidate[] = [];
-      for (const element of maskedElements) {
+      for (const element of [...maskedElements, ...shadowMasks]) {
         if (used > budget) break;
         if (!element.isConnected) continue;
-        const { found, groupTexts, snapshot } = liveTextSnapshot(element);
+        const { found, groupTexts, snapshot, maskedByCss } = liveTextSnapshot(element);
         if (declined.get(element) === snapshot) continue;
         used += encoder.encode(snapshot).length;
         if (used > budget) break;
-        const maskedByCss = hasTextSecurityMask(element);
         textCandidates.push({
           index: liveTexts.length, texts: found, ...(groupTexts ? { groupTexts } : {}), ...(maskedByCss ? { maskedByCss: true } : {}),
         });
@@ -768,11 +768,15 @@ export function captureRedactionPage(
       });
       liveTexts.forEach((element, index) => {
         const { snapshot } = liveTextSnapshot(element);
-        if (snapshot !== liveTextSnapshots[index] || !maskedElements.has(element)) return;
+        if (snapshot !== liveTextSnapshots[index]) return;
+        if (element instanceof ShadowRoot ? !shadowMasks.has(element) : !maskedElements.has(element)) return;
         if (!unmask.has(index)) { declined.set(element, snapshot); return; }
         declined.delete(element);
-        maskedElements.delete(element);
-        eachText(element, (text) => { maskedTextNodes.delete(text); });
+        if (element instanceof ShadowRoot) shadowMasks.delete(element);
+        else maskedElements.delete(element);
+        eachText(element, text => {
+          if (!(element instanceof ShadowRoot) || text.parentNode === element) maskedTextNodes.delete(text);
+        });
       });
       generated?.clear(unmask);
       liveFields = []; liveTexts = [];
@@ -780,6 +784,7 @@ export function captureRedactionPage(
       return true;
     },
     collect: (budget: number): CollectedFrame => {
+      hover?.collect();
       fields = allFields();
       fieldValues = fields.map(valueOf); fieldSnapshots = isLive ? [] : fields.map(fieldSnapshot);
       fieldHiddenEmpty = fields.map((el, i) => isHiddenEmptyField(el, fieldValues[i] ?? ""));

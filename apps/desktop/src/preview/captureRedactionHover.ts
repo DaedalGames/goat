@@ -113,5 +113,10 @@ export function captureRedactionHover(page: RecordingPage) {
     for (const el of moving) targets.add(el);
     if (targets.size) reader.look(targets);
   }
-  return { look, visit, track: (host: Element) => generatedHosts.add(host) };
+  // Compare the first paint against the same runs the host was asked to classify.
+  function collect() {
+    remaining = Infinity;
+    page.roots.forEach(inspectText);
+  }
+  return { collect, look, visit, track: (host: Element) => generatedHosts.add(host) };
 }
