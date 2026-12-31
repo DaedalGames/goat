@@ -211,18 +211,20 @@ function asksForNumber(answer: DomFillOutcome | FillRefusal): boolean | FillRefu
  * A stop, the deadline or the loss of the tab can land while the page and its frames are read, so a fill asks mayType right
  * before it types. claim answers why a gateway's origin may not take the card, or how to fence it.
  */
-export function lastCheck(live: () => object | AutomationRefusal, expired: () => AutomationRefusal | null, claim: (gateway: string) => Promise<AutomationRefusal | (() => void)>) {
+export function lastCheck(live: () => object | AutomationRefusal, expired: () => boolean, late: AutomationRefusal, claim: (gateway: string) => Promise<AutomationRefusal | (() => void)>) {
   const stop: { why?: AutomationRefusal } = {};
   const mayType = async (gateway?: string): Promise<boolean> => {
     const fence = gateway === undefined ? () => undefined : await claim(gateway);
-    const [late, last] = [expired(), live()];
+    const last = live();
     if (typeof fence !== "function") stop.why = fence;
-    else if (late) stop.why = late;
+    else if (expired()) stop.why = late;
     else if ("kind" in last) stop.why = last;
     else fence();
     return stop.why === undefined;
   };
-  return { stop, mayType };
+  /** Why nothing was typed, when that is what the fill answered. */
+  const stopped = (answer: DomFillOutcome | FillRefusal) => (answer === "stopped" ? stop.why : undefined);
+  return { stopped, mayType };
 }
 
 /** Types a card into the page and into the frames of one payment gateway. */
