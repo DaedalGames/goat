@@ -793,14 +793,12 @@ class Beta15PrBoardBotParityTest {
         fun resolve(id: String?, machine: String?) =
             ThreadDeliverySourceResolver.resolve(id, machine, threads, hosts, "env-hub")
 
-        val resolvedReport = resolve("thr_80aa11223344bf3c", "macbookpro2")
-        assertNotNull(resolvedReport)
-        assertEquals("iOS Build 16 Release Audit", resolvedReport!!.title)
+        val resolvedReport = resolve("thr_80aa11223344bf3c", "macbookpro2")!!
+        assertEquals("iOS Build 16 Release Audit", resolvedReport.title)
         assertEquals("env-hub::$remoteEncodedId", resolvedReport.targetThreadId)
 
-        val resolvedCross = resolve("thr_shuffle_99", "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)")
-        assertNotNull(resolvedCross)
-        assertEquals("셔플 코디네이터", resolvedCross!!.title)
+        val resolvedCross = resolve("thr_shuffle_99", "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)")!!
+        assertEquals("셔플 코디네이터", resolvedCross.title)
         assertEquals("env-mbp::thr_shuffle_99", resolvedCross.targetThreadId)
 
         val parsedReports = ThreadRemoteReportsParser.parse(
@@ -872,14 +870,13 @@ class Beta15PrBoardBotParityTest {
             assertTrue("Remote report card must display real resolved thread title", texts.any { it.contains("iOS Build 16 Release Audit") })
             assertTrue("Cross-thread card must display real resolved thread title", texts.any { it.contains("셔플 코디네이터") })
 
-            fun node(tag: String) = collectAllSemanticsNodes(controller.get()).first {
-                it.config.getOrNull(SemanticsProperties.TestTag) == tag
-            }
+            val activity = controller.get()
+            fun node(tag: String) = collectAllSemanticsNodes(activity).first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
             fun click(tag: String) {
                 assertTrue(node(tag).config[SemanticsActions.OnClick].action!!.invoke())
                 idleFrames()
             }
-            val minTouch = 48 * controller.get().resources.displayMetrics.density
+            val minTouch = 48 * activity.resources.displayMetrics.density
             fun checkActions(prefix: String, id: String) {
                 val open = "$prefix-open-$id"
                 val toggle = "$prefix-toggle-$id"
@@ -888,9 +885,7 @@ class Beta15PrBoardBotParityTest {
                 assertTrue(source.minDimension >= minTouch && disclosure.minDimension >= minTouch)
                 assertFalse(source.overlaps(disclosure))
                 click(open)
-                fun assertState(label: Int) = assertEquals(
-                    controller.get().getString(label), node(toggle).config[SemanticsProperties.StateDescription],
-                )
+                fun assertState(label: Int) = assertEquals(activity.getString(label), node(toggle).config[SemanticsProperties.StateDescription])
                 assertState(R.string.rich_details_collapsed)
                 click(toggle)
                 assertState(R.string.rich_details_expanded)
@@ -902,10 +897,7 @@ class Beta15PrBoardBotParityTest {
             click("thread-pr-watch-open-pr-nav")
             click("thread-board-wake-open-bw-nav")
 
-            assertEquals(
-                listOf("env-hub::$remoteEncodedId", "env-mbp::thr_shuffle_99"),
-                openedThreads,
-            )
+            assertEquals(listOf("env-hub::$remoteEncodedId", "env-mbp::thr_shuffle_99"), openedThreads)
             assertEquals("https://github.com/goat-si/goat/pull/6999", openedUrl)
             assertTrue("Tapping board wake open control must open the board", openedBoard)
         } finally {

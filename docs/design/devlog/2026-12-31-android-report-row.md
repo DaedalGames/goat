@@ -29,3 +29,5 @@ The report and ordinary cross-thread paths share a two-column header in `ThreadI
 - Native graphics at 412dp measured 58.5dp for each two-line row with a computer, 56dp without one. The two linked actions measured 155dp and 233dp wide, each 58.5dp high. Both expanded source links measured 48dp high. At 300dp and 200% font size the status can wrap. The preview stays on one line. The separate failure summary remains visible.
 - The x86_64 Android FFI build passed 16KB alignment. The Rust-backed JVM tests used `native/goat-pen-rs/scripts/build-host-test-ffi.sh`. The DevCutoverDebug APK and three focused tests plus one temporary measurement ran with zero failures before commit. Final commit proof and review are recorded in the PR.
 - NOT RUN: signed release build, full Android suite and train checks. This change targets a Compose view and its focused tests.
+
+At `b8c0d0f29a6bd0ea3449d0d13b29ecc99f379c2e`, the test file retained its physical line count but exceeded the existing effective-line ceiling by six. Consolidated the lookup and assertion code without dropping the two navigation or expansion cases.
