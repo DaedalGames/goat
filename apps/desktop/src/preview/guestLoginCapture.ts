@@ -91,7 +91,7 @@ const scopeOf = (element: Element): ParentNode =>
 const isNamed = (field: HTMLInputElement, pattern: RegExp): boolean =>
   [field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? "", field.id].some((name) => pattern.test(name));
 const isEmail = (field: HTMLInputElement): boolean =>
-  /\bemail\b/u.test(field.autocomplete) || field.type === "email" || isNamed(field, /e-?mail|이메일/iu);
+  /\bemail\b/u.test(field.autocomplete) || field.type === "email" || isNamed(field, /e-?mail(?![\s_-]?(?:domain|host|provider|code))|이메일/iu);
 const namesUser = (field: HTMLInputElement): boolean =>
   /\busername\b/u.test(field.autocomplete) || isEmail(field) || isNamed(field, USERNAME);
 /** Shadow roots end closest(), so the search goes on at the host. */
@@ -112,14 +112,17 @@ const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
     (filled.length > 1 ? filled.find((field) => /\bnew-password\b/u.test(field.autocomplete)) : undefined) ?? filled[0];
 };
 const SOLID = "img, svg, canvas, video, iframe, input, button";
-/** Whether the page shows anything. An app may put its whole page into a box without a size of its own, or into a shadow root. */
-const isDrawn = (): boolean => document.body !== null && [document.body, ...[...document.body.querySelectorAll("*:not(svg *, script, style)")].slice(0, 5_000)].some((element) =>
-  (element.matches(SOLID) || (element.localName.includes("-") && element.getBoundingClientRect().height > 0) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
+type Root = Document | ShadowRoot;
+/** An app may put its sign-in form into a shadow root of a new page, where nobody typed yet. */
+const openRoots = (root: Root): Root[] => [root, ...[...root.querySelectorAll("*")].flatMap(({ shadowRoot }) => (shadowRoot ? openRoots(shadowRoot) : []))];
+/** Whether the page shows anything. A closed shadow root shows nothing that can be read, so its page counts as not drawn. */
+const isDrawn = (root: Root): boolean => [...(root === document && document.body ? [document.body] : []), ...[...root.querySelectorAll("*:not(svg *, script, style)")].slice(0, 5_000)].some((element) =>
+  (element.matches(SOLID) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
 const isSubmit = (element: Element | null): element is HTMLButtonElement | HTMLInputElement =>
   (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.form !== null && /^(?:submit|image)$/u.test(element.type);
 /** "Continue as guest" beside a plain sign-in button of the same form. Alone, a name like "Sign in to GitHub" is the sign-in. */
 const isOtherWay = (submitter: HTMLElement | null, form: HTMLFormElement): boolean => submitter !== null && OTHER_WAY.test(labelOf(submitter)) &&
-  [...HTMLFormElement.prototype.querySelectorAll.call(form, "button, input")].some((other) => other !== submitter && isSubmit(other) && !OTHER_WAY.test(labelOf(other)));
+  [...HTMLFormElement.prototype.querySelectorAll.call(form, "button, input")].some((other) => other !== submitter && isSubmit(other) && ![OTHER_WAY, HELP, LEAVE].some((name) => name.test(labelOf(other))));
 /** Told apart by a number, so no text of the page is kept. */
 const signOf = (text: string): number => [...text].reduce((sum, char) => (Math.imul(sum, 31) + (char.codePointAt(0) ?? 0)) | 0, 7);
 const errorSigns = (roots: readonly ParentNode[], passwordVisible: boolean): number[] => roots.flatMap((root) => [
@@ -159,17 +162,22 @@ class SignInWatch {
     if (token === null) this.#stop();
   }
 
-  #roots(): Array<Document | ShadowRoot> {
+  #roots(): Root[] {
     const live = this.#shadows.map((shadow) => shadow.deref()).filter((shadow) => shadow?.host.isConnected === true);
     return [document, ...live.filter((shadow) => shadow !== undefined)];
   }
 
+  /** Also the closed ones a person typed in. */
+  #allRoots(): Root[] {
+    return [...new Set([...openRoots(document), ...this.#roots()])];
+  }
+
   stateFor(request: number): LoginPageState {
-    const roots = this.#roots();
+    const roots = this.#allRoots();
     const fields = roots.flatMap(inputsIn).filter(visible).slice(0, 101).map(hintsOf);
     const signs = errorSigns(roots, fields.some(({ type }) => type === "password"));
     // A page that has not drawn anything yet may still draw its sign-in form.
-    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading" || !isDrawn(), fields };
+    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading" || !roots.some(isDrawn), fields };
   }
 
   readonly onInput = (event: Event): void => {
@@ -271,7 +279,7 @@ class SignInWatch {
     if ((username?.value.length ?? 0) > MAX_USERNAME || (password?.value.length ?? 0) > MAX_PASSWORD) return this.#stop();
     const encoder = new TextEncoder();
     const secret = { username: encoder.encode(username?.value ?? ""), password: encoder.encode(password?.value ?? "") };
-    this.#signsBefore = new Set(errorSigns(this.#roots(), true));
+    this.#signsBefore = new Set(errorSigns(this.#allRoots(), true));
     this.#sentAt = performance.now();
     try {
       this.#ports.ipc.send(LOGIN_CAPTURE_CHANNEL, {

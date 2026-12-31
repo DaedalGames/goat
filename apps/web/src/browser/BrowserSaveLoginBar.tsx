@@ -21,15 +21,16 @@ function createOffers(bridge: Goat2LoginOffersBridge) {
     for (const listener of listeners) listener();
   };
   const connect = () => {
-    let heard = false;
-    off = bridge.onEvent((event) => {
-      heard = true;
+    const heard = new Set<string>();
+    const stop = bridge.onEvent((event) => {
       const id = event.type === "offer" ? event.offer.offerId : event.offerId;
+      heard.add(id);
       const others = offers.filter(({ offerId }) => offerId !== id);
       set(event.type === "offer" ? [...others, event.offer] : others);
     });
-    // Main answers with what was open before this window listened. An event that came first is newer.
-    void bridge.list().then((open) => { if (!heard && listeners.size > 0) set(open); }, () => undefined);
+    off = stop;
+    // Main answers with what was open before this window listened. What an event said about an offer is newer.
+    void bridge.list().then((open) => { if (off === stop) set([...open.filter(({ offerId }) => !heard.has(offerId)), ...offers]); }, () => undefined);
   };
   return {
     read: () => offers,
@@ -40,6 +41,7 @@ function createOffers(bridge: Goat2LoginOffersBridge) {
         listeners.delete(listener);
         if (listeners.size > 0) return;
         off?.();
+        off = undefined;
         offers = NO_OFFERS;
       };
     },

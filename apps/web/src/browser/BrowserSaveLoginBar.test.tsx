@@ -75,6 +75,14 @@ it("unlocks a locked Vault and says what went wrong", async () => {
   expect([...h.container.querySelectorAll("button")].every((button) => button.disabled)).toBe(true);
 });
 
+it("keeps an offer that was open before the window listened when another tab's event comes first", async () => {
+  let answer = (_open: Goat2LoginOffer[]) => {};
+  const h = await mount(OFFER, { list: () => new Promise((resolve) => { answer = resolve; }) });
+  await h.send({ type: "offer", offer: { ...OFFER, offerId: "o2", tabId: "another tab" } });
+  await act(async () => answer([OFFER]));
+  expect(h.input().value).toBe("ann");
+});
+
 it("puts an offer away on Escape inside the bar, unless the key ends a composition", async () => {
   const h = await mount(OFFER);
   const escape = (init: KeyboardEventInit) => act(async () => { h.input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...init })); });

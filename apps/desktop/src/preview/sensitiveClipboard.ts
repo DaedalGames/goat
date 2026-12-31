@@ -38,14 +38,17 @@ export const createSensitiveClipboard = (ports: SensitiveClipboardPorts) => {
     const timer = ports.setTimeout(() => resolve(LATE), ANSWER_WITHIN_MS);
     void call.finally(() => ports.clearTimeout(timer)).then(resolve, reject);
   });
+  const clearIfHolds = async (digest: string): Promise<void> => {
+    // Unreadable counts as unchanged: leaving the password there is the worse mistake.
+    const current = await inTime(ports.clipboard.readText()).catch(() => LATE);
+    if (typeof current !== "string" || digestOf(current) === digest) ports.clipboard.clear();
+  };
   const clearNow = async (): Promise<void> => {
     const due = copied;
     if (!due) return;
     copied = null;
     ports.clearTimeout(due.timer);
-    // Unreadable counts as unchanged: leaving the password there is the worse mistake.
-    const current = await inTime(ports.clipboard.readText()).catch(() => LATE);
-    if (typeof current !== "string" || digestOf(current) === due.digest) ports.clipboard.clear();
+    await clearIfHolds(due.digest);
   };
   return {
     clear: () => inOrder(clearNow),
@@ -55,14 +58,16 @@ export const createSensitiveClipboard = (ports: SensitiveClipboardPorts) => {
       const digest = digestOf(password);
       let written: unknown;
       try {
-        written = await inTime(ports.clipboard.write([ports.createItem({ "text/plain": password.toString("utf8"), ...Object.fromEntries(markers) })]));
+        const write = ports.clipboard.write([ports.createItem({ "text/plain": password.toString("utf8"), ...Object.fromEntries(markers) })]);
+        written = await inTime(write);
+        // It may land after its clear, or over a newer copy. Then nothing else would clear it.
+        if (written === LATE) void write.then(() => inOrder(async () => { if (copied?.digest !== digest) await clearIfHolds(digest); }), () => undefined);
       } catch {
         return false;
       }
       if (copied) ports.clearTimeout(copied.timer);
       const now: Copied = { digest, timer: ports.setTimeout(() => void inOrder(async () => { if (copied === now) await clearNow(); }), CLEAR_AFTER_MS) };
       copied = now;
-      // A late write may still land, so its clear stays due.
       return written !== LATE;
     }),
   };

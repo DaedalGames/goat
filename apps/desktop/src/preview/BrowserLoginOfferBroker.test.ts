@@ -307,7 +307,8 @@ it("empties the clipboard after 30 seconds only while it still holds the passwor
   clipboard.write = async () => { throw new Error("busy"); };
   assert.equal(await sensitive.copy(Buffer.from("fifth")), false);
   clipboard.readText = () => new Promise(() => undefined);
-  clipboard.write = (items) => { void write(items); return new Promise(() => undefined); };
+  let land = () => {};
+  clipboard.write = (items) => { void write(items); return new Promise((resolve) => { land = resolve; }); };
   const stuck = sensitive.copy(Buffer.from("sixth"));
   await flush();
   clock.advance(5_000);
@@ -317,4 +318,11 @@ it("empties the clipboard after 30 seconds only while it still holds the passwor
   clock.advance(5_000);
   await flush();
   assert.equal(held, "", "a call that hangs does not hold back the clear");
+  clipboard.readText = async () => held;
+  clipboard.write = write;
+  await sensitive.copy(Buffer.from("seventh"));
+  held = "sixth";
+  land();
+  await flush();
+  assert.equal(held, "", "a write that lands after its clear is cleared at once");
 });
