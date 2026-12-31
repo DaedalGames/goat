@@ -3,7 +3,7 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { AppEventAttemptView } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import type { WebLocale } from "../../i18n/index.ts";
+import { t, type WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -28,7 +28,6 @@ import {
   type UpdateRoutineInput,
   type WebhookDeliveriesListResult,
 } from "./types.ts";
-import { RoutineEditButton } from "./RoutineCreatePanel.tsx";
 import { WebhookRoutinePanel } from "./WebhookRoutinePanel.tsx";
 import type {
   WebhookDeliveryRecord,
@@ -72,14 +71,12 @@ export interface RoutineRowCardProps {
   readonly routine: RoutineEntry;
   readonly locale: WebLocale;
   readonly copy: RoutinesCopy;
-  readonly onToggleEnabled: (
-    id: string,
-    enabled: boolean,
-  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onToggleEnabled: (id: string, enabled: boolean) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onRunNow: (id: string) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onDelete: (id: string) => Promise<RoutinesMutationResult>;
   readonly onOpenThread?: (threadId: string) => void;
   readonly bots?: readonly RoutineBotOption[];
+  readonly onEdit: (routine: RoutineEntry) => void;
   readonly onUpdate: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onRotateWebhookSecret?: (
     id: string,
@@ -119,7 +116,7 @@ export function RoutineRowCard({
   onDelete,
   onOpenThread,
   bots = [],
-  onUpdate,
+  onEdit, onUpdate,
   onRotateWebhookSecret,
   onReplaceWebhookSigningSecret,
   onToggleCaptureMode,
@@ -324,14 +321,14 @@ export function RoutineRowCard({
             data-routine-btn="secondary"
             disabled={busy || routine.lastRunStatus === "running"}
             onClick={() => void handleRunNow()}
-            style={{
-              ...SECONDARY_BUTTON,
-              ...disabledStyle(busy || routine.lastRunStatus === "running"),
-            }}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy || routine.lastRunStatus === "running") }}
           >
             {runPending ? copy.runningNowButton : copy.runNowButton}
           </button>
-          <RoutineEditButton routine={routine} locale={locale} bots={bots} disabled={busy} onUpdate={onUpdate} />
+          <button type="button" aria-haspopup="dialog" data-routine-btn="secondary" disabled={busy}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }} onClick={() => onEdit(routine)}>
+            {t("settings.routines.editButton", undefined, locale)}
+          </button>
           <button
             type="button"
             data-routine-btn="danger"

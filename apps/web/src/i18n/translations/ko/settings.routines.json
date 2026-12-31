@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "서명 시크릿을 교체하지 못했습니다.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "서명 시크릿이 교체되었습니다. 웹훅 발신 측의 서명 키를 새 값으로 업데이트하세요.",
   "settings.routines.webhook.replacingSecretButton": "저장 중...",
+  "settings.routines.webhook.retainedFilters": "다음 추가 필터는 그대로 유지돼요.",
   "settings.routines.webhook.rotateError": "웹훅 시크릿을 재발급하지 못했어요.",
   "settings.routines.webhook.rotateSecretButton": "시크릿 재발급",
   "settings.routines.webhook.rotateSecretConfirm": "이 웹훅 시크릿을 재발급할까요? 기존 발신자는 즉시 새 시크릿을 사용해야 해요.",

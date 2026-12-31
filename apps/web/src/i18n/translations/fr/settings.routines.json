@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "Impossible de remplacer le secret de signature.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Secret de signature remplacé. Mettez à jour l'émetteur du webhook avec la nouvelle clé.",
   "settings.routines.webhook.replacingSecretButton": "Enregistrement...",
+  "settings.routines.webhook.retainedFilters": "Ces filtres supplémentaires seront conservés.",
   "settings.routines.webhook.rotateError": "Impossible de renouveler le secret du webhook.",
   "settings.routines.webhook.rotateSecretButton": "Renouveler le secret",
   "settings.routines.webhook.rotateSecretConfirm": "Renouveler ce secret webhook ? Les émetteurs existants devront immédiatement utiliser le nouveau secret.",

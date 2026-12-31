@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "No se pudo reemplazar el secreto de firma.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Secreto de firma reemplazado. Actualiza el emisor del webhook con la nueva clave.",
   "settings.routines.webhook.replacingSecretButton": "Guardando...",
+  "settings.routines.webhook.retainedFilters": "Se conservarán estos filtros adicionales.",
   "settings.routines.webhook.rotateError": "No se pudo rotar el secreto del webhook.",
   "settings.routines.webhook.rotateSecretButton": "Rotar secreto",
   "settings.routines.webhook.rotateSecretConfirm": "¿Rotar este secreto del webhook? Los emisores existentes deberán usar el nuevo secreto de inmediato.",

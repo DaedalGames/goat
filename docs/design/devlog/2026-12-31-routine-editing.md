@@ -32,6 +32,14 @@ trigger controls and a single column at phone width. Its signing key field never
   Changing a bot's weekday time to 08:30 from its inspector preserved the enabled state and notification policy.
 - The exact-head review, final gate results and Light and Dark captures belong to the Stage 1 PR.
 
+## Review and follow-up verification
+
+Review of `6de474d45d1` found two ways to lose data when editing and two webhook round-trip bugs.
+The regression cases failed before repair. The page now owns the editor independently of the list,
+and the original account stays attached to an unchanged event source. A webhook edit preserves
+conditions outside the text builder and the exact custom signature prefix. The workspace supplies
+the deferred editor through the inspector slot. No feature boundary, compilation or size limit changed.
+
 ## Native follow-up
 
 At the same base, scheduled tasks already edit through

@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RoutineEditButton } from "../../settings/routines/RoutineCreatePanel.tsx";
 import { V1I18n } from "../../i18n.tsx";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import type { RoutineEntry, RoutinesListResult, RoutinesMutationResult, RoutinesStorePort } from "../../settings/routines/types.ts";
@@ -33,7 +34,7 @@ function render(store: RoutinesStorePort, { locale = "en", ...props }: RoutineOp
   const root = createRoot(host);
   const rerender = (next: Partial<BotOverviewRoutinesProps> = {}) => {
     const defaults: BotOverviewRoutinesProps = {
-      store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
+      store, RoutineEdit: RoutineEditButton, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
     };
     act(() => root.render(<V1I18n>{createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })}</V1I18n>));
   };

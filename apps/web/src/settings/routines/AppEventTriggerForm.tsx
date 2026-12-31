@@ -51,6 +51,7 @@ function normalizedList(value: AppEventTriggerValue, key: AppEventListKey): stri
 
 export function buildAppEventSchedule(
   value: AppEventTriggerValue,
+  original?: RoutineAppEventSchedule,
 ):
   | { readonly ok: true; readonly schedule: RoutineAppEventSchedule }
   | { readonly ok: false; readonly errorKey: AppEventScheduleError } {
@@ -93,7 +94,11 @@ export function buildAppEventSchedule(
     config.transport = connection.transport;
   }
 
-  const accountId = connection.accountId?.trim();
+  // The host catalog need not name the account that restricts an existing event source.
+  const sameSource = original?.provider === provider && original.connectionId === connection.connectionId;
+  const accountId = sameSource && original.accountId
+    ? original.accountId
+    : connection.accountId?.trim();
   return {
     ok: true,
     schedule: {
@@ -101,6 +106,7 @@ export function buildAppEventSchedule(
       provider,
       connectionId: connection.connectionId.trim(),
       ...(accountId ? { accountId } : {}),
+      ...(original?.filters ? { filters: original.filters } : {}),
       eventType,
       config,
       coalesceWindowSeconds: value.coalesceWindowSeconds,
@@ -149,6 +155,7 @@ export function AppEventTriggerForm({
 }: AppEventTriggerFormProps) {
   const idPrefix = useId();
   const labels = copy.appEvent;
+  const events = appEventTypes(value.provider, value.connection);
   const connections = catalog.filter((item) => item.provider === value.provider);
   const providerAvailable = catalog.some((item) => item.provider === value.provider && item.available);
   const updateConfig = (config: AppEventSourceConfig) => onChange({ ...value, config });
@@ -243,7 +250,10 @@ export function AppEventTriggerForm({
             onChange={(event) => onChange({ ...value, eventType: event.target.value })}
           >
             <option value="*">{labels.everyEvent}</option>
-            {appEventTypes(value.provider, value.connection).map((eventType) => (
+            {value.eventType !== "*" && !events.includes(value.eventType) && (
+              <option value={value.eventType}>{value.eventType}</option>
+            )}
+            {events.map((eventType) => (
               <option key={eventType} value={eventType}>{eventType}</option>
             ))}
           </select>

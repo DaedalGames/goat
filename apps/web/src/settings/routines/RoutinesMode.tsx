@@ -49,7 +49,7 @@ export function RoutinesMode({ selectedMachineId = null, onSelectMachine, store,
 function ScopedRoutinesScreen({ client, reachesOthers, ...screen }: ScreenProps & { readonly client: HostClient; readonly reachesOthers: boolean }) {
   const { store, scope } = useRoutinesScope(client, reachesOthers);
   // Another choice is another page: no row, notice, search or half-done change of the last one stays.
-  return <RoutinesScreen key={scope === null ? "here" : scope.computer?.nodeId ?? "all"} {...screen} {...(store ? { store } : {})} scope={scope} />;
+  return <RoutinesScreen key={scope?.computer?.nodeId ?? "all"} {...screen} {...(store ? { store } : {})} scope={scope} />;
 }
 
 function RoutinesScreen({

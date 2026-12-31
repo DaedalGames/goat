@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "Не удалось заменить секрет подписи.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Секрет подписи заменён. Обновите ключ подписи у отправителя вебхука.",
   "settings.routines.webhook.replacingSecretButton": "Сохранение...",
+  "settings.routines.webhook.retainedFilters": "Эти дополнительные фильтры сохранятся.",
   "settings.routines.webhook.rotateError": "Не удалось обновить секрет вебхука.",
   "settings.routines.webhook.rotateSecretButton": "Обновить секрет",
   "settings.routines.webhook.rotateSecretConfirm": "Обновить секрет этого вебхука? Существующие отправители должны сразу перейти на новый секрет.",

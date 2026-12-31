@@ -143,15 +143,13 @@ async function open(world: World, selected: string | null = null) {
   const render = () => act(async () => {
     root.render(
       <HostProvider value={{ client: host.client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => host.transport.send(f), transport: host.transport, rawTransport: host.transport } as never}>
-        <V1I18n>
-          <RoutinesMode
-            top={null}
-            rail={null}
-            selectedMachineId={machine}
-            onSelectMachine={(next: string | null) => { machine = next; void render(); }}
-            onOpenThread={(id) => opened.push(id)}
-          />
-        </V1I18n>
+        <V1I18n><RoutinesMode
+          top={null}
+          rail={null}
+          selectedMachineId={machine}
+          onSelectMachine={(next: string | null) => { machine = next; void render(); }}
+          onOpenThread={(id) => opened.push(id)}
+        /></V1I18n>
       </HostProvider>,
     );
   });
@@ -263,19 +261,35 @@ describe("Changes go to the computer that owns the routine", () => {
   });
 
   it("clears the last webhook filter without resending credentials or changing the signature", async () => {
-    const signature = { header: "X-Hub-Signature-256", prefix: "sha256=", encoding: "hex", secretSet: true, scheme: "github" };
+    const signature = { header: "X-Build", prefix: "HMAC ", encoding: "hex", secretSet: true, scheme: "hmac" };
     const hook = task("hook", "Build notices", {
-      webhookAuth: "github", webhookSignature: "set",
+      webhookAuth: "hmac", webhookSignature: "set",
       schedule: { type: "webhook", signature, filters: [{ path: "body.branch", op: "equals", value: "main" }] },
     });
     const page = await open({ tasks: computerTasks([hook]) });
     const form = await page.edit();
     expect(form.querySelector("input[type=password]")).toBeNull();
     expect(new FormData(form).get("webhookFilterValue-0")).toBe("main");
-    await page.click(form.querySelector("[data-webhook-remove-filter]"));
+    await page.click(form.querySelector<HTMLButtonElement>("[data-webhook-remove-filter]"));
     await submit(form);
     const sent = page.sent.find((f) => f.type === "update_scheduled_task");
     expect(sent?.schedule).toEqual({ type: "webhook", signature, filters: [] });
+  });
+
+  it("keeps a draft through a fleet change and preserves typed filters on save", async () => {
+    const fixed = [{ path: "body.retry", op: "equals", value: false }, { path: "body.count", op: "notEquals", value: 4 }];
+    const branch = { path: "body.branch", op: "equals", value: "main" };
+    const tasks = computerTasks([task("hook", "Deploys", { schedule: { type: "webhook", filters: [...fixed, branch] } })]);
+    const page = await open({ tasks });
+    const form = await page.edit();
+    await fill(form, { "webhookFilterValue-0": "release" });
+    page.setB(B, "offline");
+    await settle();
+    expect(form.isConnected).toBe(true);
+    await submit(form);
+    expect(page.sent.find((f) => f.type === "update_scheduled_task")?.schedule).toEqual({
+      type: "webhook", filters: [...fixed, { ...branch, value: "release" }],
+    });
   });
 
   it("preserves a remote webhook on a text-only edit and keeps refused edits open", async () => {

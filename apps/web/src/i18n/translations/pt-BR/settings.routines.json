@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "Não foi possível substituir o segredo de assinatura.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Segredo de assinatura substituído. Atualize o remetente do webhook com a nova chave.",
   "settings.routines.webhook.replacingSecretButton": "Salvando...",
+  "settings.routines.webhook.retainedFilters": "Estes filtros adicionais serão mantidos.",
   "settings.routines.webhook.rotateError": "Não foi possível rotacionar o segredo do webhook.",
   "settings.routines.webhook.rotateSecretButton": "Rotacionar segredo",
   "settings.routines.webhook.rotateSecretConfirm": "Rotacionar este segredo do webhook? Os remetentes atuais precisarão usar o novo segredo imediatamente.",

@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "无法更换签名密钥。",
   "settings.routines.webhook.replaceSecretSuccessNotice": "签名密钥已更换，请更新发送方以使用新密钥签名。",
   "settings.routines.webhook.replacingSecretButton": "保存中...",
+  "settings.routines.webhook.retainedFilters": "以下附加筛选条件将保持不变。",
   "settings.routines.webhook.rotateError": "无法轮换 Webhook 密钥。",
   "settings.routines.webhook.rotateSecretButton": "轮换密钥",
   "settings.routines.webhook.rotateSecretConfirm": "确定轮换此 Webhook 密钥吗？现有调用方必须立即改用新密钥。",

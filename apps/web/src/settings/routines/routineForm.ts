@@ -3,14 +3,14 @@ import { buildAppEventSchedule, emptyAppEventTriggerValue, type AppEventTriggerV
 import type { RoutinesCopy } from "./copy.ts";
 import { loadRoutinesGlobalSettings } from "./globalSettings.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
-import { isSignedWebhookPreset, isValidStandardWebhooksSecret } from "./webhookHostCodec.ts";
+import { editableWebhookFilter, isSignedWebhookPreset, isValidStandardWebhooksSecret } from "./webhookHostCodec.ts";
 import {
   getWebhookPreset, inferWebhookPreset, MAX_WEBHOOK_FILTER_ROWS, parseWebhookFilterDraftRows, webhookFilterDrafts,
   type WebhookFilterDraft, type WebhookPresetId, type WebhookSignatureEncoding,
 } from "./webhookPresets.ts";
 import {
   allowedNotificationPolicies, MIN_ROUTINE_INTERVAL_MS, normalizeWeekdays, validateTimeOfDay,
-  type RoutineBotOption, type RoutineEntry, type RoutineNotificationPolicy, type RoutineSchedule,
+  type RoutineBotOption, type RoutineComputerStatus, type RoutineEntry, type RoutineNotificationPolicy, type RoutineSchedule,
   type RoutineScheduleType, type UpdateRoutineInput,
 } from "./types.ts";
 
@@ -51,6 +51,14 @@ export interface RoutineForm {
 export const draftComputer = (computer: RoutineFormComputer | undefined): RoutineForm["computer"] =>
   computer ? { nodeId: computer.nodeId, name: computer.name, isLocal: computer.isLocal } : null;
 
+export function botsForRoutine(
+  routine: RoutineEntry, computers: readonly RoutineComputerStatus[], localBots: readonly RoutineBotOption[],
+): readonly RoutineBotOption[] {
+  const owner = routine.computer;
+  if (!owner || owner.isLocal) return localBots;
+  return computers.find((item) => item.computer.nodeId === owner.nodeId)?.bots ?? [];
+}
+
 export function initialRoutineForm(
   computers: readonly RoutineFormComputer[], bot: string | null, template: RoutineStarterTemplate | null, editing?: RoutineEntry,
 ): RoutineForm {
@@ -72,7 +80,7 @@ export function initialRoutineForm(
     webhookHeader: hook?.signatureHeader ?? "X-Signature-256",
     webhookPrefix: hook ? hook.signaturePrefix ?? "" : "sha256=",
     webhookEncoding: hook?.signatureEncoding ?? "hex",
-    webhookFilters: webhookFilterDrafts(hook?.filters),
+    webhookFilters: webhookFilterDrafts(hook?.filters?.filter(editableWebhookFilter)),
     appEventValue: event ? {
       provider: event.provider, connection: null, config: event.config, eventType: event.eventType,
       coalesceWindowSeconds: event.coalesceWindowSeconds ?? 0, sameConversation: event.sameConversation,
@@ -150,11 +158,9 @@ export function routineTrigger(
     // Only a connection the host lists now: the kept one can be gone.
     const chosen = appEventValue.connection;
     const connection = appEventCatalog.find((item) => item.connectionId === chosen?.connectionId && item.provider === chosen.provider) ?? null;
-    const result = buildAppEventSchedule({ ...appEventValue, connection });
-    if (result.ok) {
-      schedule = previous?.type === "app_event" && previous.filters
-        ? { ...result.schedule, filters: previous.filters } : result.schedule;
-    } else nextScheduleError = copy.appEvent.errors[result.errorKey];
+    const result = buildAppEventSchedule({ ...appEventValue, connection }, previous?.type === "app_event" ? previous : undefined);
+    if (result.ok) schedule = result.schedule;
+    else nextScheduleError = copy.appEvent.errors[result.errorKey];
   } else {
     return webhookTrigger(form, start, previous, webhookSecret, copy);
   }
@@ -188,12 +194,16 @@ function webhookTrigger(
   }
   const custom = preset === "custom_hmac";
   const header = custom ? webhookHeader.trim() : config.defaultHeader;
-  const prefix = custom ? webhookPrefix.trim() : config.defaultPrefix;
+  const prefix = custom ? webhookPrefix : config.defaultPrefix;
   const encoding = custom ? webhookEncoding : config.defaultEncoding;
   const nextScheduleError = custom && !header ? copy.webhook.customHeaderRequiredError : null;
   let schedule: RoutineSchedule | null = null;
   if (parsed.ok && !nextSecretError && !nextScheduleError) {
-    const filters = parsed.filters;
+    const preserved = original?.filters?.filter((filter) => !editableWebhookFilter(filter)) ?? [];
+    const filters = [...preserved, ...parsed.filters];
+    if (filters.length > MAX_WEBHOOK_FILTER_ROWS) {
+      return { schedule, nextScheduleError, nextSecretError, nextFilterError: copy.webhook.filterErrorLimit(MAX_WEBHOOK_FILTER_ROWS) };
+    }
     const signature = keepSignature ? {
       signatureSet: Boolean(original.signatureSet),
       ...(original.signatureRequired !== undefined ? { signatureRequired: original.signatureRequired } : {}),

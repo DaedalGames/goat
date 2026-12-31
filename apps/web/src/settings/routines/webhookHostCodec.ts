@@ -1,6 +1,7 @@
 import type {
   ScheduledTaskSchedule,
   ScheduledTaskWebhookDelivery,
+  ScheduledTaskWebhookFilter,
   ScheduledTaskWebhookScheme,
   ScheduledTaskWebhookSignature,
 } from "@goat2/contracts-rs";
@@ -22,29 +23,19 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-export function parseWebhookFilters(raw: unknown): readonly WebhookFilterValue[] | undefined {
+export function parseWebhookFilters(raw: unknown): readonly ScheduledTaskWebhookFilter[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const parsed: WebhookFilterValue[] = [];
-  for (const item of raw) {
-    if (!isRecord(item)) continue;
-    const path = asString(item.path);
-    const op = item.op;
-    if (!path || typeof op !== "string") continue;
-    if (op === "exists") {
-      parsed.push({ path, op: "exists" });
-    } else if (op === "in" && Array.isArray(item.value)) {
-      const values = item.value.filter(
-        (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
-      );
-      if (values.length > 0) parsed.push({ path, op: "in", value: values });
-    } else if (
-      (op === "equals" || op === "notEquals" || op === "startsWith") &&
-      typeof item.value === "string"
-    ) {
-      parsed.push({ path, op, value: item.value });
-    }
-  }
-  return parsed.length > 0 ? parsed : undefined;
+  const filters = raw.filter((item): item is ScheduledTaskWebhookFilter =>
+    isRecord(item) && !!asString(item.path) && !!asString(item.op));
+  return filters.length ? filters : undefined;
+}
+
+/** The text builder must never coerce a typed comparison or a negative existence test. */
+export function editableWebhookFilter(filter: ScheduledTaskWebhookFilter): filter is WebhookFilterValue {
+  const { op, value } = filter;
+  if (op === "exists") return value === undefined;
+  if (op === "in") return Array.isArray(value) && value.every((item) => typeof item === "string");
+  return (op === "equals" || op === "notEquals" || op === "startsWith") && typeof value === "string" && value.length > 0;
 }
 
 export function parseWebhookScheme(raw: unknown): WebhookVerificationScheme | null {
@@ -261,16 +252,9 @@ export function toWireWebhookSchedule(schedule: RoutineWebhookSchedule): Schedul
   const signatureSecretRef = asString(schedule.signatureSecretRef);
   const wireSecret = asString(schedule.secret);
   const wireScheme = toWireWebhookScheme(schedule);
-  const filters =
-    schedule.filters
-      ? schedule.filters.map((filter) =>
-          filter.op === "exists"
-            ? { path: filter.path, op: filter.op }
-            : filter.op === "in"
-              ? { path: filter.path, op: filter.op, value: [...filter.value] }
-              : { path: filter.path, op: filter.op, value: filter.value },
-        )
-      : undefined;
+  const filters = schedule.filters?.map(({ path, op, value }) => ({
+    path, op, ...(value !== undefined ? { value } : {}),
+  }));
   const signature: ScheduledTaskWebhookSignature | undefined =
     signatureHeader && schedule.scheme !== "BearerOrPathSecret"
       ? {

@@ -5,19 +5,18 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 // with a schedule switch that sends update_scheduled_task and its last run as glyph plus text. Other bots' routines and
 // coding-thread crons never show here. Loading, offline, unsupported and error each say so (UX-STATE-01); New routine
 // opens the Routines page with a new routine for this bot.
-import { useEffect, useId, useState } from "react";
+import { Suspense, useEffect, useId, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
-import { RoutineEditButton } from "../../settings/routines/RoutineCreatePanel.tsx";
-import { routineBotOptions } from "../../settings/routines/botOptions.ts";
+import type { ThreadSidePanelSlotProps } from "../../feature-sdk/slots.ts";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
 import { remoteRoutinesClient } from "../../host/remoteBotsClient.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { isCompletedOneShot } from "./oneShotRoutine.ts";
-import { formatRoutineSchedule, type RoutineEntry, type RoutineBotOption, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
+import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
 import { ClockChromeIcon, EditChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
 import { overviewConnection, type OverviewConnection } from "../../bot-home/taskListState.ts";
@@ -203,7 +202,7 @@ function RoutineSummary({ routine, runLine, cadence }: { routine: RoutineEntry; 
 export interface BotOverviewRoutinesProps {
   readonly store: RoutinesStorePort;
   readonly machine?: MachineRef | null;
-  readonly bots?: readonly RoutineBotOption[];
+  readonly RoutineEdit: ThreadSidePanelSlotProps["RoutineEdit"];
   /** The bot's own chat (its sessionThreadId): only routines bound to it show. Null while the bot has no chat. */
   readonly botThreadId: string | null;
   readonly connection: OverviewConnection;
@@ -219,7 +218,7 @@ export function botOwnedRoutines(routines: readonly RoutineEntry[], botThreadId:
   return botThreadId === null ? [] : routines.filter((routine) => routine.boundThreadId === botThreadId);
 }
 
-export function BotOverviewRoutines({ store, machine = null, bots = [], botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
+export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const titleId = useId();
@@ -355,12 +354,11 @@ export function BotOverviewRoutines({ store, machine = null, bots = [], botThrea
       <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
         <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
           <RoutineSummary routine={routine} runLine={runLine} cadence={cadence} />
-          <RoutineEditButton
-            routine={routine} locale={locale} disabled={!open || busy} remoteMachine={machine} bots={bots}
-            onUpdate={update}
-          >
-            <EditChromeIcon />
-          </RoutineEditButton>
+          <Suspense fallback={null}>
+            <RoutineEdit routine={routine} locale={locale} disabled={!open || busy} remoteMachine={machine} onUpdate={update}>
+              <EditChromeIcon />
+            </RoutineEdit>
+          </Suspense>
           <ScheduleSwitch
             on={routine.enabled}
             busy={busy}
@@ -456,10 +454,9 @@ export function BotOverviewRoutines({ store, machine = null, bots = [], botThrea
 
 /** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. With
  * `machine` the bot lives on another computer, whose routines are read and switched there (host_status remoteRoutines). */
-export default function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRoutines, onRoutineCount }: { readonly machine?: MachineRef | null; readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
+export default function HostBotOverviewRoutines({ machine = null, ...props }: Omit<BotOverviewRoutinesProps, "store" | "connection" | "now">) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
-  const profiles = useHostSelector((s) => s.state.bots, Object.is);
   const nodeId = machine?.nodeId ?? null;
   const storeOf = () => createHostRoutinesStore(client && machine ? remoteRoutinesClient(client, machine) : client);
   const [bound, setBound] = useState(() => ({ client, nodeId, store: storeOf(), generation: 0 }));
@@ -469,5 +466,5 @@ export default function HostBotOverviewRoutines({ machine = null, botThreadId, o
     Object.is,
   );
   // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} bots={machine ? [] : routineBotOptions(profiles)} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} connection={connection} now={now} {...props} />;
 }

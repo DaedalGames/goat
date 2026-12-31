@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "Could not replace signing secret.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Signing secret replaced. Update your webhook sender to sign requests with the new key.",
   "settings.routines.webhook.replacingSecretButton": "Saving...",
+  "settings.routines.webhook.retainedFilters": "These additional filters will be kept.",
   "settings.routines.webhook.rotateError": "Could not rotate webhook secret.",
   "settings.routines.webhook.rotateSecretButton": "Rotate secret",
   "settings.routines.webhook.rotateSecretConfirm": "Rotate this webhook secret? Existing callers must use the new secret immediately.",

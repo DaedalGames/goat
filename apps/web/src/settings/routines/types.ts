@@ -1,10 +1,9 @@
 import "../../i18n/groups/settingsRoutines.ts";
-import type { GateScriptTest, ScheduledTaskSchedule } from "@goat2/contracts-rs";
+import type { GateScriptTest, ScheduledTaskSchedule, ScheduledTaskWebhookFilter } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
   WebhookCapturedSample,
   WebhookDeliveryRecord,
-  WebhookFilterValue,
   WebhookPresetId,
   WebhookSecretRotateResult,
   WebhookSignatureEncoding,
@@ -65,7 +64,7 @@ export interface RoutineWebhookSchedule {
   readonly maxDeliveryAgeMinutes?: number | null;
   readonly dedupe?: RoutineWebhookDedupe | null;
   readonly allowChecksWithoutPullRequest?: boolean;
-  readonly filters?: readonly WebhookFilterValue[];
+  readonly filters?: readonly ScheduledTaskWebhookFilter[];
   readonly captureMode?: boolean;
   readonly capturedSample?: WebhookCapturedSample | null;
 }

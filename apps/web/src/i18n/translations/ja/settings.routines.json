@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "署名シークレットを置換できませんでした。",
   "settings.routines.webhook.replaceSecretSuccessNotice": "署名シークレットを置換しました。新しいキーで署名するよう送信元を更新してください。",
   "settings.routines.webhook.replacingSecretButton": "保存中...",
+  "settings.routines.webhook.retainedFilters": "次の追加フィルターはそのまま保持されます。",
   "settings.routines.webhook.rotateError": "Webhook シークレットをローテーションできませんでした。",
   "settings.routines.webhook.rotateSecretButton": "シークレットを再発行",
   "settings.routines.webhook.rotateSecretConfirm": "この Webhook シークレットを再発行しますか？既存の送信元は直ちに新しいシークレットを使用する必要があります。",

@@ -2,6 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { RoutineAppEventSchedule } from "./types.ts";
 import type { AppEventCatalogItem, AppEventProvider } from "@goat2/contracts-rs";
 import "../../i18n/groups/settings.ts";
 import {
@@ -67,6 +68,16 @@ describe("buildAppEventSchedule", () => {
         sameConversation: true,
       },
     });
+  });
+
+  it("keeps the saved account and payload filters on an edit of the same event source", () => {
+    const saved: RoutineAppEventSchedule = {
+      type: "app_event", provider: "discord", connectionId: "discord-1", accountId: "team",
+      eventType: "message", config: {}, sameConversation: false, filters: [{ path: "body.kind", op: "exists" }] };
+    const source = connection("discord");
+    delete source.accountId;
+    const edit = valueFor("discord", { connection: source, eventType: "message", coalesceWindowSeconds: 30 });
+    expect(buildAppEventSchedule(edit, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 30 } });
   });
 
   it("builds provider-specific chat and GitHub filters", () => {

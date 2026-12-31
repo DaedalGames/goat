@@ -3,7 +3,7 @@ import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
 import "../../i18n/groups/botChatTools.ts";
 import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
+import type { InspectorTab, TaskRowMenu, ThreadSidePanelSlotProps } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
@@ -55,7 +55,7 @@ import { useStableCallback } from "../../hooks/useStableCallback.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
-export interface BotInspectorProps {
+export interface BotInspectorProps extends Pick<ThreadSidePanelSlotProps, "RoutineEdit" | "onOpenRoutines"> {
   readonly bot: BotRowData;
   readonly scene: string | null;
   readonly hiddenSuggestions: readonly string[];
@@ -71,7 +71,6 @@ export interface BotInspectorProps {
   readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
-  readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
   readonly appConnections?: ReactNode | undefined;
@@ -156,7 +155,7 @@ export function BotInspector({
   onExportChat,
   onOpenMemory,
   onOpenMachines,
-  onOpenRoutines,
+  RoutineEdit, onOpenRoutines,
   onOpenChannels,
   onOpenMediaStudio,
   appConnections,
@@ -487,7 +486,7 @@ export function BotInspector({
                 </div>
               ) : null}
               {!remoteMachine || remoteRoutines ? (
-                <Suspense fallback={null}><LazyHostBotOverviewRoutines machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} /></Suspense>
+                <Suspense fallback={null}><LazyHostBotOverviewRoutines RoutineEdit={RoutineEdit} machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} /></Suspense>
               ) : null}
               {!remoteMachine ? (
                 <Suspense fallback={null}>

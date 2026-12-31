@@ -426,6 +426,7 @@
   "settings.routines.webhook.replaceSecretError": "Signaturgeheimnis konnte nicht ersetzt werden.",
   "settings.routines.webhook.replaceSecretSuccessNotice": "Signaturgeheimnis ersetzt. Aktualisiere den Webhook-Absender auf den neuen Schlüssel.",
   "settings.routines.webhook.replacingSecretButton": "Wird gespeichert...",
+  "settings.routines.webhook.retainedFilters": "Diese zusätzlichen Filter bleiben erhalten.",
   "settings.routines.webhook.rotateError": "Webhook-Secret konnte nicht rotiert werden.",
   "settings.routines.webhook.rotateSecretButton": "Secret rotieren",
   "settings.routines.webhook.rotateSecretConfirm": "Dieses Webhook-Secret rotieren? Bestehende Aufrufer müssen sofort das neue Secret verwenden.",

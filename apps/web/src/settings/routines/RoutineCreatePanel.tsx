@@ -3,7 +3,7 @@ import { useId, useRef, useState, type CSSProperties, type FormEvent, type Keybo
 import type { AppEventCatalogItem, MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
-import { t, type WebLocale } from "../../i18n/index.ts";
+import { t, webT, type WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -16,6 +16,7 @@ import {
 } from "../projects/styles.tsx";
 import { getRoutinesCopy, type RoutinesCopy } from "./copy.ts";
 import { AppEventTriggerForm } from "./AppEventTriggerForm.tsx";
+import { routineBotOptions } from "./botOptions.ts";
 import { readRemoteRoutineBots } from "./computerRoutines.ts";
 import { listAppEventCatalog } from "./appEventHost.ts";
 import { GateScriptSection, parseGateTimeoutSecondsToMs } from "./GateScriptSection.tsx";
@@ -23,11 +24,12 @@ import { CREATABLE_SCHEDULE_TYPES } from "./globalSettings.ts";
 import type { RoutineStarterTemplate } from "./starterTemplates.ts";
 import { WebhookFilterBuilder } from "./WebhookFilterBuilder.tsx";
 import { WebhookPresetPicker } from "./WebhookPresetPicker.tsx";
-import { generateWebhookSigningSecret } from "./webhookHostCodec.ts";
+import { editableWebhookFilter, generateWebhookSigningSecret } from "./webhookHostCodec.ts";
 import { allowedNotificationPolicies, formatRoutineSchedule, getWeekdayLabels, routineBotChoices,
   type CreateRoutineInput, type RoutineBotOption, type RoutineEntry, type RoutineNotificationPolicy,
   type RoutineScheduleType, type RoutinesMutationResult, type RoutinesStorePort,
 } from "./types.ts";
+import type { RoutinesController } from "./useRoutinesController.ts";
 import { draftComputer, initialRoutineForm, policyFor, routineChanges, routineTrigger, type RoutineFormComputer } from "./routineForm.ts";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
 import "./routines.css";
@@ -68,6 +70,7 @@ interface RoutinePanelProps {
   readonly computers?: readonly RoutineFormComputer[];
   readonly hostClient?: HostClient | null;
   readonly remoteMachine?: MachineRef | null;
+  readonly blocked?: string | null;
   readonly onCancel: () => void;
 }
 
@@ -82,38 +85,51 @@ export type RoutineCreatePanelProps = RoutinePanelProps & (EditProps | {
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
 });
 
-export function RoutineEditButton({ routine, disabled, onUpdate, children, ...panel }: Pick<RoutinePanelProps, "locale" | "bots" | "remoteMachine"> & {
+export function routineEditProblem(editing: RoutineEntry, { routines, loadState }: RoutinesController): string | null {
+  if (loadState.kind === "loading") return webT("settings.routines.loadingLabel");
+  const owner = editing.computer;
+  const listed = routines.some((row) => row.id === editing.id &&
+    (owner?.isLocal === false ? row.computer?.nodeId === owner.nodeId : row.computer?.isLocal !== false));
+  if (listed) return null;
+  const failed = loadState.kind === "ready"
+    ? loadState.computers?.find((item) => item.computer.nodeId === owner?.nodeId)?.problem
+    : loadState.message;
+  return failed || webT("settings.routines.error.updateFailed");
+}
+
+export function RoutineEditButton({ routine, disabled, onUpdate, children, ...panel }: Pick<RoutinePanelProps, "locale" | "remoteMachine"> & {
   readonly routine: RoutineEntry;
   readonly disabled: boolean;
   readonly onUpdate: RoutinesStorePort["updateRoutine"];
-  readonly children?: React.ReactNode;
+  readonly children: React.ReactNode;
 }) {
   const [editing, setEditing] = useState<RoutineEntry | null>(null);
   const client = useOptionalHostClient();
-  const [remoteBots, setRemoteBots] = useState<readonly RoutineBotOption[]>([]);
+  const [ownerBots, setOwnerBots] = useState<readonly RoutineBotOption[]>([]);
   const openEditor = () => {
     setEditing(routine);
-    if (panel.remoteMachine && client) void readRemoteRoutineBots(client, panel.remoteMachine).then(setRemoteBots);
+    if (!client) return;
+    if (panel.remoteMachine) void readRemoteRoutineBots(client, panel.remoteMachine).then(setOwnerBots);
+    else setOwnerBots(routineBotOptions(client.getSnapshot().state.bots));
   };
   const label = t("settings.routines.editButton", undefined, panel.locale);
   return (
     <>
       <button
         type="button" aria-haspopup="dialog" data-routine-btn="secondary" disabled={disabled}
-        {...(children ? { className: "bh-section-icon-btn", "aria-label": label + " · " + routine.title }
-          : { style: { ...SECONDARY_BUTTON, ...disabledStyle(disabled) } })}
+        className="bh-section-icon-btn" aria-label={label + " · " + routine.title}
         onClick={openEditor}
       >
-        {children ?? label}
+        {children}
       </button>
       {editing && <RoutineCreatePanel {...panel} copy={getRoutinesCopy(panel.locale)} editing={editing}
-        {...(panel.remoteMachine ? { bots: remoteBots } : {})} onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
+        bots={ownerBots} onUpdate={onUpdate} onCancel={() => setEditing(null)} />}
     </>
   );
 }
 
 export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBotThreadId = null, initialTemplate = null,
-  computers = [], hostClient: hostClientProp, remoteMachine, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
+  computers = [], hostClient: hostClientProp, remoteMachine, blocked, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
@@ -233,7 +249,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || submittingRef.current || goneComputer) return;
+    if (submitting || submittingRef.current || goneComputer || blocked) return;
 
     const trimmedTitle = title.trim();
     const trimmedPrompt = prompt.trim();
@@ -320,6 +336,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
     form.clear();
     onCancel();
   };
+  const saveDisabled = submitting || goneComputer !== null || !!blocked;
   const content = (
       <form {...imeForm}
         ref={readKeptCatalog}
@@ -669,6 +686,13 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
               }}
             />
 
+            {editing?.schedule.type === "webhook" && editing.schedule.filters?.some((row) => !editableWebhookFilter(row)) && (
+              <div style={FIELD_STYLE}>
+                <span style={text(12, MUTED)}>{t("settings.routines.webhook.retainedFilters", undefined, locale)}</span>
+                {editing.schedule.filters.filter((row) => !editableWebhookFilter(row)).map((row, index) =>
+                  <code key={index} style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{row.path} {row.op} {JSON.stringify(row.value)}</code>)}
+              </div>
+            )}
             <WebhookFilterBuilder
               copy={copy}
               drafts={webhookFilters}
@@ -700,6 +724,7 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
           disabled={submitting}
         />
 
+        {blocked ? <div role="status" style={text(12, MUTED)}><HostErrorText message={blocked} /></div> : null}
         {formError ? (
           <div
             role="alert"
@@ -727,8 +752,8 @@ export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBo
           </button>
           <button
             type="submit"
-            disabled={submitting || goneComputer !== null}
-            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting || goneComputer !== null) }}
+            disabled={saveDisabled}
+            style={{ ...PRIMARY_BUTTON, ...disabledStyle(saveDisabled) }}
           >
             {editing ? t(submitting ? "settings.routines.editSaving" : "settings.routines.editSave", undefined, locale)
               : submitting ? copy.savingRoutineButton : copy.saveRoutineButton}
