@@ -31,7 +31,8 @@ options silently took the first. A desktop from before this work ignores `replac
 
 - "ok" means that the choice held for 50 ms. A page can still change it later, and nothing is retried. The same options with
   new labels count as held, because a language menu translates itself.
-- A choice in a frame that is already gone, and a browser or tab lost during the read-back, answer `lost_channel`.
+- A choice in a frame that is already gone, and a browser or tab lost or loaded again after a crash during the read-back,
+  answer `lost_channel`.
 - No step cancels a pending file chooser: only an upload sets one, and its guard clears it before the tab is free again
   (`crates/goat2-host-screen/src/direct_cdp/ops_upload.rs`).
 

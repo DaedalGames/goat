@@ -79,7 +79,7 @@
     var chosen = pick(list);
     if (typeof chosen === "string") return chosen;
     pin.says = sayOf(new Set(chosen));
-    pin.chosen = chosen;
+    pin.chosen = new Map(chosen.map(function(opt) { return [opt, opt.value]; }));
     var previous = list.value;
     if (list.multiple) {
       Array.from(list.options).forEach(function(opt) { opt.selected = chosen.indexOf(opt) !== -1; });
@@ -108,9 +108,9 @@
       if (again.length !== 1) return "gone";
       list = again[0];
     }
-    // The same options may have new labels: a language menu translates itself. New ones are known by what they say.
+    // An option may get a new label, as in a language menu that translates itself. A new one is known by what it says.
     var now = Array.from(list.selectedOptions);
-    var same = now.length === new Set(pin.chosen).size && now.every(function(opt) { return pin.chosen.indexOf(opt) !== -1; });
+    var same = now.length === pin.chosen.size && now.every(function(opt) { return pin.chosen.get(opt) === opt.value; });
     return same || sayOf(now) === pin.says ? "ok" : "reverted";
   });
 })

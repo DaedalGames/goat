@@ -901,7 +901,6 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
     ).await;
     for (id, shows) in [
         ("#box", "box:true"),
-        ("#ring", "ring:true"),
         ("#name", "in name"),
         ("#keys", "in keys"),
     ] {
@@ -910,9 +909,14 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
         ok_parts(run_op(&port, &tab, click_on(id)).await);
         assert!(read_until(&port, &tab, shows).await, "{id}");
     }
-    let clear = json!({"op": "click", "target": selector("#box"), "checked": false});
-    ok_parts(run_op(&port, &tab, clear).await);
-    assert!(read_until(&port, &tab, "box:false").await);
+    for (id, want) in [("#box", false), ("#ring", true)] {
+        let click = json!({"op": "click", "target": selector(id), "checked": want});
+        ok_parts(run_op(&port, &tab, click).await);
+        let wait =
+            json!({"op": "wait_for", "condition": {"target": selector(id), "checked": want}});
+        let (_, value) = ok_parts(run_op(&port, &tab, wait).await);
+        assert_eq!(value.unwrap()["met"], true, "{id}");
+    }
     port.shutdown().await;
 }
 
@@ -923,12 +927,10 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <option value="s2">Same</option><option value="us">United States</option><option hidden>shy</option><option style="display:none">none</option></select>
 <select id="gone" style="display:none"><option>a</option><option>b</option></select><select id="veiled" style="visibility:hidden"><option>a</option><option>b</option></select>
 <select id="anew" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>a</option><option>b</option></select>
-<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="requestAnimationFrame(() => this.value = 'a')"><option>a</option><option>b</option></select>
-<select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
-<iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe>
-<select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
-<select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select>
-<select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
+<select id="reused" onchange="this.options[1].value = 'c'"><option>a</option><option>b</option></select><select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
+<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="Promise.resolve().then(() => this.value = 'a')"><option>a</option><option>b</option></select>
+<iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe><select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
+<select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select><select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
 <select id="leaves" onchange="location = '/next'"><option>a</option><option>b</option></select>
 <script>document.addEventListener('change', (e) => out.textContent += ' ' + e.target.id + '=' + Array.from(e.target.selectedOptions, (o) => o.index), true);</script>"#;
 
@@ -966,6 +968,7 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
         ("#veiled", json!({"value": "b"}), "ok"),
         ("#anew", json!({"value": "b"}), "ok"),
         ("#speaks", json!({"value": "b"}), "ok"),
+        ("#reused", json!({"value": "b"}), "lost_channel"),
         ("#torn", json!({"value": "b"}), "lost_channel"),
         ("#back", json!({"value": "b"}), "lost_channel"),
         ("#later", json!({"value": "b"}), "lost_channel"),
@@ -986,8 +989,7 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
             ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
         }
     }
-    let log =
-        "log: many=0,3 one=1 one=2 one=4 gone=1 veiled=1 anew=1 speaks=1 back=1 later=1 asksLate=1";
+    let log = "log: many=0,3 one=1 one=2 one=4 gone=1 veiled=1 anew=1 speaks=1 reused=1 back=1 later=1 asksLate=1";
     let text = page_text(&port, &tab).await;
     assert!(text.contains(log) && !text.contains("shuts="), "{text}");
     let leaves = json!({"op": "select", "target": selector("#leaves"), "value": "b"});

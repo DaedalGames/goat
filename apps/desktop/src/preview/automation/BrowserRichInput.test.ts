@@ -184,8 +184,7 @@ test("a dialog the page opens on focus ends the select once, and its late answer
   const latch = mock.fn(), cancel = mock.fn(), ledger = createReceiptLedger(epoch, 64).forThread("env:t1");
   let open = (): void => {}, answered = (): void => {}, admitted: boolean | undefined;
   const { selectOption } = createAutomationActions({
-    threadKey: ref.threadId, now: () => 1000, live: () => ({}), ledger: () => ledger, fence: {},
-    collabGuards: { checkMutationAllowed: () => null, latchUnknownEffect: latch },
+    threadKey: ref.threadId, now: () => 1000, live: () => ({}), ledger: () => ledger, fence: {}, collabGuards: { checkMutationAllowed: () => null, latchUnknownEffect: latch },
     tabs: {
       waitForDialogOpen: () => ({ promise: new Promise<void>((resolve) => { open = resolve; }), cancel }),
       selectOption: async (_tab: string, _node: number, opts: { admit: () => boolean }) => {
@@ -198,8 +197,7 @@ test("a dialog the page opens on focus ends the select once, and its late answer
     },
   } as unknown as Parameters<typeof createAutomationActions>[0]);
   assert.equal((await selectOption(`${epoch}.c:1`, ref, 10, { index: 0 })).kind, "unknown");
-  answered();
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => { answered(); setImmediate(resolve); });
   assert.deepEqual([admitted, latch.mock.callCount(), cancel.mock.callCount(), ledger.get(`${epoch}.c:1`).kind], [false, 1, 1, "unknown"]);
 });
 

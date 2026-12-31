@@ -445,6 +445,7 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
         }
     };
     let documents = documents_of(&on);
+    let session = on.with_tab(|t| t.session_id.clone());
     let found = step("focus").await;
     if documents_of(&on) != documents {
         return lost_channel();
@@ -459,15 +460,17 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
     if expired(&on) || step("choose").await != "ok" {
         return lost_channel();
     }
-    // Some(false): the tab is still there, and no dialog holds it.
-    let dialog = || on.with_tab(|t| t.dialog.is_some());
-    match step("kept").await.as_str() {
-        // "gone": the list or its page went away with the choice, as a menu that navigates does.
-        "ok" | "gone" => dispatched_ok(&handle.request_id, None),
-        "" if dialog() == Some(false) && documents_of(&on) != documents => {
-            dispatched_ok(&handle.request_id, None)
-        }
-        _ => lost_channel(),
+    let said = step("kept").await;
+    // A tab that is gone, or crashed and was loaded again, says nothing about the choice.
+    let (now, dialog) = on
+        .with_tab(|t| (Some(t.session_id.clone()), t.dialog.is_some()))
+        .unwrap_or_default();
+    // "gone": the list or its page went away with the choice, as a menu that navigates does.
+    let left = said == "gone" || (said.is_empty() && !dialog && documents_of(&on) != documents);
+    if now == session && (left || said == "ok") {
+        dispatched_ok(&handle.request_id, None)
+    } else {
+        lost_channel()
     }
 }
 
