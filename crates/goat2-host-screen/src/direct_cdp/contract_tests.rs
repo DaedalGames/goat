@@ -289,10 +289,9 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
 #[tokio::test]
 async fn an_input_is_not_sent_again_to_a_new_session() {
     let fixture = Fixture::new(&[], |method, _| match method {
-        "Input.dispatchKeyEvent" => Some(Err(CdpError::Protocol {
-            code: -32001,
-            message: String::new(),
-        })),
+        "Input.dispatchKeyEvent" => {
+            Some(Err(extension_refusal("Session with given id not found.")))
+        }
         "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
         _ => None,
     })

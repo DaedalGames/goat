@@ -607,16 +607,11 @@ mod saved_login_tests;
 
 #[cfg(test)]
 #[tokio::test]
-async fn caught_captcha_opens_one_card_and_done_wakes_once() {
-    for from in [InputSource::User, InputSource::System] {
-        captcha_cell(from, false).await;
+async fn caught_captcha_opens_one_card_that_done_answers_once_and_a_failed_stop_keeps() {
+    use InputSource::{System, User};
+    for (from, stop) in [(User, false), (System, false), (User, true)] {
+        captcha_cell(from, stop).await;
     }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn captcha_survives_a_failed_stop() {
-    captcha_cell(InputSource::User, true).await;
 }
 
 #[cfg(test)]
@@ -693,14 +688,8 @@ async fn captcha_cell(from: InputSource, stop: bool) {
         };
         Some(serde_json::from_value(reply).unwrap())
     });
-    assert!(relay.event_with_controller(
-        desk.seq,
-        &key,
-        &original,
-        &ScreenTabEventKind::State,
-        None,
-        Some(&ScreenTabController::Agent)
-    ));
+    let (state, agent) = (ScreenTabEventKind::State, Some(&ScreenTabController::Agent));
+    assert!(relay.event_with_controller(desk.seq, &key, &original, &state, None, agent));
     let code = "const tab = await screen.openTab({url:'https://example.org/'}); for (let i=0;i<2;i++) try { await tab.press('Enter') } catch {} return 1";
     let args = serde_json::from_value(json!({"code":code})).unwrap();
     let result = McpSurface::of(host).screen_run(&caller, args, true).await;
@@ -733,11 +722,8 @@ async fn captcha_cell(from: InputSource, stop: bool) {
         answers: None,
         answered_by: Some("phone_person".into()),
     };
-    assert!(
-        ask(host, thread, |tx| Msg::Resolve(forged, tx))
-            .await
-            .is_err()
-    );
+    let forged = ask(host, thread, |tx| Msg::Resolve(forged, tx)).await;
+    assert!(forged.is_err());
     let open = host.store().fold(thread).unwrap().open_requests;
     assert_eq!(open.len(), 1);
     if stop {

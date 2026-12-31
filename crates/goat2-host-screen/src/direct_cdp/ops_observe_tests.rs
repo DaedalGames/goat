@@ -915,21 +915,17 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     let builtin = Arc::new(FallbackTabPort::new(relay.clone(), None));
     let frames = BrowserLiveFramesHub::from_tabs(builtin.clone());
     let router = |engine| {
-        let port = Arc::new(RoutingTabPort::new(
-            builtin.clone(),
-            vec![Arc::new(Engine(engine, fx.clone()))],
-            EngineSelection::Auto,
-            "test",
-        ));
+        let chrome: Arc<dyn ExternalTabEngine> = Arc::new(Engine(engine, fx.clone()));
+        let port =
+            RoutingTabPort::new(builtin.clone(), vec![chrome], EngineSelection::Auto, "test");
+        let port = Arc::new(port);
         port.set_chrome_authorizer(Arc::new(chrome_authorizer::TestChromeAuthorizer));
         port
     };
     let claim = async |engine: BrowserEngine| {
         let port = router(engine.clone());
-        let req = serde_json::from_value(
-            json!({"op":"claim_external_tab","engine":engine,"tabId":"7","profile":"work"}),
-        )
-        .unwrap();
+        let req = json!({"op":"claim_external_tab","engine":engine,"tabId":"7","profile":"work"});
+        let req = serde_json::from_value(req).unwrap();
         assert!(matches!(
             port.send(&thread, req, fx.handle.deadline).await,
             TabSend::Answered(ScreenTabOutcome::Ok { .. })

@@ -5797,15 +5797,8 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let tab = tab("env:t", "tab-1", 1);
     let tabs = Arc::new(FallbackTabPort::new(relay.clone(), None));
     let frames = BrowserLiveFramesHub::from_tabs(tabs.clone());
-    let router = || {
-        Arc::new(RoutingTabPort::new(
-            tabs.clone(),
-            vec![],
-            EngineSelection::Default,
-            "test",
-        ))
-    };
-    let port = router();
+    let router = || RoutingTabPort::new(tabs.clone(), vec![], EngineSelection::Default, "test");
+    let port = Arc::new(router());
     let answer = Arc::new(std::sync::Mutex::new(page()));
     answer.lock().unwrap()["challenge"] = json!(false);
     let reply = answer.clone();
@@ -5819,16 +5812,12 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
         ScreenTabRequest::Open { .. } => desktop(op),
         _ => panic!("unexpected tab call"),
     });
-    let owner = |tab| {
-        relay.event_with_controller(
-            desk.seq,
-            &relay.thread_key(&thread).unwrap(),
-            tab,
-            &ScreenTabEventKind::State,
-            None,
-            Some(&ScreenTabController::Agent),
-        )
-    };
+    let (key, state) = (
+        relay.thread_key(&thread).unwrap(),
+        ScreenTabEventKind::State,
+    );
+    let agent = Some(&ScreenTabController::Agent);
+    let owner = |tab| relay.event_with_controller(desk.seq, &key, tab, &state, None, agent);
     assert!(owner(&tab));
     let reserve = async |tab: &goat2_contracts::screen_relay::ScreenTabRef| {
         scope(&port, &thread, async {
@@ -5847,11 +5836,9 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let check = |proof: Option<&str>| port.checked(&thread, &request, proof, &relay, &frames);
     assert!(check(Some("local_person")).is_err());
     assert!(check(None).is_err());
-    assert!(
-        port.verify_accept(&ThreadId::new("other"), &request, true, &relay, &frames)
-            .await
-            .is_err()
-    );
+    let other = ThreadId::new("other");
+    let stranger = port.verify_accept(&other, &request, true, &relay, &frames);
+    assert!(stranger.await.is_err());
     assert!(done(false).await.is_err());
     frames.set_human_takeover(&thread, None, true);
     assert!(done(true).await.is_err());
@@ -5869,11 +5856,8 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let pass = done(true).await.unwrap();
     assert_eq!(desk.requests().len(), 4);
     assert!(done(true).await.is_err());
-    assert!(
-        router()
-            .checked(&thread, &request, Some(&pass.proof()), &relay, &frames)
-            .is_err()
-    );
+    let restarted = router().checked(&thread, &request, Some(&pass.proof()), &relay, &frames);
+    assert!(restarted.is_err());
     frames.set_human_takeover(&thread, None, true);
     assert!(check(Some(&pass.proof())).is_err());
     frames.set_human_takeover(&thread, None, false);
@@ -5884,10 +5868,8 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let mut newer = tab.clone();
     newer.generation += 1;
     assert!(owner(&newer));
-    assert_eq!(
-        futures_util::FutureExt::now_or_never(card.ended(&relay)),
-        Some(true)
-    );
+    let ended = futures_util::FutureExt::now_or_never(card.ended(&relay));
+    assert_eq!(ended, Some(true));
     assert!(check(Some(&pass.proof())).is_err());
     let replacement = reserve(&newer).await;
     assert_ne!(request.request_id, replacement.request.request_id);

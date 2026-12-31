@@ -432,7 +432,7 @@ impl RoutingTabPort {
 #[cfg(test)]
 #[tokio::test]
 async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs() {
-    use super::relay::fake::tab;
+    use super::{engines::EngineSelection, headless_browser::FallbackTabPort, relay::fake::tab};
     let relay = Arc::new(TabRelay::with_credential(super::relay::new_credential()));
     relay.set_environment("env".into());
     let thread = ThreadId::new("t");
@@ -442,25 +442,14 @@ async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher
     let _desk = super::relay::fake::FakeDesktop::attach(&relay, move |_| {
         Some(serde_json::from_value(serde_json::json!({"kind":"ok","tabRef":reply})).unwrap())
     });
-    let builtin = Arc::new(super::headless_browser::FallbackTabPort::new(
-        relay.clone(),
-        None,
-    ));
-    let port = Arc::new(RoutingTabPort::new(
-        builtin,
-        vec![],
-        super::engines::EngineSelection::Default,
-        "test",
-    ));
-    let borrow = serde_json::from_value(
-        serde_json::json!({"op":"claim_external_tab","engine":"builtin","tabId":"borrowed"}),
-    )
-    .unwrap();
-    let sent = super::claim_run::scope(
-        "run",
-        port.send(&thread, borrow, Instant::now() + Duration::from_secs(5)),
-    )
-    .await;
+    let builtin = Arc::new(FallbackTabPort::new(relay.clone(), None));
+    let port = RoutingTabPort::new(builtin, vec![], EngineSelection::Default, "test");
+    let port = Arc::new(port);
+    let borrow =
+        serde_json::json!({"op":"claim_external_tab","engine":"builtin","tabId":"borrowed"});
+    let borrow = serde_json::from_value(borrow).unwrap();
+    let send = port.send(&thread, borrow, Instant::now() + Duration::from_secs(5));
+    let sent = super::claim_run::scope("run", send).await;
     assert!(matches!(
         sent,
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
@@ -476,10 +465,8 @@ async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher
     let card = port.handoffs.pending(&thread).pop().unwrap();
     relay.tab_closed(&tab, true);
     let ended = futures_util::FutureExt::now_or_never(card.ended(&relay));
-    let blocked = || {
-        port.handoffs
-            .claim_blocked(&BrowserEngine::Builtin, "tab", None)
-    };
+    let holds = &port.handoffs;
+    let blocked = || holds.claim_blocked(&BrowserEngine::Builtin, "tab", None);
     assert!(blocked());
     port.handoffs.entries()[0].lease.expires = chrono::Utc::now();
     assert_eq!((ended, blocked()), (Some(true), false));
