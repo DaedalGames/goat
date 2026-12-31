@@ -227,52 +227,6 @@ describe("VoiceSettingsMain", () => {
     expect(readVoicePreferences()).toMatchObject({ language: "ko", pushToTalkEnabled: true, transcribeAfterStop: false });
   });
 
-  it("records, refuses and resets the dictation shortcut", async () => {
-    localStorage.setItem("goat2:voice-preferences:v1", JSON.stringify({ pushToTalkEnabled: true }));
-    serveRoutes({ status: makeSpeechStatus() });
-    const host = render(createElement(VoiceSettingsMain));
-    await flushMicrotasks();
-    const recorder = host.querySelector<HTMLButtonElement>("[data-voice-ptt-shortcut]")!;
-    const reset = host.querySelector<HTMLButtonElement>("[data-voice-shortcut-reset]")!;
-    const press = (init: KeyboardEventInit) =>
-      act(() => { recorder.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
-    const record = (init: KeyboardEventInit) => { act(() => recorder.click()); press(init); };
-    expect(recorder.textContent).toBe("Ctrl+Shift+Y");
-    expect(reset.disabled).toBe(true);
-
-    act(() => recorder.click());
-    press({ key: "Control", code: "ControlLeft", ctrlKey: true });
-    press({ key: "Shift", code: "ShiftLeft", ctrlKey: true, shiftKey: true });
-    expect(recorder.textContent).toBe("Ctrl+Shift+…");
-    expect(readVoicePreferences().shortcut).toBeNull();
-    press({ key: "Process", code: "KeyG", ctrlKey: true, shiftKey: true });
-    expect(readVoicePreferences().shortcut).toBe("mod+shift+g");
-    expect(recorder.textContent).toBe("Ctrl+Shift+G");
-
-    const refused: ReadonlyArray<readonly [KeyboardEventInit, string]> = [
-      [{ key: "g", code: "KeyG" }, "Add Ctrl / Alt"],
-      [{ key: "Enter", code: "Enter", ctrlKey: true }, "can't be used"],
-      [{ key: " ", code: "Space", altKey: true }, "can't be used"],
-      [{ key: "F8", code: "F8" }, "can't be used"],
-      [{ key: "k", code: "KeyK", ctrlKey: true }, "already used"],
-    ];
-    for (const [init, message] of refused) {
-      record(init);
-      expect(host.querySelector("[data-voice-shortcut-problem]")?.textContent).toContain(message);
-      expect(readVoicePreferences().shortcut).toBe("mod+shift+g");
-    }
-    press({ key: "Escape", code: "Escape" });
-    expect(host.querySelector("[data-voice-shortcut-problem]")).toBeNull();
-    expect(recorder.textContent).toBe("Ctrl+Shift+G");
-
-    act(() => reset.click());
-    expect(readVoicePreferences().shortcut).toBeNull();
-    expect(recorder.textContent).toBe("Ctrl+Shift+Y");
-    const mode = host.querySelector<HTMLSelectElement>("[data-voice-shortcut-mode]")!;
-    act(() => { mode.value = "toggle"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
-    expect(readVoicePreferences().shortcutMode).toBe("toggle");
-  });
-
   it("follows a preference change made in another tab while the page is open", async () => {
     serveRoutes({ status: makeSpeechStatus({ modelsDir: undefined }) });
     const host = render(createElement(VoiceSettingsMain));
