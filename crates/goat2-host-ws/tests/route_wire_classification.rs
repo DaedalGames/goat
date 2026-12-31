@@ -932,13 +932,9 @@ fn evidence_problems(
 /// Whether a file sets Cache-Control: no-store, outside comments.
 fn says_no_store(src: &str) -> bool {
     let src = without_comments(src);
-    let sets = [
-        "no-store",
-        "attach_no_store",
-        "finish_no_store",
-        "listener::no_store",
-    ];
-    sets.iter().any(|set| src.contains(set))
+    src.contains("no-store")
+        // The helpers that set it: attach_, finish_ and the webhook listener's.
+        || src.contains("no_store")
         || (src.contains("account_http::") && src.contains("json_response"))
 }
 
