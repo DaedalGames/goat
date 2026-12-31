@@ -418,7 +418,7 @@ internal class LiveRemoteBrowserSource(
                                 capturedAtMs = capturedAt,
                                 cursor = cursor,
                                 // A view of a selected tab goes on with its last picture when it opens again. One of the newest tab does not.
-                                stream = if (cleanTabId == null) (feedId shl 32) + ownGeneration else ownGeneration,
+                                stream = if (cleanTabId == null && surface == RemoteBrowserSurface.BROWSER) (feedId shl 32) + ownGeneration else ownGeneration,
                             ),
                         )
                     }

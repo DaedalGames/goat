@@ -112,8 +112,13 @@ class RemoteBrowserViewModel(
         super.onCleared()
     }
 
-    /** Without a selected tab the new stream shows the newest one, which need not be the one in the last picture. */
-    fun onStreamStarts() = _uiState.update { if (it.showsNewestTab) it.copy(frame = null) else it }
+    /**
+     * Without a selected tab the new stream shows the newest one, which need not be the one that was on screen or controlled before.
+     * What the view knew of that one goes. It does not select a tab for that: control ends with the stream it was taken on.
+     */
+    fun onStreamStarts() = _uiState.update {
+        if (it.showsNewestTab) it.copy(frame = null, control = if (it.hasControlLease) it.control else it.control.copy(tabId = null)) else it
+    }
 
     /** [isFor] says whether the frame belongs to the tab that is selected at the moment it is shown. */
     fun onFrame(frame: RemoteBrowserFrame, isFor: (selectedTabId: String?) -> Boolean = { true }) {
@@ -358,9 +363,7 @@ class RemoteBrowserViewModel(
         if (!snap.canTakeControl) return
         val control = snap.control
         val target = targetOf(control)
-        // The page on screen. Without a selected tab that is the newest one, and [control] can still name another. The view must not
-        // select what it gets here: the host ends control with the stream it was taken on, and another tab is another stream.
-        val tabId = snap.selectedTabId
+        val tabId = snap.selectedTabId ?: control.tabId
         val epoch = controlEpoch
         _uiState.update { it.copy(takeInFlight = true, errorMessage = null) }
         controlQueue.enqueue(target, releaseScope) {

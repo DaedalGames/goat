@@ -87,6 +87,12 @@ Round 10 at `9de87c3c29`: NO-GO for two findings of the same kind, both in a bro
 to the next before its first picture. Such a view takes no input now until it has a picture. And the numbers of its streams started anew each
 time it opened, so an older picture could stand for a new one that was still being decoded. They differ now. Both tests fail on `9de87c3c29`.
 
+Rounds 11 and 12 at `7fb95c8fcb`: NO-GO for one finding. Asking for the newest page at every take was wrong while the stream goes on. When a page
+opened just then, the first tap went to it and not to the one on screen, which `goat2` gets right. I first argued that `goat2` ends worse
+in that case, and the reviewer showed that the one wrong tap is new. "Take control" is as on `goat2` again. The view forgets the page it
+knew when its stream starts again, and only then asks for the newest. One test covers both. It fails with the rule of `7fb95c8fcb` and with
+that of `goat2`.
+
 ## Verification Proofs
 
 Linux x86_64.

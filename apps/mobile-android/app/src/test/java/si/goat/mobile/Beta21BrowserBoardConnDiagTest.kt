@@ -221,18 +221,21 @@ class Beta21BrowserBoardConnDiagTest {
     fun aViewOpenedWithoutATabTakesControlOfThePageItShows() = browserTest {
         val client = BrowserClient().apply { newestTab = "tab-a" }
         val vm = browserViewModel(client, tabId = null)
-        fun take() = vm.takeControl().also { runCurrent() }.let { vm.uiState.value.run { listOf(selectedTabId, control.tabId) } }
-        vm.onControlState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER, "tab-9", RemoteBrowserController.AGENT))
-        assertEquals("the page on screen, not the last one of the agent. Its stream stays", listOf(null, "tab-a"), take())
+        fun take() = vm.takeControl().also { runCurrent() }.let { vm.uiState.value.control.tabId }
+        assertEquals("tab-a", take())
         assertFalse("no key before the page is seen", vm.uiState.value.canInteract)
         vm.onFrame(image(1L))
         assertTrue(vm.uiState.value.canInteract)
-        // Another page became the newest while the connection was away, so that is the one on screen now.
+        // Another page opens. The one on screen is still meant, until the stream starts again and shows the newest.
         client.newestTab = "tab-b"
+        vm.releaseControl()
+        runCurrent()
+        assertEquals("tab-a", take())
         vm.onDisconnected()
+        vm.onStreamStarts()
         vm.onFrame(image(2L))
-        assertEquals(listOf(null, "tab-b"), take())
-        assertEquals(listOf<String?>(null, null), client.taken)
+        assertEquals("tab-b", take())
+        assertEquals(listOf(null, "tab-a", null), client.taken)
     }
 
     @Test
