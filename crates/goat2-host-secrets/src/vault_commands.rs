@@ -57,7 +57,8 @@ fn hold_error(err: HoldError) -> CommandError {
         }
         HoldError::Thread => (Code::NotFound, "thread_not_found"),
         HoldError::Conflict => (Code::Conflict, "conflict"),
-        HoldError::TooMany => (Code::ResourceExhausted, "resource_exhausted"),
+        // The composer reads this reason as four that are waiting.
+        HoldError::TooMany => (Code::ResourceExhausted, "store_failed"),
         HoldError::Store => (Code::Internal, "internal"),
     };
     refusal(code, reason, &err.to_string())

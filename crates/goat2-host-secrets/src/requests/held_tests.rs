@@ -371,22 +371,33 @@ async fn a_secret_of_a_message_works_once_in_its_own_thread() {
     ] {
         assert_eq!(hold("c3", value, site).await, Err(error));
     }
-    let in_app = async |secret_ref: &SecretRef, thread: &str| {
+    let in_app = async |secret_ref: &SecretRef, thread: &str, delivered| {
         let thread = thread.into();
-        let used =
-            service.consume_for_device_if(secret_ref, &thread, |v| Ok::<_, ()>(v.to_owned()));
-        used.await.map_err(|error| match error {
+        let fill = service.use_app_secret(secret_ref, &thread, Some("com.example"), |value| {
+            assert_eq!(value.expose(), CANARY);
+            std::future::ready(Ok::<_, ()>(delivered))
+        });
+        fill.await.map_err(|error| match error {
             UseError::Secret(error) => error.reason,
             UseError::Fill(()) => unreachable!(),
         })
     };
-    // The whole project can use a plain answer, but only this thread its message.
+    use LoginDelivery::{Complete, None as Nothing};
     let gone = Err(Reason::RefUnavailable);
-    assert_eq!(in_app(&app.0, "thr_2").await, gone);
+    // The whole project can use a plain answer, but only this thread its message, and only to fill something. A sign-in to a
+    // provider and a webhook would store the value or send it on.
+    assert_eq!(in_app(&app.0, "thr_2", Complete).await, gone);
     assert!(service.consume(&app.0, "project").is_err());
-    assert_eq!(in_app(&page, "thr_1").await, Err(Reason::OriginBound));
-    assert_eq!(in_app(&app.0, "thr_1").await, Ok(CANARY.into()));
-    assert_eq!(in_app(&app.0, "thr_1").await, gone);
+    for secret_ref in [&app.0, &page] {
+        let keep = |value: &str| Ok::<_, ()>(value.to_owned());
+        let stored = service.consume_provider_auth_secret_if(secret_ref, &thread, false, keep);
+        assert!(stored.await.is_err());
+    }
+    let elsewhere = in_app(&page, "thr_1", Complete).await;
+    assert_eq!(elsewhere, Err(Reason::OriginBound));
+    assert_eq!(in_app(&app.0, "thr_1", Nothing).await, Ok(Nothing));
+    assert_eq!(in_app(&app.0, "thr_1", Complete).await, Ok(Complete));
+    assert_eq!(in_app(&app.0, "thr_1", Complete).await, gone);
     let used = service.consume_for_origin(&page, &thread, SITE).await;
     assert_eq!(used.unwrap().expose(), CANARY);
 

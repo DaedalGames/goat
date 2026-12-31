@@ -36,7 +36,9 @@ site, the kind and the owner's rule together with the value.
   password is right. Only the window of this computer may send them. A locked Vault answers before the limit counts.
 - **A secret in a message stays out of the message.** The host keeps it in memory for 15 minutes and the message carries a ref. It
   works once and only in its own thread, on one site or, without a site, in a desktop or phone app. A plain answer to a request
-  can be used in the whole project, so these have a scope of their own. Four can wait for each thread, apart from the answers.
+  can be used in the whole project, so these have a scope of their own. Only the ways that fill a page or an app look that scope
+  up. A sign-in to a provider or the secret of a webhook does not, because it would store the value or send it on. Four can wait
+  for each thread, apart from the answers.
 - **Every window knows whether the Vault is locked.** Host status has `vaultLock` when the Vault can be locked, and goes out again
   after a command that can change it. Reading it finishes no earlier work, because status is built often.
 - **An error does not always mean that nothing changed.** When the first rule of a raw value is sealed and the counter cannot
@@ -65,6 +67,7 @@ site, the kind and the owner's rule together with the value.
 - User names are compared without regard to case for ASCII letters only.
 - A secret of a message is gone after a restart of the host. The same request sent again after its use keeps the value once more,
   under another ref.
+- Removing a phone does not take back a secret it sent for a message. That ends after its use or 15 minutes.
 - When an agent tool saves the first secret of a Vault with a passphrase, open windows learn that it can be locked with the next
   change of host status.
 

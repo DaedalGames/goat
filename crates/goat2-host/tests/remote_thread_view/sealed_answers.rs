@@ -660,9 +660,13 @@ async fn only_a_person_uses_the_vault_commands() {
     status.borrow_and_update();
     let created = ask(phone(OWN_PHONE, 3), "create_vault_item").await.unwrap();
     assert!(status.has_changed().unwrap());
-    let held = ask(window, "hold_composer_secret").await.unwrap();
+    let held = ask(window.clone(), "hold_composer_secret").await.unwrap();
     let held = json!(held.vault.unwrap());
     assert!(held["heldId"].as_str().unwrap().starts_with("secret-ref:"));
+    let nowhere = json!({"type": "hold_composer_secret", "reqId": "r", "clientRequestId": "c", "threadId": "thr_none", "value": "v"});
+    let nowhere = serde_json::from_value(nowhere).unwrap();
+    let refused = asked.mesh.b.host.vault_command(window, nowhere).await;
+    assert_eq!(refused.unwrap_err().reason, "thread_not_found");
     let created = json!(created.secret.unwrap());
     assert_eq!(created["vault"]["itemKind"], "api_key");
     assert!(!created.to_string().contains(SECRET_CANARY), "{created}");

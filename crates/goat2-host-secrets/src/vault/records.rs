@@ -258,10 +258,10 @@ impl VaultCore {
     /// Only a vault with a passphrase can be locked, because nothing could open another one again.
     pub(crate) fn lock_status(&self) -> Option<VaultLockStatus> {
         let has_passphrase = self.kind() == VaultBackendKind::PassphraseKdf;
-        let locks = has_passphrase && self.read_state().ok()?.is_some();
-        locks.then(|| VaultLockStatus {
-            locked: self.is_locked(),
-        })
+        let locked = self.is_locked();
+        // Also locked when its state cannot be read.
+        let locks = has_passphrase && (locked || self.read_state().ok()?.is_some());
+        locks.then_some(VaultLockStatus { locked })
     }
 
     pub(crate) fn lock(&self) -> Result<(), VaultError> {

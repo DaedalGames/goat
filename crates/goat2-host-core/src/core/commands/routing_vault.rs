@@ -103,8 +103,16 @@ async fn managed_secret_command(
 /// Any of these can lock or unlock the Vault or save its first secret, and every window shows which. A status that stayed
 /// the same is not sent again.
 async fn change_vault(host: &Host, frame: Command) -> CommandReply {
+    let only_reads = matches!(
+        frame,
+        Command::ListSecrets { .. }
+            | Command::ListVaultAudit { .. }
+            | Command::CheckVaultLogin { .. }
+    );
     let reply = vault_commands::vault_command(secrets::vault_place(host)?, frame).await;
-    host.notify_host_status();
+    if !only_reads {
+        host.notify_host_status();
+    }
     reply
 }
 

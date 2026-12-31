@@ -22,7 +22,7 @@ pub enum HoldError {
     Site,
     #[error("A sign-in password needs at least 4 characters.")]
     TooShort,
-    #[error("This thread is not on this host.")]
+    #[error("This thread cannot take a secret on this host.")]
     Thread,
     #[error("Another secret was sent under the same clientRequestId.")]
     Conflict,
@@ -72,17 +72,21 @@ impl SecretRequests {
         if earlier.unread {
             return Err(HoldError::Store);
         }
-        if let Some(earlier) = earlier.found.first() {
+        let earlier = earlier.found.first();
+        if let Some(earlier) = earlier {
             let stored = self.stored(&earlier.name).map_err(|_| HoldError::Store)?;
-            let stored = stored.ok_or(HoldError::Store)?;
-            if stored.value != value || stored.origin != origin {
-                return Err(HoldError::Conflict);
+            // After the computer slept, a value can still be there past its time.
+            if let Some(stored) = stored.filter(|stored| (self.now)() <= stored.ends_at()) {
+                if stored.value != value || stored.origin != origin {
+                    return Err(HoldError::Conflict);
+                }
+                let secret_ref = SecretRef::of_store_name(&earlier.name).ok_or(HoldError::Store)?;
+                return Ok(HeldForMessage {
+                    secret_ref,
+                    expires_at: stored.ends_at(),
+                });
             }
-            let secret_ref = SecretRef::of_store_name(&earlier.name).ok_or(HoldError::Store)?;
-            return Ok(HeldForMessage {
-                secret_ref,
-                expires_at: stored.ends_at(),
-            });
+            self.remove_logged(&earlier.name);
         }
         let secret_ref = SecretRef::random();
         let name = secret_ref.store_name().ok_or(HoldError::Store)?;
