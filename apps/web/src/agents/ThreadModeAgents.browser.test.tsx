@@ -179,6 +179,8 @@ it('keeps only live workers in the graph and restores searchable history for 190
     await vi.waitFor(() => expect(panel.querySelector('[aria-label="Agent navigation"]')).toBeNull())
     await userEvent.click(page.getByRole('button', { name: 'Back', exact: true }))
     await userEvent.click(page.getByRole('button', { name: /past workers hidden/ }))
+    const historyStop = panel.querySelector<HTMLButtonElement>('button[aria-label="Stop this thread’s subagents"]')!
+    expect(Math.min(historyStop.offsetWidth, historyStop.offsetHeight)).toBeGreaterThanOrEqual(44)
     await userEvent.fill(page.getByRole('searchbox', { name: 'Filter agents' }), 'Build check 189')
     await expect.element(page.getByRole('button', { name: 'Details for Build check 189' })).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: /Live Graph/ }))
