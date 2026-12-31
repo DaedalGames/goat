@@ -1,0 +1,15 @@
+import "./e2e/support/gitEnv.ts";
+import { defineConfig } from "@playwright/test";
+
+// GOAT Apps on a real host (goat-apps.real.spec.ts): build target/debug/goat2-host, goat2-acp-mcp-bridge and the web app first.
+// Each test has a host of its own on an empty data folder. No retries, so that a flake is seen.
+export default defineConfig({
+  testDir: "e2e",
+  testMatch: "goat-apps.real.spec.ts",
+  outputDir: "e2e/.results-goat-apps-real",
+  workers: 1,
+  retries: 0,
+  timeout: 180_000,
+  expect: { timeout: 15_000 },
+  use: { browserName: "chromium", viewport: { width: 1440, height: 900 }, actionTimeout: 15_000, launchOptions: { executablePath: process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } },
+});
