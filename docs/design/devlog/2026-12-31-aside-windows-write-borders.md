@@ -47,8 +47,16 @@ write, so a mark that is spread over two reads now puts the step in doubt. Fake 
 | `cat`, after the own result and another line | 16 | 0 |
 | `bash`, the same | 23 | 0 |
 
-The rows are neutral then. The table with 315 and 124 stays the same. Still open: a program that prints the empty line and the mark
-in one write looks like the CLI. By its program text the CLI gives its stderr only to its updater and its command launcher, not in
-`exec`.
+The rows are neutral then. The table with 315 and 124 stays the same. Recorded reads of the real CLI on macOS, replayed in review:
+182 right, 28 neutral, 0 wrong, with and without the guard.
+
+Still open, a wrong owner is possible when another program has the CLI's stderr and
+- prints the empty line and the mark in one write,
+- prints them in two writes that share a read. That is the usual case on macOS, so the guard helps on Windows only. A made-up case
+  there gave 141 to 150 wrong turns of 150, as before this change.
+- prints a mark without an empty line before the first result.
+
+No turn of the real CLI is known to do that. By its program text it gives its stderr only to its updater and its command launcher,
+not in `exec`.
 
 - NOT RUN: the real CLI, and how often it prints results without a gap on Windows.
