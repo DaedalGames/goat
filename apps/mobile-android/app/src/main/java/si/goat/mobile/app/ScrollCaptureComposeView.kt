@@ -9,6 +9,9 @@ import android.view.ScrollCaptureSession
 import android.view.ScrollCaptureTarget
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.AbstractComposeView
 import java.util.function.Consumer
 
@@ -16,8 +19,9 @@ import java.util.function.Consumer
 @RequiresApi(31)
 internal class ScrollCaptureComposeView(
     context: Context,
-    private val content: @Composable () -> Unit,
+    content: @Composable () -> Unit,
 ) : AbstractComposeView(context) {
+    var content by mutableStateOf(content)
     @Composable override fun Content() = content()
 
     override fun dispatchScrollCaptureSearch(localVisibleRect: Rect, windowOffset: Point, targets: Consumer<ScrollCaptureTarget>) {
@@ -34,13 +38,18 @@ internal class ScrollCaptureComposeView(
     private class SessionTarget(private val found: ScrollCaptureTarget) : ScrollCaptureCallback by found.callback {
         private var active: ScrollCaptureCallback? = null
 
-        override fun onScrollCaptureStart(session: ScrollCaptureSession, signal: CancellationSignal, onReady: Runnable) {
+        private fun currentTarget(session: ScrollCaptureSession): ScrollCaptureCallback? {
             val view = found.containingView
-            if (view.isShown && !signal.isCanceled) {
-                view.onScrollCaptureSearch(Rect(found.localVisibleRect), Point(found.positionInWindow)) { current ->
-                    if (current.scrollBounds == session.scrollBounds) active = current.callback
-                }
+            if (!view.isShown) return null
+            var result: ScrollCaptureCallback? = null
+            view.onScrollCaptureSearch(Rect(found.localVisibleRect), Point(found.positionInWindow)) { current ->
+                if (current.scrollBounds == session.scrollBounds) result = current.callback
             }
+            return result
+        }
+
+        override fun onScrollCaptureStart(session: ScrollCaptureSession, signal: CancellationSignal, onReady: Runnable) {
+            active = if (signal.isCanceled) null else currentTarget(session)
             active?.onScrollCaptureStart(session, signal, onReady) ?: onReady.run()
         }
 
@@ -50,8 +59,11 @@ internal class ScrollCaptureComposeView(
             captureArea: Rect,
             onComplete: Consumer<Rect>,
         ) {
-            // Android expects an empty result and no buffer when the requested region no longer exists.
-            active?.onScrollCaptureImageRequest(session, signal, captureArea, onComplete) ?: onComplete.accept(Rect())
+            // A request may have been resolved elsewhere since the last tile. Release Compose's session
+            // and report an empty area without sending a buffer if its scroll container disappeared.
+            val capture = active ?: return onComplete.accept(Rect())
+            if (currentTarget(session) == null) return onScrollCaptureEnd { onComplete.accept(Rect()) }
+            capture.onScrollCaptureImageRequest(session, signal, captureArea, onComplete)
         }
 
         override fun onScrollCaptureEnd(onReady: Runnable) {

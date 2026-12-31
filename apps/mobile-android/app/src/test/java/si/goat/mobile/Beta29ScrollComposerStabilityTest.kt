@@ -75,6 +75,8 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedActivity
@@ -226,24 +228,15 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         screen(RunningClient(echoed)) { assertTrue(has("user.json") && !has("child.json")) }
     }
 
-    @Test fun screenshotSearchFindsTheFeedWhileTheReplyGrows() {
-        val client = RunningClient(snapshot(streaming = true).copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
-        screen(client) {
-            repeat(16) {
-                client.streaming.value += "Another line of text.\n"
-                val before = captureTarget().scrollBounds
-                frames(1)
-                assertEquals(before, captureTarget().scrollBounds)
-            }
-        }
-    }
-
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() = listOf(false, true).forEach { early ->
+    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval").forEach { scenario ->
+        val early = scenario == "before"
+        val detail = "output\n".repeat(60).trimEnd()
         val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
-            lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = "output\n".repeat(60))
+            lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = detail)
+        val client = RunningClient(snapshot(approvals = listOf(PendingApproval("request", ProviderRequestKind.COMMAND, detail = detail))))
         var expanded by mutableStateOf(true)
-        feed(LazyListState(), { listOf(ThreadFeedRow.WorkRow("work", command, expanded = expanded)) }) {
+        val capture: Stage.() -> Unit = {
             val target = captureTarget()
             val bounds = target.scrollBounds!!
             val tile = Rect(0, 0, bounds.width(), 80)
@@ -255,28 +248,32 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 try {
                     for (top in listOf(0, tile.height(), -tile.height())) {
                         expanded = !early && top == 0
+                        if (scenario == "approval" && top != 0) client.thread.value = snapshot()
                         tile.offsetTo(0, top)
                         frames(4)
                         var result: Rect? = null
                         target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
                         frames(6)
-                        assertEquals("Tile at $top, folded before start=$early", if (early) Rect() else tile, result)
-                        assertEquals(!early, has(command.detail!!.trimEnd()))
+                        val visible = !early && (scenario != "approval" || top == 0)
+                        assertEquals("$scenario tile at $top", if (visible) tile else Rect(), result)
+                        assertEquals(visible, has(detail))
                     }
                 } finally {
                     target.callback.onScrollCaptureEnd {}
                     frames(3)
                 }
-                assertTrue("The pending fold takes effect when capture ends", !has(command.detail!!.trimEnd()))
+                assertTrue("Removed content stays gone after capture", !has(detail))
             }
         }
+        if (scenario == "approval") screen(client, capture)
+        else feed(LazyListState(), { listOf(ThreadFeedRow.WorkRow("work", command, expanded = expanded)) }, capture)
     }
 
     // ---- 3. The composer during tool calls ----
 
     @Test
     fun fiftyToolCallsLeaveTheComposerAndTheHangulAlone() {
-        val client = RunningClient(running(10))
+        val client = RunningClient(snapshot(streaming = true).copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
         screen(client) {
             val keys = keyboard()
             listOf("ㅎ", "하", "한").forEach { keys.setComposingText(it, 1); frames(3) }
@@ -291,7 +288,9 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 client.streaming.value += "word "
                 ThreadOpenStore.confirmed(key, 1_000L + step)
                 client.thread.value = client.thread.value!!.let { it.copy(items = listOf(tool(step)) + it.items, unreadBelowCount = step) }
+                val before = captureTarget().scrollBounds
                 frames(1)
+                assertEquals(before, captureTarget().scrollBounds)
             }
             frames(6)
             assertEquals("Compositions of the composer section and of the composer", 0 to 0, section to bar)
@@ -369,7 +368,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         var root: RootForTest? = null
         var scope: CoroutineScope? = null
         try {
-            activity.get().setGoatContent {
+            activity.get().setContent {
                 root = LocalView.current as RootForTest
                 scope = rememberCoroutineScope()
                 GoatNativeTheme {

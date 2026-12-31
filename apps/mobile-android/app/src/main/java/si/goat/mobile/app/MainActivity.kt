@@ -11,9 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.View
+import android.view.ViewGroup
 import java.util.Locale
 import androidx.activity.addCallback
-import androidx.activity.compose.setContent
+import androidx.activity.compose.setContent as setActivityContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -186,7 +187,7 @@ class MainActivity : FragmentActivity() {
                 deliverLink(intent, skipOAuthCallback = isRepeatedOAuthCallback(intent, restored = restored))
             }
         }
-        setGoatContent {
+        setContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
             NotesOutboxWorkerEffect(client)
             val preferences by client.preferences.collectAsStateWithLifecycle()
@@ -277,9 +278,12 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    internal fun setGoatContent(content: @Composable () -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setContentView(ScrollCaptureComposeView(this, content))
-        else setContent(content = content)
+    internal fun setContent(content: @Composable () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return setActivityContent(content = content)
+        // Match ComponentActivity.setContent: replacing the root view loses keyboard focus.
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        if (root is ScrollCaptureComposeView) root.content = content
+        else setContentView(ScrollCaptureComposeView(this, content))
     }
 
     private fun scheduleAfterFirstFrame(contentView: View, action: () -> Unit) {
