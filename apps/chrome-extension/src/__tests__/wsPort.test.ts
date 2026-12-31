@@ -121,7 +121,7 @@ it("stores no pairing and passes nothing on unless the host proves the code or i
     const { seen, socket } = start();
     await vi.waitFor(() => expect(seen.disconnected, `case ${i}`).toBe(1));
     expect(seen, `case ${i}`).toMatchObject({ messages: [], paired: [] });
-    expect(socket.close).toHaveBeenCalled();
+    expect(socket.close).toHaveBeenCalledTimes(1);
   }
 });
 
