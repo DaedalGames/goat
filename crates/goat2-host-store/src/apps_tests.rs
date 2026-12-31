@@ -62,7 +62,7 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
     }
     assert_eq!(blob_count(&dir), 3);
     assert!(matches!(
-        store.install(&manifest("one", 1000), &source(SHA_B), &[page.clone()]),
+        store.install(&manifest("one", 1000), &source(SHA_B), std::slice::from_ref(&page)),
         Err(AppStoreError::AlreadyInstalled { repo, .. }) if repo == "goat-si/app"
     ));
     let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();

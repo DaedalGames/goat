@@ -69,7 +69,7 @@ impl AppsHub {
         caller: GoatAppCaller,
         path: &str,
         args: Value,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let (path, mut args) = one_path(path, args);
         if path == DISCOVER {
             let DiscoverArgs { query } = serde_json::from_value(args).map_err(invalid)?;
@@ -98,13 +98,13 @@ impl AppsHub {
         Ok(json!({ "app": app.app_id(), "notice": NOTICE, "result": result }))
     }
 
-    fn open_to(&self, caller: GoatAppCaller) -> Result<Vec<AppRecord>, SurfaceError> {
+    fn open_to(&self, caller: GoatAppCaller) -> Result<Vec<AppRecord>, Box<SurfaceError>> {
         let mut apps = self.store.list().map_err(store_refusal)?;
         apps.retain(|app| app.permissions.allows(caller));
         Ok(apps)
     }
 
-    fn discover(&self, caller: GoatAppCaller, query: &str) -> Result<Value, SurfaceError> {
+    fn discover(&self, caller: GoatAppCaller, query: &str) -> Result<Value, Box<SurfaceError>> {
         let query = query.trim().to_lowercase();
         let named = split_app_tool(&query);
         let words: Vec<&str> = query.split_whitespace().collect();
@@ -170,7 +170,7 @@ impl AppsHub {
         app: &AppRecord,
         tool: &str,
         args: Value,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let not_open = || {
             refusal(
                 ErrorCode::FailedPrecondition,
@@ -197,7 +197,7 @@ impl AppsHub {
         app_id: &str,
         tool: &str,
         args: Value,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let failed = |error| match error {
             SidecarError::Unavailable(why) => refusal(
                 ErrorCode::Unavailable,
@@ -246,7 +246,7 @@ impl AppsHub {
 }
 
 /// The same words for an app that is missing and one the caller may not use.
-fn not_available() -> SurfaceError {
+fn not_available() -> Box<SurfaceError> {
     refusal(
         ErrorCode::NotFound,
         "app_not_available",
@@ -268,7 +268,7 @@ fn about(app: &AppRecord) -> String {
 }
 
 /// A refusal in the app's own words, kept short and never as one of GOAT's own reasons.
-fn app_refusal(code: &str, message: &str) -> SurfaceError {
+fn app_refusal(code: &str, message: &str) -> Box<SurfaceError> {
     let reason = if code == "app_tool_unavailable" {
         code
     } else {

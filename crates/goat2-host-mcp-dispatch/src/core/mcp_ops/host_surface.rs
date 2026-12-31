@@ -456,7 +456,7 @@ impl McpSurface {
                     )
             },
         );
-        (apps.dispatch(who, path, args).await).map_or_else(Into::into, SurfaceResult::ok)
+        (apps.dispatch(who, path, args).await).map_or_else(|e| (*e).into(), SurfaceResult::ok)
     }
 
     pub(super) async fn mcp_dispatch_extra(

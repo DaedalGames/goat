@@ -42,7 +42,7 @@ struct Repository;
 
 #[async_trait]
 impl AppSource for Repository {
-    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, SurfaceError> {
+    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, Box<SurfaceError>> {
         let manifest = json!({
             "schemaVersion": 1, "id": "canvas", "slug": "canvas", "name": "Canvas", "level": 1,
             "runtime": {"entry": "dist/index.html", "wasm": true},

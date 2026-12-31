@@ -79,7 +79,7 @@ impl Routes {
         &self,
         headers: &HeaderMap,
         mime: &'static str,
-        bytes: Result<Vec<u8>, SurfaceError>,
+        bytes: Result<Vec<u8>, Box<SurfaceError>>,
     ) -> Response {
         let bytes = match bytes {
             Ok(bytes) => bytes,
@@ -118,12 +118,12 @@ async fn rpc(
     let done = tokio::spawn(async move { apps.rpc(&op, body).await }).await;
     let done = done.unwrap_or_else(|_| {
         let message = "The request stopped before it was done.";
-        Err(SurfaceError::new(
+        Err(Box::new(SurfaceError::new(
             ErrorCode::Internal,
             "internal",
             message,
             false,
-        ))
+        )))
     });
     Ok(match done {
         Ok(value) => ok_json(&routes, &headers, value),

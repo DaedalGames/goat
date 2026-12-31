@@ -24,7 +24,7 @@ pub(super) struct GitHubRef {
 }
 
 impl GitHubRef {
-    pub fn source(&self) -> Result<GoatAppSource, SurfaceError> {
+    pub fn source(&self) -> Result<GoatAppSource, Box<SurfaceError>> {
         GoatAppSource::from_url(&self.repo_url, &self.commit_sha).map_err(invalid)
     }
 }
@@ -108,7 +108,7 @@ struct RemixFile {
 }
 
 impl RemixLocal {
-    pub fn remix(&self) -> Result<Option<Remix>, SurfaceError> {
+    pub fn remix(&self) -> Result<Option<Remix>, Box<SurfaceError>> {
         if self.action.as_deref() == Some("reset") {
             return Ok(None);
         }

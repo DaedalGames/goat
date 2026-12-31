@@ -24,7 +24,7 @@ struct Fetched {
 
 impl AppsHub {
     /// The code at `source`, refused here when it could not run once it is installed.
-    async fn fetch(self: &Arc<Self>, source: GoatAppSource) -> Result<Fetched, SurfaceError> {
+    async fn fetch(self: &Arc<Self>, source: GoatAppSource) -> Result<Fetched, Box<SurfaceError>> {
         let archive = self.source.archive(&source).await?;
         self.blocking(move |_| {
             let app = app_bundle::unpack(&archive, &source.commit_sha).map_err(invalid)?;
@@ -52,7 +52,7 @@ impl AppsHub {
     pub(super) async fn preview(
         self: &Arc<Self>,
         request: GitHubRef,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let app = self.fetch(request.source()?).await?;
         let bytes: usize = app.files.iter().map(|file| file.bytes.len()).sum();
         Ok(json!({ "preview": {
@@ -67,7 +67,7 @@ impl AppsHub {
     pub(super) async fn install(
         self: &Arc<Self>,
         request: GitHubRef,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let app = self.fetch(request.source()?).await?;
         let install = move |hub: &Self| {
             let installed = (hub.store).install(&app.manifest_text, &app.source, &app.files);
@@ -82,7 +82,7 @@ impl AppsHub {
         self: &Arc<Self>,
         app_id: &str,
         change: impl FnOnce(&Self) -> Result<AppRecord, AppStoreError> + Send + 'static,
-    ) -> Result<AppRecord, SurfaceError> {
+    ) -> Result<AppRecord, Box<SurfaceError>> {
         let lock = self.lock(app_id);
         let _alone = lock.write().await;
         let app = self
@@ -102,7 +102,7 @@ impl AppsHub {
     pub(super) async fn update(
         self: &Arc<Self>,
         request: UpdateSha,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let UpdateSha { app_id, commit_sha } = request;
         let id = app_id.clone();
         let get = move |hub: &Self| hub.store.get(&id).map_err(store_refusal);
@@ -134,7 +134,7 @@ impl AppsHub {
     pub(super) async fn set_permissions(
         self: &Arc<Self>,
         request: SetPermissions,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let app_id = request.app_id.clone();
         let change = move |hub: &Self| {
             let SetPermissions {
@@ -174,7 +174,7 @@ impl AppsHub {
     pub(super) async fn remix(
         self: &Arc<Self>,
         request: RemixLocal,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let app_id = request.app_id.clone();
         let remix = request.remix()?;
         let change = move |hub: &Self| {
@@ -211,7 +211,7 @@ impl AppsHub {
     pub(super) async fn uninstall(
         self: &Arc<Self>,
         request: AppRef,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         let AppRef { app_id } = request;
         let lock = self.lock(&app_id);
         let _alone = lock.write().await;
@@ -226,7 +226,7 @@ impl AppsHub {
     pub(super) async fn publish_prepare(
         self: &Arc<Self>,
         request: PublishPrepare,
-    ) -> Result<Value, SurfaceError> {
+    ) -> Result<Value, Box<SurfaceError>> {
         self.blocking(move |hub| {
             let app = hub.store.get(&request.app_id).map_err(store_refusal)?;
             let kept = hub.store.kv().keys(&storage_id(app.app_id()));
@@ -249,7 +249,7 @@ impl AppsHub {
 
     /// The app as a zip of its repository: the manifest and the code that runs here. What the person
     /// keeps in the app is in another store, which this never opens.
-    pub async fn export(self: &Arc<Self>, app_id: String) -> Result<Vec<u8>, SurfaceError> {
+    pub async fn export(self: &Arc<Self>, app_id: String) -> Result<Vec<u8>, Box<SurfaceError>> {
         self.blocking(move |hub| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
             let files = (app.files.iter())
@@ -270,7 +270,7 @@ impl AppsHub {
         self: &Arc<Self>,
         app_id: String,
         path: String,
-    ) -> Result<Vec<u8>, SurfaceError> {
+    ) -> Result<Vec<u8>, Box<SurfaceError>> {
         self.blocking(move |hub| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
             let file = app.files.get(&path).ok_or(AppStoreError::NotFound);

@@ -16,7 +16,7 @@ struct Commits(HashMap<&'static str, Vec<u8>>);
 
 #[async_trait]
 impl AppSource for Commits {
-    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, SurfaceError> {
+    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, Box<SurfaceError>> {
         let archive = self.0.get(source.commit_sha.as_str()).cloned();
         archive.ok_or_else(|| refusal(ErrorCode::NotFound, "source_not_found", ""))
     }

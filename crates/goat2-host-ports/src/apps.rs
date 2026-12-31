@@ -45,16 +45,16 @@ fn hubs() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Weak<AppsHub>>> {
     HUBS.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn refusal(code: ErrorCode, reason: &str, message: &str) -> SurfaceError {
-    SurfaceError::new(code, reason, message, false)
+fn refusal(code: ErrorCode, reason: &str, message: &str) -> Box<SurfaceError> {
+    Box::new(SurfaceError::new(code, reason, message, false))
 }
 
-fn invalid(message: impl std::fmt::Display) -> SurfaceError {
+fn invalid(message: impl std::fmt::Display) -> Box<SurfaceError> {
     let message = message.to_string();
     refusal(ErrorCode::InvalidRequest, "invalid_request", &message)
 }
 
-fn store_refusal(error: AppStoreError) -> SurfaceError {
+fn store_refusal(error: AppStoreError) -> Box<SurfaceError> {
     let (code, reason) = match &error {
         AppStoreError::NotFound => (ErrorCode::NotFound, "app_not_found"),
         AppStoreError::AlreadyInstalled { .. } => (ErrorCode::Conflict, "already_installed"),
@@ -66,7 +66,7 @@ fn store_refusal(error: AppStoreError) -> SurfaceError {
     refusal(code, reason, &error.to_string())
 }
 
-fn read<T: DeserializeOwned>(body: Value) -> Result<T, SurfaceError> {
+fn read<T: DeserializeOwned>(body: Value) -> Result<T, Box<SurfaceError>> {
     serde_json::from_value(body).map_err(invalid)
 }
 
@@ -133,15 +133,15 @@ impl AppsHub {
     /// Runs `work` where it may block: SQLite, files and archives.
     async fn blocking<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&Self) -> Result<T, SurfaceError> + Send + 'static,
-    ) -> Result<T, SurfaceError> {
+        work: impl FnOnce(&Self) -> Result<T, Box<SurfaceError>> + Send + 'static,
+    ) -> Result<T, Box<SurfaceError>> {
         let hub = self.clone();
         let done = tokio::task::spawn_blocking(move || work(&hub)).await;
         done.unwrap_or_else(|_| Err(store_refusal(AppStoreError::Database)))
     }
 
     /// One request of a GOAT window. The caller has checked that it comes from the person.
-    pub async fn rpc(self: &Arc<Self>, op: &str, body: Value) -> Result<Value, SurfaceError> {
+    pub async fn rpc(self: &Arc<Self>, op: &str, body: Value) -> Result<Value, Box<SurfaceError>> {
         match op {
             "list" => {
                 let apps = |hub: &Self| hub.store.list().map_err(store_refusal);
@@ -191,7 +191,7 @@ impl AppsHub {
         }
     }
 
-    async fn open(self: &Arc<Self>, request: Open) -> Result<Value, SurfaceError> {
+    async fn open(self: &Arc<Self>, request: Open) -> Result<Value, Box<SurfaceError>> {
         let Open { app_id, shell } = request;
         let render = self.render.clone().ok_or_else(|| {
             let message = "Artifacts are turned off on this machine, and apps open the same way.";

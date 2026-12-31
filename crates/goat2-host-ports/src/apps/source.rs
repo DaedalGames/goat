@@ -13,7 +13,7 @@ const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 #[async_trait]
 pub trait AppSource: Send + Sync {
     /// The zip archive of the repository at the pinned commit.
-    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, SurfaceError>;
+    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, Box<SurfaceError>>;
 }
 
 /// Public GitHub repositories, read without any account.
@@ -21,7 +21,7 @@ pub struct GitHub;
 
 #[async_trait]
 impl AppSource for GitHub {
-    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, SurfaceError> {
+    async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, Box<SurfaceError>> {
         let GoatAppSource {
             owner,
             repo,
