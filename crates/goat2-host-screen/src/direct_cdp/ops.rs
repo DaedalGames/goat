@@ -5,6 +5,8 @@
 //! the collection runs again afterwards. If the layout or the decision moved in between, or
 //! anything could not be verified, the capture is refused (`redaction_refused`).
 
+#[path = "challenge.rs"]
+mod challenge;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
@@ -131,6 +133,9 @@ pub(crate) async fn dispatch(
     ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
     {
         return refusal;
+    }
+    if challenge::could_act(op) && challenge::visible(handle).await.is_some() {
+        return refused("bot_challenge");
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
         Ok(script) => script,
@@ -753,7 +758,10 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         res = observe_value_filtered(handle, &limits, query, &filters) => res,
     };
     match observed {
-        Ok((observation, truncated)) => {
+        Ok((mut observation, truncated)) => {
+            if let Some(shown) = challenge::visible(handle).await {
+                observation["challenge"] = shown;
+            }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle
                     .browser

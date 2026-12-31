@@ -15,11 +15,12 @@ import {
 import { domSettleExpression, parseDomSettleReply, type DomSettleArgs, type DomSettleStatus } from "@goat2/browser-core/shared/domSettle";
 import { deadlineClock, refusal, toAutomationNavState, type AgentTabRef, type AutomationNavState, type AutomationRefusal } from "./AutomationPort.ts";
 import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
-import { pageWaitExpression, pageWitnessExpression } from "./AutomationPortShared.ts";
+import { challengeExpression, pageWaitExpression, pageWitnessExpression } from "./AutomationPortShared.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { expandRedactedCookies } from "./cookieEligibility.ts";
 
 const WITNESS_READ_MS = 250;
+const CHALLENGE_READ_MS = 1_000;
 const IN_PAGE_SLACK_MS = 250;
 const SETTLE_REPLY_RESERVE_MS = 50;
 /** Tries in a row a page may leave unanswered while one document replaces another. */
@@ -55,6 +56,8 @@ export interface AutomationWitnessPort {
   domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   /** Installs the action witness early (after a read), so the next action can tell a quiet page from a busy one. */
   primeWitness?(ref: AgentTabRef): void;
+  /** The CAPTCHA or bot challenge a person sees on the page now. A page that cannot be read has none. */
+  visibleChallenge?(ref: AgentTabRef): Promise<object | null>;
 }
 
 export function createWitnessActions(ctx: ActionContext): {
@@ -62,6 +65,7 @@ export function createWitnessActions(ctx: ActionContext): {
   waitInPage(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   primeWitness(ref: AgentTabRef): void;
+  visibleChallenge(ref: AgentTabRef): Promise<object | null>;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
@@ -76,6 +80,14 @@ export function createWitnessActions(ctx: ActionContext): {
 
   return {
     primeWitness,
+
+    async visibleChallenge(ref) {
+      const runInPage = ctx.tabs.runInPage;
+      if (!runInPage || "kind" in ctx.live(ref) || ctx.tabs.hasOpenDialog?.(ref.tabId)) return null;
+      const looked = await runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
+      const shown = looked !== null && typeof looked === "object" ? looked.value : null;
+      return typeof shown === "object" ? shown : null;
+    },
 
     async actionProbe(ref, options) {
       const first = ctx.live(ref);

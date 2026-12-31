@@ -778,3 +778,43 @@ async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_n
     assert!(before.is_u64(), "{before}");
     assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
 }
+
+#[tokio::test]
+async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let wall = r##"<div id="px-captcha" style="height:100px"></div>"##;
+        let shown = if path.starts_with("/wall") { wall } else { "" };
+        let page = format!(r##"<!doctype html>{shown}<button id="b" onclick="fetch('/pressed')">Go</button><input id="i">"##);
+        ("text/html".to_owned(), Vec::new(), page)
+    }))
+    .await;
+    let press = json!({"op": "click", "target": {"kind": "selector", "selector": "#b"}});
+    let look = json!({"op": "observe"});
+    let sent = async |tab: &Value, request: &Value| {
+        let mut request = request.clone();
+        request["tabRef"] = tab.clone();
+        send(&port, request).await
+    };
+    let tab = open(&port, &server.url("/wall")).await;
+    let (_, seen) = ok_parts(sent(&tab, &look).await);
+    let named = json!({"vendor": "perimeterx", "kind": "widget"});
+    assert_eq!(seen.unwrap()["challenge"], named);
+    for request in [
+        press.clone(),
+        json!({"op": "click", "target": {"kind": "point", "point": {"x": 40, "y": 40}}}),
+        json!({"op": "press_key", "key": "Enter"}),
+        json!({"op": "evaluate", "expression": "b.click()"}),
+    ] {
+        let answer = refusal(sent(&tab, &request).await);
+        assert_eq!(answer, "bot_challenge", "{request}");
+    }
+    assert!(!server.hits().iter().any(|(path, _)| path == "/pressed"));
+    // Leaving the page stays possible, and an ordinary page is used as before.
+    let away = json!({"op": "navigate", "url": server.url("/plain")});
+    ok_parts(sent(&tab, &away).await);
+    let (_, seen) = ok_parts(sent(&tab, &look).await);
+    assert!(seen.unwrap().get("challenge").is_none());
+    ok_parts(sent(&tab, &press).await);
+    port.shutdown().await;
+}

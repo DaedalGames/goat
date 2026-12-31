@@ -14,6 +14,7 @@ import { createAutomationActions, type ActionContext } from "../preview/automati
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
 import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
+import { serveRequest } from "./ScreenRelay.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -248,6 +249,39 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       assert.deepEqual(await run("click", { target: { kind: "selector", selector: `#${id}` } }), { kind: "refused", reason: "occluded" }, id);
       assert.equal(await isChecked(id), false, id);
     }
+  });
+
+  it("names a challenge a person has to answer, and sends nothing that could act on the page while it shows", async () => {
+    const page = async (html: string) => void (await cdp?.send("Runtime.evaluate", { expression: `document.getElementById("later-slot").innerHTML = ${JSON.stringify(html)}; window.pressed = 0; 0` }));
+    const serve = (op: string, request: Record<string, unknown> = {}) => serveRequest(port, `0123456789abcdef0123456789abcdef.t:${(seq += 1)}`, { op, tabRef: REF, ...request }, performance.now() + 10_000, () => performance.now()) as Promise<{ kind: string; reason?: string; value?: { challenge?: unknown } }>;
+    // Nothing is loaded from the vendors: the frames keep their address and their size.
+    await cdp?.send("Network.enable");
+    await cdp?.send("Network.setBlockedURLs", { urls: ["https://*"] });
+    const frame = (src: string, style = "width:304px;height:78px") => `<iframe src="https://${src}" style="${style}"></iframe>`;
+    const token = (name: string, value = "") => `<textarea name="${name}" style="display:none">${value}</textarea>`;
+    const [anchor, puzzle] = ["www.google.com/recaptcha/api2/anchor?k=1&size=", "www.recaptcha.net/recaptcha/enterprise/bframe?k=1"];
+    const hcaptcha = "newassets.hcaptcha.com/captcha/v1/a/static/hcaptcha.html#frame=";
+    for (const [html, vendor] of [
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response")}</div>`, "recaptcha"], [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, null],
+      [frame(anchor + "invisible"), null], [frame(puzzle), "recaptcha"], [`<div style="position:absolute;top:-9999px">${frame(puzzle)}</div>`, null],
+      [`<div>${frame(hcaptcha + "checkbox&size=normal") + token("h-captcha-response")}</div>`, "hcaptcha"], [frame(hcaptcha + "checkbox&size=invisible"), null], [frame(hcaptcha + "challenge&size=invisible"), "hcaptcha"],
+      [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response")}</div>`, "turnstile"], [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response", "0.x")}</div>`, null],
+      ['<form action="/?__cf_chl_tk=1"></form>', "cloudflare"], [frame("geo.captcha-delivery.com/captcha/"), "datadome"], [frame("client-api.arkoselabs.com/fc/"), "arkose"],
+      ['<div id="px-captcha" style="height:100px"></div>', "perimeterx"], ['<div id="px-captcha" style="height:20px"></div>', null], [frame("hcaptcha.com.evil.test/#frame=challenge"), null], [frame("www.google.com/maps/embed"), null],
+    ] as const) {
+      await page(html);
+      assert.equal(((await port.visibleChallenge?.(REF)) as { vendor?: string } | null)?.vendor ?? null, vendor, html);
+    }
+    await page('<div id="px-captcha" style="height:100px"></div>');
+    await cdp?.send("Runtime.evaluate", { expression: "document.addEventListener('pointerdown', () => { window.pressed += 1; }, true); 0" });
+    const target = { kind: "selector", selector: "#inert" };
+    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }]] as const)
+      assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
+    assert.deepEqual((await serve("observe")).value?.challenge, { vendor: "perimeterx", kind: "widget" });
+    // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.
+    await page("");
+    assert.equal((await serve("click", { target, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal((await serve("observe")).value?.challenge, undefined);
   });
 
   it("does not count a layer that went away before the click as the click's effect", async () => {

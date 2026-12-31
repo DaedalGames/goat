@@ -18,6 +18,10 @@
 //! first asks the browser where the tab is (as secret fills do). Local development hosts and private addresses are
 //! exempt from the federated and challenge address rules, and documentation and developer subdomains of the fixed
 //! hosts stay drivable.
+//!
+//! A challenge inside an ordinary page has no address of its own. The browser looks for one with
+//! page-scripts/challenge_probe.js, names it in an observation (`challenge`), and refuses a call that could act on the page
+//! while it shows (`bot_challenge`). Both read here like a challenge page.
 
 use super::*;
 use crate::secrets::{BlockedActionKind, BlockedHostCategory, HostAccessDecision, evaluate_url};
@@ -151,8 +155,7 @@ fn is_federated_sign_in(url: &Url) -> bool {
         || url.path().to_ascii_lowercase().starts_with("/adfs/ls")
 }
 
-/// A page whose address is the challenge itself. A site that serves its own interstitial at its own URL is not
-/// recognised here (its URL stays the site's after the person solves it).
+/// A page whose address is the challenge itself. One that a site shows at its own address is the browser's to find.
 fn is_bot_challenge(url: &Url) -> bool {
     let host = url
         .host_str()
@@ -312,7 +315,15 @@ pub(super) fn refusal(method: TabMethod, page_url: Option<&str>) -> Option<Value
     if reads_or_leaves(method) {
         return None;
     }
-    let page = classify(page_url?)?;
+    classify(page_url?).map(refused_page)
+}
+
+/// The refusal while the page shows a challenge, whatever its address. The browser looked right before it would have acted.
+pub(super) fn challenge_refusal() -> Value {
+    refused_page(HumanOnlyPage::BotChallenge)
+}
+
+fn refused_page(page: HumanOnlyPage) -> Value {
     let mut error = json!({
         "code": page.code(),
         "message": format!("{} Nothing was sent.", page.message()),
@@ -324,7 +335,7 @@ pub(super) fn refusal(method: TabMethod, page_url: Option<&str>) -> Option<Value
     if let (Some(warning), Some(obj)) = (page.warning(), error.as_object_mut()) {
         obj.insert("warning".to_owned(), Value::String(warning.to_owned()));
     }
-    Some(json!({ "error": error }))
+    json!({ "error": error })
 }
 
 /// Adds an `authWall` note to a reply whose tab page is person-only (a fetch reply names the fetched resource, not
@@ -333,7 +344,9 @@ pub(super) fn annotate(method: TabMethod, value: &mut Value) {
     if method == TabMethod::Fetch {
         return;
     }
-    let Some(page) = verified_url_of(value).and_then(classify) else {
+    let shown = value.as_object_mut().and_then(|v| v.remove("challenge"));
+    let by_address = verified_url_of(value).and_then(classify);
+    let Some(page) = by_address.or(shown.map(|_| HumanOnlyPage::BotChallenge)) else {
         return;
     };
     if let Some(obj) = value.as_object_mut() {
