@@ -236,3 +236,29 @@ The review of `d6610746a94b4d49eee0200ca22eb1b260b5642d` failed with two blockin
   run. With only the direct_cdp tests it failed in two of three runs on the reviewed version and in two of two on this one.
 - Net changes are +587 production lines, −2 test lines and −1 line in host-core. The production count is above the advisory 500.
 - NOT RUN again: the Desktop and browser-core suites, because no TypeScript or page script changed after they ran.
+
+### Third review on 2026-12-31
+
+The review of `f29e807741789924c6eda3e255043a7946e29845` failed. It confirmed the check behind Done and found that the guard for a
+changed page covered inputs only. The code below replaces that guard and the two notes on it above. Code and tests are at
+`4ae697a71c15479f4ed813670260f0fe52a91175`.
+
+- The guard now sits in `crates/goat2-host-screen/src/direct_cdp/tab.rs`, where every browser call of an op passes. From the
+  moment an op was admitted until its first input, no call reaches another document. This includes scripts that select, set or
+  paste, scrolling, and upload, which was not covered before.
+- An input whose browser session is gone is not sent again to the new session. The outcome is unknown and the agent looks again.
+- Nothing sent is claimed only for a click, hover, key, text or scroll without an element, because these only read before their
+  input. Any other op may have scrolled the page or moved the focus, so its outcome stays unknown.
+- An upload button is no longer clicked when its page navigated just before. The answer is `field_mismatch`.
+- Evaluate is not covered, because its script may run for as long as the page takes to change. The limit about a challenge that
+  appears between the look and the action still holds for it.
+- Left for the following change: on Desktop the read for Done still counts as the look the agent owes. For Chrome the host keeps
+  that note, and the extension is told of a look. The look for a CAPTCHA before each action does not depend on either.
+- Proof: `a_document_that_takes_over_before_an_op_acts_gets_nothing` runs nine cases and accepts no call at all after the page
+  changed. It fails without the guard and without the upload admission. `an_input_is_not_sent_again_to_a_new_session` fails when
+  the second send is back.
+- Library suites: host-core 854 passed and three ignored, host-mcp-dispatch 961 passed and one ignored, host-ws 854 passed and
+  one ignored. Screen passed 1,424 with one ignored and failed the two known cases and the closed-shadow case that fails now and
+  then. The run before it passed that case and had only the two known failures.
+- Two handoff tests became one that runs the same three cases.
+- Net changes are +596 production lines, −16 test lines and −1 line in host-core. The production count is above the advisory 500.
