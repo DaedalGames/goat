@@ -252,7 +252,7 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
     let (router, builtin) = chrome_router(&broker);
-    let (_chrome, _, chrome_key) =
+    let (chrome, _, chrome_key) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
     let stale = pinned_profile(&[], false, Some("chrome:chrome0a1b2c3d:7"), None);
     assert_eq!(stale, Err(ScreenTabRefusalReason::ExtensionNotConnected));
@@ -301,7 +301,7 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     }
 
     // Automatic routing prefers the connected Aside, keeps its tab on the consented Chrome route, and says Aside.
-    let (auto, auto_builtin) = chrome_router_for(&broker, EngineSelection::Auto);
+    let (auto, _) = chrome_router_for(&broker, EngineSelection::Auto);
     let opened = Arc::new(std::sync::atomic::AtomicI64::new(8));
     let numbered = opened.clone();
     let _aside = serve_extension(aside, move |op, _| {
@@ -339,17 +339,18 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         "{}",
         choice.reason
     );
-    // At the tab limit nothing is opened there, so the next engine may open the page.
+    // At the tab limit nothing more is opened there, and the connected Chrome is next.
+    let _chrome = serve_extension(chrome, |_, _| {
+        Ok(extension_tab(1, "https://example.com/", true))
+    });
+    let mut last = None;
     for _ in 0..8 {
-        auto.send(
-            &thread,
-            ScreenTabRequest::Open { url: url.clone() },
-            deadline,
-        )
-        .await;
+        let open = ScreenTabRequest::Open { url: url.clone() };
+        last = Some(auto.send(&thread, open, deadline).await);
     }
     assert_eq!(opened.load(Ordering::SeqCst), 16, "a ninth tab was opened");
-    assert_eq!(auto_builtin.call_count(), 1);
+    let in_chrome = format_tab_id(&chrome_key, 1);
+    assert!(format!("{last:?}").contains(&in_chrome), "{last:?}");
     auto.set_chrome_authorizer(Arc::new(NoConsent));
     for request in [
         ScreenTabRequest::Status { tab_ref },

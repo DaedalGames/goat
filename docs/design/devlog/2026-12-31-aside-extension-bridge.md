@@ -40,7 +40,11 @@ Baseline `c848569e7c` (2026-12-31).
   A valid token of another host is left alone. A deleted `run` folder also loses the socket and still
   needs a restart.
 - On Windows the new wrapper is copied beside the old one before the old one is renamed to
-  `.old-<ms>`. A failed swap moves it back. Uninstall removes what is left.
+  `.old-<number>`. A failed swap moves it back. Uninstall removes what is left, and keeps the file that
+  proves ownership while a program is still running, so a later uninstall can finish.
+- An extension open checks the tab limit first. Before, the extension opened the tab and the host then
+  refused it, so automatic routing opened the same page again elsewhere. A failure after the request
+  was sent now answers "unknown" and is never tried in another engine.
 - Starting the person's own Chrome is not part of this work (coordinator).
 
 ## Active Branches/SHAs
@@ -66,8 +70,13 @@ Second pull request (2026-12-31):
 
 - `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 356 passed, and the
   same 2 `shot_browser_tests` failed.
+- Without the tab limit check the new routing test fails: a ninth tab is opened.
+- Two independent reviews of `03db824efe`: GO-WITH-FIXES. The one P1 (the tab limit) and all P2
+  findings are fixed.
 - NOT RUN: replacing a wrapper that is running on a real Windows machine.
 
 ## Open Gaps
+- A profile that disconnects after it was chosen and before the open is sent answers "unknown", so the
+  open stops there instead of moving to the next engine. Nothing is opened twice.
 - The built-in extension ID, once the store assigns it.
 - The `claimTab` type in `packages/contracts/src/screenTargetApi.ts` does not list "aside" yet.
