@@ -37,6 +37,7 @@ const STOP_RESULT_KEYS = {
 
 function useAgentNavigation({ graph, history = false, selectedAgentKey = null, selectionRevision, projection, onOpenThreadKey, onOpenThread }: AgentsSurfaceProps) {
   const [list, setList] = useState(history)
+  const [fromGraph, setFromGraph] = useState(false)
   const section = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const [activeKey, setActiveKey] = useState<string | null>(selectedAgentKey)
@@ -46,14 +47,16 @@ function useAgentNavigation({ graph, history = false, selectedAgentKey = null, s
     setAppliedSelection({ key: selectedAgentKey, revision: selectionRevision, history })
     setActiveKey(selectedAgentKey)
     setList(history)
+    setFromGraph(false)
   }
   const entries = graph?.history ?? projection.entries
   const active = activeKey ? findAgentEntry(entries, activeKey) ?? findAgentEntry(projection.entries, activeKey) : undefined
-  const candidates = graph && !list && active && graph.liveDetails.some(entry => entry.key === active.key) ? graph.liveDetails : entries
+  const candidates = fromGraph && graph ? graph.liveDetails : entries
   const orderedEntries = active ? orderAgentsForList(candidates.filter(entry => entry.canOpenDetail)) : []
   const select = (agent: AgentEntry) => {
     if (!agent.canOpenDetail && agent.viewThreadId) return (onOpenThreadKey ?? onOpenThread)(agent.viewThreadId)
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setFromGraph(!!graph && !list)
     setActiveKey(agent.key)
   }
   const held = list && !active ? graph?.held : undefined
@@ -64,7 +67,7 @@ function useAgentNavigation({ graph, history = false, selectedAgentKey = null, s
       section.current?.querySelector<HTMLButtonElement>('[aria-label="' + CSS.escape(webT('agents.detail.back')) + '"]')?.focus({ preventScroll: true })
       return
     }
-    const target = trigger.current.isConnected ? trigger.current : section.current?.querySelector<HTMLElement>('button')
+    const target = trigger.current.isConnected ? trigger.current : section.current?.querySelector<HTMLElement>('[data-worker-history], [data-graph-back], button')
     target?.focus({ preventScroll: true })
     trigger.current = null
   }, [active?.key, held])
