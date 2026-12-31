@@ -242,7 +242,7 @@ describe("A person who takes over where the page does not show it", () => {
     const waiting = new Map<number, { readonly script: string; readonly answer: (type: string) => void }>();
     const acted = new Set<number>();
     /** The frame of the other site and a look into the page's own frame no longer answer. */
-    const stuck = { is: false };
+    const stuck = { is: false, page: false };
     const worlds: Record<string, number> = { main: 1, sub: 2, other: 3, empty: 4, late: 5 };
     const h = makeDebuggerHarness({
       isWatched: true,
@@ -250,6 +250,7 @@ describe("A person who takes over where the page does not show it", () => {
       ...(windowType ? { windowType } : {}),
       sendCommandImpl: async (target, method, params) => {
         if (stuck.is && ((method === "Page.getFrameTree" && target.sessionId) || (params?.["contextId"] === 2 && !params["awaitPromise"]))) return new Promise(() => {});
+        if (stuck.page && params?.["contextId"] === 1) return new Promise(() => {});
         if (method === "Page.getFrameTree") return { frameTree: target.sessionId ? { frame: { id: target.sessionId } } : { frame: { id: "main" }, childFrames: [{ frame: { id: "sub" } }] } };
         if (method === "Page.createIsolatedWorld") return { executionContextId: worlds[String(params?.["frameId"])] };
         if (method === "Target.setAutoAttach" && !target.sessionId) h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", { sessionId: "other", targetInfo: { targetId: "other", type: "iframe", url: "https://b.test/" } });
@@ -271,9 +272,11 @@ describe("A person who takes over where the page does not show it", () => {
     const before = h.waiting.get(3);
     for (const [method, frame, heard] of [
       ["Page.frameNavigated", { id: "sub", parentId: "main" }, [2]], ["Page.documentOpened", { id: "sub", parentId: "main" }, [2]],
-      ["Page.documentOpened", { id: "main" }, []], ["Page.frameNavigated", { id: "main" }, [1, 2, 3]],
+      ["Page.documentOpened", { id: "main" }, []], ["Page.frameNavigated", { id: "main" }, [1, 2, 3]], ["Page.frameNavigated", { id: "main" }, [2, 3]],
     ] as const) {
       h.waiting.clear();
+      // The frames do not wait for a page that takes long to answer.
+      h.stuck.page = heard.length === 2;
       h.tell(method, { frame });
       await h.clock.advanceAsync(0, 40);
       expect([...h.waiting.keys()].sort(), method + frame.id).toEqual(heard);
@@ -314,7 +317,7 @@ describe("A person who takes over where the page does not show it", () => {
       [1, false, undefined, (h) => h.dbg.dropHostCommands()],
       [1, false, async (h) => { await h.clock.advanceAsync(IDLE_DETACH_MS - 1); h.dbg.dropHostCommands(); await h.clock.advanceAsync(1_000); expect(h.dbg.isAttached(10)).toBe(false); }],
       // The person leaves a page GOAT may not drive after the turn, and the tab is attached again without being asked for.
-      [1, false, async (h) => { await show(h, "chrome://settings"); await h.dbg.notifyTurnEnded([10]); await show(h, "https://app.example.com/"); expect(h.dbg.isAttached(10)).toBe(true); }],
+      [1, false, async (h) => { await show(h, "chrome://settings"); await h.dbg.notifyTurnEnded([10]); await show(h, "https://app.example.com/"); await h.dbg.sendCommand(10, "Page.enable", {}, "other"); expect(h.dbg.isAttached(10)).toBe(true); }],
       [1, false, async (h) => { asks(h); await h.dbg.notifyTurnEnded([10]); await idle(h); h.tell("Page.javascriptDialogClosed", { result: true }); }],
       [1, false, undefined, async (h) => { await h.humanYield.triggerYield(10, "take_over_button"); h.humanYield.handBack(10); }],
       [0, false, undefined, (h) => { h.stuck.is = true; }],

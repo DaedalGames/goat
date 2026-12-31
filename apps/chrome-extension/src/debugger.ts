@@ -289,7 +289,8 @@ export class DebuggerManager {
     effectiveBudgetMs?: number,
     terms?: CallTerms,
   ): Promise<Record<string, unknown>> {
-    this.humanYield.frames.turnGoesOn(tabId);
+    // The host sets up each new frame's session by itself, also when no turn goes on.
+    if (!sessionId) this.humanYield.frames.turnGoesOn(tabId);
     if (method === "Page.handleJavaScriptDialog") {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
     }
