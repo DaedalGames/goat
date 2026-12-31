@@ -95,6 +95,7 @@ final class Build33StoreConsentTests: XCTestCase {
     // MARK: Nothing leaves before Agree
 
     func testAThreadThatLoadsAfterTheFirstQuestionAsksOnlyOnce() async {
+        gate.store.agree(to: AIDataRecipient(computerID: "mac-studio", computerName: nil, providers: [])) // Says nothing about a named one.
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
         Task { await model.agreesToAIData() }
         await waitForQuestion(in: model.draftKey)
@@ -175,8 +176,7 @@ final class Build33StoreConsentTests: XCTestCase {
                 ]
             }
             let waits = Task { viaCard ? await model.sendCardPrompt("From a card") : await model.sendDraft() }
-            for _ in 0..<2_000 where !model.isSending { await Task.yield() }
-            try await Task.sleep(for: .milliseconds(viaCard ? 20 : 0))
+            for _ in 0..<50 where viaCard || !model.isSending { await Task.yield() }
             model.composerConfig.providerInstanceID = "work-account"
             if viaCard { model.isSending = false }
             _ = await waits.value

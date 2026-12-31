@@ -119,6 +119,10 @@ waits for the owner.
     waited, got a message agreed for another one. The model is now fixed when the person agreed, and a test failed first for both paths.
     When the lookup timed out, the thread list's provider stood in, which can be the last one and not the next one. Now the question names
     nobody then. NOT RUN: a test of that timeout, because the test client has no live thread list.
+  - Review of `21b8f8e1a82`: an agreement from when nobody could be named ended the search for a name (older than this change). The search
+    now always runs, and the test failed first. Approving a plan reads the mode after the second question. Kept against the review: when
+    the computer does not name the provider in time, the question says that messages go to the AI provider set up on that computer, and
+    Agree sends the message. Holding it back would end sending to a thread that has not loaded, which is a product decision.
 - `scripts/mobile-paired-e2e.ts` with the released host: after about ten minutes the scratch host updated itself, changed the shared
   install and restarted outside the script. Stop such a run early, and check that no scratch host is left.
 

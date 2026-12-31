@@ -58,7 +58,9 @@ public final class AIDataConsentGate {
         for reply in waiting.removeValue(forKey: scope) ?? [] { reply(agrees) }
     }
 
-    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { isRequired && !showsSampleData() && !store.covers(recipient) }
+    var asks: Bool { isRequired && !showsSampleData() }
+
+    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { asks && !store.covers(recipient) }
 
     private func ask(_ recipient: AIDataRecipient, in scope: String, reply: @escaping @MainActor (Bool) -> Void) {
         if !recipient.isSame(as: questions[scope]?.recipient) {

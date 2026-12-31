@@ -56,7 +56,10 @@ extension ThreadDetailViewModel {
     /// An agreement counts for the provider it named, so a question about nobody, or about a bare account id, would come again under the
     /// provider's name. Before the thread has loaded its computer is asked. After that only the composer says who answers.
     private func namedAIDataRecipient() async -> AIDataRecipient {
-        guard !aiDataRecipient.namesKnownProvider, AIDataConsentGate.shared.needsQuestion(aiDataRecipient) else { return aiDataRecipient }
+        let gate = AIDataConsentGate.shared
+        // An agreement from when nobody could be named does not end the search for a name.
+        guard !aiDataRecipient.namesKnownProvider,
+              gate.needsQuestion(aiDataRecipient) || gate.asks && !isDetailLoaded && aiDataRecipient.providers.isEmpty else { return aiDataRecipient }
         guard !isDetailLoaded else {
             // The computer's list of accounts can come after the thread.
             for _ in 0..<20 where !aiDataRecipient.namesKnownProvider && ThreadAIProvider.isConnected(client) {
