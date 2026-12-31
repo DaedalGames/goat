@@ -9,7 +9,6 @@ use std::future::Future;
 use std::time::Duration;
 
 const INPUT_OPS: &[&str] = &[
-    "click",
     "hover",
     "type_text",
     "paste",
@@ -42,11 +41,20 @@ pub(crate) async fn with_action_witness<F>(handle: &TabHandle, op: &str, run: F)
 where
     F: Future<Output = Value>,
 {
-    let input = INPUT_OPS.contains(&op);
-    let nav = NAV_OPS.contains(&op);
-    if !input && !nav {
+    // A click starts its own witness once the target is uncovered.
+    if !INPUT_OPS.contains(&op) && !NAV_OPS.contains(&op) {
         return run.await;
     }
+    measure(handle, op, run).await
+}
+
+pub(super) async fn measure(
+    handle: &TabHandle,
+    op: &str,
+    run: impl Future<Output = Value>,
+) -> Value {
+    let nav = NAV_OPS.contains(&op);
+    let input = !nav;
     let had_dialog = handle.with_tab(|t| t.dialog.is_some()).unwrap_or(false);
     let before_url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
     let before = if had_dialog {

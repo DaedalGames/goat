@@ -42,7 +42,7 @@ const PAGES: Record<string, string> = {
     <div style="margin-top:80px"><input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div></div>
     <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input id="inner"></span>
     <span id="ambiguous"><input><input></span><button id="steal" onclick="other.focus()">Redirect</button>
-    <iframe srcdoc="<input id=framed><input id=away onfocus='parent.other.focus()'>"></iframe>
+    <iframe srcdoc="<input id=framed><input id=away onfocus='parent.other.focus()'>"></iframe><textarea id="leaves" onkeydown="other.focus()"></textarea>
     <div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
     <div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
     <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
@@ -161,6 +161,8 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     for (const id of ["catcher", "clipped", "named", "deep", "wrap", "framed"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
     assert.deepEqual(await tab.evaluate("edits"), ["catcher", "clipped", "named", "deep", "inner"]);
     assert.equal(await tab.evaluate("document.querySelector('iframe').contentDocument.querySelector('input').value"), "X");
+    assert.deepEqual(await tab.run("type_text", { target: css("#leaves"), text: "a\nsecond" }), { kind: "unknown", reason: "lost_channel" });
+    assert.equal(await tab.evaluate("other.value"), "");
   });
 
   it("does not scroll a page behind a modal, and refuses when no scroll frees the target", async () => {

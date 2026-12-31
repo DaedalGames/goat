@@ -6,8 +6,8 @@ import type {
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
-import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
-import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
+import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
+import { focusLost, readNodeCenter, recoverOccluded, resolveFieldNode, type TargetPoint } from "./ScreenTabInputLanding.ts";
 import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
@@ -117,6 +117,8 @@ interface StepState {
   effectStarted: boolean;
   /** An effect step went to the lease (it may be in flight with no answer yet). */
   attempted?: boolean;
+  recheckFocus?: () => Promise<boolean>;
+  keyboardStarted?: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
@@ -190,6 +192,11 @@ async function sendEffectStep(
   state: StepState,
 ): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
   if (state.now() >= state.deadline) return failStep(state, "expired");
+  // Always release a held key. Enter, Tab or a page handler can move the caret before the next edit.
+  if (state.recheckFocus && params["type"] !== "keyUp") {
+    if (state.keyboardStarted && !(await state.recheckFocus())) return failStep(state, "focus_mismatch");
+    state.keyboardStarted = true;
+  }
   state.attempted = true;
   const answer = await lease.send(method, params, requestId);
   if (isRefusal(answer)) return failStep(state, answer.reason);
@@ -234,39 +241,27 @@ async function outsideViewport(lease: CdpLease, points: ReadonlyArray<{ readonly
   return points.some((pt) => pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height);
 }
 
-async function pointClearOfSticky(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, point: TargetPoint, state: StepState): Promise<TargetPoint> {
-  if (state.now() >= state.deadline || !(await scrollClearOfSticky(port, tabRef, point))) return point;
-  state.effectStarted = true;
-  const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
-  await raceWithTimeout(settlePort.settleFrame?.(tabRef, point.frameId) ?? Promise.resolve(), Math.min(100, Math.max(1, state.deadline - state.now())));
-  return (await readNodeCenter(lease, point)) ?? point;
-}
-
-/**
- * The point an input on a target goes to. A target in view but covered is refused before anything goes out. After the
- * scroll into view, a target still clipped or covered is refused as scrolled_* (the scroll went out, no input).
- */
 async function landOnTarget(
   port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, scrollStepId: string, state: StepState,
-  node: FieldNode | undefined, blockedAt: (point: TargetPoint, probeOnly: boolean) => Promise<LandingBlock>,
+  node?: FieldNode, button: "left" | "right" = "left", waitUntil?: number,
 ): Promise<TargetPoint | ScreenTabOutcome> {
-  let pt = await resolveTargetPoint(port, lease, tabRef, target, scrollStepId, state, node, async (before) => ((await blockedAt(before, true)) === "occluded" ? refused("occluded") : null));
+  const blockedAt = (pt: TargetPoint, probeOnly: boolean) => clickTargetBlocked(port, lease, tabRef, target, pt, state.deadline, probeOnly, button);
+  const pt = await resolveTargetPoint(port, lease, tabRef, target, scrollStepId, state, node, async (before) => ((await blockedAt(before, true)) === "occluded" ? refused("occluded") : null));
   if ("kind" in pt) return pt;
-  let blocked = await blockedAt(pt, false);
-  if (blocked === "occluded_by_sticky") {
-    pt = await pointClearOfSticky(port, lease, tabRef, pt, state);
-    blocked = await blockedAt(pt, false);
-  }
-  return blocked ? refused(blocked === "not_in_viewport" ? "scrolled_not_in_viewport" : "scrolled_occluded") : pt;
+  const blocked = await blockedAt(pt, false);
+  if (blocked === "not_in_viewport") return refused("scrolled_not_in_viewport");
+  return blocked ? recoverOccluded(port, lease, tabRef, pt, blocked, button, state, waitUntil) : pt;
 }
 
 /** The click that puts the caret into a field before keys go out. Refused when the focus is elsewhere afterwards. */
 async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false): Promise<ScreenTabOutcome> {
-  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node, (at, probeOnly) => clickTargetBlocked(port, lease, tabRef, target, at, state.deadline, probeOnly));
+  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node);
   if ("kind" in pt) return pt;
   const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
   if (clicked.kind !== "ok") return clicked;
-  return (await focusLost(port, tabRef, pt, node, needsField)) ?? clicked;
+  const lost = () => focusLost(port, tabRef, pt, node, needsField);
+  state.recheckFocus = async () => (await lost()) === null;
+  return (await lost()) ?? clicked;
 }
 
 const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
@@ -391,11 +386,13 @@ export async function serveExtendedTabOp(input: {
       }
       const verifyTarget = preResolvedNode ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      let before: Awaited<ReturnType<typeof captureActionSnapshot>> = null;
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, (at, probeOnly) => clickTargetBlocked(port, lease, tabRef, target, at, deadline, probeOnly, button));
+        const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, button, waitUntil);
         if ("kind" in pt) return pt;
+        // A layer that disappeared while we waited is not evidence of the click.
+        before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
@@ -413,7 +410,7 @@ export async function serveExtendedTabOp(input: {
               if (cancelled) return (lease.end(), refused("expired"));
               held = lease;
               try {
-                const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
+                const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode, button);
                 if ("kind" in pt) return pt;
                 return await clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
               } finally {
@@ -489,40 +486,38 @@ export async function serveExtendedTabOp(input: {
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
-      const targetNodeForVerify = (await resolveVerifyNode(port, tabRef, target))?.backendNodeId;
+      const field = target && target.kind !== "point" ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
+      if ("kind" in field) return field;
+      const verifyOpts = verifyTargetOpts(field.node, deadline, now);
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps);
+          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, field.node);
           if (clicked.kind !== "ok") return clicked;
         }
         const command = editingCommand(key, modifiers);
-        const downParams: Record<string, unknown> = {
-          type: command ? "rawKeyDown" : "keyDown",
-          ...(command ? { commands: [command] } : {}),
+        const keyParams = {
           key: desc.key,
           modifiers,
           ...(desc.code !== undefined ? { code: desc.code } : {}),
           ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
+        };
+        const downParams = {
+          ...keyParams,
+          type: command ? "rawKeyDown" : "keyDown",
+          ...(command ? { commands: [command] } : {}),
           ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
         };
         const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);
         if ("kind" in down) return down;
-        const upParams: Record<string, unknown> = {
-          type: "keyUp",
-          key: desc.key,
-          modifiers,
-          ...(desc.code !== undefined ? { code: desc.code } : {}),
-          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
-        };
-        const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", upParams, stepRequestId(id, "up"), steps);
+        const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", { ...keyParams, type: "keyUp" }, stepRequestId(id, "up"), steps);
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts: { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now } });
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts });
     }
     case "scroll": {
       const deltaX = request["deltaX"] ?? 0;
