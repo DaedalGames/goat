@@ -395,16 +395,22 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       onDisconnected: (reason) => disconnects.push(reason),
     });
 
+    // 0. Only a port that ends for want of a native host counts as an error; a host that quit is waited for
+    for (const [message, code] of [
+      ["Specified native messaging host not found.", "not_installed"],
+      ["Access to the specified native messaging host is forbidden.", "host_forbidden"],
+      ["Native host has exited.", null],
+    ] as const) {
+      await mgr.reconnectNow();
+      vi.stubGlobal("chrome", { runtime: { lastError: { message } } });
+      ports.at(-1)?.emitDisconnect();
+      vi.unstubAllGlobals();
+      expect([mgr.getStatus(), mgr.getLastError().code]).toEqual([code === null ? "connecting" : "error", code]);
+    }
+
     // 1. Pre-auth chunk rejected fail-closed
-    await mgr.connect();
-    ports[0]?.emitMessage({
-      v: 1,
-      t: "chunk",
-      id: "chk_preauth",
-      seq: 0,
-      total: 2,
-      data: "{}",
-    });
+    await mgr.reconnectNow();
+    ports.at(-1)?.emitMessage({ v: 1, t: "chunk", id: "chk_preauth", seq: 0, total: 2, data: "{}" });
     await clock.advanceAsync(0);
     expect(mgr.getLastError().code).toBe("invalid_frame");
 
