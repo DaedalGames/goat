@@ -94,10 +94,7 @@ class PageReading {
   private gap: 1 | 2 | undefined;
   private broke = false;
 
-  constructor(doc: ReadDocument) {
-    this.doc = doc;
-    this.childrenOf = boxedChildren(doc);
-  }
+  constructor(doc: ReadDocument) { this.doc = doc; this.childrenOf = boxedChildren(doc); }
 
   private isDataTable(table: number): boolean {
     let widest = 0, lines = 0;
@@ -132,7 +129,8 @@ class PageReading {
     if (role === "row") {
       next.row = this.ids += 1;
       next.cells = { n: 0 };
-    } else if (now.cells && CELLS.test(role)) {
+      delete next.col;
+    } else if (now.cells && now.col === undefined && CELLS.test(role)) {
       next.col = now.cells.n;
       now.cells.n += Math.min(Number.parseInt(colspan ?? "1", 10) || 1, 64);
     }

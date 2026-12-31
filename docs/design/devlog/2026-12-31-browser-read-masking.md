@@ -21,6 +21,8 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 
 Desktop has no page script for this. It works out the same places from the browser's snapshot, which already lists slotted content where it is shown. The search is a smaller version of the direct engine's: it hides whole texts where the direct engine hides parts of them. It runs on the raw texts. A first version ran after each text had been masked alone, and half of a random set of split secrets stayed readable, because a marker in one half keeps a rule from matching both.
 
+The first review of the Desktop reader failed it on three leaks that the direct engine did not have. A split secret was skipped when its last text also held another secret, because a text that is masked on its own was taken as done. A secret over more than about seven lines was hidden only in its first lines. Space inside one text was searched as the page has it and shown as one space. A hit is now skipped only if masking each text alone gives the same result as masking them together, a search goes on while a secret that began in it is still open, and texts are searched both as they are and as shown. The random test then found no leak in 25,200 split secrets, half of them cut into up to 12 pieces.
+
 Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
 
 ## Lessons
@@ -36,6 +38,8 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - Searching to the end of the text from every line made the cost grow with the square of the lines. A list of 2,500 single words used up the budget and was hidden. Rules show within a few hundred bytes, except for web tokens and addresses with a password, so only those are searched at full length.
 - A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
 
+- A list of 3,000 links used up the budget and was hidden whole. What was searched before the budget ran out is safe, so only the rest is hidden.
+
 ## Known limits
 
 - Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
@@ -46,4 +50,5 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - A known password with several spaces is not recognised when some of its line breaks stand for a space and others for none.
 - A paragraph of about 4,000 letters that each have an element of their own is hidden and reported as cut.
 - An editable form with a field named like a DOM property can make a page refuse every read.
-- A word like Bearer that is broken over more than three lines is not recognised as the start of a token.
+- A word like Bearer that is broken over more than three lines is not recognised as the start of a token by the direct engine.
+- The direct engine can show the first part of a web token that stands where a single text of more than 100,000 characters is cut. Desktop drops what stands close to such a cut.

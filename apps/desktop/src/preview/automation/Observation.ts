@@ -363,9 +363,9 @@ export function maskAndCapSlots(
       slot.set("");
       continue;
     }
-    const kept = value.length > slot.max + lookahead ? value.slice(0, slot.max + lookahead) : value;
-    raw += kept.length;
-    slot.set(mask(stripDataUrls(kept)));
+    const kept = value.slice(0, slot.max + lookahead), masked = mask(stripDataUrls(kept)); raw += kept.length;
+    // A secret that the cut goes through is not recognised, so what stands close to the cut goes too.
+    if (kept === value) slot.set(masked); else { slot.set(masked.slice(0, -lookahead) + TRUNCATION_MARKER); cut = true; }
   }
   maskAcrossSlots(slots, mask, masking.replacement);
   let budget = totalChars;
@@ -395,8 +395,8 @@ export function maskAndCapSlots(
 const MAX_JOIN_ROUNDS = 8;
 export const MASK_LOOKAHEAD = 4096;
 
-/** Which of these texts hold a part of what masking changes in them once they are joined. */
-export function joinedHits(values: ReadonlyArray<string>, separator: string | ((next: number) => string), mask: (text: string) => string, replacement: string): ReadonlyArray<number> {
+/** Which of these texts hold a part of what masking changes in them once they are joined, and where the last change starts. */
+export function joinedHits(values: ReadonlyArray<string>, separator: string | ((next: number) => string), mask: (text: string) => string, replacement: string, maxParts = Infinity): { readonly hits: ReadonlyArray<number>; readonly last: number } {
   const markers = [replacement, "••••••••", "[redacted]"].filter((m) => m.length > 0);
   const splitRe = new RegExp(markers.map((m) => m.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   // Insert a space after any slot ending with a redaction marker in "" join so value-run regexes cannot cascade.
@@ -408,7 +408,7 @@ export function joinedHits(values: ReadonlyArray<string>, separator: string | ((
   });
   const joined = parts.join("");
   const masked = mask(joined);
-  if (masked === joined) return [];
+  if (masked === joined) return { hits: [], last: -1 };
   let start = 0, endJoined = joined.length, endMasked = masked.length;
   while (start < joined.length && start < masked.length && joined[start] === masked[start]) start++;
   while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) { endJoined--; endMasked--; }
@@ -416,14 +416,14 @@ export function joinedHits(values: ReadonlyArray<string>, separator: string | ((
   const spans: Array<readonly [number, number]> = [];
   const kept = endJoined > start ? masked.slice(start, endMasked).split(splitRe) : [];
   const jSlice = joined.slice(start, endJoined); let jCursor = 0, spanStart = 0;
-  for (const seg of kept.slice(1, -1)) {
+  for (const seg of kept.slice(1, -1).slice(0, maxParts)) {
     const pos = seg.length >= 4 ? jSlice.indexOf(seg, jCursor) : -1;
     if (pos === -1 || jSlice.indexOf(seg) !== pos || jSlice.indexOf(seg, pos + 1) !== -1) continue;
     spans.push([start + spanStart, start + pos]); jCursor = spanStart = pos + seg.length;
   }
   spans.push([start + spanStart, endJoined]);
   const isHit = (from: number, to: number) => spans.some(([s, e]) => (e > s ? from < e && to > s : from <= s && s <= to));
-  return starts.flatMap((from, at) => (isHit(from, from + (values[at] as string).length) ? [at] : []));
+  return { hits: starts.flatMap((from, at) => (isHit(from, from + (values[at] as string).length) ? [at] : [])), last: starts.findLastIndex((from) => from <= start + spanStart) };
 }
 
 /** Re-masks joined slots to catch secrets split across slots; fails closed by replacing all writable slots after MAX_JOIN_ROUNDS. */
@@ -431,7 +431,7 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
   for (let round = 0; round < MAX_JOIN_ROUNDS; round++) {
     let changed = false;
     for (const separator of ["", " "])
-      for (const index of joinedHits(slots.map((slot) => slot.get()), separator, mask, replacement)) {
+      for (const index of joinedHits(slots.map((slot) => slot.get()), separator, mask, replacement).hits) {
         const slot = slots[index] as Slot;
         if (slot.get() !== replacement && !slot.readOnly) { slot.set(replacement); changed = true; }
       }

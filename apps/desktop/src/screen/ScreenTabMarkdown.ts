@@ -29,8 +29,7 @@ function runs<T>(items: ReadonlyArray<T>, belongs: (before: T, next: T) => boole
 
 /** The texts of one line in a row, each link around its own words. */
 function inlineText(line: ReadonlyArray<ObservedElement>, markdown: boolean): string {
-  const out: string[] = [];
-  let last = "";
+  const out: string[] = []; let last = "";
   for (const run of runs(line, (a, b) => share(a, b, "link"))) {
     const words = run.map((el) => (el.flow?.gap || el.text === undefined ? " " : "") + (el.text ?? wordsOf(el) + " ")).join("");
     const label = oneSpaced(words);
