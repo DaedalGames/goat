@@ -1,0 +1,33 @@
+# Number shortcuts in Threads (#8099)
+
+## Reproduction and decision
+
+The report describes Cmd+1 and Cmd+2 working in Bots and failing in Threads on macOS.
+The affected files were unchanged between `ebfcb0ba2d80` and the branch base `fdf5020d2775`.
+File references below are relative to `apps/web/src` at that base.
+
+| Path | Observed behavior or decision |
+| --- | --- |
+| `app/Workspace.tsx:296–305` | Window keydown and forwarded desktop commands both reach the dispatcher. |
+| `keybindingsStore.ts:873–887` | Web already honors the desktop digit bindings. Keep the model picker and confirmation guards. |
+| `components/sidebar/SidebarThreadRow.tsx:1071,1594` | Rows use `environment:id`. The virtual list already publishes navigation keys. |
+| `ui-state/sidebarJump.ts:93–95` and `ui-state/v1ShortcutsDispatch.ts:149–150,627–638` | Looking for `::` left the environment prefix on local IDs, so the card lookup dropped them. Bots use their own order. |
+
+GOAT 1 at `bd37d35b333b` indexes the ordered thread keys in `components/Sidebar.tsx:2700–2722`.
+On `fix/threads-cmd-number-jump-8099`, `bcec51243f3` converts scoped IDs, routes search through the
+same action as Enter, and accepts digits from the preview and Threads panels. Visible Spaces keep
+the first slots. Review identified two collapsed-list cases. `749d35a74c5` uses the shared sort
+functions and keeps explicitly reopened threads above the settled shelf.
+
+## Verification
+
+- Before the fix, three regression checks failed on production row keys and ordering. The review
+  regression on `bcec51243f3` showed reversed same-ID pins and a missing reopened thread.
+- On `749d35a74c5`, focused Vitest runs passed 284 unit, 49 compiled and 42 browser cases.
+  The desktop input and menu suites passed 30 cases with `node --test`.
+- Web typecheck and entry bundle passed. The entry was 3,911,931 bytes raw and 1,205,726 gzip.
+- In the built web demo, Cmd+1–9 selected the expected row and timeline from both the composer
+  and sidebar. Also checked the timeline, details popover, filtered and empty results, a remote row,
+  collapsed sidebar, Bots and Settings. The narrow drawer and split Space were checked on `bcec51243f3`.
+- NOT RUN: packaged Electron and physical Windows/Linux keyboard sessions. Ctrl bindings and
+  desktop guest forwarding were exercised in tests.
